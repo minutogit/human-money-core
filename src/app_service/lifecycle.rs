@@ -721,6 +721,7 @@ impl AppService {
             temp_wallet.profile.url = profile.url;
             temp_wallet.profile.service_offer = profile.service_offer;
             temp_wallet.profile.needs = profile.needs;
+            temp_wallet.profile.picture_url = profile.picture_url;
 
             TransactionOutcome::Commit(())
         })
