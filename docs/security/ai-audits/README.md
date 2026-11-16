@@ -1,8 +1,11 @@
 # AI Security Audit Suite for human-money-core
 
-Welcome to the **AI Security Audit Suite** of `human-money-core` (v0.5.1).
+Welcome to the **AI Security Audit Suite** of `human-money-core` (v0.5.1+).
 
-If you want to contribute to the security, correctness, and resilience of this project, you can use these tailored AI prompts to independently audit different layers of the codebase using any modern AI coding assistant (e.g. Antigravity, Claude, ChatGPT, Cursor).
+> **🔄 Recommended Unified Workflow (Self-Orchestrating Loop):**  
+> For systematic, 100%-coverage, multi-model scanning with automatic state tracking (`Clean_Streak`, `Last_Run`, `Status`), run **[`prompts/AUDIT_LOOP.md`](../../../prompts/AUDIT_LOOP.md)** backed by **[`prompts/AUDIT_STATE.md`](../../../prompts/AUDIT_STATE.md)**. The unified loop partitions every `.rs` file in `src/`, `bindings/wasm/src/`, and `fuzz/fuzz_targets/` into 12 deterministic slices (`S01`–`S12`) and automatically loads the domain modules below (`00`–`07`) plus [`DESIGN_INTENT_TRIAGE.md`](./DESIGN_INTENT_TRIAGE.md) as deep per-slice checklists.
+
+If you want to run a standalone deep-dive on a single domain or contribute externally, you can also use the domain checklists below directly with any modern AI coding assistant (e.g. Antigravity, Claude, ChatGPT, OpenCode).
 
 ---
 

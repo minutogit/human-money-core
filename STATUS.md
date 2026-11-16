@@ -3,10 +3,16 @@ project: human-money-core
 version: "0.5.1"
 phase: "active-development"
 health: "green"
-last_updated: "2026-11-14"
+last_updated: "2026-11-16"
 blocks: []
 blocked_by: []
 priority_tasks:
+  - id: "CORE-016"
+    title: "Unified Self-Orchestrating Quality & Specification Conformance Loop (prompts/AUDIT_LOOP.md & AUDIT_STATE.md)"
+    status: "completed"
+    priority: "high"
+    depends_on: ["CORE-009"]
+    description: "Introduced the unified, self-orchestrating review loop (`prompts/AUDIT_LOOP.md`, `prompts/AUDIT_STATE.md`, `prompts/README.md`) modeled after `human-money-node`. Partitions 100% of all 103 workspace `.rs` files (`src/`, `bindings/wasm/src/`, `fuzz/fuzz_targets/`) into 12 balanced slices (`S01`–`S12`) with zero blind spots, built-in Coverage Drift Guard, linked deep cryptographic checklists (`docs/security/ai-audits/00`–`07`), updated `DESIGN_INTENT_TRIAGE.md` (`CORE-010`..`CORE-015` invariants), and Fail-First TDD + WASM verification fix prompts."
   - id: "CORE-015"
     title: "Optional Encrypted BIP-39 Entropy Retention in ProfilePayload (retain_mnemonic & export_mnemonic)"
     status: "completed"

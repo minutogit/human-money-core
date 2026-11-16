@@ -29,7 +29,7 @@ Before triaging findings, the auditor MUST inspect:
 
 ---
 
-## 🏛️ Key Intentional Architectural Invariants (v0.5.1)
+## 🏛️ Key Intentional Architectural Invariants (v0.5.1+)
 
 Auditors must evaluate findings against these non-negotiable architectural invariants:
 
@@ -56,6 +56,18 @@ Auditors must evaluate findings against these non-negotiable architectural invar
 ### 6. Zero-Network Decoupled Core & Backup Transport Independence
 - **Invariant:** Core functions perform zero network I/O. Differential backup operations (`create_differential_backup`, `inspect_backup`, `restore_backup`) are transport-independent.
 - **Rule:** Applications provide external storage and network transport. Restored wallets bind fresh device recovery epochs and generate L2 reconciliation queries for the application layer to execute out-of-band. Flagging core for not performing automatic cloud sync or network lookups is a `[FALSE POSITIVE / MISINTERPRETATION]`.
+
+### 7. Optional Encrypted Mnemonic Entropy Retention (`CORE-015`)
+- **Invariant:** When `retain_mnemonic == true` (Standard Mode), `ProfilePayload` stores encrypted `(mnemonic_entropy, mnemonic_language, has_bip39_passphrase)` inside `profile.enc` (`ZeroizeOnDrop` in RAM, never storing external 25th-word BIP-39 passphrases, preserved across `wallet.save()`, `MnemonicOnly` backups, and `restore_backup`), and exposes strictly password-verified `AppService::export_mnemonic` for progressive security and social recovery setup.
+- **Rule:** Flagging encrypted `mnemonic_entropy` inside `profile.enc` or `MnemonicOnly` backup preservation as "plaintext/unintended seed persistence" is an `[INTENTIONAL DESIGN REQUIREMENT]` (only unauthenticated export, plaintext persistence, or missing zeroization is a defect).
+
+### 8. Opaque Contact-Card & Encrypted WoT Sync Piggybacking (`CORE-010` / `CORE-014`)
+- **Invariant:** `TransactionBundle` supports optional integrity-signed `wot_sync_json` (`<= 64 KiB`, E2E-encrypted by the caller) and `contact_card_json` (`<= 8 KiB` enforced on send). On receive, `bundle_id` and `sender_signature` are verified over the received payload *first*, and an oversized `contact_card_json` (`> 8192` bytes) is intentionally discarded (`None`) post-verification so valid payments never fail due to contact-card bloat.
+- **Rule:** Flagging the post-signature discard of oversized `contact_card_json` on receive as "ignoring size validation" is an `[INTENTIONAL DESIGN REQUIREMENT]`.
+
+### 9. Multi-Recipient `TrialDecryption` Containers (`CORE-011`)
+- **Invariant:** `SecureContainer` allows up to `MAX_RECIPIENTS = 256` (`MAX_RECIPIENT_SLOTS = 257` preserving sender Double-Key-Wrapping) so a single encrypted `.wot` `TrustAssertion` container can address Dunbar-scale contacts without file passwords.
+- **Rule:** Flagging up to 257 wrapped recipient key slots in `TrialDecryption` mode as unintended header bloat is an `[INTENTIONAL DESIGN REQUIREMENT]`.
 
 ---
 
