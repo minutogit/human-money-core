@@ -27,6 +27,15 @@ pub struct UserIdentity {
     /// The public, shareable user ID, generated from the public key.
     #[zeroize(skip)]
     pub user_id: String,
+    /// Optional BIP-39 mnemonic entropy bytes (16 or 32 bytes) zeroized on drop.
+    pub mnemonic_entropy: Option<Vec<u8>>,
+    /// Optional language used for the retained BIP-39 mnemonic phrase.
+    #[zeroize(skip)]
+    pub mnemonic_language: Option<crate::services::mnemonic::MnemonicLanguage>,
+    /// Indicates whether a BIP-39 25th-word passphrase was supplied during profile creation.
+    /// Note: The actual passphrase is NEVER stored.
+    #[zeroize(skip)]
+    pub has_bip39_passphrase: bool,
 }
 
 impl Default for UserIdentity {
@@ -37,6 +46,9 @@ impl Default for UserIdentity {
             signing_key,
             public_key,
             user_id: String::new(),
+            mnemonic_entropy: None,
+            mnemonic_language: None,
+            has_bip39_passphrase: false,
         }
     }
 }

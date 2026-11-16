@@ -158,6 +158,9 @@ fn wh4_06_701_received_notes_must_be_sanitized_and_bounded_in_bundle_history() {
         .unwrap(),
         signing_key: mallory_kp.1,
         public_key: mallory_kp.0,
+        mnemonic_entropy: None,
+        mnemonic_language: None,
+        has_bip39_passphrase: false,
     };
     let (mut mallory_wallet, source_id) = funded_wallet(&mallory, "100", &standard_def);
 

@@ -426,6 +426,9 @@ mod tests {
             user_id: create_user_id(&pub_key1, Some("test")).unwrap(),
             signing_key: sign_key1,
             public_key: pub_key1,
+            mnemonic_entropy: None,
+            mnemonic_language: None,
+            has_bip39_passphrase: false,
         };
 
         let (pub_key2, _sign_key2) = generate_ed25519_keypair_for_tests(None);
@@ -491,12 +494,18 @@ mod tests {
             user_id: create_user_id(&pub_a, Some("alice")).unwrap(),
             signing_key: sign_a,
             public_key: pub_a,
+            mnemonic_entropy: None,
+            mnemonic_language: None,
+            has_bip39_passphrase: false,
         };
         let (pub_b, sign_b) = generate_ed25519_keypair_for_tests(None);
         let bob = UserIdentity {
             user_id: create_user_id(&pub_b, Some("bob")).unwrap(),
             signing_key: sign_b,
             public_key: pub_b,
+            mnemonic_entropy: None,
+            mnemonic_language: None,
+            has_bip39_passphrase: false,
         };
 
         let wot_sync_payload = r#"{"version":1,"trust_list":["did:key:zTest"]}"#.to_string();
@@ -534,12 +543,18 @@ mod tests {
             user_id: create_user_id(&pub_a, Some("alice")).unwrap(),
             signing_key: sign_a,
             public_key: pub_a,
+            mnemonic_entropy: None,
+            mnemonic_language: None,
+            has_bip39_passphrase: false,
         };
         let (pub_b, sign_b) = generate_ed25519_keypair_for_tests(None);
         let bob = UserIdentity {
             user_id: create_user_id(&pub_b, Some("bob")).unwrap(),
             signing_key: sign_b,
             public_key: pub_b,
+            mnemonic_entropy: None,
+            mnemonic_language: None,
+            has_bip39_passphrase: false,
         };
 
         let (_, _, _, _, mut stealth_voucher, _) =
@@ -585,12 +600,18 @@ mod tests {
             user_id: create_user_id(&pub_a, Some("alice")).unwrap(),
             signing_key: sign_a,
             public_key: pub_a,
+            mnemonic_entropy: None,
+            mnemonic_language: None,
+            has_bip39_passphrase: false,
         };
         let (pub_b, sign_b) = generate_ed25519_keypair_for_tests(None);
         let bob = UserIdentity {
             user_id: create_user_id(&pub_b, Some("bob")).unwrap(),
             signing_key: sign_b,
             public_key: pub_b,
+            mnemonic_entropy: None,
+            mnemonic_language: None,
+            has_bip39_passphrase: false,
         };
 
         let oversized_wot = "x".repeat(MAX_WOT_SYNC_BYTES + 1);
@@ -659,12 +680,18 @@ mod tests {
             user_id: create_user_id(&pub_a, Some("alice")).unwrap(),
             signing_key: sign_a,
             public_key: pub_a,
+            mnemonic_entropy: None,
+            mnemonic_language: None,
+            has_bip39_passphrase: false,
         };
         let (pub_b, sign_b) = generate_ed25519_keypair_for_tests(None);
         let bob = UserIdentity {
             user_id: create_user_id(&pub_b, Some("bob")).unwrap(),
             signing_key: sign_b,
             public_key: pub_b,
+            mnemonic_entropy: None,
+            mnemonic_language: None,
+            has_bip39_passphrase: false,
         };
 
         let card_payload = r#"{"name":"Alice Smith","email":"alice@example.com"}"#.to_string();
@@ -710,12 +737,18 @@ mod tests {
             user_id: create_user_id(&pub_a, Some("alice")).unwrap(),
             signing_key: sign_a,
             public_key: pub_a,
+            mnemonic_entropy: None,
+            mnemonic_language: None,
+            has_bip39_passphrase: false,
         };
         let (pub_b, sign_b) = generate_ed25519_keypair_for_tests(None);
         let bob = UserIdentity {
             user_id: create_user_id(&pub_b, Some("bob")).unwrap(),
             signing_key: sign_b,
             public_key: pub_b,
+            mnemonic_entropy: None,
+            mnemonic_language: None,
+            has_bip39_passphrase: false,
         };
 
         let oversized_card = "c".repeat(MAX_CONTACT_CARD_JSON_BYTES + 1);
@@ -746,12 +779,18 @@ mod tests {
             user_id: create_user_id(&pub_a, Some("alice")).unwrap(),
             signing_key: sign_a,
             public_key: pub_a,
+            mnemonic_entropy: None,
+            mnemonic_language: None,
+            has_bip39_passphrase: false,
         };
         let (pub_b, sign_b) = generate_ed25519_keypair_for_tests(None);
         let bob = UserIdentity {
             user_id: create_user_id(&pub_b, Some("bob")).unwrap(),
             signing_key: sign_b,
             public_key: pub_b,
+            mnemonic_entropy: None,
+            mnemonic_language: None,
+            has_bip39_passphrase: false,
         };
 
         // Handcraft a bundle with >8192 bytes contact_card_json and sign it legitimately
@@ -799,12 +838,18 @@ mod tests {
             user_id: create_user_id(&pub_a, Some("alice")).unwrap(),
             signing_key: sign_a,
             public_key: pub_a,
+            mnemonic_entropy: None,
+            mnemonic_language: None,
+            has_bip39_passphrase: false,
         };
         let (pub_b, sign_b) = generate_ed25519_keypair_for_tests(None);
         let bob = UserIdentity {
             user_id: create_user_id(&pub_b, Some("bob")).unwrap(),
             signing_key: sign_b,
             public_key: pub_b,
+            mnemonic_entropy: None,
+            mnemonic_language: None,
+            has_bip39_passphrase: false,
         };
 
         // Garbage non-JSON string with control/unicode characters
@@ -840,12 +885,18 @@ mod tests {
             user_id: create_user_id(&pub_a, Some("alice")).unwrap(),
             signing_key: sign_a,
             public_key: pub_a,
+            mnemonic_entropy: None,
+            mnemonic_language: None,
+            has_bip39_passphrase: false,
         };
         let (pub_b, sign_b) = generate_ed25519_keypair_for_tests(None);
         let bob = UserIdentity {
             user_id: create_user_id(&pub_b, Some("bob")).unwrap(),
             signing_key: sign_b,
             public_key: pub_b,
+            mnemonic_entropy: None,
+            mnemonic_language: None,
+            has_bip39_passphrase: false,
         };
 
         let card_payload = r#"{"name":"Alice Smith"}"#.to_string();

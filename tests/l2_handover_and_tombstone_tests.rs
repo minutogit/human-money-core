@@ -67,6 +67,7 @@ fn test_handover_to_this_device_e2e_tombstone_and_alt_device_lock() {
             PASSWORD,
             human_money_core::services::mnemonic::MnemonicLanguage::English,
             dev_a_id.to_string(),
+            true,
         )
         .unwrap();
 
@@ -190,6 +191,7 @@ fn test_restore_backup_seamless_handover_tombstone() {
             PASSWORD,
             human_money_core::services::mnemonic::MnemonicLanguage::English,
             dev_a_id.to_string(),
+            true,
         )
         .unwrap();
 
@@ -266,6 +268,7 @@ fn test_same_device_rollback_vs_concurrent_clone_diagnosis() {
         PASSWORD,
         human_money_core::services::mnemonic::MnemonicLanguage::English,
         dev_id.to_string(),
+        true,
     )
     .unwrap();
 
@@ -381,6 +384,7 @@ fn test_stale_backup_tombstone_tip_walking() {
         PASSWORD,
         human_money_core::services::mnemonic::MnemonicLanguage::English,
         dev_id.to_string(),
+        true,
     )
     .unwrap();
 

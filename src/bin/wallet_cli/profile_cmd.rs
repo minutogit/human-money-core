@@ -488,6 +488,7 @@ fn handle_create(
         password,
         lang_enum,
         ctx.device_id.clone(),
+        true,
     )?;
 
     let has_meta = first_name.is_some()

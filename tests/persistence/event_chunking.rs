@@ -19,6 +19,9 @@ fn test_event_chunking() {
         signing_key: ed25519_dalek::SigningKey::from_bytes(&[0u8; 32]),
         public_key: ed25519_dalek::SigningKey::from_bytes(&[0u8; 32]).verifying_key(),
         user_id: user_id.to_string(),
+        mnemonic_entropy: None,
+        mnemonic_language: None,
+        has_bip39_passphrase: false,
     };
     storage.save_wallet(&profile, &store, &identity, &auth).unwrap();
 

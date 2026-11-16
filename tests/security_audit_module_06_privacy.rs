@@ -355,6 +355,9 @@ fn sa06_03_cleartext_financial_containers_must_be_rejected_on_receipt() {
         user_id: mallory_id,
         signing_key: mallory_pk_sk.1,
         public_key: mallory_pk_sk.0,
+        mnemonic_entropy: None,
+        mnemonic_language: None,
+        has_bip39_passphrase: false,
     };
     let charlie = &ACTORS.charlie.identity;
 
@@ -1088,6 +1091,9 @@ fn sa06_09_signing_paths_must_rebind_container_integrity_id() {
         user_id: create_user_id(&mallory_kp.0, Some("mallory")).unwrap(),
         signing_key: mallory_kp.1,
         public_key: mallory_kp.0,
+        mnemonic_entropy: None,
+        mnemonic_language: None,
+        has_bip39_passphrase: false,
     };
     let poisoned_voucher = Voucher {
         transactions: Vec::new(),
@@ -1264,6 +1270,9 @@ fn sa06_10_received_display_name_must_be_sanitized_and_bounded() {
         user_id: create_user_id(&mallory_kp.0, Some("mallory")).unwrap(),
         signing_key: mallory_kp.1,
         public_key: mallory_kp.0,
+        mnemonic_entropy: None,
+        mnemonic_language: None,
+        has_bip39_passphrase: false,
     };
     let (mut mallory_wallet, source_id) = funded_wallet(&mallory, "100", &standard_def);
 
@@ -1716,6 +1725,9 @@ fn sa06_12_unverified_endorsements_and_verdicts_must_not_flip_reputation() {
         user_id: create_user_id(&attacker_kp.0, Some("mallory")).unwrap(),
         signing_key: attacker_kp.1,
         public_key: attacker_kp.0,
+        mnemonic_entropy: None,
+        mnemonic_language: None,
+        has_bip39_passphrase: false,
     };
     let mut wallet = test_utils::setup_in_memory_wallet(&ACTORS.bob.identity);
 

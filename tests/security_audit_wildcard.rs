@@ -105,6 +105,9 @@ fn audit_00_wildcard_01_signing_request_oversized_must_be_rejected() {
         user_id: alice_id,
         signing_key: alice_sk,
         public_key: alice_pk,
+        mnemonic_entropy: None,
+        mnemonic_language: None,
+        has_bip39_passphrase: false,
     };
 
     let large_payload = vec![b'A'; 300 * 1024];
@@ -115,7 +118,7 @@ fn audit_00_wildcard_01_signing_request_oversized_must_be_rejected() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = AppService::new(dir.path()).unwrap();
     let mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-    app.create_profile("Alice", mnemonic, None, Some("alice"), "password123", human_money_core::MnemonicLanguage::English, "device-id".to_string()).unwrap();
+    app.create_profile("Alice", mnemonic, None, Some("alice"), "password123", human_money_core::MnemonicLanguage::English, "device-id".to_string(), true).unwrap();
 
     let result = app.open_voucher_signing_request(&large_bytes, None);
     assert!(
@@ -214,6 +217,9 @@ fn audit_00_wildcard_05_gossip_ingress_must_enforce_global_cap() {
         user_id: alice_id,
         signing_key: alice_sk,
         public_key: alice_pk,
+        mnemonic_entropy: None,
+        mnemonic_language: None,
+        has_bip39_passphrase: false,
     };
     let mut wallet = human_money_core::test_utils::setup_in_memory_wallet(&identity);
 
@@ -308,8 +314,8 @@ fn audit_00_wildcard_07_state_merge_must_not_preserve_attacker_l2_anchor_over_ho
     let (attacker_pk, attacker_sk) = human_money_core::services::crypto::keys::generate_ed25519_keypair_for_tests(None);
     let honest_id = human_money_core::services::crypto::identity::create_user_id(&honest_pk, Some("honest")).unwrap();
     let attacker_id = human_money_core::services::crypto::identity::create_user_id(&attacker_pk, Some("attacker")).unwrap();
-    let honest_identity = UserIdentity { user_id: honest_id, signing_key: honest_sk, public_key: honest_pk };
-    let attacker_identity = UserIdentity { user_id: attacker_id, signing_key: attacker_sk, public_key: attacker_pk };
+    let honest_identity = UserIdentity { user_id: honest_id, signing_key: honest_sk, public_key: honest_pk, mnemonic_entropy: None, mnemonic_language: None, has_bip39_passphrase: false };
+    let attacker_identity = UserIdentity { user_id: attacker_id, signing_key: attacker_sk, public_key: attacker_pk, mnemonic_entropy: None, mnemonic_language: None, has_bip39_passphrase: false };
 
     let mut ram_wallet = human_money_core::test_utils::setup_in_memory_wallet(&attacker_identity);
     ram_wallet.profile.l2_server_pubkey = Some([0xAA; 32]);
@@ -466,7 +472,7 @@ fn audit_00_wildcard_r2_08_detached_signature_oversized_must_be_rejected() {
     use human_money_core::models::secure_container::{ContainerConfig, PayloadType, SecureContainer};
     let (alice_pk, alice_sk) = human_money_core::services::crypto::keys::generate_ed25519_keypair_for_tests(None);
     let alice_id = human_money_core::services::crypto::identity::create_user_id(&alice_pk, Some("alice")).unwrap();
-    let identity = UserIdentity { user_id: alice_id, signing_key: alice_sk, public_key: alice_pk };
+    let identity = UserIdentity { user_id: alice_id, signing_key: alice_sk, public_key: alice_pk, mnemonic_entropy: None, mnemonic_language: None, has_bip39_passphrase: false };
     let mut wallet = human_money_core::test_utils::setup_in_memory_wallet(&identity);
 
     let large_payload = vec![b'A'; 300 * 1024];
@@ -703,7 +709,7 @@ fn audit_00_wildcard_37_tampered_envelope_signature_must_be_rejected() {
     use human_money_core::services::crypto::{generate_ed25519_keypair_for_tests, identity::create_user_id};
     let (alice_pk, alice_sk) = generate_ed25519_keypair_for_tests(None);
     let alice_id = create_user_id(&alice_pk, Some("alice")).unwrap();
-    let alice_identity = UserIdentity { user_id: alice_id.clone(), signing_key: alice_sk, public_key: alice_pk };
+    let alice_identity = UserIdentity { user_id: alice_id.clone(), signing_key: alice_sk, public_key: alice_pk, mnemonic_entropy: None, mnemonic_language: None, has_bip39_passphrase: false };
     let voucher = Voucher::default();
     let payload = serde_json::to_vec(&voucher).unwrap();
     let mut container = SecureContainer::seal(&alice_identity, &ContainerConfig::Cleartext, &payload, PayloadType::VoucherForSigning).unwrap();
@@ -713,7 +719,7 @@ fn audit_00_wildcard_37_tampered_envelope_signature_must_be_rejected() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = AppService::new(dir.path()).unwrap();
     let mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-    app.create_profile("Alice", mnemonic, None, Some("alice"), "password123", human_money_core::MnemonicLanguage::English, "device-id".to_string()).unwrap();
+    app.create_profile("Alice", mnemonic, None, Some("alice"), "password123", human_money_core::MnemonicLanguage::English, "device-id".to_string(), true).unwrap();
     let result = app.open_voucher_signing_request(&tampered_bytes, None);
     assert!(result.is_err(), "AUDIT-00-WILDCARD-37: tampered envelope signature must be rejected");
 }
@@ -753,7 +759,7 @@ fn audit_00_wildcard_39_target_dir_traversal_must_be_rejected_or_contained() {
     let app = {
         let mut a = AppService::new(&dir.path().join("app_wallet")).unwrap();
         let mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-        a.create_profile("Alice", mnemonic, None, Some("alice"), "password123", human_money_core::MnemonicLanguage::English, "device-id".to_string()).unwrap();
+        a.create_profile("Alice", mnemonic, None, Some("alice"), "password123", human_money_core::MnemonicLanguage::English, "device-id".to_string(), true).unwrap();
         a
     };
     let evil_target = base.join("../evil_escape");
@@ -803,7 +809,7 @@ fn audit_00_wildcard_40_foreign_gossip_must_survive_wallet_load() {
     let storage_path = dir.path().join("wallet40");
     let mut storage = FileStorage::new(&storage_path);
     let mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-    let (mut wallet, identity) = human_money_core::wallet::Wallet::new_from_mnemonic(mnemonic, None, Some("alice"), human_money_core::MnemonicLanguage::English, "device-40".to_string()).unwrap();
+    let (mut wallet, identity) = human_money_core::wallet::Wallet::new_from_mnemonic(mnemonic, None, Some("alice"), human_money_core::MnemonicLanguage::English, "device-40".to_string(), false).unwrap();
     let auth = AuthMethod::Password("password123");
     wallet.known_fingerprints.foreign_fingerprints.insert("ds_tag_foreign_40".to_string(), vec![TransactionFingerprint {
         ds_tag: "ds_tag_foreign_40".to_string(),
@@ -848,7 +854,7 @@ fn audit_00_wildcard_42_proof_store_must_enforce_cap() {
     use human_money_core::models::conflict::ProofOfDoubleSpend;
     let (alice_pk, alice_sk) = human_money_core::services::crypto::keys::generate_ed25519_keypair_for_tests(None);
     let alice_id = human_money_core::services::crypto::identity::create_user_id(&alice_pk, Some("alice")).unwrap();
-    let identity = UserIdentity { user_id: alice_id.clone(), signing_key: alice_sk, public_key: alice_pk };
+    let identity = UserIdentity { user_id: alice_id.clone(), signing_key: alice_sk, public_key: alice_pk, mnemonic_entropy: None, mnemonic_language: None, has_bip39_passphrase: false };
     let mut wallet = human_money_core::test_utils::setup_in_memory_wallet(&identity);
     const ATTEMPTED: usize = 1500;
     for i in 0..ATTEMPTED {
@@ -892,7 +898,7 @@ fn audit_00_wildcard_43_l2_ephemeral_must_be_random() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = AppService::new(dir.path()).unwrap();
     let mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-    app.create_profile("Alice", mnemonic, None, Some("alice"), "password123", human_money_core::MnemonicLanguage::English, "device-id".to_string()).unwrap();
+    app.create_profile("Alice", mnemonic, None, Some("alice"), "password123", human_money_core::MnemonicLanguage::English, "device-id".to_string(), true).unwrap();
     {
         let (wallet, _) = app.get_unlocked_mut_for_test();
         wallet.add_voucher_instance("l2-ephem-1".to_string(), voucher.clone(), human_money_core::wallet::instance::VoucherStatus::Active);

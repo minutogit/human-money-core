@@ -3,10 +3,16 @@ project: human-money-core
 version: "0.5.1"
 phase: "active-development"
 health: "green"
-last_updated: "2026-11-08"
+last_updated: "2026-11-14"
 blocks: []
 blocked_by: []
 priority_tasks:
+  - id: "CORE-015"
+    title: "Optional Encrypted BIP-39 Entropy Retention in ProfilePayload (retain_mnemonic & export_mnemonic)"
+    status: "completed"
+    priority: "high"
+    depends_on: []
+    description: "Store optional `(mnemonic_entropy, mnemonic_language, has_bip39_passphrase)` controlled by `retain_mnemonic: bool` on `AppService::create_profile` (`true` in Standard Mode, optional `false` in Expert Mode) and held on `UserIdentity` (`ZeroizeOnDrop`, hydrated in `Wallet::new_from_mnemonic` and `FileStorage::load_wallet`, persisted in `write_profile_and_voucher_store_containers` so `wallet.save()` / `restore_backup` never wipe it) inside `ProfilePayload` (never storing external BIP-39 25th-word passphrases, automatically preserved across `MnemonicOnly` backups via `profile.enc`), and expose strictly password-verified `AppService::export_mnemonic` for progressive security, social recovery setup, and printable emergency kits. Zero changes needed to `BackupProtection` wire formats. See `docs/concepts/soziale_wallet_wiederherstellung_plan.md` (Rev. 5)."
   - id: "CORE-014"
     title: "Opaque Contact Card Piggybacking Transport Field (MAX_CONTACT_CARD_JSON_BYTES = 8192)"
     status: "completed"

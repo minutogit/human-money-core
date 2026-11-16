@@ -59,6 +59,7 @@ impl Wallet {
         user_prefix: Option<&str>,
         language: crate::services::mnemonic::MnemonicLanguage,
         local_instance_id: String,
+        retain_mnemonic: bool,
     ) -> Result<(Self, UserIdentity), VoucherCoreError> {
         let (public_key, signing_key) =
             crate::services::crypto::derive_ed25519_keypair(mnemonic_phrase, passphrase, language)?;
@@ -66,10 +67,22 @@ impl Wallet {
         let user_id = create_user_id(&public_key, user_prefix)
             .map_err(|e| VoucherCoreError::Crypto(e.to_string()))?;
 
+        let (mnemonic_entropy, mnemonic_language) = if retain_mnemonic {
+            let entropy =
+                crate::services::mnemonic::MnemonicProcessor::to_entropy(mnemonic_phrase, language)?;
+            (Some(entropy), Some(language))
+        } else {
+            (None, None)
+        };
+        let has_bip39_passphrase = passphrase.is_some_and(|p| !p.is_empty());
+
         let identity = UserIdentity {
             signing_key,
             public_key,
             user_id: user_id.clone(),
+            mnemonic_entropy,
+            mnemonic_language,
+            has_bip39_passphrase,
         };
 
         let profile = UserProfile {

@@ -29,7 +29,7 @@
 //!
 //! // 2. Create a new profile (this unlocks the wallet).
 //! let mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-//! app.create_profile("My Wallet", &mnemonic, None, Some("user"), "secure-password-123", MnemonicLanguage::English, "device-id".to_string())
+//! app.create_profile("My Wallet", &mnemonic, None, Some("user"), "secure-password-123", MnemonicLanguage::English, "device-id".to_string(), true)
 //!    .expect("Profile could not be created.");
 //!
 //! // 3. Perform an action (e.g., check balance).

@@ -331,17 +331,35 @@ impl MnemonicProcessor {
         }
     }
 
-    /// Validates a mnemonic phrase for a given language.
-    pub fn validate(phrase: &str, language: MnemonicLanguage) -> Result<(), VoucherCoreError> {
+    /// Converts a mnemonic phrase into its raw entropy bytes.
+    pub fn to_entropy(phrase: &str, language: MnemonicLanguage) -> Result<Vec<u8>, VoucherCoreError> {
         if let Some(bip39_lang) = language.to_bip39_language() {
-            Mnemonic::parse_in_normalized(bip39_lang, phrase)
-                .map(|_| ())
-                .map_err(|e| VoucherCoreError::Crypto(format!("Invalid {} mnemonic: {}", language, e)))
+            let mnemonic = Mnemonic::parse_in_normalized(bip39_lang, phrase)
+                .map_err(|e| VoucherCoreError::Crypto(format!("Invalid {} mnemonic: {}", language, e)))?;
+            Ok(mnemonic.to_entropy().to_vec())
         } else if language == MnemonicLanguage::German {
-            Self::validate_german(phrase)
+            Self::german_to_entropy(phrase)
         } else {
             Err(VoucherCoreError::Crypto("Language not supported".to_string()))
         }
+    }
+
+    /// Reconstructs a mnemonic phrase from raw entropy bytes.
+    pub fn from_entropy(entropy: &[u8], language: MnemonicLanguage) -> Result<String, VoucherCoreError> {
+        if let Some(bip39_lang) = language.to_bip39_language() {
+            let mnemonic = Mnemonic::from_entropy_in(bip39_lang, entropy)
+                .map_err(|e| VoucherCoreError::Crypto(format!("Invalid entropy: {}", e)))?;
+            Ok(mnemonic.to_string())
+        } else if language == MnemonicLanguage::German {
+            Self::german_from_entropy(entropy)
+        } else {
+            Err(VoucherCoreError::Crypto("Language not supported".to_string()))
+        }
+    }
+
+    /// Validates a mnemonic phrase for a given language.
+    pub fn validate(phrase: &str, language: MnemonicLanguage) -> Result<(), VoucherCoreError> {
+        Self::to_entropy(phrase, language).map(|_| ())
     }
 
     /// Derives the 64-byte BIP-39 seed from a mnemonic phrase and passphrase.
@@ -381,16 +399,28 @@ impl MnemonicProcessor {
         let mut entropy = vec![0u8; entropy_bytes];
         rand::RngCore::fill_bytes(&mut rng, &mut entropy);
 
+        Self::german_from_entropy(&entropy)
+    }
+
+    fn german_from_entropy(entropy: &[u8]) -> Result<String, VoucherCoreError> {
+        let entropy_bytes = entropy.len();
+        if ![16, 20, 24, 28, 32].contains(&entropy_bytes) {
+            return Err(VoucherCoreError::Crypto(format!(
+                "Invalid entropy length: {} bytes (expected 16, 20, 24, 28, or 32)",
+                entropy_bytes
+            )));
+        }
+
         // 1. Checksum: ENT / 32 bits
         let mut hasher = Sha256::new();
-        hasher.update(&entropy);
+        hasher.update(entropy);
         let hash = hasher.finalize();
         let checksum_bits = (entropy_bytes * 8) / 32;
         let checksum_byte = hash[0];
 
         // 2. Combine Entropy and Checksum bits
         let mut bits = Vec::with_capacity(entropy_bytes * 8 + checksum_bits);
-        for byte in &entropy {
+        for byte in entropy {
             for i in (0..8).rev() {
                 bits.push((byte >> i) & 1);
             }
@@ -412,7 +442,7 @@ impl MnemonicProcessor {
         Ok(words.join(" "))
     }
 
-    fn validate_german(phrase: &str) -> Result<(), VoucherCoreError> {
+    fn german_to_entropy(phrase: &str) -> Result<Vec<u8>, VoucherCoreError> {
         let words: Vec<&str> = phrase.split_whitespace().collect();
         let word_count = words.len();
         if ![12, 15, 18, 21, 24].contains(&word_count) {
@@ -466,7 +496,12 @@ impl MnemonicProcessor {
             return Err(VoucherCoreError::Crypto("Mnemonic checksum mismatch".to_string()));
         }
 
-        Ok(())
+        Ok(entropy)
+    }
+
+    #[allow(dead_code)]
+    fn validate_german(phrase: &str) -> Result<(), VoucherCoreError> {
+        Self::german_to_entropy(phrase).map(|_| ())
     }
 }
 
@@ -555,5 +590,46 @@ mod tests {
         println!("Our Derived Seed: {}", hex::encode(our_seed));
         
         assert_eq!(hex::encode(seed), expected_seed);
+    }
+
+    #[test]
+    fn test_to_entropy_and_from_entropy_roundtrip_english() {
+        for byte_len in [16, 20, 24, 28, 32] {
+            let mut entropy = vec![0u8; byte_len];
+            rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut entropy);
+
+            let phrase = MnemonicProcessor::from_entropy(&entropy, MnemonicLanguage::English).unwrap();
+            let recovered_entropy = MnemonicProcessor::to_entropy(&phrase, MnemonicLanguage::English).unwrap();
+            assert_eq!(entropy, recovered_entropy);
+        }
+    }
+
+    #[test]
+    fn test_to_entropy_and_from_entropy_roundtrip_german() {
+        for byte_len in [16, 20, 24, 28, 32] {
+            let mut entropy = vec![0u8; byte_len];
+            rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut entropy);
+
+            let phrase = MnemonicProcessor::from_entropy(&entropy, MnemonicLanguage::German).unwrap();
+            let recovered_entropy = MnemonicProcessor::to_entropy(&phrase, MnemonicLanguage::German).unwrap();
+            assert_eq!(entropy, recovered_entropy);
+        }
+    }
+
+    #[test]
+    fn test_to_entropy_and_from_entropy_official_vector() {
+        let entropy = [0u8; 16];
+        let phrase = MnemonicProcessor::from_entropy(&entropy, MnemonicLanguage::English).unwrap();
+        assert_eq!(phrase, "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about");
+
+        let recovered = MnemonicProcessor::to_entropy(&phrase, MnemonicLanguage::English).unwrap();
+        assert_eq!(recovered, entropy);
+    }
+
+    #[test]
+    fn test_from_entropy_invalid_length() {
+        let invalid_entropy = vec![42u8; 15];
+        assert!(MnemonicProcessor::from_entropy(&invalid_entropy, MnemonicLanguage::English).is_err());
+        assert!(MnemonicProcessor::from_entropy(&invalid_entropy, MnemonicLanguage::German).is_err());
     }
 }

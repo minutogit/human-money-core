@@ -476,6 +476,9 @@ mod security_audit_module_02 {
             signing_key,
             public_key,
             user_id,
+            mnemonic_entropy: None,
+            mnemonic_language: None,
+            has_bip39_passphrase: false,
         }
     }
 
@@ -1440,6 +1443,9 @@ mod security_audit_module_02 {
             signing_key: victim_sk,
             public_key: victim_pk,
             user_id: create_user_id(&victim_pk, None).expect("victim did"),
+            mnemonic_entropy: None,
+            mnemonic_language: None,
+            has_bip39_passphrase: false,
         };
 
         let mut mc = vec![0xedu8, 0x01];

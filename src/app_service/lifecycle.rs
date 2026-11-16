@@ -108,6 +108,7 @@ impl AppService {
         password: &str,
         language: MnemonicLanguage,
         local_instance_id: String,
+        retain_mnemonic: bool,
     ) -> Result<(), Error> {
         let mut profiles = self.list_profiles()?;
         if profiles.iter().any(|p| p.profile_name == profile_name) {
@@ -131,7 +132,14 @@ impl AppService {
 
         let mut storage = FileStorage::new(profile_path);
 
-        let (mut wallet, identity) = Wallet::new_from_mnemonic(mnemonic, passphrase, user_prefix, language, local_instance_id.clone())?;
+        let (mut wallet, identity) = Wallet::new_from_mnemonic(
+            mnemonic,
+            passphrase,
+            user_prefix,
+            language,
+            local_instance_id.clone(),
+            retain_mnemonic,
+        )?;
 
         wallet
             .save(&mut storage, &identity, &AuthMethod::Password(password))?;
@@ -725,5 +733,39 @@ impl AppService {
 
             TransactionOutcome::Commit(())
         })
+    }
+
+    /// Exports the retained mnemonic phrase after freshly validating the supplied password
+    /// against the on-disk encrypted profile container.
+    ///
+    /// # Security Invariant
+    /// Verifies `password` freshly against `profile.enc` on disk rather than trusting
+    /// cached session state alone.
+    ///
+    /// # Returns
+    /// - `Ok(Some((phrase, language, has_bip39_passphrase)))` if mnemonic entropy was retained.
+    /// - `Ok(None)` if `retain_mnemonic` was set to false during profile creation.
+    /// - `Err(Error::WalletLocked)` if wallet is not currently unlocked.
+    /// - `Err(Error::Storage(StorageError::AuthenticationFailed))` if password verification fails.
+    pub fn export_mnemonic(
+        &self,
+        password: &str,
+    ) -> Result<Option<(String, MnemonicLanguage, bool)>, Error> {
+        let (storage, identity) = match &self.state {
+            AppState::Unlocked { storage, identity, .. } => (storage, identity),
+            AppState::Locked => return Err(Error::WalletLocked),
+        };
+
+        // Freshly verify password against profile.enc on disk (never trust cached session state)
+        storage.verify_password(password)?;
+
+        match (&identity.mnemonic_entropy, identity.mnemonic_language) {
+            (Some(entropy), Some(lang)) => {
+                let phrase = crate::services::mnemonic::MnemonicProcessor::from_entropy(entropy, lang)
+                    .map_err(|e| Error::Crypto(e.to_string()))?;
+                Ok(Some((phrase, lang, identity.has_bip39_passphrase)))
+            }
+            _ => Ok(None),
+        }
     }
 }

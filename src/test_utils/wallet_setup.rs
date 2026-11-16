@@ -47,6 +47,9 @@ pub fn create_test_wallet(
         signing_key,
         public_key,
         user_id: user_id.clone(),
+        mnemonic_entropy: None,
+        mnemonic_language: None,
+        has_bip39_passphrase: false,
     };
 
     let profile = UserProfile {
@@ -190,6 +193,7 @@ pub fn setup_service_with_profile(
             password,
             MnemonicLanguage::English,
             "test-id".to_string(),
+            true,
         )
         .unwrap_or_else(|e| {
             panic!(

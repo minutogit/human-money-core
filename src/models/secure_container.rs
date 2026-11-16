@@ -741,6 +741,9 @@ mod tests {
             user_id: sender_did,
             signing_key: sender_sk,
             public_key: sender_pub,
+            mnemonic_entropy: None,
+            mnemonic_language: None,
+            has_bip39_passphrase: false,
         };
 
         // 1. Sealing with MAX_RECIPIENTS + 1 (257) recipient IDs must fail immediately.
@@ -822,6 +825,9 @@ mod tests {
             user_id: sender_did,
             signing_key: sender_sk,
             public_key: sender_pub,
+            mnemonic_entropy: None,
+            mnemonic_language: None,
+            has_bip39_passphrase: false,
         };
 
         // Create 32 recipient identities (Dunbar subset)
@@ -837,6 +843,9 @@ mod tests {
                 user_id: did.clone(),
                 signing_key: sign_k,
                 public_key: pub_k,
+                mnemonic_entropy: None,
+                mnemonic_language: None,
+                has_bip39_passphrase: false,
             });
             recipient_dids.push(did);
         }
@@ -848,6 +857,9 @@ mod tests {
             user_id: unauth_did,
             signing_key: unauth_sk,
             public_key: unauth_pub,
+            mnemonic_entropy: None,
+            mnemonic_language: None,
+            has_bip39_passphrase: false,
         };
 
         let secret_trust_assertion_payload = b"{\"type\":\"TrustAssertion\",\"level\":3,\"target\":\"did:key:target123\"}";
@@ -907,6 +919,9 @@ mod tests {
                 user_id: did.clone(),
                 signing_key: sign_k,
                 public_key: pub_k,
+                mnemonic_entropy: None,
+                mnemonic_language: None,
+                has_bip39_passphrase: false,
             });
             dunbar_recipient_dids.push(did);
         }

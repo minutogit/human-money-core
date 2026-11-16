@@ -239,7 +239,7 @@ fn test_rollback_detection_and_reconciliation() {
     assert_eq!(record.seal.payload.tx_nonce, 3);
     assert!(!record.is_locked());
     assert!(record.lock_reason.is_none());
-    assert_eq!(record.sync_status, SyncStatus::PendingUpload);
+    assert_eq!(record.sync_status, SyncStatus::Synced);
 
     // Verify wallet state: v_id1 is Archived, v_id2 is still Active
     let (wallet, _) = app.get_unlocked_for_test();

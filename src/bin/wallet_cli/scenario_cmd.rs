@@ -357,6 +357,7 @@ fn execute_step(
                 &pwd,
                 MnemonicLanguage::English,
                 device_id,
+                true,
             )?;
 
             if first_name.is_some() || last_name.is_some() || gender.is_some() {

@@ -312,9 +312,9 @@ fn audit_00_wildcard_21_detached_signature_must_not_attach_to_arbitrary_instance
         role: "guarantor".to_string(),
         ..Default::default()
     });
-    let signed = sig_data.complete_and_sign(&human_money_core::models::profile::UserIdentity { user_id: alice_did.clone(), signing_key: alice_sk.clone(), public_key: alice_pub }, None, &voucher_id, &init_t_id).unwrap();
+    let signed = sig_data.complete_and_sign(&human_money_core::models::profile::UserIdentity { user_id: alice_did.clone(), signing_key: alice_sk.clone(), public_key: alice_pub, mnemonic_entropy: None, mnemonic_language: None, has_bip39_passphrase: false }, None, &voucher_id, &init_t_id).unwrap();
     let payload = to_canonical_json(&signed).unwrap();
-    let attacker = human_money_core::models::profile::UserIdentity { user_id: alice_did, signing_key: alice_sk, public_key: alice_pub };
+    let attacker = human_money_core::models::profile::UserIdentity { user_id: alice_did, signing_key: alice_sk, public_key: alice_pub, mnemonic_entropy: None, mnemonic_language: None, has_bip39_passphrase: false };
     let container = SecureContainer::seal(&attacker, &ContainerConfig::TargetDid(victim_did.clone(), PrivacyMode::TrialDecryption), payload.as_bytes(), PayloadType::DetachedSignature).unwrap();
     let bytes = serde_json::to_vec(&container).unwrap();
 
@@ -355,12 +355,12 @@ fn audit_00_wildcard_22_trial_decryption_recipient_loop_must_be_bounded() {
 
     let (victim_pub, _victim_sk) = generate_ed25519_keypair_for_tests(Some("w22-victim"));
     let victim_did = create_user_id(&victim_pub, Some("victim")).unwrap();
-    let victim_identity = human_money_core::models::profile::UserIdentity { user_id: victim_did.clone(), signing_key: _victim_sk, public_key: victim_pub };
+    let victim_identity = human_money_core::models::profile::UserIdentity { user_id: victim_did.clone(), signing_key: _victim_sk, public_key: victim_pub, mnemonic_entropy: None, mnemonic_language: None, has_bip39_passphrase: false };
 
     // Honest container with one recipient
     let (sender_pub, sender_sk) = generate_ed25519_keypair_for_tests(Some("w22-sender"));
     let sender_did = create_user_id(&sender_pub, Some("sender")).unwrap();
-    let sender = human_money_core::models::profile::UserIdentity { user_id: sender_did, signing_key: sender_sk, public_key: sender_pub };
+    let sender = human_money_core::models::profile::UserIdentity { user_id: sender_did, signing_key: sender_sk, public_key: sender_pub, mnemonic_entropy: None, mnemonic_language: None, has_bip39_passphrase: false };
     let mut container = SecureContainer::seal(&sender, &ContainerConfig::TargetDid(victim_did.clone(), PrivacyMode::TrialDecryption), b"hello world", PayloadType::TransactionBundle).unwrap();
     // Inflate recipients with 500 fake entries (attacker-crafted JSON would look like this)
     let fake_recipient = container.recipients[0].clone();

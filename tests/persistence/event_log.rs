@@ -9,7 +9,7 @@ fn test_voucher_creation_emits_event() {
     let mut app = AppService::new(storage_path).expect("Failed to create AppService");
 
     let mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-    app.create_profile("Test Wallet", mnemonic, None, Some("user"), "password123", human_money_core::MnemonicLanguage::English, "device-id".to_string())
+    app.create_profile("Test Wallet", mnemonic, None, Some("user"), "password123", human_money_core::MnemonicLanguage::English, "device-id".to_string(), true)
         .expect("Failed to create profile");
 
     // Load standard
@@ -60,7 +60,7 @@ fn test_status_transition_emits_event() {
     let mut app = AppService::new(storage_path).expect("Failed to create AppService");
 
     let mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-    app.create_profile("Test Wallet", mnemonic, None, Some("user"), "password123", human_money_core::MnemonicLanguage::English, "device-id".to_string())
+    app.create_profile("Test Wallet", mnemonic, None, Some("user"), "password123", human_money_core::MnemonicLanguage::English, "device-id".to_string(), true)
         .expect("Failed to create profile");
 
     // 1. Create a voucher (will be Incomplete due to missing signatures in Minuto standard)

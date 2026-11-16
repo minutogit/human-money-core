@@ -1674,7 +1674,10 @@ mod security_audit_module_01 {
         };
 
         let owner = human_money_core::UserIdentity { signing_key: offender_sk.clone(), public_key: offender_sk.verifying_key(),
-            user_id: human_money_core::services::crypto::create_user_id(&offender_sk.verifying_key(), None).unwrap() };
+            user_id: human_money_core::services::crypto::create_user_id(&offender_sk.verifying_key(), None).unwrap(),
+            mnemonic_entropy: None,
+            mnemonic_language: None,
+            has_bip39_passphrase: false };
         human_money_core::test_utils::disclose_proof_receipt(&mut proof, &owner, &[0; 32], 0);
 
         // SECURE INVARIANT (Soll-Verhalten): attribution stands on ANY

@@ -16,12 +16,14 @@ use crate::models::conflict::ActiveGossipState;
 use crate::models::conflict::{KnownFingerprints, OwnFingerprints, ProofStore};
 use crate::models::profile::{BundleMetadataStore, UserIdentity, UserProfile, VoucherStore};
 use crate::services::crypto;
+use crate::services::mnemonic::MnemonicLanguage;
 use crate::storage::key_manager::{KEY_SIZE, SALT_SIZE};
 use base64::{Engine as _, engine::general_purpose};
 use ed25519_dalek::SigningKey;
 use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use std::{fs, path::{Path, PathBuf}};
+use zeroize::Zeroize;
 
 // Re-export key-manager helpers for internal crate use (keeps import paths stable)
 use crate::storage::key_manager::{
@@ -121,6 +123,9 @@ pub(crate) struct ProfileStorageContainer {
 pub(crate) struct ProfilePayload {
     pub(crate) profile: UserProfile,
     pub(crate) signing_key_bytes: Vec<u8>,
+    pub(crate) mnemonic_entropy: Option<Vec<u8>>,
+    pub(crate) mnemonic_language: Option<MnemonicLanguage>,
+    pub(crate) has_bip39_passphrase: bool,
 }
 
 /// Generic container for any encrypted store payload (consolidated from 8 identical containers).
@@ -299,6 +304,16 @@ impl FileStorage {
         derive_key_from_password(password, &profile_container.password_kdf_salt)
     }
 
+    /// Verifies the given password against the on-disk profile container.
+    pub fn verify_password(&self, password: &str) -> Result<(), StorageError> {
+        if password.is_empty() {
+            return Err(StorageError::EmptyPassword);
+        }
+        let mut key = self.get_master_key_from_auth(&AuthMethod::Password(password))?;
+        key.zeroize();
+        Ok(())
+    }
+
     pub fn profile_exists(&self) -> bool {
         self.user_storage_path.join(PROFILE_FILE_NAME).exists()
     }
@@ -395,6 +410,9 @@ impl FileStorage {
             signing_key,
             public_key,
             user_id: payload.profile.user_id.clone(),
+            mnemonic_entropy: payload.mnemonic_entropy,
+            mnemonic_language: payload.mnemonic_language,
+            has_bip39_passphrase: payload.has_bip39_passphrase,
         };
 
         Ok((payload.profile, store, identity))
@@ -416,6 +434,9 @@ impl FileStorage {
         let payload = ProfilePayload {
             profile: profile.clone(),
             signing_key_bytes: identity.signing_key.to_bytes().to_vec(),
+            mnemonic_entropy: identity.mnemonic_entropy.clone(),
+            mnemonic_language: identity.mnemonic_language,
+            has_bip39_passphrase: identity.has_bip39_passphrase,
         };
 
         if !profile_path.exists() {

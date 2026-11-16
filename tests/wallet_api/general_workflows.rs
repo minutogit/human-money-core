@@ -368,7 +368,7 @@ fn api_wallet_lifecycle() {
     let dir = tempdir().unwrap();
     let test_user = &ACTORS.alice; // Use Alice as test person
     let (mut wallet_a, identity_a) =
-        Wallet::new_from_mnemonic(&test_user.mnemonic, test_user.passphrase, test_user.prefix, MnemonicLanguage::English, "test-id".to_string())
+        Wallet::new_from_mnemonic(&test_user.mnemonic, test_user.passphrase, test_user.prefix, MnemonicLanguage::English, "test-id".to_string(), true)
             .expect("Wallet creation failed");
     let original_user_id = wallet_a.profile.user_id.clone();
     let folder_name = {
@@ -1012,7 +1012,7 @@ fn api_app_service_get_voucher_details_returns_correct_data() {
 
     // 1. Create profile
     service_alice
-        .create_profile("Alice Details", &mnemonic, None, Some("alice"), "password", MnemonicLanguage::English, "test-id".to_string())
+        .create_profile("Alice Details", &mnemonic, None, Some("alice"), "password", MnemonicLanguage::English, "test-id".to_string(), true)
         .expect("Alice profile creation failed");
 
     let id_alice = service_alice.with_wallet(|w| w.get_user_id().to_string()).unwrap();

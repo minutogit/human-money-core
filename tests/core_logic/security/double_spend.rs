@@ -407,6 +407,7 @@ fn test_proactive_double_spend_prevention_and_self_healing_in_appservice() {
             "password123",
             MnemonicLanguage::English,
             "test-id".to_string(),
+            true,
         )
         .unwrap();
 

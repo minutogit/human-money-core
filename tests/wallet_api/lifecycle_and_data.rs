@@ -206,6 +206,7 @@ mod tests {
             PASSWORD,
             MnemonicLanguage::English,
             "test-id".to_string(),
+            true,
         );
         assert!(result.is_err());
         assert!(result.unwrap_err().to_string().contains("mnemonic"));
@@ -218,8 +219,8 @@ mod tests {
         use human_money_core::Wallet;
         let mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
         
-        let (_, id1) = Wallet::new_from_mnemonic(mnemonic, None, Some("test"), MnemonicLanguage::English, "test-id".to_string()).unwrap();
-        let (_, id2) = Wallet::new_from_mnemonic(mnemonic, Some("secret-passphrase"), Some("test"), MnemonicLanguage::English, "test-id".to_string()).unwrap();
+        let (_, id1) = Wallet::new_from_mnemonic(mnemonic, None, Some("test"), MnemonicLanguage::English, "test-id".to_string(), true).unwrap();
+        let (_, id2) = Wallet::new_from_mnemonic(mnemonic, Some("secret-passphrase"), Some("test"), MnemonicLanguage::English, "test-id".to_string(), true).unwrap();
         
         assert_ne!(id1.user_id, id2.user_id, "Different passphrases must result in different UserIDs");
     }

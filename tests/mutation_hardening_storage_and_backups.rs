@@ -178,6 +178,7 @@ fn test_inspect_backup_sync_state_strictly_matches_unlocked_user() {
         PASSWORD,
         MnemonicLanguage::English,
         "dev-a".into(),
+        true,
     )
     .expect("create alice");
 
@@ -214,6 +215,7 @@ fn test_inspect_backup_sync_state_strictly_matches_unlocked_user() {
             PASSWORD,
             MnemonicLanguage::English,
             "dev-b".into(),
+        true,
         )
         .expect("create bob");
 
@@ -263,6 +265,7 @@ fn test_wallet_transaction_validate_header_field_boundaries() {
         PASSWORD,
         MnemonicLanguage::English,
         "dev-1".into(),
+        true,
     )
     .expect("create profile");
 
@@ -439,6 +442,7 @@ fn test_wallet_transaction_validate_file_entry_bounds_and_paths() {
         PASSWORD,
         MnemonicLanguage::English,
         "dev-1".into(),
+        true,
     )
     .expect("create profile");
 
@@ -591,6 +595,7 @@ fn test_wallet_transaction_recover_refuses_restoring_unlocked_seal_over_active_f
         PASSWORD,
         MnemonicLanguage::English,
         "dev-1".into(),
+        true,
     )
     .expect("create profile");
 
@@ -694,6 +699,7 @@ fn test_wallet_transaction_recover_idempotent_commit_invariants() {
         PASSWORD,
         MnemonicLanguage::English,
         "dev-1".into(),
+        true,
     )
     .expect("create profile");
 

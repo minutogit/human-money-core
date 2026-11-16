@@ -54,6 +54,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         password,
         MnemonicLanguage::English,
         "example-id".to_string(),
+        true,
     )?;
     service_g1.create_profile(
         "Guarantor 1",
@@ -63,6 +64,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         password,
         MnemonicLanguage::English,
         "example-id".to_string(),
+        true,
     )?;
     service_g2.create_profile(
         "Guarantor 2",
@@ -72,6 +74,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         password,
         MnemonicLanguage::English,
         "example-id".to_string(),
+        true,
     )?;
     service_recipient.create_profile(
         "Recipient",
@@ -81,6 +84,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         password,
         MnemonicLanguage::English,
         "example-id".to_string(),
+        true,
     )?;
     service_charlie.create_profile(
         "Charlie",
@@ -90,6 +94,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         password,
         MnemonicLanguage::English,
         "example-id".to_string(),
+        true,
     )?;
 
     let g1_id = service_g1.with_wallet(|w| w.get_user_id().to_string())?;

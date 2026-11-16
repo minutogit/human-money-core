@@ -201,7 +201,7 @@ fn credentials_key(
             language,
         } => {
             let (_, identity) =
-                Wallet::new_from_mnemonic(phrase, *passphrase, *prefix, *language, String::new())?;
+                Wallet::new_from_mnemonic(phrase, *passphrase, *prefix, *language, String::new(), false)?;
             let recovery = derive_backup_envelope_key_from_identity(&identity);
             match header.protection_mode.as_str() {
                 "mnemonic"
@@ -668,6 +668,7 @@ mod tests {
             "1234",
             crate::MnemonicLanguage::English,
             "device-a".into(),
+            true,
         )
         .unwrap();
         (dir, app)

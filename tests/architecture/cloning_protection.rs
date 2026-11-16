@@ -20,6 +20,7 @@ fn test_wallet_cloning_protection_and_handover() {
         password,
         human_money_core::services::mnemonic::MnemonicLanguage::English,
         instance_a.clone(),
+        true,
     ).unwrap();
 
     let folder_name = service_a.list_profiles().unwrap()[0].folder_name.clone();
@@ -59,8 +60,8 @@ fn test_legacy_wallet_migration() {
     let password = "correct-password-123";
     let instance_new = "device-new".to_string();
 
-    // 1. Create a wallet with empty instance_id in the seal (Legacy format)
-    {
+    // 1. Create a wallet with a temporary instance_id, then simulate legacy on-disk state
+    let folder_name = {
         let mut service = AppService::new(dir.path()).unwrap();
         service.create_profile(
             "Legacy Alice",
@@ -69,12 +70,34 @@ fn test_legacy_wallet_migration() {
             alice.prefix,
             password,
             human_money_core::services::mnemonic::MnemonicLanguage::English,
-            "".to_string(), // Empty ID
+            "temp-device-id".to_string(),
+            true,
         ).unwrap();
+        service.list_profiles().unwrap()[0].folder_name.clone()
+    };
+
+    // Overwrite seal with empty instance_id to simulate a legacy seal on disk
+    {
+        use human_money_core::services::crypto::{get_hash, sign_ed25519};
+        use human_money_core::services::utils::to_canonical_json;
+        let auth = human_money_core::storage::AuthMethod::Password(password);
+        let mut storage = human_money_core::storage::file_storage::FileStorage::new(dir.path().join(&folder_name));
+        let mut seal_record = storage.load_seal(&auth).unwrap().unwrap();
+        seal_record.seal.payload.instance_id = "".to_string();
+
+        let (_public_key, signing_key) = human_money_core::services::crypto::derive_ed25519_keypair(
+            &alice.mnemonic,
+            alice.passphrase,
+            human_money_core::services::mnemonic::MnemonicLanguage::English,
+        ).unwrap();
+        let payload_canonical = to_canonical_json(&seal_record.seal.payload).unwrap();
+        let payload_hash = get_hash(payload_canonical.as_bytes());
+        let signature = sign_ed25519(&signing_key, payload_hash.as_bytes());
+        seal_record.seal.signature = bs58::encode(signature.to_bytes()).into_string();
+        storage.save_seal(&auth, &seal_record).unwrap();
     }
 
     let mut service_new = AppService::new(dir.path()).unwrap();
-    let folder_name = service_new.list_profiles().unwrap()[0].folder_name.clone();
 
     // 2. Zero-Compat Fail-Closed: Wallets without instance_id must NOT be silently migrated;
     // they are strictly rejected with DeviceMismatch.

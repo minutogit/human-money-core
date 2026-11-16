@@ -191,6 +191,9 @@ mod tests {
             signing_key,
             public_key,
             user_id,
+            mnemonic_entropy: None,
+            mnemonic_language: None,
+            has_bip39_passphrase: false,
         }
     }
 

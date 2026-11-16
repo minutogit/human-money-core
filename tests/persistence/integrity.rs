@@ -14,7 +14,7 @@ fn test_wallet_integrity_missing_item() {
     let password = "test-password";
     
     // Create profile - this should also write initial digest
-    app.create_profile("Test Profil", &mnemonic, None, Some("test"), password, MnemonicLanguage::English, "test-id".to_string()).unwrap();
+    app.create_profile("Test Profil", &mnemonic, None, Some("test"), password, MnemonicLanguage::English, "test-id".to_string(), true).unwrap();
     
     // 1. Initial check - should be Valid
     let report = app.check_integrity(Some(password)).expect("Integrity check failed");
@@ -50,7 +50,7 @@ fn test_wallet_integrity_manipulated_item() {
     let mnemonic = AppService::generate_mnemonic(12, MnemonicLanguage::English).unwrap();
     let password = "test-password";
     
-    app.create_profile("Test Profil", &mnemonic, None, Some("test"), password, MnemonicLanguage::English, "test-id".to_string()).unwrap();
+    app.create_profile("Test Profil", &mnemonic, None, Some("test"), password, MnemonicLanguage::English, "test-id".to_string(), true).unwrap();
     
     // 1. Fetch info to locate path
     let profiles = app.list_profiles().unwrap();
@@ -81,7 +81,7 @@ fn test_wallet_integrity_unknown_item() {
     let mnemonic = AppService::generate_mnemonic(12, MnemonicLanguage::English).unwrap();
     let password = "test-password";
     
-    app.create_profile("Test Profil", &mnemonic, None, Some("test"), password, MnemonicLanguage::English, "test-id".to_string()).unwrap();
+    app.create_profile("Test Profil", &mnemonic, None, Some("test"), password, MnemonicLanguage::English, "test-id".to_string(), true).unwrap();
     
     // 1. Fetch info to locate path
     let profiles = app.list_profiles().unwrap();
@@ -112,7 +112,7 @@ fn test_wallet_integrity_missing_digest() {
     let mnemonic = AppService::generate_mnemonic(12, MnemonicLanguage::English).unwrap();
     let password = "test-password";
     
-    app.create_profile("Test Profil", &mnemonic, None, Some("test"), password, MnemonicLanguage::English, "test-id".to_string()).unwrap();
+    app.create_profile("Test Profil", &mnemonic, None, Some("test"), password, MnemonicLanguage::English, "test-id".to_string(), true).unwrap();
     
     // 1. Fetch info to locate path
     let profiles = app.list_profiles().unwrap();
@@ -137,7 +137,7 @@ fn test_wallet_integrity_invalid_signature() {
     let mnemonic = AppService::generate_mnemonic(12, MnemonicLanguage::English).unwrap();
     let password = "test-password";
     
-    app.create_profile("Test Profil", &mnemonic, None, Some("test"), password, MnemonicLanguage::English, "test-id".to_string()).unwrap();
+    app.create_profile("Test Profil", &mnemonic, None, Some("test"), password, MnemonicLanguage::English, "test-id".to_string(), true).unwrap();
     
     // 1. Fetch info to locate path
     let profiles = app.list_profiles().unwrap();
@@ -170,7 +170,7 @@ fn test_wallet_integrity_repair() {
     let mnemonic = AppService::generate_mnemonic(12, MnemonicLanguage::English).unwrap();
     let password = "test-password";
     
-    app.create_profile("Repair Profil", &mnemonic, None, Some("test"), password, MnemonicLanguage::English, "test-id".to_string()).unwrap();
+    app.create_profile("Repair Profil", &mnemonic, None, Some("test"), password, MnemonicLanguage::English, "test-id".to_string(), true).unwrap();
     
     let profiles = app.list_profiles().unwrap();
     let folder_name = &profiles[0].folder_name;
@@ -205,7 +205,7 @@ fn test_wallet_integrity_missing_bundles_meta_after_restart() {
     let password = "test-password";
     
     // Create profile
-    app.create_profile("Bundles Test", &mnemonic, None, Some("test"), password, MnemonicLanguage::English, "test-id".to_string()).unwrap();
+    app.create_profile("Bundles Test", &mnemonic, None, Some("test"), password, MnemonicLanguage::English, "test-id".to_string(), true).unwrap();
     
     // 1. Initial check - should be Valid
     let report = app.check_integrity(Some(password)).expect("Integrity check failed");
@@ -271,7 +271,7 @@ fn test_storage_integrity_after_save_encrypted_data() {
     let password = "test-password";
     
     // 1. Create Profile (this should be valid and sealed)
-    app.create_profile("Test Profil", &mnemonic, None, Some("test"), password, MnemonicLanguage::English, "test-id".to_string()).unwrap();
+    app.create_profile("Test Profil", &mnemonic, None, Some("test"), password, MnemonicLanguage::English, "test-id".to_string(), true).unwrap();
     
     let report = app.check_integrity(Some(password)).expect("Initial integrity check failed");
     assert_eq!(report, IntegrityReport::Valid, "Initially, integrity should be valid");
@@ -294,7 +294,7 @@ fn test_storage_integrity_after_login_anchor_write() {
     let password = "test-password";
     
     // 1. Create Profile
-    app.create_profile("Test Profil", &mnemonic, None, Some("test"), password, MnemonicLanguage::English, "test-id".to_string()).unwrap();
+    app.create_profile("Test Profil", &mnemonic, None, Some("test"), password, MnemonicLanguage::English, "test-id".to_string(), true).unwrap();
     
     // 2. Logout
     let profiles = app.list_profiles().unwrap();

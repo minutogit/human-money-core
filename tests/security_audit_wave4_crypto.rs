@@ -118,6 +118,9 @@ fn wave4_identity(seed: &str) -> UserIdentity {
         user_id,
         signing_key,
         public_key,
+        mnemonic_entropy: None,
+        mnemonic_language: None,
+        has_bip39_passphrase: false,
     }
 }
 

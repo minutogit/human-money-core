@@ -939,6 +939,9 @@ mod tests {
             signing_key,
             public_key,
             user_id,
+            mnemonic_entropy: None,
+            mnemonic_language: None,
+            has_bip39_passphrase: false,
         }
     }
 
@@ -1190,18 +1193,27 @@ mod tests {
             signing_key: SigningKey::from_bytes(&signing_key.to_bytes()),
             public_key: pubkey,
             user_id: user_id_pc.clone(),
+            mnemonic_entropy: None,
+            mnemonic_language: None,
+            has_bip39_passphrase: false,
         };
 
         let identity_pc_device_b = UserIdentity {
             signing_key: SigningKey::from_bytes(&signing_key.to_bytes()),
             public_key: pubkey,
             user_id: user_id_pc,
+            mnemonic_entropy: None,
+            mnemonic_language: None,
+            has_bip39_passphrase: false,
         };
 
         let identity_mobil = UserIdentity {
             signing_key: SigningKey::from_bytes(&signing_key.to_bytes()),
             public_key: pubkey,
             user_id: user_id_mobil,
+            mnemonic_entropy: None,
+            mnemonic_language: None,
+            has_bip39_passphrase: false,
         };
 
         let epoch = 0u64;
@@ -1292,6 +1304,9 @@ mod tests {
             signing_key: other_sk,
             public_key: other_pub,
             user_id: "other@did:key:z6M...".to_string(),
+            mnemonic_entropy: None,
+            mnemonic_language: None,
+            has_bip39_passphrase: false,
         };
         assert_eq!(
             AnchorLockDescriptor::decode_encrypted_timestamp(

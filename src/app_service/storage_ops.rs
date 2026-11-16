@@ -1784,6 +1784,7 @@ mod tests {
             "password123",
             MnemonicLanguage::English,
             "device-id".to_string(),
+            true,
         )
         .unwrap();
 
@@ -2128,6 +2129,7 @@ signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevgg
             "password123",
             MnemonicLanguage::English,
             "device-bob".to_string(),
+            true,
         )
         .unwrap();
 
@@ -2168,6 +2170,7 @@ signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevgg
             "password123",
             MnemonicLanguage::English,
             "device-bob".to_string(),
+            true,
         )
         .unwrap();
 
@@ -2209,6 +2212,7 @@ signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevgg
             "password123",
             MnemonicLanguage::English,
             "device-bob".to_string(),
+            true,
         )
         .unwrap();
 

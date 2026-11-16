@@ -41,12 +41,18 @@ fn test_plaintext_blocked_for_financial_payloads() {
         user_id: "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK".to_string(),
         signing_key: sk.clone(),
         public_key: pk,
+        mnemonic_entropy: None,
+        mnemonic_language: None,
+        has_bip39_passphrase: false,
     });
 
     let alice_identity = UserIdentity {
         user_id: "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK".to_string(),
         signing_key: sk,
         public_key: pk,
+        mnemonic_entropy: None,
+        mnemonic_language: None,
+        has_bip39_passphrase: false,
     };
 
     let payload = b"test financial payload";
@@ -70,12 +76,18 @@ fn test_plaintext_allowed_for_non_financial_payloads() {
         user_id: "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK".to_string(),
         signing_key: sk.clone(),
         public_key: pk,
+        mnemonic_entropy: None,
+        mnemonic_language: None,
+        has_bip39_passphrase: false,
     });
 
     let alice_identity = UserIdentity {
         user_id: "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK".to_string(),
         signing_key: sk,
         public_key: pk,
+        mnemonic_entropy: None,
+        mnemonic_language: None,
+        has_bip39_passphrase: false,
     };
 
     let payload = b"test voucher for signing";
@@ -102,12 +114,18 @@ fn test_symmetric_encryption() {
         user_id: "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK".to_string(),
         signing_key: sk.clone(),
         public_key: pk,
+        mnemonic_entropy: None,
+        mnemonic_language: None,
+        has_bip39_passphrase: false,
     });
 
     let alice_identity = UserIdentity {
         user_id: "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK".to_string(),
         signing_key: sk,
         public_key: pk,
+        mnemonic_entropy: None,
+        mnemonic_language: None,
+        has_bip39_passphrase: false,
     };
 
     let payload = b"secret payload";

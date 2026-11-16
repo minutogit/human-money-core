@@ -33,10 +33,18 @@ pub fn user_from_mnemonic_slow(
 
     let user_id = create_user_id(&public_key, prefix).unwrap();
 
+    let (mnemonic_entropy, mnemonic_language) = crate::services::mnemonic::MnemonicProcessor::to_entropy(mnemonic, MnemonicLanguage::English)
+        .map(|e| (Some(e), Some(MnemonicLanguage::English)))
+        .unwrap_or((None, None));
+    let has_bip39_passphrase = passphrase.is_some_and(|p| !p.is_empty());
+
     let identity = UserIdentity {
         signing_key,
         public_key,
         user_id,
+        mnemonic_entropy,
+        mnemonic_language,
+        has_bip39_passphrase,
     };
 
     TestUser {
@@ -59,6 +67,9 @@ pub fn user_from_mnemonic_fast(mnemonic: &str, prefix: Option<&'static str>) -> 
         signing_key,
         public_key,
         user_id,
+        mnemonic_entropy: None,
+        mnemonic_language: None,
+        has_bip39_passphrase: false,
     };
 
     TestUser {

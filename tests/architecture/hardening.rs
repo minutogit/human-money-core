@@ -285,7 +285,8 @@ mod tests {
             None, 
             "password", 
             human_money_core::services::mnemonic::MnemonicLanguage::English, 
-            "dummy-device-123".to_string()
+            "dummy-device-123".to_string(),
+            true,
         );
 
         assert!(result.is_err(), "Die Falle hat nicht zugeschnappt!");
