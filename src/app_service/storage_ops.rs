@@ -13,7 +13,7 @@ use crate::models::seal::{LocalSealRecord, SealSyncState, SyncStatus, WalletSeal
 use crate::models::secure_container::{ContainerConfig, PayloadType, SecureContainer};
 use crate::models::storage_integrity::StorageIntegrityRecord;
 use crate::models::voucher_standard_definition::VoucherStandardDefinition;
-use crate::storage::{AuthMethod, FileStorage, WalletLockGuard};
+use crate::storage::{AccessMode, AuthMethod, FileStorage, WalletLockGuard};
 use crate::Error;
 use std::fs;
 use std::path::Path;
@@ -34,9 +34,15 @@ impl AppService {
                 storage,
                 identity,
                 session_cache,
+                access_mode,
                 ..
             } => {
-                let auth = Self::resolve_auth_method(password, session_cache)?;
+                let auth = Self::resolve_auth_method_for_state(
+                    password,
+                    session_cache,
+                    *access_mode,
+                    storage,
+                )?;
 
                 let integrity_record = storage.load_integrity()?;
                 let seal_record = storage
@@ -68,15 +74,22 @@ impl AppService {
     /// # Arguments
     /// * `password` - Optional, for authentication.
     pub fn repair_integrity(&mut self, password: Option<&str>) -> Result<(), Error> {
+        self.require_access_mode(AccessMode::Full, password)?;
         match &mut self.state {
             AppState::Unlocked {
                 storage,
                 wallet: _,
                 identity,
                 session_cache,
+                access_mode,
                 ..
             } => {
-                let auth = Self::resolve_auth_method(password, session_cache)?;
+                let auth = Self::resolve_auth_method_for_state(
+                    password,
+                    session_cache,
+                    *access_mode,
+                    storage,
+                )?;
 
                 // 1. Load current seal (base point for the integrity record)
                 let record = storage
@@ -898,9 +911,16 @@ impl AppService {
                 storage,
                 session_cache,
                 identity,
+                access_mode,
                 ..
             } => {
-                let auth = match Self::resolve_auth_method(password, session_cache) {                    Ok(a) => a,
+                let auth = match Self::resolve_auth_method_for_state(
+                    password,
+                    session_cache,
+                    *access_mode,
+                    storage,
+                ) {
+                    Ok(a) => a,
                     Err(_) => crate::storage::AuthMethod::RecoveryIdentity(identity),
                 };
                 let r = storage.load_seal(&auth)?;
@@ -1056,6 +1076,7 @@ impl AppService {
         local_instance_id: &str,
         password: Option<&str>,
     ) -> Result<(), Error> {
+        self.require_access_mode(AccessMode::DailyPay, password)?;
         let local_id = local_instance_id.to_string();
         self.with_transactional_mut(password, |temp_wallet, _, _, _| {
             temp_wallet.update_voucher_status(&local_id, crate::wallet::instance::VoucherStatus::Archived);
@@ -1208,6 +1229,8 @@ impl AppService {
             Some(cache) => {
                 if cache.last_activity.elapsed() > cache.session_duration {
                     Err(Error::SessionExpired("Session timed out. Please provide password.".to_string()))
+                } else if cache.is_secondary {
+                    Ok(AuthMethod::SecondarySessionKey(cache.session_key))
                 } else {
                     Ok(AuthMethod::SessionKey(cache.session_key))
                 }
@@ -1222,7 +1245,15 @@ impl AppService {
         local_instance_id: &str,
     ) -> Result<(), Error> {
         let auth = AuthMethod::Password(password);
-        let seal_record = storage.load_seal(&auth).ok().flatten();
+        Self::verify_seal_on_login_with_auth(storage, &auth, local_instance_id)
+    }
+
+    pub(super) fn verify_seal_on_login_with_auth(
+        storage: &FileStorage,
+        auth: &AuthMethod<'_>,
+        local_instance_id: &str,
+    ) -> Result<(), Error> {
+        let seal_record = storage.load_seal(auth).ok().flatten();
 
         if let Some(record) = &seal_record {
             // Check fork / handover / concurrent clone lock
@@ -1278,12 +1309,12 @@ impl AppService {
             }
 
             // Load the RAW own_fingerprints store directly from storage
-            let raw_own_fingerprints = storage.load_own_fingerprints(&auth)?;
+            let raw_own_fingerprints = storage.load_own_fingerprints(auth)?;
 
             let own_fp_hash =
                 crate::storage::seal_service::SealService::calculate_state_hash(&raw_own_fingerprints)?;
 
-            let (_, voucher_store, _) = storage.load_wallet(&auth)?;
+            let (_, voucher_store, _) = storage.load_wallet(auth)?;
             let merkle_root = crate::models::seal::calculate_voucher_merkle_root(&voucher_store.vouchers);
             let comp_hash = crate::storage::seal_service::SealService::calculate_comprehensive_state_hash(
                 record.seal.payload.epoch as u64,
@@ -1306,8 +1337,17 @@ impl AppService {
         password: &str,
     ) -> Result<(), Error> {
         let auth = AuthMethod::Password(password);
+        Self::initialize_seal_if_missing_with_auth(storage, wallet, identity, &auth)
+    }
+
+    pub(super) fn initialize_seal_if_missing_with_auth(
+        storage: &mut FileStorage,
+        wallet: &crate::wallet::Wallet,
+        identity: &crate::models::profile::UserIdentity,
+        auth: &AuthMethod<'_>,
+    ) -> Result<(), Error> {
         let seal_record = storage
-            .load_seal(&auth)?;
+            .load_seal(auth)?;
 
         if seal_record.is_none() {
             let merkle_root = crate::models::seal::calculate_voucher_merkle_root(&wallet.voucher_store.vouchers);
@@ -1336,7 +1376,7 @@ impl AppService {
                 last_synced_anchor: None,
             };
             storage
-                .save_seal(&auth, &new_record)?;
+                .save_seal(auth, &new_record)?;
 
             // Initialize integrity for the new seal
             let hashes = storage.get_all_item_hashes().unwrap_or_default();
@@ -1361,9 +1401,15 @@ impl AppService {
                 storage,
                 identity,
                 session_cache,
+                access_mode,
                 ..
             } => {
-                let auth = Self::resolve_auth_method(password, session_cache)?;
+                let auth = Self::resolve_auth_method_for_state(
+                    password,
+                    session_cache,
+                    *access_mode,
+                    storage,
+                )?;
                 let record = storage
                     .load_seal(&auth)?;
 
@@ -1389,9 +1435,15 @@ impl AppService {
                 wallet,
                 identity,
                 session_cache,
+                access_mode,
                 ..
             } => {
-                let auth = Self::resolve_auth_method(password, session_cache)?;
+                let auth = Self::resolve_auth_method_for_state(
+                    password,
+                    session_cache,
+                    *access_mode,
+                    storage,
+                )?;
                 let tx = storage.begin_wallet_transaction(&auth)?;
                 let step = (|| -> Result<(), Error> {
                     storage.commit_wallet_atomic(wallet, identity, &auth)?;
@@ -1485,6 +1537,9 @@ impl AppService {
         password: Option<&str>,
         target_dir: &Path,
     ) -> Result<String, Error> {
+        if self.is_wallet_unlocked() {
+            self.require_access_mode(AccessMode::Full, password)?;
+        }
         // SECURITY (AUDIT-00-WILDCARD-39): Validate target_dir does not contain relative path traversal
         if target_dir.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
             return Err(Error::Validation(crate::error::ValidationError::InvalidTransaction(
@@ -1571,6 +1626,7 @@ impl AppService {
         standard_id: &str,
         target_dir: &Path,
     ) -> Result<(), Error> {
+        self.require_access_mode(AccessMode::Full, None)?;
         // SECURITY (AUDIT-00-WILDCARD-39): Validate target_dir does not contain relative path traversal
         if target_dir.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
             return Err(Error::Validation(crate::error::ValidationError::InvalidTransaction(
@@ -1641,18 +1697,28 @@ impl AppService {
         data: &[u8],
         password: Option<&str>,
     ) -> Result<(), Error> {
-        let auth_method = match password {
-            Some(pwd) => AuthMethod::Password(pwd),
-            None => AuthMethod::SessionKey(self.get_session_key()?),
-        };
+        let mut session_auth_override: Option<AuthMethod<'static>> = None;
+        if password.is_none() {
+            session_auth_override = Some(self.get_session_auth_method()?);
+        }
         match &mut self.state {
             AppState::Unlocked {
-                storage, identity, ..
+                storage,
+                session_cache,
+                access_mode,
+                ..
             } => {
-                let _lock_guard =
-                    WalletLockGuard::new(storage)?;
-                storage
-                    .save_arbitrary_data(&auth_method, name, data)?;
+                let auth_method = match session_auth_override {
+                    Some(a) => a,
+                    None => Self::resolve_auth_method_for_state(
+                        password,
+                        session_cache,
+                        *access_mode,
+                        storage,
+                    )?,
+                };
+                let _lock_guard = WalletLockGuard::new(storage)?;
+                storage.save_arbitrary_data(&auth_method, name, data)?;
                 if name != "__storage_session_anchor" {
                     self.update_seal_after_state_change(password)?;
                 }
@@ -1669,16 +1735,30 @@ impl AppService {
         name: &str,
         password: Option<&str>,
     ) -> Result<Vec<u8>, Error> {
-        let auth_method = match password {
-            Some(pwd) => AuthMethod::Password(pwd),
-            None => AuthMethod::SessionKey(self.get_session_key()?),
-        };
+        let mut session_auth_override: Option<AuthMethod<'static>> = None;
+        if password.is_none() {
+            session_auth_override = Some(self.get_session_auth_method()?);
+        }
         match &self.state {
             AppState::Unlocked {
-                storage, identity, ..
-            } => storage
-                .load_arbitrary_data(&auth_method, name)
-                .map_err(Error::from),
+                storage,
+                session_cache,
+                access_mode,
+                ..
+            } => {
+                let auth_method = match session_auth_override {
+                    Some(a) => a,
+                    None => Self::resolve_auth_method_for_state(
+                        password,
+                        session_cache,
+                        *access_mode,
+                        storage,
+                    )?,
+                };
+                storage
+                    .load_arbitrary_data(&auth_method, name)
+                    .map_err(Error::from)
+            }
             AppState::Locked => Err(Error::WalletLocked),
         }
     }

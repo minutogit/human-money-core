@@ -7,6 +7,12 @@ last_updated: "2026-11-16"
 blocks: []
 blocked_by: []
 priority_tasks:
+  - id: "CORE-017"
+    title: "Mnemonic Vault Isolation & Generalized Secondary Key Slot (`AccessMode` Enforcement)"
+    status: "completed"
+    priority: "high"
+    depends_on: ["CORE-015"]
+    description: "Isolated BIP-39 mnemonic entropy into a separate `MnemonicVaultPayload` encrypted solely under a master-password-derived `vault_key` (`password_wrapped_vault_key_with_nonce` / `entropy_wrapped_vault_key_with_nonce`) so `Secondary` credentials or `file_key` can never unwrap recovery secrets. Added hidden sidecar `.secondary_auth.json` (`SecondaryKeySlot` with bounded Argon2id `m=131072, t=8, p=1`, AEAD-authenticated `SecondaryScopeBinding` over `SecondaryScope::{DailyPay, ReceiveOnly}` & `user_id`, excluded from integrity manifests & backups). Enforced `AccessMode::{Full, DailyPay, ReceiveOnly}` across `AppService` (`unlock_secondary_session`, `login_with_secondary`, `enable_secondary_auth`, `disable_secondary_auth`, `wipe_secondary_auth_slot`, `elevate_session`, `get_access_mode`), allowed `MnemonicOnly` backup export from secondary sessions via `repackage_profile_for_backup_with_slot`, and preserved `store_binding_hash` (`#[serde(default)]`) for `sa05_07`. Verified with 5 integration tests in `tests/secondary_auth_and_vault_isolation.rs` plus full Core suite (958 tests + 4 doctests passed, 6 pre-existing ignored, Clippy 0 warnings)."
   - id: "CORE-016"
     title: "Unified Self-Orchestrating Quality & Specification Conformance Loop (prompts/AUDIT_LOOP.md & AUDIT_STATE.md)"
     status: "completed"

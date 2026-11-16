@@ -57,7 +57,7 @@
 use crate::models::profile::UserIdentity;
 use crate::services::crypto;
 use crate::services::crypto::constants::ARGON2_PROFILE_FOLDER_SALT;
-use crate::storage::FileStorage;
+use crate::storage::{AccessMode, FileStorage};
 use crate::wallet::Wallet;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -93,10 +93,12 @@ pub struct ProfileInfo {
     pub folder_name: String,
 }
 
-/// Cache for the "Remember password" function.
+/// Cache for the "Remember password" (or "Remember secondary secret") function.
 pub struct SessionCache {
-    /// The derived storage key.
+    /// The derived storage key (wraps `password_wrapped_key` or `secondary.wrapped_file_key`).
     session_key: [u8; 32],
+    /// True if `session_key` belongs to the secondary auth slot instead of the master password.
+    is_secondary: bool,
     /// The configured duration of inactivity (e.g., 900 sec).
     session_duration: Duration,
     /// The time of the last detected activity (for "Sliding Window").
@@ -117,6 +119,8 @@ pub enum AppState {
         /// The cache for the "Remember password" function.
         /// If Some(...), actions without password entry are possible.
         session_cache: Option<SessionCache>,
+        /// Permission level of this unlocked session (`Full`, `DailyPay`, `ReceiveOnly`).
+        access_mode: AccessMode,
     },
 }
 
@@ -179,14 +183,22 @@ impl AppService {
             .unwrap_or_else(|_| crypto::get_hash(secret_string.as_bytes()))
     }
 
-    /// Resolves the authentication method (password or session key).
+    /// Resolves the authentication method (password, secondary secret, or cached session key).
     /// Also checks the session timeout.
-    pub(super) fn resolve_auth_method<'a>(
+    pub(super) fn resolve_auth_method_for_state<'a>(
         password: Option<&'a str>,
         session_cache: &Option<SessionCache>,
+        access_mode: AccessMode,
+        storage: &FileStorage,
     ) -> Result<crate::storage::AuthMethod<'a>, crate::Error> {
         match password {
-            Some(pwd) => Ok(crate::storage::AuthMethod::Password(pwd)),
+            Some(pwd) => {
+                if access_mode == AccessMode::Full || storage.verify_password(pwd).is_ok() {
+                    Ok(crate::storage::AuthMethod::Password(pwd))
+                } else {
+                    Ok(crate::storage::AuthMethod::Secondary(pwd))
+                }
+            }
             None => match session_cache {
                 Some(cache) => {
                     // Panic-free deadline check: elapsed() cannot overflow, unlike
@@ -195,6 +207,8 @@ impl AppService {
                         Err(crate::Error::App(crate::error::AppError::SessionExpired {
                             reason: "Session timed out. Please provide password.".to_string(),
                         }))
+                    } else if cache.is_secondary {
+                        Ok(crate::storage::AuthMethod::SecondarySessionKey(cache.session_key))
                     } else {
                         Ok(crate::storage::AuthMethod::SessionKey(cache.session_key))
                     }
@@ -205,6 +219,45 @@ impl AppService {
                     },
                 )),
             },
+        }
+    }
+
+    /// Ensures the current unlocked session satisfies `required` (or a valid master-password override was provided).
+    pub(crate) fn require_access_mode(
+        &self,
+        required: AccessMode,
+        master_password_override: Option<&str>,
+    ) -> Result<(), crate::Error> {
+        let (storage, current_mode) = match &self.state {
+            AppState::Unlocked {
+                storage,
+                access_mode,
+                ..
+            } => (storage, *access_mode),
+            AppState::Locked => return Err(crate::Error::WalletLocked),
+        };
+        if current_mode.satisfies(required) {
+            return Ok(());
+        }
+        if let Some(pwd) = master_password_override
+            && !pwd.is_empty()
+            && storage.verify_password(pwd).is_ok()
+        {
+            return Ok(());
+        }
+        Err(crate::Error::App(
+            crate::error::AppError::InsufficientAccessMode {
+                required: required.as_str().to_string(),
+                current: current_mode.as_str().to_string(),
+            },
+        ))
+    }
+
+    /// Returns the active session access mode (`Full`, `DailyPay`, or `ReceiveOnly`).
+    pub fn get_access_mode(&self) -> Result<AccessMode, crate::Error> {
+        match &self.state {
+            AppState::Unlocked { access_mode, .. } => Ok(*access_mode),
+            AppState::Locked => Err(crate::Error::WalletLocked),
         }
     }
 
@@ -339,13 +392,11 @@ impl AppService {
 
     /// Checks the "Remember password" session, manages the timeout
     /// and the "sliding window" (resets 'last_activity').
+    /// Note: prefer `get_session_auth_method` when handling both primary and secondary sessions.
     pub fn get_session_key(&mut self) -> Result<[u8; 32], crate::Error> {
         match &mut self.state {
             AppState::Unlocked {
-                storage: _,
-                wallet: _,
-                identity: _,
-                session_cache,
+                session_cache, ..
             } => {
                 if let Some(cache) = session_cache {
                     // Panic-free deadline check (see resolve_auth_method).
@@ -359,6 +410,39 @@ impl AppService {
                         // --- OK, activity detected ---
                         cache.last_activity = Instant::now(); // "Sliding Window"
                         Ok(cache.session_key)
+                    }
+                } else {
+                    Err(crate::Error::SessionNotActive(
+                        "Password required. Please use 'unlock_session'.".to_string(),
+                    ))
+                }
+            }
+            AppState::Locked => Err(crate::Error::WalletLocked),
+        }
+    }
+
+    /// Returns the active session `AuthMethod` (preserving `SessionKey` vs `SecondarySessionKey`),
+    /// managing timeout and sliding window activity.
+    pub(super) fn get_session_auth_method(
+        &mut self,
+    ) -> Result<crate::storage::AuthMethod<'static>, crate::Error> {
+        match &mut self.state {
+            AppState::Unlocked { session_cache, .. } => {
+                if let Some(cache) = session_cache {
+                    if cache.last_activity.elapsed() > cache.session_duration {
+                        *session_cache = None;
+                        Err(crate::Error::SessionExpired(
+                            "Session timed out. Please provide password.".to_string(),
+                        ))
+                    } else {
+                        cache.last_activity = Instant::now();
+                        if cache.is_secondary {
+                            Ok(crate::storage::AuthMethod::SecondarySessionKey(
+                                cache.session_key,
+                            ))
+                        } else {
+                            Ok(crate::storage::AuthMethod::SessionKey(cache.session_key))
+                        }
                     }
                 } else {
                     Err(crate::Error::SessionNotActive(

@@ -1,0 +1,384 @@
+//! Integration tests for `CORE-017`:
+//! - Secondary auth slots (`.secondary_auth.json`) with `DailyPay` & `ReceiveOnly` scopes
+//! - Cryptographic isolation of BIP-39 mnemonic entropy from `ProfilePayload`
+//! - `AccessMode` enforcement, `elevate_session`, `wipe_secondary_auth_slot`, and backup isolation
+
+use human_money_core::app_service::AppService;
+use human_money_core::error::AppError;
+use human_money_core::models::backup::{BackupProtection, BackupRestoreCredentials};
+use human_money_core::models::profile::PublicProfile;
+use human_money_core::models::storage_integrity::IntegrityReport;
+use human_money_core::models::voucher::ValueDefinition;
+use human_money_core::services::crypto;
+use human_money_core::services::mnemonic::MnemonicLanguage;
+use human_money_core::storage::key_manager::derive_secondary_key_argon2;
+use human_money_core::wallet::MultiTransferRequest;
+use human_money_core::{
+    AccessMode, Error, NewVoucherData, SecondaryScope, StorageError,
+};
+use std::collections::HashMap;
+use tempfile::tempdir;
+
+const MINUTO_STANDARD_TOML: &str = include_str!("../voucher_standards/minuto_v1/standard.toml");
+
+fn setup_creator_profile(
+    dir: &std::path::Path,
+    master_pw: &str,
+    device_id: &str,
+) -> (AppService, String, String) {
+    let mut app = AppService::new(dir).unwrap();
+    let mnemonic = AppService::generate_mnemonic(12, MnemonicLanguage::English).unwrap();
+    app.create_profile(
+        "Alice Creator",
+        &mnemonic,
+        None,
+        Some("al"),
+        master_pw,
+        MnemonicLanguage::English,
+        device_id.into(),
+        true,
+    )
+    .unwrap();
+    let folder = app.list_profiles().unwrap()[0].folder_name.clone();
+    (app, mnemonic, folder)
+}
+
+#[test]
+fn test_cryptographic_mnemonic_vault_isolation_and_elevate_session() {
+    let dir = tempdir().unwrap();
+    let master_pw = "Master-Secret-99!";
+    let pin_secret = "derived-pepper-pin-secret-01";
+    let (mut app, mnemonic, folder) = setup_creator_profile(dir.path(), master_pw, "dev-alice");
+
+    assert_eq!(app.get_access_mode().unwrap(), AccessMode::Full);
+    assert!(!app.has_secondary_auth(&folder).unwrap());
+
+    app.enable_secondary_auth(master_pw, pin_secret, SecondaryScope::DailyPay)
+        .unwrap();
+    assert!(app.has_secondary_auth(&folder).unwrap());
+
+    // Log out and log in via secondary credential
+    app.logout();
+    let granted = app
+        .login_with_secondary(&folder, pin_secret, false, "dev-alice".into())
+        .unwrap();
+    assert_eq!(granted, AccessMode::DailyPay);
+    assert_eq!(app.get_access_mode().unwrap(), AccessMode::DailyPay);
+
+    // 1. Mnemonic entropy must NOT be loaded in RAM during secondary login
+    let in_ram_entropy = app
+        .with_wallet_and_identity(|_, id| id.mnemonic_entropy.is_some())
+        .unwrap();
+    assert!(
+        !in_ram_entropy,
+        "mnemonic_entropy must remain None in RAM during secondary sessions"
+    );
+
+    // 2. export_mnemonic with PIN must fail cryptographically
+    let export_pin_err = app.export_mnemonic(pin_secret);
+    assert!(matches!(
+        export_pin_err,
+        Err(Error::Storage(StorageError::AuthenticationFailed))
+    ));
+
+    // 3. On-disk `encrypted_profile_payload` must NOT contain `mnemonic_entropy`
+    let profile_enc_bytes = std::fs::read(dir.path().join(&folder).join("profile.enc")).unwrap();
+    let profile_json: serde_json::Value = serde_json::from_slice(&profile_enc_bytes).unwrap();
+    assert!(profile_json.get("encrypted_mnemonic_vault").is_some());
+    assert!(profile_json.get("password_wrapped_vault_key_with_nonce").is_some());
+
+    // 4. Critical `Full`-only operations are blocked in `DailyPay`
+    let new_voucher_err = app.create_new_voucher(
+        MINUTO_STANDARD_TOML,
+        NewVoucherData {
+            creator_profile: PublicProfile::default(),
+            nominal_value: ValueDefinition {
+                amount: "60".into(),
+                unit: "Minuten".into(),
+                ..Default::default()
+            },
+            validity_duration: None,
+            non_redeemable_test_voucher: true,
+            collateral: None,
+        },
+        None,
+    );
+    assert!(matches!(
+        new_voucher_err,
+        Err(Error::App(AppError::InsufficientAccessMode { .. }))
+    ));
+
+    let profile_update_err = app.update_public_profile(PublicProfile::default(), None);
+    assert!(matches!(
+        profile_update_err,
+        Err(Error::App(AppError::InsufficientAccessMode { .. }))
+    ));
+
+    // 5. Unlock secondary session and perform a storage write (save_encrypted_data) ->
+    // MUST NOT wipe the isolated mnemonic vault on disk!
+    app.unlock_secondary_session(pin_secret, 300).unwrap();
+    app.save_encrypted_data("ui_prefs", b"{\"theme\":\"light\"}", None)
+        .unwrap();
+    assert_eq!(
+        app.load_encrypted_data("ui_prefs", None).unwrap(),
+        b"{\"theme\":\"light\"}"
+    );
+
+    // 6. Elevate session with Master Password -> restores Full access + mnemonic vault
+    app.elevate_session(master_pw, 300).unwrap();
+    assert_eq!(app.get_access_mode().unwrap(), AccessMode::Full);
+    let exported = app.export_mnemonic(master_pw).unwrap().unwrap();
+    assert_eq!(exported.0, mnemonic);
+    assert_eq!(exported.1, MnemonicLanguage::English);
+}
+
+#[test]
+fn test_receive_only_and_daily_pay_access_enforcement() {
+    let alice_dir = tempdir().unwrap();
+    let bob_dir = tempdir().unwrap();
+
+    let alice_pw = "Alice-Master-123!";
+    let bob_pw = "Bob-Master-123!";
+    let bob_pin = "bob-cashier-pin";
+    let bob_pay_pin = "bob-daily-pin";
+
+    let (mut alice, _, _) = setup_creator_profile(alice_dir.path(), alice_pw, "dev-alice");
+    let alice_id = alice.with_wallet_and_identity(|_, id| id.user_id.clone()).unwrap();
+
+    let (mut bob, _, bob_folder) = setup_creator_profile(bob_dir.path(), bob_pw, "dev-bob");
+    let bob_id = bob.with_wallet_and_identity(|_, id| id.user_id.clone()).unwrap();
+
+    // Alice creates an active test voucher using freetaler_v1 (no external guarantors needed)
+    let freetaler_toml =
+        human_money_core::test_utils::generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+    let voucher = alice
+        .create_new_voucher(
+            &freetaler_toml,
+            NewVoucherData {
+                creator_profile: PublicProfile {
+                    id: Some(alice_id.clone()),
+                    first_name: Some("Alice".into()),
+                    ..Default::default()
+                },
+                nominal_value: ValueDefinition {
+                    amount: "100".into(),
+                    ..Default::default()
+                },
+                validity_duration: None,
+                non_redeemable_test_voucher: true,
+                collateral: None,
+            },
+            Some(alice_pw),
+        )
+        .unwrap();
+
+    let mut standards = HashMap::new();
+    standards.insert(
+        voucher.voucher_standard.uuid.clone(),
+        freetaler_toml,
+    );
+
+    let alice_local_id = human_money_core::Wallet::calculate_local_instance_id(&voucher, &alice_id).unwrap();
+    let bundle_to_bob = alice
+        .create_transfer_bundle(
+            MultiTransferRequest {
+                recipient_id: bob_id.clone(),
+                sources: vec![human_money_core::wallet::SourceTransfer {
+                    local_instance_id: alice_local_id,
+                    amount_to_send: "100".into(),
+                }],
+                notes: None,
+                sender_profile_name: None,
+                use_privacy_mode: None,
+                wot_sync_json: None,
+                contact_card_json: None,
+            },
+            &standards,
+            None,
+            Some(alice_pw),
+        )
+        .unwrap();
+
+    // Bob enables ReceiveOnly cashier PIN
+    bob.enable_secondary_auth(bob_pw, bob_pin, SecondaryScope::ReceiveOnly)
+        .unwrap();
+    bob.logout();
+
+    let mode = bob
+        .login_with_secondary(&bob_folder, bob_pin, false, "dev-bob".into())
+        .unwrap();
+    assert_eq!(mode, AccessMode::ReceiveOnly);
+    bob.unlock_secondary_session(bob_pin, 300).unwrap();
+
+    // Receiving a bundle succeeds in ReceiveOnly mode!
+    let recv_res = bob
+        .receive_bundle(&bundle_to_bob.bundle_bytes, &standards, None, None, false)
+        .unwrap();
+    assert!(!recv_res.involved_vouchers.is_empty());
+
+    // Sending back to Alice MUST fail in ReceiveOnly mode
+    let bob_local_id = recv_res.involved_vouchers[0].clone();
+    let send_err = bob.create_transfer_bundle(
+        MultiTransferRequest {
+            recipient_id: alice_id.clone(),
+            sources: vec![human_money_core::wallet::SourceTransfer {
+                local_instance_id: bob_local_id.clone(),
+                amount_to_send: "40".into(),
+            }],
+            notes: None,
+            sender_profile_name: None,
+            use_privacy_mode: None,
+            wot_sync_json: None,
+            contact_card_json: None,
+        },
+        &standards,
+        None,
+        None,
+    );
+    assert!(matches!(
+        send_err,
+        Err(Error::App(AppError::InsufficientAccessMode { .. }))
+    ));
+
+    // Elevate -> switch to DailyPay PIN -> sending works while new voucher creation stays blocked
+    bob.elevate_session(bob_pw, 300).unwrap();
+    bob.enable_secondary_auth(bob_pw, bob_pay_pin, SecondaryScope::DailyPay)
+        .unwrap();
+    bob.logout();
+
+    let pay_mode = bob
+        .login_with_secondary(&bob_folder, bob_pay_pin, false, "dev-bob".into())
+        .unwrap();
+    assert_eq!(pay_mode, AccessMode::DailyPay);
+    bob.unlock_secondary_session(bob_pay_pin, 300).unwrap();
+
+    let send_ok = bob.create_transfer_bundle(
+        MultiTransferRequest {
+            recipient_id: alice_id,
+            sources: vec![human_money_core::wallet::SourceTransfer {
+                local_instance_id: bob_local_id,
+                amount_to_send: "40".into(),
+            }],
+            notes: None,
+            sender_profile_name: None,
+            use_privacy_mode: None,
+            wot_sync_json: None,
+            contact_card_json: None,
+        },
+        &standards,
+        None,
+        None,
+    );
+    assert!(send_ok.is_ok(), "DailyPay must allow outgoing transfers");
+}
+
+#[test]
+fn test_wipe_secondary_auth_slot_preserves_integrity_and_backups_exclude_secondary() {
+    let dir = tempdir().unwrap();
+    let master_pw = "Master-Backup-Pass-77!";
+    let pin_secret = "device-peppered-pin-xyz";
+    let (mut app, mnemonic, folder) = setup_creator_profile(dir.path(), master_pw, "dev-alice");
+
+    app.enable_secondary_auth(master_pw, pin_secret, SecondaryScope::DailyPay)
+        .unwrap();
+    app.logout();
+
+    // Login in DailyPay, unlock secondary session, and export MnemonicOnly backup
+    app.login_with_secondary(&folder, pin_secret, false, "dev-alice".into())
+        .unwrap();
+    app.unlock_secondary_session(pin_secret, 300).unwrap();
+
+    // CustomBackupPassword must be rejected without Full access
+    let custom_err = app.create_differential_backup(
+        None,
+        BackupProtection::CustomBackupPassword("AnotherPass!"),
+        None,
+    );
+    assert!(matches!(
+        custom_err,
+        Err(Error::App(AppError::InsufficientAccessMode { .. }))
+    ));
+
+    // MnemonicOnly auto-backup must succeed even from DailyPay session!
+    let backup = app
+        .create_differential_backup(None, BackupProtection::MnemonicOnly, None)
+        .unwrap();
+    // Ensure .secondary_auth.json is NOT in backup manifest
+    let inspect = app
+        .inspect_backup(
+            &backup.encrypted_manifest_bytes,
+            &BackupRestoreCredentials::Mnemonic {
+                phrase: &mnemonic,
+                passphrase: None,
+                prefix: Some("al"),
+                language: MnemonicLanguage::English,
+            },
+        )
+        .unwrap();
+    assert!(!inspect
+        .manifest
+        .blob_map
+        .values()
+        .any(|p| p.contains("secondary_auth")));
+
+    // Restore backup to new location -> secondary auth must be absent, mnemonic vault intact!
+    let restore_dir = tempdir().unwrap();
+    let mut restored = AppService::new(restore_dir.path()).unwrap();
+    let outcome = restored
+        .restore_backup(
+            &backup.encrypted_manifest_bytes,
+            &backup.put_blobs,
+            BackupRestoreCredentials::Mnemonic {
+                phrase: &mnemonic,
+                passphrase: None,
+                prefix: Some("al"),
+                language: MnemonicLanguage::English,
+            },
+            "Restored-Master-99",
+            "dev-restored".into(),
+        )
+        .unwrap();
+    assert!(!restored.has_secondary_auth(&outcome.folder_name).unwrap());
+    let exported = restored
+        .export_mnemonic("Restored-Master-99")
+        .unwrap()
+        .unwrap();
+    assert_eq!(exported.0, mnemonic);
+
+    // Back in original wallet: wipe secondary auth slot while locked -> integrity stays Valid!
+    app.logout();
+    assert!(app.wipe_secondary_auth_slot(&folder).unwrap());
+    assert!(!app.has_secondary_auth(&folder).unwrap());
+    assert!(app
+        .login_with_secondary(&folder, pin_secret, false, "dev-alice".into())
+        .is_err());
+
+    app.login(&folder, master_pw, false, "dev-alice".into())
+        .unwrap();
+    assert_eq!(
+        app.check_integrity(Some(master_pw)).unwrap(),
+        IntegrityReport::Valid
+    );
+}
+
+#[test]
+fn test_real_argon2_secondary_kdf_and_bounds_check() {
+    let salt = [7u8; 16];
+    // Bounds rejections
+    assert!(derive_secondary_key_argon2("secret", &salt, 4, 1, 1).is_err());
+    assert!(derive_secondary_key_argon2("secret", &salt, 512_000, 1, 1).is_err());
+    assert!(derive_secondary_key_argon2("secret", &salt, 64, 0, 1).is_err());
+    assert!(derive_secondary_key_argon2("secret", &salt, 64, 1, 0).is_err());
+
+    // Valid real Argon2id execution
+    let k1 = derive_secondary_key_argon2("pepper-pin-123456", &salt, 1024, 2, 1).unwrap();
+    let k2 = derive_secondary_key_argon2("pepper-pin-123456", &salt, 1024, 2, 1).unwrap();
+    let k3 = derive_secondary_key_argon2("pepper-pin-123457", &salt, 1024, 2, 1).unwrap();
+    assert_eq!(k1, k2);
+    assert_ne!(k1, k3);
+}
+
+#[test]
+fn test_hash_smoke() {
+    assert!(!crypto::get_hash(b"smoke").is_empty());
+}

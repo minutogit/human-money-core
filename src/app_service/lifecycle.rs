@@ -8,7 +8,7 @@ use super::{AppFacadeError, AppService, AppState, ProfileInfo, TransactionOutcom
 use crate::models::profile::PublicProfile;
 use crate::models::seal::{LocalSealRecord, SyncStatus, WalletSeal};
 use crate::models::storage_integrity::StorageIntegrityRecord;
-use crate::storage::{AuthMethod, FileStorage};
+use crate::storage::{AccessMode, AuthMethod, FileStorage, SecondaryScope};
 use crate::wallet::Wallet;
 use crate::services::mnemonic::MnemonicLanguage;
 use crate::services::crypto::{generate_mnemonic, validate_mnemonic_phrase};
@@ -190,6 +190,7 @@ impl AppService {
             wallet,
             identity,
             session_cache: None,
+            access_mode: AccessMode::Full,
         };
 
         // BUG-FIX: Initialize the "session anchor".
@@ -299,6 +300,7 @@ impl AppService {
             wallet,
             identity,
             session_cache: None,
+            access_mode: AccessMode::Full,
         };
 
         // The session-anchor helper acquires its own transaction guard.
@@ -438,6 +440,7 @@ impl AppService {
             wallet,
             identity,
             session_cache: None,
+            access_mode: AccessMode::Full,
         };
 
         recovery_guard.keep_session_lock();
@@ -469,7 +472,14 @@ impl AppService {
                 wallet: _,
                 identity: _,
                 session_cache,
+                access_mode,
             } => {
+                if *access_mode != AccessMode::Full {
+                    return Err(Error::App(crate::error::AppError::InsufficientAccessMode {
+                        required: AccessMode::Full.as_str().to_string(),
+                        current: access_mode.as_str().to_string(),
+                    }));
+                }
                 // Verify the password by trying to derive the session key
                 let session_key = storage.derive_key_for_session(password)?;
 
@@ -482,10 +492,246 @@ impl AppService {
                 // Create the session cache
                 *session_cache = Some(super::SessionCache {
                     session_key,
+                    is_secondary: false,
                     session_duration: Duration::from_secs(duration_seconds),
                     last_activity: Instant::now(),
                 });
 
+                Ok(())
+            }
+            AppState::Locked => Err(Error::WalletLocked),
+        }
+    }
+
+    /// Unlocks a secondary session cache (e.g. for PIN-authenticated `DailyPay` or `ReceiveOnly` sessions).
+    pub fn unlock_secondary_session(
+        &mut self,
+        secondary_secret: &str,
+        duration_seconds: u64,
+    ) -> Result<(), Error> {
+        match &mut self.state {
+            AppState::Unlocked {
+                storage,
+                identity,
+                session_cache,
+                ..
+            } => {
+                let session_key = storage.derive_secondary_key_for_session(secondary_secret)?;
+                storage.test_secondary_session_key(&session_key)?;
+                let _ = storage.load_secondary_scope(
+                    &AuthMethod::SecondarySessionKey(session_key),
+                    &identity.user_id,
+                )?;
+                *session_cache = Some(super::SessionCache {
+                    session_key,
+                    is_secondary: true,
+                    session_duration: Duration::from_secs(duration_seconds),
+                    last_activity: Instant::now(),
+                });
+                Ok(())
+            }
+            AppState::Locked => Err(Error::WalletLocked),
+        }
+    }
+
+    /// Returns `true` if a secondary auth slot (`.secondary_auth.json`) exists for `folder_name`.
+    pub fn has_secondary_auth(&self, folder_name: &str) -> Result<bool, Error> {
+        if folder_name.is_empty()
+            || folder_name.contains('/')
+            || folder_name.contains('\\')
+            || folder_name.contains("..")
+        {
+            return Err(Error::ProfileNotFound("Invalid profile folder name.".to_string()));
+        }
+        let profile_path = self.base_storage_path.join(folder_name);
+        if !profile_path.exists() {
+            return Err(Error::ProfileNotFound("Profile directory not found.".to_string()));
+        }
+        Ok(FileStorage::new(profile_path).has_secondary_slot())
+    }
+
+    /// Configures or replaces the secondary authentication secret and permission scope.
+    /// Requires the profile to be unlocked and freshly verifies `master_password` against disk.
+    pub fn enable_secondary_auth(
+        &mut self,
+        master_password: &str,
+        secondary_secret: &str,
+        scope: SecondaryScope,
+    ) -> Result<(), Error> {
+        match &mut self.state {
+            AppState::Unlocked {
+                storage,
+                identity,
+                ..
+            } => storage
+                .enable_secondary_auth(master_password, secondary_secret, scope, &identity.user_id)
+                .map_err(Error::from),
+            AppState::Locked => Err(Error::WalletLocked),
+        }
+    }
+
+    /// Removes the local secondary authentication slot after freshly verifying `master_password`.
+    pub fn disable_secondary_auth(&mut self, master_password: &str) -> Result<(), Error> {
+        match &mut self.state {
+            AppState::Unlocked {
+                storage,
+                session_cache,
+                ..
+            } => {
+                storage.disable_secondary_auth(master_password)?;
+                if session_cache.as_ref().is_some_and(|c| c.is_secondary) {
+                    *session_cache = None;
+                }
+                Ok(())
+            }
+            AppState::Locked => Err(Error::WalletLocked),
+        }
+    }
+
+    /// Unconditionally wipes the local secondary authentication slot (`.secondary_auth.json`)
+    /// for `folder_name` (e.g. after 5 failed PIN attempts while locked).
+    pub fn wipe_secondary_auth_slot(&mut self, folder_name: &str) -> Result<bool, Error> {
+        if folder_name.is_empty()
+            || folder_name.contains('/')
+            || folder_name.contains('\\')
+            || folder_name.contains("..")
+        {
+            return Err(Error::ProfileNotFound("Invalid profile folder name.".to_string()));
+        }
+        let profile_path = self.base_storage_path.join(folder_name);
+        if !profile_path.exists() {
+            return Err(Error::ProfileNotFound("Profile directory not found.".to_string()));
+        }
+        let mut storage = FileStorage::new(profile_path);
+        let _guard = crate::storage::WalletLockGuard::new(&storage)?;
+        storage.wipe_secondary_auth_slot().map_err(Error::from)
+    }
+
+    /// Unlocks an existing wallet using the secondary authentication credential (e.g. PIN secret).
+    /// Returns the granted [`AccessMode`] (`DailyPay` or `ReceiveOnly`). Mnemonic entropy stays
+    /// cryptographically inaccessible on disk (`identity.mnemonic_entropy == None`).
+    pub fn login_with_secondary(
+        &mut self,
+        folder_name: &str,
+        secondary_secret: &str,
+        cleanup_on_login: bool,
+        local_instance_id: String,
+    ) -> Result<AccessMode, Error> {
+        let profile_path = self.base_storage_path.join(folder_name);
+        if !profile_path.exists() {
+            return Err(Error::ProfileNotFound("Profile directory not found.".to_string()));
+        }
+
+        self.check_instance_id_trap(&profile_path)?;
+
+        let mut storage = FileStorage::new(profile_path);
+        let mut login_guard = crate::storage::WalletLockGuard::new(&storage)?;
+        let auth = AuthMethod::Secondary(secondary_secret);
+        storage.recover_wallet_transaction(&auth)?;
+
+        Self::verify_seal_on_login_with_auth(&storage, &auth, &local_instance_id)?;
+
+        let (mut wallet, identity) = Wallet::load(&storage, &auth, local_instance_id)
+            .map_err(|e| Error::Crypto(format!("Secondary login failed: {}", e)))?;
+
+        let scope = storage.load_secondary_scope(&auth, &identity.user_id)?;
+        let granted_mode = AccessMode::from(scope);
+
+        if !wallet.pending_events.is_empty() {
+            wallet.save(&mut storage, &identity, &auth)?;
+        }
+
+        if cleanup_on_login {
+            let integrity_record = storage.load_integrity().unwrap_or(None);
+            let seal_record = storage.load_seal(&auth).unwrap_or(None);
+            let hashes = storage.get_all_item_hashes().unwrap_or_default();
+
+            let is_valid = match (integrity_record, seal_record) {
+                (Some(ir), Some(ref s)) => matches!(
+                    ir.verify(&s.seal, hashes, &identity.user_id),
+                    Ok(crate::models::storage_integrity::IntegrityReport::Valid)
+                ),
+                (None, _) => true,
+                _ => false,
+            };
+
+            if is_valid {
+                let report = wallet
+                    .run_storage_cleanup(None, super::DEFAULT_ARCHIVE_GRACE_PERIOD_YEARS)?;
+
+                if report.expired_fingerprints_removed > 0
+                    || report.limit_based_fingerprints_removed > 0
+                    || report.archived_items_removed > 0
+                {
+                    wallet.save(&mut storage, &identity, &auth)?;
+
+                    let new_hashes = storage.get_all_item_hashes().unwrap_or_default();
+                    let seal = storage.load_seal(&auth).unwrap_or(None).map(|s| s.seal);
+                    if let Some(s) = seal
+                        && let Ok(ir) = StorageIntegrityRecord::create_record(&identity, &s, new_hashes)
+                    {
+                        let _ = storage.save_integrity(&ir);
+                    }
+                }
+            } else {
+                eprintln!("Skipping storage cleanup during secondary login because integrity is compromised.");
+            }
+        }
+
+        Self::initialize_seal_if_missing_with_auth(&mut storage, &wallet, &identity, &auth)?;
+
+        storage.lock()?;
+
+        self.state = AppState::Unlocked {
+            storage,
+            wallet,
+            identity,
+            session_cache: None,
+            access_mode: granted_mode,
+        };
+
+        login_guard.keep_session_lock();
+        drop(login_guard);
+
+        let _ = self.save_encrypted_data("__storage_session_anchor", b"init", Some(secondary_secret));
+
+        Ok(granted_mode)
+    }
+
+    /// Elevates an unlocked secondary session (`DailyPay` / `ReceiveOnly`) to `AccessMode::Full`
+    /// by freshly verifying `master_password` against `profile.enc` and decrypting the isolated
+    /// mnemonic vault into RAM.
+    pub fn elevate_session(
+        &mut self,
+        master_password: &str,
+        duration_seconds: u64,
+    ) -> Result<(), Error> {
+        match &mut self.state {
+            AppState::Unlocked {
+                storage,
+                identity,
+                session_cache,
+                access_mode,
+                ..
+            } => {
+                storage.verify_password(master_password)?;
+                let vault = storage.load_mnemonic_vault_with_password(master_password)?;
+                identity.mnemonic_entropy = vault.mnemonic_entropy;
+                identity.mnemonic_language = vault.mnemonic_language;
+                identity.has_bip39_passphrase = vault.has_bip39_passphrase;
+                *access_mode = AccessMode::Full;
+
+                if duration_seconds > 0 {
+                    let session_key = storage.derive_key_for_session(master_password)?;
+                    *session_cache = Some(super::SessionCache {
+                        session_key,
+                        is_secondary: false,
+                        session_duration: Duration::from_secs(duration_seconds),
+                        last_activity: Instant::now(),
+                    });
+                } else if session_cache.as_ref().is_some_and(|c| c.is_secondary) {
+                    *session_cache = None;
+                }
                 Ok(())
             }
             AppState::Locked => Err(Error::WalletLocked),
@@ -593,6 +839,7 @@ impl AppService {
             wallet,
             identity,
             session_cache: None,
+            access_mode: AccessMode::Full,
         };
 
         Ok(())
@@ -688,18 +935,30 @@ impl AppService {
         limit: usize,
         password: Option<&str>,
     ) -> Result<Vec<crate::models::wallet_event::WalletEvent>, Error> {
-        let auth = match password {
-            Some(pwd) => crate::storage::AuthMethod::Password(pwd),
-            None => {
-                let session_key = self.get_session_key()?;
-                crate::storage::AuthMethod::SessionKey(session_key)
-            }
+        let session_auth = if password.is_none() {
+            Some(self.get_session_auth_method()?)
+        } else {
+            None
         };
 
         match &self.state {
-            AppState::Unlocked { storage, wallet, .. } => {
-                wallet
-                    .get_event_history(storage, &auth, offset, limit)
+            AppState::Unlocked {
+                storage,
+                wallet,
+                session_cache,
+                access_mode,
+                ..
+            } => {
+                let auth = match session_auth {
+                    Some(a) => a,
+                    None => Self::resolve_auth_method_for_state(
+                        password,
+                        session_cache,
+                        *access_mode,
+                        storage,
+                    )?,
+                };
+                wallet.get_event_history(storage, &auth, offset, limit)
             }
             AppState::Locked => Err(Error::WalletLocked),
         }
@@ -716,6 +975,7 @@ impl AppService {
         profile: PublicProfile,
         password: Option<&str>,
     ) -> Result<(), AppFacadeError> {
+        self.require_access_mode(AccessMode::Full, password)?;
         self.with_transactional_mut(password, |temp_wallet, _, _, _| {
             temp_wallet.profile.first_name = profile.first_name;
             temp_wallet.profile.last_name = profile.last_name;
@@ -751,19 +1011,20 @@ impl AppService {
         &self,
         password: &str,
     ) -> Result<Option<(String, MnemonicLanguage, bool)>, Error> {
-        let (storage, identity) = match &self.state {
-            AppState::Unlocked { storage, identity, .. } => (storage, identity),
+        let storage = match &self.state {
+            AppState::Unlocked { storage, .. } => storage,
             AppState::Locked => return Err(Error::WalletLocked),
         };
 
-        // Freshly verify password against profile.enc on disk (never trust cached session state)
-        storage.verify_password(password)?;
+        // Freshly verify master password against profile.enc and decrypt isolated vault.
+        // Secondary credentials (PINs) can never decrypt this vault.
+        let vault = storage.load_mnemonic_vault_with_password(password)?;
 
-        match (&identity.mnemonic_entropy, identity.mnemonic_language) {
+        match (&vault.mnemonic_entropy, vault.mnemonic_language) {
             (Some(entropy), Some(lang)) => {
                 let phrase = crate::services::mnemonic::MnemonicProcessor::from_entropy(entropy, lang)
                     .map_err(|e| Error::Crypto(e.to_string()))?;
-                Ok(Some((phrase, lang, identity.has_bip39_passphrase)))
+                Ok(Some((phrase, lang, vault.has_bip39_passphrase)))
             }
             _ => Ok(None),
         }

@@ -5,7 +5,7 @@
 //! Callers must hold `WalletLockGuard` throughout recovery and mutation.
 
 use super::file_storage::{EncryptedStorageContainer, ProfileStorageContainer};
-use super::key_manager::get_file_key;
+use super::key_manager::get_file_key_with_secondary;
 use super::{AuthMethod, FileStorage, StorageError};
 use crate::services::crypto;
 use serde::{Deserialize, Serialize};
@@ -412,7 +412,12 @@ impl FileStorage {
             return Err(invalid("oversized profile header"));
         }
         let profile: ProfileStorageContainer = decode(&envelope.key_profile)?;
-        let key: [u8; 32] = get_file_key(auth, &profile)?
+        let secondary_slot = if matches!(auth, AuthMethod::Secondary(_) | AuthMethod::SecondarySessionKey(_)) {
+            self.load_secondary_slot()?
+        } else {
+            None
+        };
+        let key: [u8; 32] = get_file_key_with_secondary(auth, &profile, secondary_slot.as_ref())?
             .try_into()
             .map_err(|_| invalid("invalid journal key length"))?;
         let key = Zeroizing::new(key);

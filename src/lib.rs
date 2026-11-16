@@ -78,7 +78,7 @@ pub use wallet::instance::{ValidationFailureReason, VoucherInstance, VoucherStat
 pub use services::mnemonic::MnemonicLanguage;
 pub use app_service::storage_ops::{AnchorStatusQueryContext, AnchorSyncUploadPlan};
 pub use storage::file_storage::FileStorage;
-pub use storage::{AuthMethod, StorageError};
+pub use storage::{AccessMode, AuthMethod, SecondaryScope, StorageError};
 pub use wallet::Wallet;
 
 // Archive

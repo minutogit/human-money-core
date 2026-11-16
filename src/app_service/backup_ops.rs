@@ -10,7 +10,7 @@ use crate::{
         storage_integrity::{IntegrityReport, StorageIntegrityRecord},
     },
     services::crypto,
-    storage::{AuthMethod, FileStorage, StorageError, WalletLockGuard},
+    storage::{AccessMode, AuthMethod, FileStorage, StorageError, WalletLockGuard},
     wallet::Wallet,
 };
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
@@ -235,17 +235,26 @@ impl AppService {
         protection: BackupProtection<'_>,
         password: Option<&str>,
     ) -> Result<BackupDiff, Error> {
+        if matches!(protection, BackupProtection::CustomBackupPassword(_)) {
+            self.require_access_mode(AccessMode::Full, password)?;
+        }
         let AppState::Unlocked {
             storage,
             identity,
             session_cache,
+            access_mode,
             ..
         } = &self.state
         else {
             return Err(Error::WalletLocked);
         };
         let _guard = WalletLockGuard::new(storage)?;
-        let auth = Self::resolve_auth_method(password, session_cache)?;
+        let auth = Self::resolve_auth_method_for_state(password, session_cache, *access_mode, storage)?;
+        let secondary_slot = if matches!(auth, AuthMethod::Secondary(_) | AuthMethod::SecondarySessionKey(_)) {
+            storage.load_secondary_slot()?
+        } else {
+            None
+        };
         let record = storage
             .load_integrity()?
             .ok_or_else(|| invalid("Missing local integrity record"))?;
@@ -335,7 +344,12 @@ impl AppService {
                 return Err(invalid("Storage changed during backup"));
             }
             if path == "profile.enc" {
-                bytes = repackage_profile_for_backup(&bytes, &auth, &protection)?;
+                bytes = repackage_profile_for_backup_with_slot(
+                    &bytes,
+                    &auth,
+                    &protection,
+                    secondary_slot.as_ref(),
+                )?;
             }
             hashes.insert(path.clone(), crypto::get_hash(&bytes));
             put_blobs.insert(name, bytes);

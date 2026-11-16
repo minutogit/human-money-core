@@ -9,7 +9,7 @@
 
 use super::{AuthMethod, StorageError};
 use crate::services::crypto;
-use crate::storage::file_storage::ProfileStorageContainer;
+use crate::storage::file_storage::{ProfileStorageContainer, SecondaryKeySlot};
 use ed25519_dalek::SigningKey;
 
 #[cfg(not(any(test, feature = "test-utils")))]
@@ -19,6 +19,18 @@ use argon2::Argon2;
 pub(crate) const SALT_SIZE: usize = 16;
 /// Size of the derived master file key (bytes).
 pub(crate) const KEY_SIZE: usize = 32;
+
+/// Hardened Argon2id defaults for secondary credentials (e.g. device-peppered PIN).
+pub const SECONDARY_KDF_M_KIB_DEFAULT: u32 = 131_072; // 128 MiB
+pub const SECONDARY_KDF_T_COST_DEFAULT: u32 = 8;
+pub const SECONDARY_KDF_P_COST_DEFAULT: u32 = 1;
+
+pub const SECONDARY_KDF_M_KIB_MIN: u32 = 8;
+pub const SECONDARY_KDF_M_KIB_MAX: u32 = 262_144; // 256 MiB OOM guard
+pub const SECONDARY_KDF_T_COST_MIN: u32 = 1;
+pub const SECONDARY_KDF_T_COST_MAX: u32 = 32;
+pub const SECONDARY_KDF_P_COST_MIN: u32 = 1;
+pub const SECONDARY_KDF_P_COST_MAX: u32 = 4;
 
 /// Derives the authenticated store binding commitment (HMSEC-SA05-04/-07).
 ///
@@ -36,13 +48,23 @@ pub(crate) fn derive_store_binding_hash(
     crypto::get_hash_from_slices(&[file_key.as_slice(), store_container_bytes])
 }
 
-/// Decrypts the master file key (`file_key`) based on the authentication method.
-///
-/// Mirrors the previous private `get_file_key` in `file_storage.rs` without
-/// changing error mapping or branching semantics.
+/// Decrypts the master file key (`file_key`) using primary or mnemonic authentication methods.
+/// Secondary auth slots are intentionally NOT accepted here unless provided via
+/// `get_file_key_with_secondary` (so backup repackaging cannot unwrap via secondary credentials).
+#[cfg(test)]
 pub(crate) fn get_file_key(
     auth: &AuthMethod,
     container: &ProfileStorageContainer,
+) -> Result<Vec<u8>, StorageError> {
+    get_file_key_with_secondary(auth, container, None)
+}
+
+/// Decrypts the master file key (`file_key`) using any supported authentication method,
+/// including an optional on-disk [`SecondaryKeySlot`].
+pub(crate) fn get_file_key_with_secondary(
+    auth: &AuthMethod,
+    container: &ProfileStorageContainer,
+    secondary_slot: Option<&SecondaryKeySlot>,
 ) -> Result<Vec<u8>, StorageError> {
     match auth {
         AuthMethod::Password(password) => {
@@ -52,6 +74,26 @@ pub(crate) fn get_file_key(
         }
         AuthMethod::SessionKey(session_key) => {
             crypto::decrypt_data(session_key, &container.password_wrapped_key_with_nonce)
+                .map_err(|_| StorageError::AuthenticationFailed)
+        }
+        AuthMethod::Secondary(secret) => {
+            if secret.is_empty() {
+                return Err(StorageError::EmptyPassword);
+            }
+            let slot = secondary_slot.ok_or(StorageError::AuthenticationFailed)?;
+            let sec_key = derive_secondary_key(
+                secret,
+                &slot.kdf_salt,
+                slot.m_kib,
+                slot.t_cost,
+                slot.p_cost,
+            )?;
+            crypto::decrypt_data(&sec_key, &slot.wrapped_file_key_with_nonce)
+                .map_err(|_| StorageError::AuthenticationFailed)
+        }
+        AuthMethod::SecondarySessionKey(session_key) => {
+            let slot = secondary_slot.ok_or(StorageError::AuthenticationFailed)?;
+            crypto::decrypt_data(session_key, &slot.wrapped_file_key_with_nonce)
                 .map_err(|_| StorageError::AuthenticationFailed)
         }
         AuthMethod::Mnemonic(mnemonic, passphrase, language) => {
@@ -71,6 +113,83 @@ pub(crate) fn get_file_key(
             crypto::decrypt_data(&mnemonic_key, &container.mnemonic_wrapped_key_with_nonce)
                 .map_err(|_| StorageError::AuthenticationFailed)
         }
+    }
+}
+
+/// Validates secondary Argon2id KDF parameters against strict OOM/DoS bounds.
+pub(crate) fn validate_secondary_kdf_params(
+    m_kib: u32,
+    t_cost: u32,
+    p_cost: u32,
+) -> Result<(), StorageError> {
+    if !(SECONDARY_KDF_M_KIB_MIN..=SECONDARY_KDF_M_KIB_MAX).contains(&m_kib)
+        || !(SECONDARY_KDF_T_COST_MIN..=SECONDARY_KDF_T_COST_MAX).contains(&t_cost)
+        || !(SECONDARY_KDF_P_COST_MIN..=SECONDARY_KDF_P_COST_MAX).contains(&p_cost)
+    {
+        return Err(StorageError::KeyDerivationFailed {
+            method: "secondary".to_string(),
+            reason: format!(
+                "Secondary KDF parameters out of bounds (m_kib={}, t_cost={}, p_cost={})",
+                m_kib, t_cost, p_cost
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// Derives a secondary slot wrapping key using explicit Argon2id parameters (even in test builds).
+pub fn derive_secondary_key_argon2(
+    secret: &str,
+    salt: &[u8; SALT_SIZE],
+    m_kib: u32,
+    t_cost: u32,
+    p_cost: u32,
+) -> Result<[u8; KEY_SIZE], StorageError> {
+    validate_secondary_kdf_params(m_kib, t_cost, p_cost)?;
+    let params = argon2::Params::new(m_kib, t_cost, p_cost, Some(KEY_SIZE)).map_err(|e| {
+        StorageError::KeyDerivationFailed {
+            method: "secondary".to_string(),
+            reason: e.to_string(),
+        }
+    })?;
+    let argon2 = argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params);
+    let mut key = [0u8; KEY_SIZE];
+    argon2
+        .hash_password_into(secret.as_bytes(), salt, &mut key)
+        .map_err(|e| StorageError::KeyDerivationFailed {
+            method: "secondary".to_string(),
+            reason: e.to_string(),
+        })?;
+    Ok(key)
+}
+
+/// Derives a secondary slot wrapping key (Argon2id in release; bounded fast SHA-256 in test-utils).
+pub(crate) fn derive_secondary_key(
+    secret: &str,
+    salt: &[u8; SALT_SIZE],
+    m_kib: u32,
+    t_cost: u32,
+    p_cost: u32,
+) -> Result<[u8; KEY_SIZE], StorageError> {
+    validate_secondary_kdf_params(m_kib, t_cost, p_cost)?;
+    #[cfg(any(test, feature = "test-utils"))]
+    {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(b"HMC_SEC_TEST_V1");
+        hasher.update(secret.as_bytes());
+        hasher.update(salt);
+        hasher.update(m_kib.to_le_bytes());
+        hasher.update(t_cost.to_le_bytes());
+        hasher.update(p_cost.to_le_bytes());
+        let result = hasher.finalize();
+        let mut key = [0u8; KEY_SIZE];
+        key.copy_from_slice(&result[..KEY_SIZE]);
+        Ok(key)
+    }
+    #[cfg(not(any(test, feature = "test-utils")))]
+    {
+        derive_secondary_key_argon2(secret, salt, m_kib, t_cost, p_cost)
     }
 }
 
@@ -147,6 +266,27 @@ pub(crate) fn derive_key_from_signing_key(
     }
 }
 
+/// Derives the mnemonic-vault wrapping key directly from raw BIP-39 entropy (never from signing_key).
+pub(crate) fn derive_key_from_entropy(
+    entropy: &[u8],
+    salt: &[u8; SALT_SIZE],
+) -> [u8; KEY_SIZE] {
+    let mut key = [0u8; KEY_SIZE];
+    hkdf::Hkdf::<sha2::Sha256>::new(Some(salt), entropy)
+        .expand(b"HMC_VAULT_ENTROPY_WRAP_V1", &mut key)
+        .expect("32 bytes is a valid HKDF output length");
+    key
+}
+
+/// Derives the AEAD key authenticating `.secondary_auth.json` scope binding from `file_key`.
+pub(crate) fn derive_scope_auth_key(file_key: &[u8; KEY_SIZE]) -> [u8; KEY_SIZE] {
+    let mut key = [0u8; KEY_SIZE];
+    hkdf::Hkdf::<sha2::Sha256>::new(None, file_key)
+        .expand(b"HMC_SECONDARY_SCOPE_AUTH_V1", &mut key)
+        .expect("32 bytes is a valid HKDF output length");
+    key
+}
+
 /// Derives the account-specific, domain-separated backup recovery key.
 pub fn derive_backup_envelope_key_from_identity(
     identity: &crate::models::profile::UserIdentity,
@@ -158,25 +298,55 @@ pub fn derive_backup_envelope_key_from_identity(
     key
 }
 
-/// Replaces only the exported password slot, preserving the data encryption key.
+/// Replaces only the exported password slots (`file_key` & `vault_key`), preserving the data encryption keys.
 pub fn repackage_profile_for_backup(
     bytes: &[u8],
     auth: &AuthMethod,
     protection: &crate::models::backup::BackupProtection<'_>,
 ) -> Result<Vec<u8>, StorageError> {
+    repackage_profile_for_backup_with_slot(bytes, auth, protection, None)
+}
+
+/// Backup repackaging supporting an optional local `SecondaryKeySlot` when exporting
+/// `MnemonicOnly` backups during an unlocked `DailyPay` or `ReceiveOnly` session.
+pub(crate) fn repackage_profile_for_backup_with_slot(
+    bytes: &[u8],
+    auth: &AuthMethod,
+    protection: &crate::models::backup::BackupProtection<'_>,
+    secondary_slot: Option<&SecondaryKeySlot>,
+) -> Result<Vec<u8>, StorageError> {
     use crate::models::backup::BackupProtection;
     use rand_core::{OsRng, RngCore};
     let mut container: ProfileStorageContainer = serde_json::from_slice(bytes)?;
-    let key = zeroize::Zeroizing::new(get_file_key(auth, &container)?);
+    let key = zeroize::Zeroizing::new(get_file_key_with_secondary(
+        auth,
+        &container,
+        secondary_slot,
+    )?);
+    let old_pw_salt = container.password_kdf_salt;
     OsRng.fill_bytes(&mut container.password_kdf_salt);
     match protection {
         BackupProtection::MnemonicOnly => {
-            OsRng.fill_bytes(&mut container.password_wrapped_key_with_nonce)
+            OsRng.fill_bytes(&mut container.password_wrapped_key_with_nonce);
+            OsRng.fill_bytes(&mut container.password_wrapped_vault_key_with_nonce);
         }
         BackupProtection::CustomBackupPassword(password) => {
             if password.is_empty() {
                 return Err(StorageError::EmptyPassword);
             }
+            let old_pw_key = zeroize::Zeroizing::new(match auth {
+                AuthMethod::Password(p) => derive_key_from_password(p, &old_pw_salt)?,
+                AuthMethod::SessionKey(sk) => *sk,
+                _ => {
+                    return Err(StorageError::InvalidAuthMethod {
+                        reason: "Master password or primary session key required for custom backup password".to_string(),
+                    });
+                }
+            });
+            let vault_key = zeroize::Zeroizing::new(
+                crypto::decrypt_data(&old_pw_key, &container.password_wrapped_vault_key_with_nonce)
+                    .map_err(|_| StorageError::AuthenticationFailed)?,
+            );
             let wrapping = zeroize::Zeroizing::new(derive_key_from_password(
                 password,
                 &container.password_kdf_salt,
@@ -184,6 +354,12 @@ pub fn repackage_profile_for_backup(
             container.password_wrapped_key_with_nonce = crypto::encrypt_data(&wrapping, &key)
                 .map_err(|e| StorageError::EncryptionFailed {
                     reason: e.to_string(),
+                })?;
+            container.password_wrapped_vault_key_with_nonce =
+                crypto::encrypt_data(&wrapping, &vault_key).map_err(|e| {
+                    StorageError::EncryptionFailed {
+                        reason: e.to_string(),
+                    }
                 })?;
         }
     }

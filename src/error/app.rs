@@ -136,4 +136,8 @@ pub enum AppError {
     /// Device mismatch (seal bound to different device).
     #[error("{message}")]
     DeviceMismatch { message: String },
+
+    /// Active session access mode lacks permission for the requested action.
+    #[error("Insufficient access mode: action requires '{required}', current mode is '{current}'")]
+    InsufficientAccessMode { required: String, current: String },
 }

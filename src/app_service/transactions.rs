@@ -15,6 +15,7 @@ use crate::models::voucher::{NewVoucherData, Voucher, VoucherSignature};
 use crate::models::voucher_standard_definition::VoucherStandardDefinition;
 use crate::services::voucher_validation;
 use crate::services::voucher_validation::StandardRegistry;
+use crate::storage::AccessMode;
 use crate::wallet::instance::VoucherStatus;
 use crate::wallet::{CreateBundleResult, MultiTransferRequest, ProcessBundleResult};
 use crate::Error;
@@ -30,6 +31,7 @@ impl AppService {
         data: NewVoucherData,
         password: Option<&str>,
     ) -> Result<Voucher, Error> {
+        self.require_access_mode(AccessMode::Full, password)?;
         // Pre-validation (possible without lock)
         let (verified_standard, standard_hash) =
             VoucherStandardDefinition::from_toml(standard_toml_content)?;
@@ -71,6 +73,7 @@ impl AppService {
         &mut self, request:MultiTransferRequest, standard_definitions_toml:&HashMap<String,String>,
         archive:Option<&FileVoucherArchive>, password:Option<&str>, network:Option<u8>,
     )->Result<CreateBundleResult,Error> {
+        self.require_access_mode(AccessMode::DailyPay, password)?;
         // Parse the TOML definitions BEFORE the lock/state swap occurs
         let mut verified_definitions = HashMap::new();
         for (uuid, toml_content) in standard_definitions_toml {
@@ -260,6 +263,7 @@ impl AppService {
         config: ContainerConfig,
         password: Option<&str>,
     ) -> Result<Vec<u8>, Error> {
+        self.require_access_mode(AccessMode::DailyPay, password)?;
         self.with_transactional_mut(password, |temp_wallet, identity, _, _| {
             // Create wrapper object with metadata
             let signature_data = DetachedSignature::Signature(VoucherSignature {
@@ -315,6 +319,7 @@ impl AppService {
         container_password: Option<&str>,
         wallet_password: Option<&str>,
     ) -> Result<String, Error> {
+        self.require_access_mode(AccessMode::DailyPay, wallet_password)?;
         let (verified_standard, _) = VoucherStandardDefinition::from_toml(
             standard_toml_content,
         )?;
@@ -465,6 +470,7 @@ impl AppService {
         signature_id: &str,
         wallet_password: Option<&str>,
     ) -> Result<(), Error> {
+        self.require_access_mode(AccessMode::DailyPay, wallet_password)?;
         self.with_transactional_mut(wallet_password, |temp_wallet, identity, _, _| {
             match temp_wallet.remove_signature(identity, local_instance_id, signature_id) {
                 Ok(()) => TransactionOutcome::Commit(()),
@@ -486,6 +492,7 @@ impl AppService {
         local_instance_id: &str,
         password: Option<&str>,
     ) -> Result<(), Error> {
+        self.require_access_mode(AccessMode::DailyPay, password)?;
         self.with_transactional_mut(password, |temp_wallet, identity, _, _| {
             match temp_wallet.delete_incomplete_voucher(local_instance_id, &identity.user_id) {
                 Ok(()) => TransactionOutcome::Commit(()),
