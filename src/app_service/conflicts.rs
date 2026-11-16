@@ -522,6 +522,20 @@ impl AppService {
         })
     }
 
+    /// Clears the recipient-owned regional mesh policy and prunes any orphaned
+    /// unresolved `None` intents (while keeping terminal/conflicted records intact).
+    pub fn clear_regional_mesh_authority(&mut self, password: Option<&str>) -> Result<(), Error> {
+        self.require_access_mode(crate::storage::AccessMode::Full, password)?;
+        self.with_transactional_mut(password, |wallet, _, _, _| {
+            wallet.profile.l2_regional_mesh_policy = None;
+            wallet
+                .profile
+                .l2_send_intents
+                .retain(|_, intent| intent.terminal_resolution.is_some());
+            TransactionOutcome::Commit(())
+        })
+    }
+
     /// Derives current authority from configured authenticated regional views.
     /// The expected nonce/purchase binding still requires the separate durable
     /// operation boundary; this observation alone never authorizes goods release.

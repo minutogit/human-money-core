@@ -1289,4 +1289,283 @@ mod tests {
         })
         .unwrap();
     }
+
+    #[test]
+    fn best_effort_l2_transfers_stay_ephemeral_allow_multi_split_and_never_hit_256_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let password = "best-effort-ephemeral-pw";
+        let (mut app, _) = test_utils::setup_service_with_profile(
+            dir.path(),
+            &ACTORS.test_user,
+            "BestEffort",
+            password,
+        );
+        let user = app.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+        let standard = test_utils::generate_signed_standard_toml(
+            "voucher_standards/freetaler_v1/standard.toml",
+        );
+        let (def, _) = crate::models::voucher_standard_definition::VoucherStandardDefinition::from_toml(&standard).unwrap();
+        let standards = std::collections::HashMap::from([(def.immutable.identity.uuid.clone(), standard.clone())]);
+
+        let voucher = app
+            .create_new_voucher(
+                &standard,
+                NewVoucherData {
+                    creator_profile: PublicProfile {
+                        id: Some(user),
+                        ..Default::default()
+                    },
+                    nominal_value: ValueDefinition {
+                        amount: "100".into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                Some(password),
+            )
+            .unwrap();
+
+        let id1 = app
+            .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
+            .unwrap()[0]
+            .local_instance_id
+            .clone();
+
+        // Split #1: 100 -> 30 + 70 change
+        let (res1, intents1) = app
+            .create_transfer_bundle_with_best_effort_l2(
+                crate::wallet::MultiTransferRequest {
+                    recipient_id: ACTORS.bob.user_id.clone(),
+                    sources: vec![crate::wallet::SourceTransfer {
+                        local_instance_id: id1,
+                        amount_to_send: "30".into(),
+                    }],
+                    notes: None,
+                    sender_profile_name: None,
+                    use_privacy_mode: Some(false),
+                    wot_sync_json: None,
+                    contact_card_json: None,
+                },
+                &standards,
+                None,
+                Some(password),
+                0,
+            )
+            .unwrap();
+        assert!(!res1.bundle_bytes.is_empty());
+        assert_eq!(intents1.len(), 1);
+        assert!(!intents1[0].request_bytes.is_empty());
+        assert!(!intents1[0].chain_request_bytes.is_empty());
+        assert!(intents1[0].created_change_local_id.is_some());
+        assert!(app.get_wallet().unwrap().profile.l2_send_intents.is_empty());
+
+        // Split #2 immediately on 70 change -> 25 + 45 change
+        let id2 = app
+            .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
+            .unwrap()
+            .into_iter()
+            .find(|v| v.status == crate::wallet::instance::VoucherStatus::Active)
+            .unwrap()
+            .local_instance_id;
+        let (_res2, intents2) = app
+            .create_transfer_bundle_with_best_effort_l2(
+                crate::wallet::MultiTransferRequest {
+                    recipient_id: ACTORS.bob.user_id.clone(),
+                    sources: vec![crate::wallet::SourceTransfer {
+                        local_instance_id: id2,
+                        amount_to_send: "25".into(),
+                    }],
+                    notes: None,
+                    sender_profile_name: None,
+                    use_privacy_mode: Some(false),
+                    wot_sync_json: None,
+                    contact_card_json: None,
+                },
+                &standards,
+                None,
+                Some(password),
+                0,
+            )
+            .unwrap();
+        assert_eq!(intents2.len(), 1);
+        assert!(app.get_wallet().unwrap().profile.l2_send_intents.is_empty());
+
+        // Full spend #3 immediately on remaining 45 -> 0
+        let id3 = app
+            .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
+            .unwrap()
+            .into_iter()
+            .find(|v| v.status == crate::wallet::instance::VoucherStatus::Active)
+            .unwrap()
+            .local_instance_id;
+        let (_res3, intents3) = app
+            .create_transfer_bundle_with_best_effort_l2(
+                crate::wallet::MultiTransferRequest {
+                    recipient_id: ACTORS.bob.user_id.clone(),
+                    sources: vec![crate::wallet::SourceTransfer {
+                        local_instance_id: id3,
+                        amount_to_send: "45".into(),
+                    }],
+                    notes: None,
+                    sender_profile_name: None,
+                    use_privacy_mode: Some(false),
+                    wot_sync_json: None,
+                    contact_card_json: None,
+                },
+                &standards,
+                None,
+                Some(password),
+                0,
+            )
+            .unwrap();
+        assert_eq!(intents3.len(), 1);
+        assert!(app.get_wallet().unwrap().profile.l2_send_intents.is_empty());
+
+        // Ephemeral builder never touches profile storage or hits the 256 cap.
+        let wallet = app.get_wallet().unwrap();
+        for i in 0..270 {
+            let built = wallet
+                .build_ephemeral_l2_send_intent(&format!("ephemeral-{i}"), &voucher, 0)
+                .unwrap();
+            assert!(!built.request_bytes.is_empty());
+        }
+        assert!(wallet.profile.l2_send_intents.is_empty());
+    }
+
+    #[test]
+    fn best_effort_l2_self_heals_orphaned_unresolved_intent_while_preserving_conflicted() {
+        let dir = tempfile::tempdir().unwrap();
+        let password = "self-heal-orphaned-pw";
+        let (mut app, _) = test_utils::setup_service_with_profile(
+            dir.path(),
+            &ACTORS.test_user,
+            "SelfHeal",
+            password,
+        );
+        let user = app.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+        let standard = test_utils::generate_signed_standard_toml(
+            "voucher_standards/freetaler_v1/standard.toml",
+        );
+        let (def, _) = crate::models::voucher_standard_definition::VoucherStandardDefinition::from_toml(&standard).unwrap();
+        let standards = std::collections::HashMap::from([(def.immutable.identity.uuid.clone(), standard.clone())]);
+
+        app.create_new_voucher(
+            &standard,
+            NewVoucherData {
+                creator_profile: PublicProfile {
+                    id: Some(user),
+                    ..Default::default()
+                },
+                nominal_value: ValueDefinition {
+                    amount: "100".into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            Some(password),
+        )
+        .unwrap();
+
+        let id1 = app
+            .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
+            .unwrap()[0]
+            .local_instance_id
+            .clone();
+
+        // Simulate legacy/bug state: durable split without regional mesh policy
+        app.create_transfer_bundle_with_l2_intents(
+            crate::wallet::MultiTransferRequest {
+                recipient_id: ACTORS.bob.user_id.clone(),
+                sources: vec![crate::wallet::SourceTransfer {
+                    local_instance_id: id1.clone(),
+                    amount_to_send: "30".into(),
+                }],
+                notes: None,
+                sender_profile_name: None,
+                use_privacy_mode: Some(false),
+                wot_sync_json: None,
+                contact_card_json: None,
+            },
+            &standards,
+            None,
+            Some(password),
+            0,
+        )
+        .unwrap();
+
+        let change_id = app
+            .pending_l2_send_intent(&id1)
+            .unwrap()
+            .created_change_local_id
+            .expect("split recorded change id");
+
+        // Durable call blocks the split change voucher as expected
+        let blocked = app.create_transfer_bundle_with_l2_intents(
+            crate::wallet::MultiTransferRequest {
+                recipient_id: ACTORS.bob.user_id.clone(),
+                sources: vec![crate::wallet::SourceTransfer {
+                    local_instance_id: change_id.clone(),
+                    amount_to_send: "20".into(),
+                }],
+                notes: None,
+                sender_profile_name: None,
+                use_privacy_mode: Some(false),
+                wot_sync_json: None,
+                contact_card_json: None,
+            },
+            &standards,
+            None,
+            Some(password),
+            0,
+        );
+        assert!(
+            matches!(blocked, Err(Error::Validation(crate::error::ValidationError::SecurityViolation(ref r))) if r.contains("Split change voucher is blocked")),
+            "{blocked:?}"
+        );
+
+        // Also seed an unrelated Conflicted intent to ensure it is NOT pruned
+        let template = app.pending_l2_send_intent(&id1).unwrap();
+        app.with_transactional_mut(Some(password), |wallet, _, _, _| {
+            let mut conflicted = template.clone();
+            conflicted.local_instance_id = "unrelated-conflicted-intent".into();
+            conflicted.created_change_local_id = None;
+            conflicted.terminal_resolution = Some(IntentTerminalResolution::Conflicted {
+                resolved_at_ms: 12_345,
+                observed_child: "abcd".into(),
+            });
+            wallet
+                .profile
+                .l2_send_intents
+                .insert(conflicted.local_instance_id.clone(), conflicted);
+            crate::app_service::TransactionOutcome::Commit(())
+        })
+        .unwrap();
+
+        // Best-effort L2 send with no l2_regional_mesh_policy clears the orphaned
+        // None intent, spends the change voucher, and preserves Conflicted intents.
+        let (_healed_res, _) = app
+            .create_transfer_bundle_with_best_effort_l2(
+                crate::wallet::MultiTransferRequest {
+                    recipient_id: ACTORS.bob.user_id.clone(),
+                    sources: vec![crate::wallet::SourceTransfer {
+                        local_instance_id: change_id,
+                        amount_to_send: "20".into(),
+                    }],
+                    notes: None,
+                    sender_profile_name: None,
+                    use_privacy_mode: Some(false),
+                    wot_sync_json: None,
+                    contact_card_json: None,
+                },
+                &standards,
+                None,
+                Some(password),
+                0,
+            )
+            .unwrap();
+
+        let remaining_intents = &app.get_wallet().unwrap().profile.l2_send_intents;
+        assert!(!remaining_intents.contains_key(&id1));
+        assert!(remaining_intents.contains_key("unrelated-conflicted-intent"));
+    }
 }

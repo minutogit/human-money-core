@@ -87,6 +87,13 @@ fn derive_deterministic_change_key(
     )
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum L2TransferMode {
+    Offline,
+    BestEffortEphemeral(u8),
+    DurableIntent(u8),
+}
+
 impl Wallet {
     /// Creates a `TransactionBundle`, packages it, and updates the wallet state.
     /// This is now a private helper method.
@@ -990,7 +997,35 @@ impl Wallet {
         request: MultiTransferRequest,
         archive: Option<&FileVoucherArchive>,
     ) -> Result<CreateBundleResult, VoucherCoreError> {
-        self.execute_multi_transfer_and_bundle_inner(identity,standard_definitions,request,archive,None)
+        self.execute_multi_transfer_and_bundle_inner(
+            identity,
+            standard_definitions,
+            request,
+            archive,
+            L2TransferMode::Offline,
+        )
+        .map(|(res, _)| res)
+    }
+
+    /// Builds the L1 bundle and ephemeral L2 payloads without persisting
+    /// blocking intents in the wallet profile. Self-heals orphaned unresolved
+    /// intents if no Regional Mesh policy is configured.
+    pub(crate) fn execute_multi_transfer_and_bundle_with_best_effort_l2(
+        &mut self,
+        identity: &UserIdentity,
+        standard_definitions: &HashMap<String, VoucherStandardDefinition>,
+        request: MultiTransferRequest,
+        archive: Option<&FileVoucherArchive>,
+        network: u8,
+    ) -> Result<(CreateBundleResult, Vec<crate::models::l2_intent::L2SendIntent>), VoucherCoreError>
+    {
+        self.execute_multi_transfer_and_bundle_inner(
+            identity,
+            standard_definitions,
+            request,
+            archive,
+            L2TransferMode::BestEffortEphemeral(network),
+        )
     }
 
     /// Builds the L1 bundle and durable-intent state together; the host commits
@@ -999,18 +1034,42 @@ impl Wallet {
         &mut self, identity:&UserIdentity, standard_definitions:&HashMap<String,VoucherStandardDefinition>,
         request:MultiTransferRequest, archive:Option<&FileVoucherArchive>, network:u8,
     )->Result<CreateBundleResult,VoucherCoreError> {
-        self.execute_multi_transfer_and_bundle_inner(identity,standard_definitions,request,archive,Some(network))
+        self.execute_multi_transfer_and_bundle_inner(
+            identity,
+            standard_definitions,
+            request,
+            archive,
+            L2TransferMode::DurableIntent(network),
+        )
+        .map(|(res, _)| res)
     }
 
     fn execute_multi_transfer_and_bundle_inner(
-        &mut self, identity:&UserIdentity, standard_definitions:&HashMap<String,VoucherStandardDefinition>,
-        request:MultiTransferRequest, archive:Option<&FileVoucherArchive>, network:Option<u8>,
-    )->Result<CreateBundleResult,VoucherCoreError> {
+        &mut self,
+        identity: &UserIdentity,
+        standard_definitions: &HashMap<String, VoucherStandardDefinition>,
+        request: MultiTransferRequest,
+        archive: Option<&FileVoucherArchive>,
+        mode: L2TransferMode,
+    ) -> Result<(CreateBundleResult, Vec<crate::models::l2_intent::L2SendIntent>), VoucherCoreError>
+    {
         // TRANSACTIONAL APPROACH:
         // 1. Create a temporary copy of the wallet. All changes are
         //    initially performed on this copy.
         let mut temp_wallet = self.clone();
+        if matches!(mode, L2TransferMode::BestEffortEphemeral(_))
+            && temp_wallet.profile.l2_regional_mesh_policy.is_none()
+        {
+            // Self-heal orphaned unresolved intents created before Regional Mesh
+            // authority was configured so split-change vouchers are not locked forever.
+            // Any terminal Conflicted/Confirmed/Expired intents and quarantines stay intact.
+            temp_wallet
+                .profile
+                .l2_send_intents
+                .retain(|_, intent| intent.terminal_resolution.is_some());
+        }
         let mut vouchers_for_bundle: Vec<Voucher> = Vec::new();
+        let mut ephemeral_intents: Vec<crate::models::l2_intent::L2SendIntent> = Vec::new();
         // NEW: Initialize list for source details
         let mut involved_sources_details: Vec<super::types::InvolvedVoucherInfo> = Vec::new();
 
@@ -1108,17 +1167,44 @@ impl Wallet {
                 request.sender_profile_name.clone(),
             )?;
 
-            if let Some(network) = network {
-                // The input local ID is the durable transport handle. It stays
-                // bound to the exact spent branch, independently of split change.
-                temp_wallet.stage_l2_send_intent(&source.local_instance_id, &new_voucher, network)?;
-                if let Some(last_tx) = new_voucher.transactions.last() {
-                    if last_tx.sender_remaining_amount.is_some() {
-                        let change_id = Self::calculate_local_instance_id(&new_voucher, &identity.user_id)?;
-                        if let Some(intent_mut) = temp_wallet.profile.l2_send_intents.get_mut(&source.local_instance_id) {
-                            intent_mut.created_change_local_id = Some(change_id);
+            match mode {
+                L2TransferMode::Offline => {}
+                L2TransferMode::BestEffortEphemeral(network) => {
+                    let mut intent = temp_wallet.build_ephemeral_l2_send_intent(
+                        &source.local_instance_id,
+                        &new_voucher,
+                        network,
+                    )?;
+                    if let Some(last_tx) = new_voucher.transactions.last() {
+                        if last_tx.sender_remaining_amount.is_some() {
+                            let change_id =
+                                Self::calculate_local_instance_id(&new_voucher, &identity.user_id)?;
+                            intent.created_change_local_id = Some(change_id);
                         }
                     }
+                    ephemeral_intents.push(intent);
+                }
+                L2TransferMode::DurableIntent(network) => {
+                    // The input local ID is the durable transport handle. It stays
+                    // bound to the exact spent branch, independently of split change.
+                    let mut staged = temp_wallet.stage_l2_send_intent(
+                        &source.local_instance_id,
+                        &new_voucher,
+                        network,
+                    )?;
+                    if let Some(last_tx) = new_voucher.transactions.last() {
+                        if last_tx.sender_remaining_amount.is_some() {
+                            let change_id =
+                                Self::calculate_local_instance_id(&new_voucher, &identity.user_id)?;
+                            if let Some(intent_mut) =
+                                temp_wallet.profile.l2_send_intents.get_mut(&source.local_instance_id)
+                            {
+                                intent_mut.created_change_local_id = Some(change_id.clone());
+                            }
+                            staged.created_change_local_id = Some(change_id);
+                        }
+                    }
+                    ephemeral_intents.push(staged);
                 }
             }
             vouchers_for_bundle.push(new_voucher);
@@ -1209,12 +1295,15 @@ impl Wallet {
             }
         }
 
-        Ok(CreateBundleResult {
-            bundle_bytes: container_bytes,
-            bundle_id: header.bundle_id,
-            involved_sources_details,
-            forensic_archive_incomplete,
-        })
+        Ok((
+            CreateBundleResult {
+                bundle_bytes: container_bytes,
+                bundle_id: header.bundle_id,
+                involved_sources_details,
+                forensic_archive_incomplete,
+            },
+            ephemeral_intents,
+        ))
     }
 
     /// Helper function for stateless seed recovery.

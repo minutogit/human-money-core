@@ -57,7 +57,35 @@ impl AppService {
         archive: Option<&FileVoucherArchive>,
         password: Option<&str>,
     ) -> Result<CreateBundleResult, Error> {
-        self.create_transfer_bundle_inner(request,standard_definitions_toml,archive,password,None)
+        self.create_transfer_bundle_inner(
+            request,
+            standard_definitions_toml,
+            archive,
+            password,
+            crate::wallet::L2TransferMode::Offline,
+        )
+        .map(|(res, _)| res)
+    }
+
+    /// Commits the signed L1 transfer without persisting blocking L2 send intents,
+    /// returning ephemeral L2 lock payloads for best-effort broadcast when no
+    /// Regional Mesh reconciliation authority is active. Also self-heals orphaned
+    /// unresolved intents if `l2_regional_mesh_policy` is `None`.
+    pub fn create_transfer_bundle_with_best_effort_l2(
+        &mut self,
+        request: MultiTransferRequest,
+        standard_definitions_toml: &HashMap<String, String>,
+        archive: Option<&FileVoucherArchive>,
+        password: Option<&str>,
+        network: u8,
+    ) -> Result<(CreateBundleResult, Vec<crate::models::l2_intent::L2SendIntent>), Error> {
+        self.create_transfer_bundle_inner(
+            request,
+            standard_definitions_toml,
+            archive,
+            password,
+            crate::wallet::L2TransferMode::BestEffortEphemeral(network),
+        )
     }
 
     /// Atomically commits the signed L1 transfer and exact outbound L2 bytes.
@@ -66,13 +94,24 @@ impl AppService {
         &mut self, request:MultiTransferRequest, standard_definitions_toml:&HashMap<String,String>,
         archive:Option<&FileVoucherArchive>, password:Option<&str>, network:u8,
     )->Result<CreateBundleResult,Error> {
-        self.create_transfer_bundle_inner(request,standard_definitions_toml,archive,password,Some(network))
+        self.create_transfer_bundle_inner(
+            request,
+            standard_definitions_toml,
+            archive,
+            password,
+            crate::wallet::L2TransferMode::DurableIntent(network),
+        )
+        .map(|(res, _)| res)
     }
 
     fn create_transfer_bundle_inner(
-        &mut self, request:MultiTransferRequest, standard_definitions_toml:&HashMap<String,String>,
-        archive:Option<&FileVoucherArchive>, password:Option<&str>, network:Option<u8>,
-    )->Result<CreateBundleResult,Error> {
+        &mut self,
+        request: MultiTransferRequest,
+        standard_definitions_toml: &HashMap<String, String>,
+        archive: Option<&FileVoucherArchive>,
+        password: Option<&str>,
+        mode: crate::wallet::L2TransferMode,
+    ) -> Result<(CreateBundleResult, Vec<crate::models::l2_intent::L2SendIntent>), Error> {
         self.require_access_mode(AccessMode::DailyPay, password)?;
         // Parse the TOML definitions BEFORE the lock/state swap occurs
         let mut verified_definitions = HashMap::new();
@@ -82,9 +121,32 @@ impl AppService {
         }
 
         let res = self.with_transactional_mut(password, |temp_wallet, identity, _, _| {
-            let created = match network {
-                Some(network) => temp_wallet.execute_multi_transfer_and_bundle_with_l2_intents(identity,&verified_definitions,request,archive,network),
-                None => temp_wallet.execute_multi_transfer_and_bundle(identity,&verified_definitions,request,archive),
+            let created = match mode {
+                crate::wallet::L2TransferMode::Offline => temp_wallet
+                    .execute_multi_transfer_and_bundle(
+                        identity,
+                        &verified_definitions,
+                        request,
+                        archive,
+                    )
+                    .map(|res| (res, Vec::new())),
+                crate::wallet::L2TransferMode::BestEffortEphemeral(network) => temp_wallet
+                    .execute_multi_transfer_and_bundle_with_best_effort_l2(
+                        identity,
+                        &verified_definitions,
+                        request,
+                        archive,
+                        network,
+                    ),
+                crate::wallet::L2TransferMode::DurableIntent(network) => temp_wallet
+                    .execute_multi_transfer_and_bundle_with_l2_intents(
+                        identity,
+                        &verified_definitions,
+                        request,
+                        archive,
+                        network,
+                    )
+                    .map(|res| (res, Vec::new())),
             };
             match created {
                 Ok(create_result) => TransactionOutcome::Commit(create_result),
