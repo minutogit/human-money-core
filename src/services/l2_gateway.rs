@@ -677,10 +677,10 @@ pub fn verify_lock_entry_proof(
             .ok_or_else(|| invalid_l2("depth == 0 LockEntry missing root_mig_sig"))?;
         if let Some(cmp) = creator_mig_pub {
             if !verify_root_mig_auth(
-                cmp,
                 anchor_id,
                 &lock_entry.slot,
                 &lock_entry.sender_pubkey,
+                cmp,
                 &rms,
             ) {
                 return Err(invalid_l2("root_mig_sig invalid for creator_mig_pub"));

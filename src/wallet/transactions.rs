@@ -158,10 +158,20 @@ impl Wallet {
         let primary_anchored = vouchers.iter().find(|v| v.layer2_anchor.is_some());
         let anchor_manifest = primary_anchored
             .and_then(|v| v.layer2_anchor)
-            .and_then(|aid| self.profile.l2_anchor_manifests.get(&hex::encode(aid)).cloned());
+            .and_then(|aid| {
+                self.profile
+                    .l2_anchor_manifests
+                    .get(&hex::encode(aid))
+                    .cloned()
+            });
         let genesis_tickets = primary_anchored
             .and_then(|v| v.layer2_anchor)
-            .and_then(|aid| self.profile.l2_genesis_tickets.get(&hex::encode(aid)).cloned())
+            .and_then(|aid| {
+                self.profile
+                    .l2_genesis_tickets
+                    .get(&hex::encode(aid))
+                    .cloned()
+            })
             .unwrap_or_default();
         let root_mig_sig = primary_anchored
             .and_then(|v| v.transactions.first())
@@ -397,10 +407,10 @@ impl Wallet {
             {
                 let root_slot = humoco_proto::derive_slot(&expected_anchor, &slot_ds);
                 if humoco_proto::verify_root_mig_auth(
-                    &manifest.authority.creator_mig_pub,
                     &expected_anchor,
                     &root_slot,
                     &sender_pub,
+                    &manifest.authority.creator_mig_pub,
                     &rms,
                 ) {
                     self.profile
@@ -436,9 +446,10 @@ impl Wallet {
                                 .entry(init.t_id.clone())
                                 .or_default();
                             for qc in &verified_qcs {
-                                if !entry.iter().any(|e| {
-                                    e.slot == qc.slot && e.child_lock == qc.child_lock
-                                }) {
+                                if !entry
+                                    .iter()
+                                    .any(|e| e.slot == qc.slot && e.child_lock == qc.child_lock)
+                                {
                                     entry.push(qc.clone());
                                 }
                             }
@@ -1103,8 +1114,13 @@ impl Wallet {
         request: MultiTransferRequest,
         archive: Option<&FileVoucherArchive>,
         pow_base_bits: u32,
-    ) -> Result<(CreateBundleResult, Vec<crate::models::l2_intent::L2SendIntent>), VoucherCoreError>
-    {
+    ) -> Result<
+        (
+            CreateBundleResult,
+            Vec<crate::models::l2_intent::L2SendIntent>,
+        ),
+        VoucherCoreError,
+    > {
         self.execute_multi_transfer_and_bundle_inner(
             identity,
             standard_definitions,
@@ -1141,8 +1157,13 @@ impl Wallet {
         request: MultiTransferRequest,
         archive: Option<&FileVoucherArchive>,
         mode: L2TransferMode,
-    ) -> Result<(CreateBundleResult, Vec<crate::models::l2_intent::L2SendIntent>), VoucherCoreError>
-    {
+    ) -> Result<
+        (
+            CreateBundleResult,
+            Vec<crate::models::l2_intent::L2SendIntent>,
+        ),
+        VoucherCoreError,
+    > {
         // TRANSACTIONAL APPROACH:
         // 1. Create a temporary copy of the wallet. All changes are
         //    initially performed on this copy.
@@ -1297,8 +1318,10 @@ impl Wallet {
                         if last_tx.sender_remaining_amount.is_some() {
                             let change_id =
                                 Self::calculate_local_instance_id(&new_voucher, &identity.user_id)?;
-                            if let Some(intent_mut) =
-                                temp_wallet.profile.l2_send_intents.get_mut(&source.local_instance_id)
+                            if let Some(intent_mut) = temp_wallet
+                                .profile
+                                .l2_send_intents
+                                .get_mut(&source.local_instance_id)
                             {
                                 intent_mut.created_change_local_id = Some(change_id.clone());
                             }
@@ -1319,17 +1342,18 @@ impl Wallet {
         // archiving pass (the bundle creation below consumes the originals).
         let transferred_states = vouchers_for_bundle.clone();
 
-        let (container_bytes, header) = temp_wallet.create_and_encrypt_transaction_bundle_with_wot(
-            identity,
-            vouchers_for_bundle,
-            &request.recipient_id,
-            request.notes,
-            fingerprints_to_send,
-            quarantine_pairs_to_send,
-            request.sender_profile_name,
-            request.wot_sync_json,
-            request.contact_card_json,
-        )?;
+        let (container_bytes, header) = temp_wallet
+            .create_and_encrypt_transaction_bundle_with_wot(
+                identity,
+                vouchers_for_bundle,
+                &request.recipient_id,
+                request.notes,
+                fingerprints_to_send,
+                quarantine_pairs_to_send,
+                request.sender_profile_name,
+                request.wot_sync_json,
+                request.contact_card_json,
+            )?;
 
         // 4. **Commit:** If all operations were successful, replace the
         //    original wallet state with that of the temporary instance.
@@ -1447,7 +1471,9 @@ impl Wallet {
                 "next_key_seed",
             )
         {
-            if let Ok((x_eph, p_eph, vk)) = crate::services::crypto::derive_stealth_secret_key(&identity.signing_key, &seed_arr) {
+            if let Ok((x_eph, p_eph, vk)) =
+                crate::services::crypto::derive_stealth_secret_key(&identity.signing_key, &seed_arr)
+            {
                 let candidate_hash = crate::services::crypto::get_hash(p_eph.compress().as_bytes());
                 if Some(&candidate_hash) == last_tx.receiver_ephemeral_pub_hash.as_ref() {
                     return Ok(crate::services::crypto::EphemeralKey::Stealth {
@@ -1487,11 +1513,13 @@ impl Wallet {
                 })?;
 
             let id_for_prefix = last_tx.sender_id.as_deref().unwrap_or(&identity.user_id);
-            let sender_id_prefix =
-                crate::services::crypto::get_prefix_from_user_id(id_for_prefix);
+            let sender_id_prefix = crate::services::crypto::get_prefix_from_user_id(id_for_prefix);
 
             let holder_secret = crate::services::crypto::derive_holder_ephemeral_key(
-                &identity.signing_key, &nonce_bytes, sender_id_prefix)?;
+                &identity.signing_key,
+                &nonce_bytes,
+                sender_id_prefix,
+            )?;
             return Ok(holder_secret);
         }
 
