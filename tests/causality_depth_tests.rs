@@ -95,6 +95,7 @@ fn build_voucher(depth: usize, standard: VoucherStandardDefinition, standard_has
             id: Some(creator_id.clone()),
             ..Default::default()
         },
+        layer2_anchor: None,
         transactions: vec![],
         signatures: vec![],
     };

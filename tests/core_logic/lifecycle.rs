@@ -1036,6 +1036,7 @@ fn test_secure_voucher_transfer_via_encrypted_bundle() {
         },
         collateral: Some(Collateral::default()),
         creator_profile: alice_creator,
+        layer2_anchor: None,
     };
 
     // Re-signed mutated clone (see AUDIT-M03-010 note above).

@@ -1,44 +1,46 @@
 //! # src/wallet/reconciliation.rs
 //!
-//! Two-Tier Ingress Safety and Voucher Reconciliation logic for Layer 2.
+//! Two-Tier Ingress Safety and Voucher Reconciliation logic for Sync Locks (`CORE-020`).
 //!
-//! ## Two-Tier Ingress Safety Architecture:
-//! - **Tier 1 (Macro-Check - WalletSeal / State Anchor):**
-//!   On startup or sync, the wallet checks its State Anchor (`build_anchor_status_query`).
-//!   If `AnchorSyncVerdict::Synchronized`, the entire wallet (all vouchers bound in
-//!   `voucher_merkle_root`) is guaranteed to be consistent with Layer-2 in O(1).
-//!   No per-voucher checks are needed.
-//! - **Tier 2 (Micro-Check - Voucher-Level Reconciliation):**
-//!   If Tier 1 detects a rollback (`AnchorSyncVerdict::RollbackDetected`, e.g. after
-//!   restoring a backup), or when performing a targeted pre-payment check at checkout,
-//!   individual voucher outputs are queried via `POST /v1/status`.
-//!   - `UnspentSafe` (HTTP 404): No successor lock exists. The voucher output is unspent and safe to use.
-//!   - `AlreadySpent` (HTTP 200): A child lock exists. The voucher was already spent.
-//!     The wallet marks it as `VoucherStatus::Archived` and updates balances.
+//! - **Tier 1 (Local Rollback Guard via `WalletSeal`):** Prevents local/stale restore rollback.
+//! - **Tier 2 (Static 605-byte Sync Lock Reads):** Queries `<read_url>/<YYYY-QN>/<bucket>/<file_S>.lock`
+//!   for the voucher's next outgoing spend slot (`derive_slot(anchor_id, outgoing_ds_tag)`) or
+//!   historical hop slots.
+//!   - `None` (HTTP 404): No successor lock exists on committee storage; voucher output stays safe.
+//!   - `Some(entry)` (HTTP 200, 605 bytes): Verifies `LockEntry` proof & AEAD payload against
+//!     `(anchor_id, expected_outgoing_ds_tag, expected_holder_pub)` before transitioning to
+//!     [`VoucherStatus::Archived`].
 
 use crate::error::VoucherCoreError;
-use crate::models::layer2_api::{
-    L2AuthPayload, L2LockEntry, L2StatusQuery, L2Verdict, VoucherReconciliationResult,
-};
+use crate::models::layer2_api::{AnchorManifest, LockEntry, VoucherReconciliationResult};
 use crate::models::profile::UserIdentity;
 use crate::services::l2_gateway;
-use crate::wallet::instance::VoucherStatus;
 use crate::wallet::Wallet;
-use rand_core::{OsRng, RngCore};
+use crate::wallet::instance::VoucherStatus;
+use humoco_proto::{
+    crypto::{derive_bucket, derive_slot, derive_slot_file_id},
+    retention::format_quarter,
+};
+
+/// Static Sync Lock read target computed offline for one voucher slot across its committee.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VoucherLockReadTarget {
+    pub anchor_id: [u8; 32],
+    pub ds_tag: [u8; 32],
+    pub slot: [u8; 32],
+    /// Per-server static read paths relative to `read_url`: `<YYYY-QN>/<bucket_hex>/<file_S_hex>.lock`.
+    pub server_paths: Vec<(humoco_proto::ServerEntry, String)>,
+}
 
 impl Wallet {
-    /// Builds an `L2StatusQuery` (read query) for the current status of an individual voucher.
-    ///
-    /// Locates the voucher instance in `self.voucher_store.vouchers` (matching either
-    /// `local_instance_id` or `voucher.voucher_id`), extracts its `layer2_voucher_id`,
-    /// derives the next outgoing spend `ds_tag` from the latest transaction and current holder identity,
-    /// generates locator prefixes for LCA resolution, and packs the query with a fresh ephemeral auth key.
-    pub fn build_voucher_status_query(
+    /// Computes deterministic static `<YYYY-QN>/<bucket>/<file_S>.lock` targets for the voucher's
+    /// next outgoing spend slot across every server in `manifest`.
+    pub fn build_voucher_read_targets(
         &self,
         identity: &UserIdentity,
         voucher_id_or_local_id: &str,
-        read_quorum: u8,
-    ) -> Result<L2StatusQuery, VoucherCoreError> {
+        manifest: Option<&AnchorManifest>,
+    ) -> Result<VoucherLockReadTarget, VoucherCoreError> {
         let instance = self
             .voucher_store
             .vouchers
@@ -50,58 +52,81 @@ impl Wallet {
             .or_else(|| self.voucher_store.vouchers.get(voucher_id_or_local_id))
             .ok_or_else(|| VoucherCoreError::VoucherNotFound(voucher_id_or_local_id.to_string()))?;
 
-        let layer2_voucher_id = l2_gateway::extract_layer2_voucher_id(&instance.voucher)?;
+        let anchor_id = instance.voucher.layer2_anchor.ok_or_else(|| {
+            VoucherCoreError::Validation(crate::error::ValidationError::SecurityViolation(
+                "offline voucher (N=0) has no Sync Lock committee".into(),
+            ))
+        })?;
+        let owned_manifest;
+        let manifest_ref = match manifest {
+            Some(m) => m,
+            None => {
+                owned_manifest = self
+                    .profile
+                    .l2_anchor_manifests
+                    .get(&hex::encode(anchor_id))
+                    .cloned()
+                    .ok_or_else(|| {
+                        VoucherCoreError::Validation(
+                            crate::error::ValidationError::SecurityViolation(
+                                "AnchorManifest missing for voucher".into(),
+                            ),
+                        )
+                    })?;
+                &owned_manifest
+            }
+        };
 
         let last_tx = instance
             .voucher
             .transactions
             .last()
-            .ok_or_else(|| crate::Error::Wallet(crate::error::WalletError::MissingTransactions))?;
-
+            .ok_or(crate::Error::Wallet(crate::error::WalletError::MissingTransactions))?;
         let prev_hash = crate::services::crypto::get_hash(
             crate::services::utils::to_canonical_json(last_tx)?,
         );
         let holder_ephem = self.rederive_secret_seed(&instance.voucher, identity)?;
         let holder_pub_bs58 =
             bs58::encode(holder_ephem.verifying_key().to_bytes()).into_string();
-        let challenge_ds_tag = crate::services::crypto::get_ds_tag(&prev_hash, &holder_pub_bs58)?;
-        let locator_prefixes = l2_gateway::generate_locator_prefixes(&instance.voucher);
+        let ds_tag_str = crate::services::crypto::get_ds_tag(&prev_hash, &holder_pub_bs58)?;
+        let ds_tag = crate::services::crypto::decode_bs58_fixed::<32>(&ds_tag_str, "ds_tag")?;
+        let slot = derive_slot(&anchor_id, &ds_tag);
+        let quarter_dir = format_quarter(manifest_ref.retain_until_quarter).map_err(|e| {
+            VoucherCoreError::Validation(crate::error::ValidationError::SecurityViolation(e.into()))
+        })?;
 
-        let mut ephemeral_key = [0u8; 32];
-        OsRng.fill_bytes(&mut ephemeral_key);
-        let auth = L2AuthPayload {
-            ephemeral_pubkey: ephemeral_key,
-            auth_signature: None,
-        };
+        let server_paths = manifest_ref
+            .servers
+            .iter()
+            .map(|srv| {
+                let bucket = derive_bucket(&anchor_id, &srv.lock_pub);
+                let file_id = derive_slot_file_id(&slot, &srv.lock_pub);
+                let rel_path = format!(
+                    "{quarter_dir}/{}/{}.lock",
+                    hex::encode(bucket),
+                    hex::encode(file_id)
+                );
+                (srv.clone(), rel_path)
+            })
+            .collect();
 
-        Ok(L2StatusQuery {
-            auth,
-            layer2_voucher_id,
-            challenge_ds_tag,
-            locator_prefixes,
-            read_quorum,
+        Ok(VoucherLockReadTarget {
+            anchor_id,
+            ds_tag,
+            slot,
+            server_paths,
         })
     }
 
-    /// Reconciles an individual voucher's status against the outcome of a Layer-2 status query.
-    ///
-    /// # Two-Tier Ingress Safety Architecture:
-    /// In Tier 1, a `WalletSeal` (State Anchor) check verifies wallet-wide synchronization in O(1).
-    /// When Tier 1 detects a rollback (e.g. after restoring an outdated backup), or when performing
-    /// an explicit pre-spend safety check, Tier 2 executes targeted voucher status queries.
-    ///
-    /// - `successor_lock == None` (HTTP 404): No successor lock exists on Layer 2. The voucher
-    ///   output is unspent and safe to use. Status remains [`VoucherStatus::Active`].
-    /// - `successor_lock == Some(lock)` (HTTP 200): A successor lock exists on Layer 2. The voucher
-    ///   output was already spent remotely. Cryptographically verifies the successor proof against
-    ///   the expected outgoing spend `ds_tag` and holder public key before transitioning the voucher to
-    ///   [`VoucherStatus::Archived`], immediately removing it from available balances and future
-    ///   spending pipelines (preserving [`VoucherStatus::Quarantined`] if already quarantined).
+    /// Reconciles an individual voucher's status against an observed 605-byte successor `LockEntry`
+    /// read from the voucher's next outgoing spend slot (`None` if all servers returned 404).
     pub fn reconcile_voucher_state(
         &mut self,
         identity: &UserIdentity,
         voucher_id_or_local_id: &str,
-        successor_lock: Option<&L2LockEntry>,
+        successor_entry: Option<&LockEntry>,
+        anchor_manifest: Option<&AnchorManifest>,
+        pow_base_bits: u32,
     ) -> Result<VoucherReconciliationResult, VoucherCoreError> {
         let (local_id, instance) = self
             .voucher_store
@@ -113,21 +138,28 @@ impl Wallet {
             .map(|(k, v)| (k.clone(), v.clone()))
             .ok_or_else(|| VoucherCoreError::VoucherNotFound(voucher_id_or_local_id.to_string()))?;
 
-        match successor_lock {
-            None => {
-                // Case A: 404 Not Found -> No successor lock exists.
-                // The voucher remains VoucherStatus::Active (safe to spend).
-                Ok(VoucherReconciliationResult::UnspentSafe)
-            }
-            Some(lock) => {
-                // Case B: 200 OK -> Child lock exists. The voucher was already spent remotely.
+        match successor_entry {
+            None => Ok(VoucherReconciliationResult::UnspentSafe),
+            Some(entry) => {
+                let anchor_id = instance.voucher.layer2_anchor.ok_or_else(|| {
+                    VoucherCoreError::Validation(crate::error::ValidationError::SecurityViolation(
+                        "offline N=0 voucher cannot reconcile Sync Lock entry".into(),
+                    ))
+                })?;
+                let creator_mig_pub = anchor_manifest
+                    .or_else(|| {
+                        self.profile
+                            .l2_anchor_manifests
+                            .get(&hex::encode(anchor_id))
+                    })
+                    .map(|m| m.authority.creator_mig_pub);
+
                 let last_tx = instance
                     .voucher
                     .transactions
                     .last()
-                    .ok_or_else(|| crate::Error::Wallet(crate::error::WalletError::MissingTransactions))?;
-
-                let lock_t_id_str = bs58::encode(lock.t_id).into_string();
+                    .ok_or(crate::Error::Wallet(crate::error::WalletError::MissingTransactions))?;
+                let lock_t_id_str = bs58::encode(entry.child_lock).into_string();
                 if lock_t_id_str == last_tx.t_id {
                     return Err(VoucherCoreError::Validation(
                         crate::error::ValidationError::SecurityViolation(
@@ -142,16 +174,24 @@ impl Wallet {
                     crate::services::utils::to_canonical_json(last_tx)?,
                 );
                 let holder_ephem = self.rederive_secret_seed(&instance.voucher, identity)?;
-                let expected_holder_pub =
-                    bs58::encode(holder_ephem.verifying_key().to_bytes()).into_string();
+                let holder_pub_bytes = holder_ephem.verifying_key().to_bytes();
+                let expected_holder_pub = bs58::encode(holder_pub_bytes).into_string();
                 let expected_outgoing_ds_tag =
                     crate::services::crypto::get_ds_tag(&prev_hash, &expected_holder_pub)?;
+                let expected_ds_tag_bytes = crate::services::crypto::decode_bs58_fixed::<32>(
+                    &expected_outgoing_ds_tag,
+                    "outgoing_ds_tag",
+                )?;
 
                 l2_gateway::verify_lock_entry_proof(
-                    lock,
+                    entry,
+                    &anchor_id,
+                    &expected_ds_tag_bytes,
                     &expected_l2_voucher_id,
-                    Some(&expected_holder_pub),
-                    &expected_outgoing_ds_tag,
+                    creator_mig_pub.as_ref(),
+                    Some(&holder_pub_bytes),
+                    pow_base_bits,
+                    None,
                 )?;
 
                 if !matches!(instance.status, VoucherStatus::Quarantined { .. }) {
@@ -164,19 +204,16 @@ impl Wallet {
         }
     }
 
-    /// Reconciles an individual voucher's status when Layer 2 returns `MissingLocks`.
-    ///
-    /// If `anchor_lock` is attached, verifies its cryptographic proof against the historical
-    /// transaction matching `sync_point`. If the anchor lock's transaction ID diverges from
-    /// our local history at that hop, an upstream double-spend is detected: the voucher is
-    /// immediately quarantined and `VoucherReconciliationResult::ConflictDetected` is returned.
-    /// If the anchor lock matches or `anchor_lock` is `None`, returns `VoucherReconciliationResult::UnspentSafe`.
-    pub fn reconcile_voucher_missing_locks(
+    /// Reconciles a historical hop (`hop_index < voucher.transactions.len()`) against a stored
+    /// 605-byte `LockEntry` from a Sync Lock server. If a valid competing `child_lock` is found on
+    /// that slot, quarantines the voucher and returns `ConflictDetected`.
+    pub fn reconcile_voucher_hop_entry(
         &mut self,
-        _identity: &UserIdentity,
         voucher_id_or_local_id: &str,
-        sync_point: &str,
-        anchor_lock: Option<&L2LockEntry>,
+        hop_index: usize,
+        observed_entry: Option<&LockEntry>,
+        anchor_manifest: Option<&AnchorManifest>,
+        pow_base_bits: u32,
     ) -> Result<VoucherReconciliationResult, VoucherCoreError> {
         let (local_id, instance) = self
             .voucher_store
@@ -188,95 +225,67 @@ impl Wallet {
             .map(|(k, v)| (k.clone(), v.clone()))
             .ok_or_else(|| VoucherCoreError::VoucherNotFound(voucher_id_or_local_id.to_string()))?;
 
-        let Some(entry) = anchor_lock else {
+        let Some(entry) = observed_entry else {
             return Ok(VoucherReconciliationResult::UnspentSafe);
         };
-
-        let expected_l2_voucher_id = l2_gateway::extract_layer2_voucher_id(&instance.voucher)?;
-
-        let hop_tx = if sync_point == "genesis" {
-            instance.voucher.transactions.first()
-        } else {
-            instance.voucher.transactions.iter().find(|tx| {
-                tx.t_id == sync_point
-                    || tx.trap_data.as_ref().is_some_and(|td| td.ds_tag == sync_point)
-                    || tx.t_id.starts_with(sync_point)
-                    || tx.trap_data.as_ref().is_some_and(|td| td.ds_tag.starts_with(sync_point))
-            })
-        }
-        .ok_or_else(|| {
-            VoucherCoreError::Validation(crate::error::ValidationError::InvalidTransaction(
-                format!("sync_point '{}' not found in voucher history", sync_point),
+        let anchor_id = instance.voucher.layer2_anchor.ok_or_else(|| {
+            VoucherCoreError::Validation(crate::error::ValidationError::SecurityViolation(
+                "offline N=0 voucher cannot reconcile Sync Lock entry".into(),
             ))
         })?;
+        let hop_tx = instance.voucher.transactions.get(hop_index).ok_or_else(|| {
+            VoucherCoreError::Validation(crate::error::ValidationError::InvalidTransaction(
+                format!("hop_index {hop_index} out of bounds"),
+            ))
+        })?;
+        let creator_mig_pub = anchor_manifest
+            .or_else(|| {
+                self.profile
+                    .l2_anchor_manifests
+                    .get(&hex::encode(anchor_id))
+            })
+            .map(|m| m.authority.creator_mig_pub);
 
-        let challenge_ds_tag = l2_gateway::derive_challenge_tag(hop_tx)?;
+        let expected_l2_voucher_id = l2_gateway::extract_layer2_voucher_id(&instance.voucher)?;
+        let ds_tag_bytes = l2_gateway::derive_challenge_tag_bytes(hop_tx)?;
+        let expected_sender = hop_tx
+            .sender_ephemeral_pub
+            .as_deref()
+            .map(|s| crate::services::crypto::decode_bs58_fixed::<32>(s, "sender_pubkey"))
+            .transpose()?;
+        let genesis_del = instance
+            .voucher
+            .transactions
+            .first()
+            .and_then(|t| t.deletable_at.as_deref());
 
         l2_gateway::verify_lock_entry_proof(
             entry,
+            &anchor_id,
+            &ds_tag_bytes,
             &expected_l2_voucher_id,
-            hop_tx.sender_ephemeral_pub.as_deref(),
-            &challenge_ds_tag,
+            creator_mig_pub.as_ref(),
+            expected_sender.as_ref(),
+            pow_base_bits,
+            genesis_del,
         )?;
 
         let local_hop_t_id =
             crate::services::crypto::decode_bs58_fixed::<32>(&hop_tx.t_id, "hop_tx.t_id")?;
-
-        if entry.t_id != local_hop_t_id {
+        if entry.child_lock != local_hop_t_id {
             self.update_voucher_status(
                 &local_id,
                 VoucherStatus::Quarantined {
                     reason: format!(
-                        "Upstream double-spend detected via L2 anchor_lock at sync_point {}",
-                        sync_point
+                        "Upstream double-spend detected via Sync Lock entry at hop {hop_index}"
                     ),
                 },
             );
             Ok(VoucherReconciliationResult::ConflictDetected {
-                conflicting_lock: entry.clone(),
+                conflicting_entry: entry.clone(),
             })
         } else {
             Ok(VoucherReconciliationResult::UnspentSafe)
-        }
-    }
-
-    /// Reconciles an individual voucher's status directly against any `L2Verdict`.
-    ///
-    /// Dispatches to `reconcile_voucher_missing_locks` for `MissingLocks`,
-    /// or `reconcile_voucher_state` for `Verified`, `Conflict`, and `UnknownVoucher`.
-    pub fn reconcile_voucher_verdict(
-        &mut self,
-        identity: &UserIdentity,
-        voucher_id_or_local_id: &str,
-        verdict: &L2Verdict,
-    ) -> Result<VoucherReconciliationResult, VoucherCoreError> {
-        match verdict {
-            L2Verdict::MissingLocks {
-                sync_point,
-                anchor_lock,
-            } => self.reconcile_voucher_missing_locks(
-                identity,
-                voucher_id_or_local_id,
-                sync_point,
-                anchor_lock.as_ref(),
-            ),
-            L2Verdict::Verified { lock_entry } => {
-                self.reconcile_voucher_state(identity, voucher_id_or_local_id, Some(lock_entry))
-            }
-            L2Verdict::Conflict { existing_lock } => {
-                self.reconcile_voucher_state(identity, voucher_id_or_local_id, Some(existing_lock))
-            }
-            L2Verdict::UnknownVoucher => {
-                self.reconcile_voucher_state(identity, voucher_id_or_local_id, None)
-            }
-            L2Verdict::Confirmed { .. } => {
-                self.reconcile_voucher_state(identity, voucher_id_or_local_id, None)
-            }
-            L2Verdict::Rejected { reason } => {
-                Err(VoucherCoreError::Validation(crate::error::ValidationError::SecurityViolation(
-                    format!("Layer 2 verdict rejected: {}", reason),
-                )))
-            }
         }
     }
 }

@@ -7,6 +7,18 @@ last_updated: "2026-11-17"
 blocks: []
 blocked_by: []
 priority_tasks:
+  - id: "CORE-020"
+    title: "Sync Lock L2 Client Transition, Bundle Sidecars, Retention & Mandatory 1..=N Completion"
+    status: "completed"
+    priority: "critical"
+    depends_on: ["PROTO-003", "CORE-019", "SYNC-006b"]
+    description: "Replaced human-money-node client paths, `RegionalMeshPolicy`, `LiveStateProof`, `layer2_verdict`, and `CORE-012` virtual voucher anchors (`epoch_valid_until`) with voucher-pinned `LockCommittee` Sync Locks across `l2_causality.rs` (`CausalOutputProof`), `l2_gateway.rs` (225B Pro-Hop AEAD + XChaCha20-Poly1305 deterministic nonce, 605B `LockEntry` Leap-Lock batch builder, `HUMOCO_ROOT_MIG_AUTH_V1` + `register_l2_anchor_template_with_nonce` offline auto-signing, `retention_covers`, `LÜCKE-03` creator-server isolation, `EquivocationProof`), `checkout.rs` (`begin_checkout_purchase`/`prepare_checkout_requests`/`complete_checkout_purchase`/`record_checkout_upstream_conflict`), `l2_intents.rs` (`1..=N` completion), `reconciliation.rs` (`build_voucher_read_targets`/`reconcile_voucher_state`/`reconcile_voucher_hop_entry`), `bundle_processor.rs`, `wallet-cli`, and `fuzz_backup_and_l2_envelopes`. Added `tests/core_020_sync_locks.rs` (5/5 passing, incl. mandatory `LÜCKE-04d` 2-device stale backup restore & SST V4 offender detection). Full Core workspace verification: 920 passed, 0 failed, 6 ignored + 4 doctests passed; `clippy --workspace --all-targets -- -D warnings` clean; fuzz `--all-targets` builds cleanly."
+  - id: "CORE-019"
+    title: "L1 `layer2_anchor` Header Field in `voucher_id` Hash"
+    status: "completed"
+    priority: "critical"
+    depends_on: ["PROTO-003"]
+    description: "Added mandatory opaque `layer2_anchor: Option<[u8; 32]>` (`null` when `N=0`, 64-char lowercase hex via `serde_opt_hex_32` when anchored, no `#[serde(default)]` / `skip_serializing_if` per Zero-Compat) to `Voucher` and `NewVoucherData` plus `--layer2-anchor` to `wallet-cli`. Commits immutably into JCS `voucher_id` and guarantor signatures without any Core L1 interpretation of L2 contents. Verified with `tests/core_019_layer2_anchor.rs` (2/2 passing: explicit null serialization, missing/uppercase/malformed rejection, guarantor signature invalidation on anchor mutation/recompute) + full Core workspace suite."
   - id: "CORE-018"
     title: "Slot Uniqueness Property Tests (SYNC-LOCKS Foundation)"
     status: "completed"

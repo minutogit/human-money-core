@@ -215,7 +215,6 @@ fn wh4_01_201_import_rejects_unverified_ephemeral_offender_claims() {
         affected_voucher_name: None,
         voucher_standard_uuid: None,
         resolutions: None,
-        layer2_verdict: None,
         non_redeemable_test_voucher: false,
     };
 

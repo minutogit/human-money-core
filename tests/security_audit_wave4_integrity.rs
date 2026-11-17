@@ -135,6 +135,7 @@ fn wh4_04_501_init_without_attributed_creator_must_fail_validation() {
             id: None, // <-- the attack: no attributed creator at all
             ..Default::default()
         },
+        layer2_anchor: None,
         transactions: vec![],
         signatures: vec![],
     };
@@ -333,6 +334,7 @@ fn wh4_04_502_chain_time_ordering_must_reject_offset_confusion() {
             id: Some(attacker_did.clone()),
             ..Default::default()
         },
+        layer2_anchor: None,
         transactions: vec![],
         signatures: vec![],
     };

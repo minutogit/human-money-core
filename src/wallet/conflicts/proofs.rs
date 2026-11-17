@@ -16,7 +16,6 @@ impl Wallet {
     ///
     /// This method iterates through the `proof_store` and creates a simplified
     /// `ProofOfDoubleSpendSummary` for each `ProofStoreEntry`.
-    /// The status (`is_resolved`, `has_l2_verdict`) is determined dynamically.
     pub fn list_conflicts(&self) -> Vec<ProofOfDoubleSpendSummary> {
         self.proof_store
             .proofs
@@ -29,7 +28,6 @@ impl Wallet {
                     fork_point_prev_hash: proof.fork_point_prev_hash.clone(),
                     report_timestamp: proof.report_timestamp.clone(),
                     is_resolved: proof.resolutions.as_ref().is_some_and(|v| !v.is_empty()),
-                    has_l2_verdict: proof.layer2_verdict.is_some(),
                     local_override: entry.local_override,
                     local_note: entry.local_note.clone(),
                     conflict_role: entry.conflict_role,

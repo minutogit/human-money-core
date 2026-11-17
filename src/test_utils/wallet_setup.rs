@@ -99,6 +99,7 @@ pub fn add_voucher_to_wallet(
         creator_profile: creator_info,
         nominal_value: nominal_value_info,
         validity_duration: Some("P4Y".to_string()),
+        layer2_anchor: None,
         ..Default::default()
     };
 

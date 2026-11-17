@@ -676,7 +676,6 @@ mod security_audit_module_01 {
             affected_voucher_name: None,
             voucher_standard_uuid: None,
             resolutions: None,
-            layer2_verdict: None,
             non_redeemable_test_voucher: false,
         }
     }
@@ -827,7 +826,6 @@ mod security_audit_module_01 {
             affected_voucher_name: None,
             voucher_standard_uuid: None,
             resolutions: None,
-            layer2_verdict: None,
             non_redeemable_test_voucher: false,
         };
         human_money_core::test_utils::disclose_proof_receipt(&mut honest_proof, &reporter, &[0; 32], 0);
@@ -937,7 +935,6 @@ mod security_audit_module_01 {
             affected_voucher_name: None,
             voucher_standard_uuid: None,
             resolutions: None,
-            layer2_verdict: None,
             non_redeemable_test_voucher: false,
         };
 
@@ -1669,7 +1666,6 @@ mod security_audit_module_01 {
             affected_voucher_name: None,
             voucher_standard_uuid: None,
             resolutions: None,
-            layer2_verdict: None,
             non_redeemable_test_voucher: false,
         };
 

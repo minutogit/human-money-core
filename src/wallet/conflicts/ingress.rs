@@ -102,23 +102,6 @@ impl Wallet {
 
         // --- SECURITY GATE 0 (HMSEC-SA06-12): neutralize unverifiable L2 verdicts ---
         //
-        // A `Layer2Verdict` arriving through the proof-import channel carries
-        // no trusted-server context: its `server_signature` cannot be checked
-        // against a configured authority key here. Accepting it verbatim would
-        // let any peer flip `check_reputation` to `Resolved` with a bogus
-        // verdict (reputation laundering). Authoritative verdicts enter the
-        // wallet exclusively via the authenticated gateway path
-        // (`l2_gateway::process_l2_verdict`, trusted server pubkey), so any
-        // verdict on the import path is stripped before it can influence
-        // trust status.
-        if proof.layer2_verdict.is_some() {
-            log::warn!(
-                "Imported proof '{}': dropping unverifiable layer2_verdict (no trusted server context on the import path).",
-                proof.proof_id
-            );
-            proof.layer2_verdict = None;
-        }
-
         // --- SECURITY GATE 0b (HMSEC-SA06-13): bind or neutralize the advisory ---
         //
         // `suspected_identity` is advisory metadata that is NOT covered by
@@ -582,7 +565,6 @@ impl Wallet {
                     return 0; // Ephemeral / non-DID soft proof
                 }
                 let is_resolved = e.proof.resolutions.as_ref().is_some_and(|r| !r.is_empty())
-                    || e.proof.layer2_verdict.is_some()
                     || e.local_override;
                 if is_resolved {
                     1
@@ -861,9 +843,8 @@ impl Wallet {
         proof.voucher_standard_uuid = voucher_standard_uuid;
         proof.suspected_identity = suspected_identity;
 
-        // If we already know the proof and have an L2 verdict or resolutions, adopt them!
+        // If we already know the proof and have resolutions, adopt them!
         if let Some(existing_entry) = self.proof_store.proofs.get(&proof.proof_id) {
-            proof.layer2_verdict = existing_entry.proof.layer2_verdict.clone();
             proof.resolutions = existing_entry.proof.resolutions.clone();
         }
 

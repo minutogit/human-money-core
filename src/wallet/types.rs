@@ -267,7 +267,6 @@ pub struct ProofOfDoubleSpendSummary {
     pub fork_point_prev_hash: String,
     pub report_timestamp: String,
     pub is_resolved: bool,
-    pub has_l2_verdict: bool,
     pub local_override: bool,
     #[serde(default)]
     pub local_note: Option<String>,

@@ -28,7 +28,6 @@ fn create_mock_proof_of_double_spend(
     offender_id: &str,
     victim_id: &str,
     resolutions: Option<Vec<ResolutionEndorsement>>,
-    verdict: Option<human_money_core::models::conflict::Layer2Verdict>,
 ) -> ProofOfDoubleSpend {
     ProofOfDoubleSpend {
         fingerprints: Vec::new(),
@@ -39,7 +38,6 @@ fn create_mock_proof_of_double_spend(
         conflicting_transactions: vec![human_money_core::models::voucher::Transaction::default(), human_money_core::models::voucher::Transaction::default()],
         reporter_id: victim_id.to_string(),
         resolutions,
-        layer2_verdict: verdict,
         fork_point_prev_hash: "dummy_hash".to_string(),
         deletable_at: (Utc::now() + Duration::days(365)).to_rfc3339(),
         report_timestamp: Utc::now().to_rfc3339(),
@@ -69,7 +67,7 @@ fn api_app_service_full_conflict_resolution_workflow() {
     let id_victim = service_victim.with_wallet(|w| w.get_user_id().to_string()).unwrap();
 
     // --- 2. Create proof in Reporter wallet ---
-    let proof = create_mock_proof_of_double_spend("offender-xyz", &id_victim, None, None);
+    let proof = create_mock_proof_of_double_spend("offender-xyz", &id_victim, None);
     let proof_id = proof.proof_id.clone();
 
     // Internal test helper function to place the proof directly into the store.
@@ -90,7 +88,7 @@ fn api_app_service_full_conflict_resolution_workflow() {
     // --- 4. Action 2 (Victim): Create resolution endorsement ---
     let (wallet_victim, _identity_victim) = service_victim.get_unlocked_mut_for_test();
     let proof_for_victim =
-        create_mock_proof_of_double_spend("offender-xyz", &id_victim, None, None);
+        create_mock_proof_of_double_spend("offender-xyz", &id_victim, None);
     wallet_victim
         .proof_store
         .proofs

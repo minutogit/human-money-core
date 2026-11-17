@@ -9,8 +9,6 @@ You can run any example using `cargo run --example <name>`:
 | Example Name | Description | Command |
 | :--- | :--- | :--- |
 | **`check_issuer`** | Resolves the developer's issuer signing key to its corresponding `user_id`. | `cargo run --example check_issuer` |
-| **`l2_mock_node`** | Implements a simplified, functional Layer 2 simulation demonstrating status queries, lock requests, and response envelopes. | `cargo run --example l2_mock_node` |
-| **`l2_playground`** | Shows how Layer 2 and the "Chain of Authority" (CoA) model link transaction history and prevent double-spending. | `cargo run --example l2_playground` |
 | **`playground_crypto_utils`** | Exercises the cryptographic module: mnemonic generation, keypair derivation, Ed25519-to-X25519, and Diffie-Hellman exchanges. | `cargo run --example playground_crypto_utils` |
 | **`playground_double_spend_analysis`** | Demonstrates how the system derives identical double-spend tags (DS-Tags) even if amount/recipient details differ. | `cargo run --example playground_double_spend_analysis` |
 | **`playground_utils`** | Demonstrates internal timezone-independent timestamp calculations and year-end boundaries. | `cargo run --example playground_utils` |

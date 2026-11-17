@@ -117,6 +117,19 @@ pub struct TransactionBundle {
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub causal_outputs: std::collections::BTreeMap<String, humoco_proto::causal::CausalOutputProof>,
 
+    /// Voucher-pinned Sync Lock committee manifest (`Some` iff voucher uses `N >= 1`).
+    pub anchor_manifest: Option<humoco_proto::AnchorManifest>,
+
+    /// Server-signed offline `GenesisTicket`s for initial bucket creation.
+    pub genesis_tickets: Vec<humoco_proto::GenesisTicket>,
+
+    /// Offline creator migration signature authorizing `depth == 0` (`HUMOCO_ROOT_MIG_AUTH_V1`).
+    #[serde(with = "humoco_proto::types::serde_hex_opt_64")]
+    pub root_mig_sig: Option<[u8; 64]>,
+
+    /// Verified hop `QuorumCertificate`s carried along offline/online transfers (`0..m`).
+    pub quorum_certificates: Vec<humoco_proto::QuorumCertificate>,
+
     /// Optional profile name of the sender.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sender_profile_name: Option<String>,
@@ -279,22 +292,26 @@ pub struct UserProfile {
     pub needs: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub picture_url: Option<String>,
-    /// The public key of the L2 server trusted by this wallet.
-    #[serde(with = "crate::models::layer2_api::base58_32_opt", default)]
-    pub l2_server_pubkey: Option<[u8; 32]>,
-    /// Recipient-owned pinned regional observation sources, separate from proofs.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub l2_regional_mesh_policy: Option<humoco_proto::mesh::RegionalMeshPolicy>,
-    /// Private durable transport intents, never included in public profiles.
+    /// Private durable Sync Lock completion intents, never included in public profiles.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub l2_send_intents: HashMap<String, crate::models::l2_intent::L2SendIntent>,
     /// Recipient-owned durable challenges and completed purchase associations.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub l2_checkout_purchases: HashMap<String, crate::app_service::checkout::CheckoutPurchase>,
     /// Client-custodied L2 sidecars; never serialized into L1 vouchers.
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub l2_causal_outputs:
         std::collections::BTreeMap<String, humoco_proto::causal::CausalOutputProof>,
+    /// Sync Lock committee manifests keyed by lowercase 64-hex `anchor_id`.
+    pub l2_anchor_manifests: std::collections::BTreeMap<String, humoco_proto::AnchorManifest>,
+    /// Optional hex-encoded `anchor_nonce`s keyed by lowercase 64-hex `anchor_id` for offline root sigs.
+    pub l2_anchor_nonces: std::collections::BTreeMap<String, String>,
+    /// Server-signed offline `GenesisTicket`s keyed by lowercase 64-hex `anchor_id`.
+    pub l2_genesis_tickets: std::collections::BTreeMap<String, Vec<humoco_proto::GenesisTicket>>,
+    /// Creator offline root migration signatures (`128-hex`) keyed by `init.t_id`.
+    pub l2_root_mig_sigs: std::collections::BTreeMap<String, String>,
+    /// Verified Sync Lock `QuorumCertificate`s collected per voucher keyed by `init.t_id`.
+    pub l2_quorum_certificates:
+        std::collections::BTreeMap<String, Vec<humoco_proto::QuorumCertificate>>,
 }
 
 // Implement `Default` for UserProfile to create an empty instance that is then populated.
@@ -306,7 +323,7 @@ impl UserProfile {
         self.l2_checkout_purchases.retain(|_, purchase| {
             purchase.completed
                 || (purchase.expires_at_ms > now_ms
-                    && purchase.context.root_valid_until > now_ms)
+                    && purchase.context.root_valid_until_ms > now_ms)
         });
         previous_len != self.l2_checkout_purchases.len()
     }
@@ -317,7 +334,7 @@ impl UserProfile {
             .filter(|purchase| {
                 !purchase.completed
                     && purchase.expires_at_ms > now_ms
-                    && purchase.context.root_valid_until > now_ms
+                    && purchase.context.root_valid_until_ms > now_ms
             })
             .count()
     }

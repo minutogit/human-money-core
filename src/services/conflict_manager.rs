@@ -802,7 +802,6 @@ pub fn create_proof_of_double_spend(
         affected_voucher_name: None,
         voucher_standard_uuid: None,
         resolutions: None,
-        layer2_verdict: None,
         non_redeemable_test_voucher,
     };
 

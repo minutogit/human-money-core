@@ -71,6 +71,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             gender: Some("2".into()),
             ..Default::default()
         },
+        layer2_anchor: None,
     };
     let initial_voucher = Voucher::create(
         &alice_identity,

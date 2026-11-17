@@ -161,8 +161,6 @@ impl SealService {
                     seal: seal.clone(),
                     sync_status: SyncStatus::PendingUpload,
                     lock_reason: None,
-                    pending_tombstones: Vec::new(),
-                    last_synced_anchor: None,
                 };
                 storage.save_seal(auth, &new_record)?;
                 seal

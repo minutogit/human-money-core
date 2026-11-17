@@ -32,6 +32,7 @@ fn test_voucher_creation_emits_event() {
             last_name: Some("Test".to_string()),
             ..Default::default()
         },
+        layer2_anchor: None,
     };
 
     let _voucher = app.create_new_voucher(standard_toml, data, Some("password123"))

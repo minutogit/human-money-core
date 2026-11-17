@@ -67,41 +67,156 @@ impl AppService {
         .map(|(res, _)| res)
     }
 
-    /// Commits the signed L1 transfer without persisting blocking L2 send intents,
-    /// returning ephemeral L2 lock payloads for best-effort broadcast when no
-    /// Regional Mesh reconciliation authority is active. Also self-heals orphaned
-    /// unresolved intents if `l2_regional_mesh_policy` is `None`.
+    /// Builds the L1 bundle and ephemeral L2 payloads without persisting blocking intents.
     pub fn create_transfer_bundle_with_best_effort_l2(
         &mut self,
         request: MultiTransferRequest,
         standard_definitions_toml: &HashMap<String, String>,
         archive: Option<&FileVoucherArchive>,
         password: Option<&str>,
-        network: u8,
+        pow_base_bits: u32,
     ) -> Result<(CreateBundleResult, Vec<crate::models::l2_intent::L2SendIntent>), Error> {
         self.create_transfer_bundle_inner(
             request,
             standard_definitions_toml,
             archive,
             password,
-            crate::wallet::L2TransferMode::BestEffortEphemeral(network),
+            crate::wallet::L2TransferMode::BestEffortEphemeral(pow_base_bits),
         )
     }
 
     /// Atomically commits the signed L1 transfer and exact outbound L2 bytes.
     /// A host must wait for this successful commit before any HTTP dispatch.
     pub fn create_transfer_bundle_with_l2_intents(
-        &mut self, request:MultiTransferRequest, standard_definitions_toml:&HashMap<String,String>,
-        archive:Option<&FileVoucherArchive>, password:Option<&str>, network:u8,
-    )->Result<CreateBundleResult,Error> {
+        &mut self,
+        request: MultiTransferRequest,
+        standard_definitions_toml: &HashMap<String, String>,
+        archive: Option<&FileVoucherArchive>,
+        password: Option<&str>,
+        pow_base_bits: u32,
+    ) -> Result<CreateBundleResult, Error> {
         self.create_transfer_bundle_inner(
             request,
             standard_definitions_toml,
             archive,
             password,
-            crate::wallet::L2TransferMode::DurableIntent(network),
+            crate::wallet::L2TransferMode::DurableIntent(pow_base_bits),
         )
         .map(|(res, _)| res)
+    }
+
+    /// Registers a validated `AnchorManifest` and offline `GenesisTicket`s into the wallet
+    /// profile (reusable offline for all vouchers sharing this `anchor_id`).
+    pub fn register_l2_anchor_template(
+        &mut self,
+        manifest: humoco_proto::AnchorManifest,
+        genesis_tickets: Vec<humoco_proto::GenesisTicket>,
+        password: Option<&str>,
+    ) -> Result<[u8; 32], Error> {
+        self.register_l2_anchor_template_with_nonce(manifest, genesis_tickets, None, password)
+    }
+
+    /// Registers a validated `AnchorManifest`, offline `GenesisTicket`s, and optionally the
+    /// `anchor_nonce` so new anchored vouchers automatically sign `root_mig_sig` offline.
+    pub fn register_l2_anchor_template_with_nonce(
+        &mut self,
+        manifest: humoco_proto::AnchorManifest,
+        genesis_tickets: Vec<humoco_proto::GenesisTicket>,
+        anchor_nonce: Option<&[u8]>,
+        password: Option<&str>,
+    ) -> Result<[u8; 32], Error> {
+        self.require_access_mode(AccessMode::Full, password)?;
+        let anchor_id = manifest
+            .rev1_anchor_id()
+            .map_err(|e| Error::Validation(ValidationError::SecurityViolation(e.into())))?;
+        for ticket in &genesis_tickets {
+            if !ticket.verify()
+                || ticket.anchor_id != anchor_id
+                || ticket.retain_until_quarter != manifest.retain_until_quarter
+            {
+                return Err(Error::Validation(ValidationError::SecurityViolation(
+                    "invalid GenesisTicket for AnchorManifest".into(),
+                )));
+            }
+        }
+        let anchor_hex = hex::encode(anchor_id);
+        let nonce_bytes_opt = anchor_nonce.map(|b| b.to_vec());
+        let nonce_hex = nonce_bytes_opt.as_ref().map(hex::encode);
+        let expected_mig_pub = manifest.authority.creator_mig_pub;
+        self.with_transactional_mut(password, move |wallet, identity, _, _| {
+            if let Some(ref nonce_bytes) = nonce_bytes_opt {
+                let mig_sk = match crate::services::l2_gateway::derive_anchor_mig_signing_key(
+                    identity,
+                    nonce_bytes,
+                ) {
+                    Ok(sk) => sk,
+                    Err(e) => return TransactionOutcome::Rollback(e),
+                };
+                if mig_sk.verifying_key().to_bytes() != expected_mig_pub {
+                    return TransactionOutcome::Rollback(Error::Validation(
+                        ValidationError::SecurityViolation(
+                            "anchor_nonce does not derive manifest.authority.creator_mig_pub"
+                                .into(),
+                        ),
+                    ));
+                }
+            }
+            wallet
+                .profile
+                .l2_anchor_manifests
+                .insert(anchor_hex.clone(), manifest.clone());
+            if let Some(ref nh) = nonce_hex {
+                wallet
+                    .profile
+                    .l2_anchor_nonces
+                    .insert(anchor_hex.clone(), nh.clone());
+            }
+            wallet
+                .profile
+                .l2_genesis_tickets
+                .insert(anchor_hex.clone(), genesis_tickets.clone());
+            TransactionOutcome::Commit(anchor_id)
+        })
+    }
+
+    /// Stores an offline creator `root_mig_sig` for a voucher `init` transaction.
+    pub fn register_l2_root_mig_sig(
+        &mut self,
+        init_t_id: &str,
+        root_mig_sig: [u8; 64],
+        password: Option<&str>,
+    ) -> Result<(), Error> {
+        let key = init_t_id.to_string();
+        let hex_sig = hex::encode(root_mig_sig);
+        self.with_transactional_mut(password, move |wallet, _, _, _| {
+            wallet.profile.l2_root_mig_sigs.insert(key.clone(), hex_sig.clone());
+            TransactionOutcome::Commit(())
+        })
+    }
+
+    /// Stores verified Sync Lock `QuorumCertificate`s for a voucher (`init.t_id`).
+    pub fn record_l2_quorum_certificates(
+        &mut self,
+        init_t_id: &str,
+        quorum_certificates: Vec<humoco_proto::QuorumCertificate>,
+        password: Option<&str>,
+    ) -> Result<(), Error> {
+        let key = init_t_id.to_string();
+        self.with_transactional_mut(password, move |wallet, _, _, _| {
+            let entry = wallet
+                .profile
+                .l2_quorum_certificates
+                .entry(key.clone())
+                .or_default();
+            for qc in quorum_certificates.iter() {
+                if !entry.iter().any(|existing| {
+                    existing.slot == qc.slot && existing.child_lock == qc.child_lock
+                }) {
+                    entry.push(qc.clone());
+                }
+            }
+            TransactionOutcome::Commit(())
+        })
     }
 
     fn create_transfer_bundle_inner(
@@ -163,9 +278,6 @@ impl AppService {
                 Err(e) => TransactionOutcome::Rollback(e),
             }
         })?;
-
-        // Tier-1 trigger: Immediate L2 synchronization for Spend operations
-        let _ = self.sync_anchor_immediate(password);
 
         Ok(res)
     }

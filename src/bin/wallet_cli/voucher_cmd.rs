@@ -165,6 +165,10 @@ pub enum VoucherCommand {
         /// Extra standard files to load and verify alongside discovered standards.
         #[arg(long)]
         standard_file: Vec<PathBuf>,
+
+        /// Optional 64-character lowercase hex Layer-2 Sync Lock committee anchor ID (omit for N=0 offline voucher).
+        #[arg(long)]
+        layer2_anchor: Option<String>,
     },
 
     /// Delete an incomplete voucher created by the user before it enters circulation.
@@ -271,6 +275,10 @@ pub enum SignCommand {
         /// Extra standard files to load and verify alongside discovered standards.
         #[arg(long)]
         standard_file: Vec<PathBuf>,
+
+        /// Optional 64-character lowercase hex Layer-2 Sync Lock committee anchor ID (omit for N=0 offline voucher).
+        #[arg(long)]
+        layer2_anchor: Option<String>,
     },
 
     /// Remove an additional signature from an incomplete voucher prior to circulation.
@@ -330,13 +338,17 @@ pub enum TxCommand {
         #[arg(long)]
         privacy_mode: Option<bool>,
 
-        /// Create bundle with Layer-2 lock intents for the specified network (e.g. 1 = mainnet, 2 = testnet).
+        /// Create bundle with Sync Lock send intents (using specified PoW base bits, default 8).
         #[arg(long)]
-        with_l2_intents: Option<u8>,
+        with_l2_intents: Option<u32>,
 
         /// Extra standard files to load and verify alongside discovered standards.
         #[arg(long)]
         standard_file: Vec<PathBuf>,
+
+        /// Optional 64-character lowercase hex Layer-2 Sync Lock committee anchor ID (omit for N=0 offline voucher).
+        #[arg(long)]
+        layer2_anchor: Option<String>,
     },
 
     /// Receive and process an incoming transfer bundle.
@@ -356,6 +368,10 @@ pub enum TxCommand {
         /// Extra standard files to load and verify alongside discovered standards.
         #[arg(long)]
         standard_file: Vec<PathBuf>,
+
+        /// Optional 64-character lowercase hex Layer-2 Sync Lock committee anchor ID (omit for N=0 offline voucher).
+        #[arg(long)]
+        layer2_anchor: Option<String>,
     },
 }
 
@@ -580,8 +596,14 @@ pub fn handle_voucher(ctx: &CliContext, cmd: VoucherCommand) -> Result<()> {
             description,
             test_voucher,
             standard_file,
+            layer2_anchor,
         } => {
             let std_def = ctx.resolve_standard(&standard, &standard_file)?;
+            let parsed_anchor = layer2_anchor
+                .as_deref()
+                .map(humoco_proto::types::decode_hex_fixed::<32>)
+                .transpose()
+                .map_err(|e| anyhow::anyhow!("Invalid --layer2-anchor (must be 64 lowercase hex chars): {e}"))?;
             let (mut app, _profile_info, pwd) = ctx.unlock_profile(&profile)?;
 
             let creator_profile = app.with_wallet(|w| w.profile.to_public_profile())?;
@@ -596,6 +618,7 @@ pub fn handle_voucher(ctx: &CliContext, cmd: VoucherCommand) -> Result<()> {
                 },
                 collateral: None,
                 creator_profile,
+                layer2_anchor: parsed_anchor,
             };
 
             let voucher = app
@@ -860,6 +883,7 @@ pub fn handle_sign(ctx: &CliContext, cmd: SignCommand) -> Result<()> {
             standard,
             container_password,
             standard_file,
+            ..
         } => {
             let std_def = ctx.resolve_standard(&standard, &standard_file)?;
             let bytes = fs::read(&input).with_context(|| {
@@ -965,6 +989,7 @@ pub fn handle_tx(ctx: &CliContext, cmd: TxCommand) -> Result<()> {
             privacy_mode,
             with_l2_intents,
             standard_file,
+            ..
         } => {
             let (mut app, profile_info, pwd) = ctx.unlock_profile(&profile)?;
             let recipient_id =
@@ -1077,16 +1102,16 @@ pub fn handle_tx(ctx: &CliContext, cmd: TxCommand) -> Result<()> {
             };
 
             let create_res = match with_l2_intents {
-                Some(net) => app
+                Some(pow_base_bits) => app
                     .create_transfer_bundle_with_l2_intents(
                         request,
                         &standards_map,
                         None,
                         Some(&pwd),
-                        net,
+                        pow_base_bits,
                     )
                     .with_context(|| {
-                        format!("Failed to create transfer bundle with L2 intents (network {net})")
+                        format!("Failed to create transfer bundle with Sync Lock intents (pow_base_bits {pow_base_bits})")
                     })?,
                 None => app
                     .create_transfer_bundle(request, &standards_map, None, Some(&pwd))
@@ -1134,6 +1159,7 @@ pub fn handle_tx(ctx: &CliContext, cmd: TxCommand) -> Result<()> {
             input,
             force_accept_tolerance,
             standard_file,
+            ..
         } => {
             let bytes = fs::read(&input).with_context(|| {
                 format!(

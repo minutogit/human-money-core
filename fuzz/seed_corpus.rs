@@ -110,7 +110,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         affected_voucher_name: Some("Test Voucher".into()),
         voucher_standard_uuid: Some(voucher.voucher_standard.uuid.clone()),
         resolutions: None,
-        layer2_verdict: None,
         non_redeemable_test_voucher: false,
     };
     fs::write(c4_dir.join("seed_proof.json"), serde_json::to_vec_pretty(&proof)?)?;

@@ -489,39 +489,17 @@ impl AppService {
             if stored.seal != payload.seal {
                 return Err(invalid("Restored seal mismatch"));
             }
-            let epoch = payload.seal.payload.epoch as u64;
-            let epoch_valid_until = &payload.seal.payload.epoch_valid_until;
-            let slot = payload.seal.payload.tx_nonce.max(1);
-            let (_sk, pk) = crate::models::seal::derive_anchor_step_key(&identity, epoch, slot);
-            let anchor_tag = if slot == 1 {
-                let genesis_causal = crate::models::seal::derive_anchor_genesis_causal_state_hash(&identity, epoch);
-                crate::models::seal::derive_anchor_canonical_ds_tag(&genesis_causal, &pk.to_bytes())
-            } else {
-                let prev_state_bytes = crate::models::seal::seal_state_hash_bytes(&payload.seal.payload.state_hash);
-                crate::models::seal::derive_anchor_canonical_ds_tag(&prev_state_bytes, &pk.to_bytes())
-            };
-            let anchor_query = crate::services::l2_gateway::build_anchor_status_query(
-                &identity,
-                epoch,
-                epoch_valid_until,
-                slot,
-                &anchor_tag,
-                vec![],
-                1,
-            )?;
-            let mut voucher_queries = HashMap::new();
-            for (id, instance) in &wallet.voucher_store.vouchers {
-                if instance.status == crate::wallet::instance::VoucherStatus::Active
-                    && let Ok(query) = wallet.build_voucher_status_query(&identity, id, 1)
-                {
-                    voucher_queries.insert(id.clone(), query);
-                }
-            }
+            let voucher_ids_to_check: Vec<String> = wallet
+                .voucher_store
+                .vouchers
+                .iter()
+                .filter(|(_, instance)| {
+                    instance.status == crate::wallet::instance::VoucherStatus::Active
+                        && instance.voucher.layer2_anchor.is_some()
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
             wallet.profile.l2_checkout_purchases.retain(|_, p| p.completed);
-            for intent in wallet.profile.l2_send_intents.values_mut() {
-                intent.stored_challenge = None;
-                intent.challenge_expires_at_ms = None;
-            }
             // Loading may expire vouchers or migrate protocol state. Persist that state
             // in staging before signing the recovery seal over it.
             wallet.save(&mut storage, &identity, &auth)?;
@@ -583,19 +561,6 @@ impl AppService {
                 &state_hash,
                 &local_instance_id,
             )?;
-            let mut pending_tombstones = stored.pending_tombstones.clone();
-            let last_known_checkpoint = if last_known_seal.payload.epoch == stored.seal.payload.epoch {
-                stored.last_synced_anchor.clone()
-            } else {
-                None
-            };
-            pending_tombstones.push(crate::models::seal::PendingEpochTombstone {
-                old_epoch: last_known_seal.payload.epoch,
-                old_epoch_valid_until: last_known_seal.payload.epoch_valid_until.clone(),
-                target_epoch: seal.payload.epoch,
-                kind: crate::models::seal::AnchorLockKind::HandoverTombstone,
-                last_known_checkpoint,
-            });
 
             storage.save_seal(
                 &AuthMethod::Password(new_local_password),
@@ -603,8 +568,6 @@ impl AppService {
                     seal: seal.clone(),
                     sync_status: crate::models::seal::SyncStatus::PendingUpload,
                     lock_reason: None,
-                    pending_tombstones,
-                    last_synced_anchor: None,
                 },
             )?;
             storage.save_integrity(&StorageIntegrityRecord::create_record(
@@ -650,8 +613,7 @@ impl AppService {
                 self.state = std::mem::replace(&mut candidate.state, AppState::Locked);
                 Ok::<_, Error>(RestoreOutcome {
                     folder_name: folder_name.clone(),
-                    anchor_query,
-                    voucher_queries,
+                    voucher_ids_to_check,
                 })
             })();
             if activation.is_err() {
@@ -738,7 +700,7 @@ mod tests {
                 "device-b".into(),
             )
             .unwrap();
-        assert!(result.voucher_queries.is_empty());
+        assert!(result.voucher_ids_to_check.is_empty());
         assert_eq!(
             restored.check_integrity(Some("new-password")).unwrap(),
             IntegrityReport::Valid
@@ -889,6 +851,7 @@ mod tests {
                     amount: "100".into(),
                     ..Default::default()
                 },
+                layer2_anchor: Some([0xAB; 32]),
                 ..Default::default()
             },
             Some("1234"),
@@ -915,7 +878,7 @@ mod tests {
                 "device-b".into(),
             )
             .unwrap();
-        assert!(outcome.voucher_queries.contains_key(&id));
+        assert!(outcome.voucher_ids_to_check.contains(&id));
         let report = restored
             .reconcile_rollback_with_diagnostics(std::slice::from_ref(&id), Some(42), Some("new"))
             .unwrap();

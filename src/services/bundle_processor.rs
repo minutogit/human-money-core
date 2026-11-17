@@ -94,6 +94,43 @@ pub fn create_and_encrypt_bundle_with_causal_outputs_and_wot(
     wot_sync_json: Option<String>,
     contact_card_json: Option<String>,
 ) -> Result<(Vec<u8>, TransactionBundle), VoucherCoreError> {
+    create_and_encrypt_bundle_with_sync_locks(
+        identity,
+        vouchers,
+        recipient_id,
+        notes,
+        forwarded_fingerprints,
+        quarantine_pairs,
+        sender_profile_name,
+        causal_outputs,
+        None,
+        Vec::new(),
+        None,
+        Vec::new(),
+        wot_sync_json,
+        contact_card_json,
+    )
+}
+
+/// Creates a `TransactionBundle` carrying full Sync Lock committee sidecars (`AnchorManifest`,
+/// offline `GenesisTicket`s, `root_mig_sig`, and collected hop `QuorumCertificate`s).
+#[allow(clippy::too_many_arguments)]
+pub fn create_and_encrypt_bundle_with_sync_locks(
+    identity: &UserIdentity,
+    vouchers: Vec<Voucher>,
+    recipient_id: &str,
+    notes: Option<String>,
+    forwarded_fingerprints: Vec<TransactionFingerprint>,
+    quarantine_pairs: Vec<[TransactionFingerprint; 2]>,
+    sender_profile_name: Option<String>,
+    causal_outputs: std::collections::BTreeMap<String, humoco_proto::causal::CausalOutputProof>,
+    anchor_manifest: Option<humoco_proto::AnchorManifest>,
+    genesis_tickets: Vec<humoco_proto::GenesisTicket>,
+    root_mig_sig: Option<[u8; 64]>,
+    quorum_certificates: Vec<humoco_proto::QuorumCertificate>,
+    wot_sync_json: Option<String>,
+    contact_card_json: Option<String>,
+) -> Result<(Vec<u8>, TransactionBundle), VoucherCoreError> {
     if vouchers.len() > MAX_VOUCHERS_PER_BUNDLE {
         return Err(VoucherCoreError::Validation(
             ValidationError::InvalidTransaction(format!(
@@ -158,6 +195,10 @@ pub fn create_and_encrypt_bundle_with_causal_outputs_and_wot(
         quarantine_pairs,
         sender_profile_name,
         causal_outputs,
+        anchor_manifest,
+        genesis_tickets,
+        root_mig_sig,
+        quorum_certificates,
         wot_sync_json,
         contact_card_json,
     };
@@ -474,6 +515,10 @@ mod tests {
             sender_profile_name: None,
             wot_sync_json: None,
             contact_card_json: None,
+            anchor_manifest: None,
+            genesis_tickets: vec![],
+            root_mig_sig: None,
+            quorum_certificates: vec![],
         };
 
         let signature = sign_ed25519(&sign_key, b"different_data");
@@ -650,6 +695,10 @@ mod tests {
             sender_profile_name: None,
             wot_sync_json: Some(oversized_wot),
             contact_card_json: None,
+            anchor_manifest: None,
+            genesis_tickets: vec![],
+            root_mig_sig: None,
+            quorum_certificates: vec![],
         };
         bundle.bundle_id = get_hash(to_canonical_json(&bundle).unwrap());
         let sig = sign_ed25519(&alice.signing_key, bundle.bundle_id.as_bytes());
@@ -809,6 +858,10 @@ mod tests {
             sender_profile_name: None,
             wot_sync_json: None,
             contact_card_json: Some(oversized_card),
+            anchor_manifest: None,
+            genesis_tickets: vec![],
+            root_mig_sig: None,
+            quorum_certificates: vec![],
         };
         bundle.bundle_id = get_hash(to_canonical_json(&bundle).unwrap());
         let sig = sign_ed25519(&alice.signing_key, bundle.bundle_id.as_bytes());
@@ -915,6 +968,10 @@ mod tests {
             sender_profile_name: None,
             wot_sync_json: None,
             contact_card_json: Some(card_payload),
+            anchor_manifest: None,
+            genesis_tickets: vec![],
+            root_mig_sig: None,
+            quorum_certificates: vec![],
         };
         bundle.bundle_id = get_hash(to_canonical_json(&bundle).unwrap());
         let sig = sign_ed25519(&alice.signing_key, bundle.bundle_id.as_bytes());

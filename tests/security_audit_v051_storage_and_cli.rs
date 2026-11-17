@@ -124,26 +124,39 @@ fn test_audit_07_05b_reconcile_rollback_preserves_quarantined_vouchers() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn test_audit_07_09_rollback_preserves_ram_only_l2_server_pubkey() {
+fn test_audit_07_09_rollback_preserves_ram_pending_events() {
     let dir = TempDir::new().unwrap();
     let (mut app, _profile) =
         test_utils::setup_service_with_profile(dir.path(), &ACTORS.alice, "Alice", PASSWORD);
 
-    let test_pubkey: [u8; 32] = [42u8; 32];
-
-    // Set RAM-only l2_server_pubkey (simulating live session configuration)
-    app.get_wallet_mut().unwrap().profile.l2_server_pubkey = Some(test_pubkey);
+    let event = human_money_core::models::wallet_event::WalletEvent {
+        event_id: "evt_ram_1".to_string(),
+        timestamp: chrono::Utc::now(),
+        event_type: human_money_core::models::wallet_event::WalletEventType::VoucherCreated,
+        local_instance_id: "inst-1".to_string(),
+        voucher_id: "v-1".to_string(),
+        bff_data: human_money_core::models::wallet_event::EventBffData {
+            display_currency: "Freetaler".to_string(),
+            amount: "10".to_string(),
+            is_test_voucher: false,
+            counterparty_id: None,
+            counterparty_name: None,
+        },
+    };
+    app.get_wallet_mut().unwrap().pending_events.push(event);
 
     // Trigger an aborted/rollback transaction
     let outcome_result = app.rollback_transaction_for_test(Some(PASSWORD));
     assert!(outcome_result.is_err());
 
-    // Verify that RAM-only l2_server_pubkey was preserved across the reload
-    let pubkey_after = app.get_unlocked_for_test().0.profile.l2_server_pubkey;
-    assert_eq!(
-        pubkey_after,
-        Some(test_pubkey),
-        "RAM-only l2_server_pubkey must be preserved via StateMergeHook on rollback"
+    // Verify that RAM pending_events was preserved via StateMergeHook on rollback
+    assert!(
+        app.get_unlocked_for_test()
+            .0
+            .pending_events
+            .iter()
+            .any(|e| e.event_id == "evt_ram_1"),
+        "RAM pending_events must be preserved via StateMergeHook on rollback"
     );
 }
 

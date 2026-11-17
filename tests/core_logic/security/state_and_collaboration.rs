@@ -60,6 +60,7 @@ fn create_test_voucher_data_with_amount(
         },
         collateral: Some(Collateral::default()),
         creator_profile,
+        layer2_anchor: None,
     }
 }
 

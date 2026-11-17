@@ -23,6 +23,10 @@ pub struct NewVoucherData {
     pub nominal_value: ValueDefinition,
     pub collateral: Option<Collateral>,
     pub creator_profile: PublicProfile,
+    /// Opaque 32-byte Layer-2 committee anchor (`SHA-256` of Rev-1 `AnchorManifest`),
+    /// or `None` for offline-only (`N = 0`) vouchers.
+    #[serde(with = "humoco_proto::types::serde_hex_opt_32")]
+    pub layer2_anchor: Option<[u8; 32]>,
 }
 
 /// Contains the sensitive secrets generated during transaction creation.
@@ -314,6 +318,10 @@ pub struct Voucher {
     pub valid_until: String,
     /// A flag indicating whether this is a non-redeemable test voucher.
     pub non_redeemable_test_voucher: bool,
+    /// Opaque 32-byte Layer-2 committee anchor (`SHA-256` of Rev-1 `AnchorManifest`),
+    /// or `None` for offline-only (`N = 0`) vouchers. Covered by `voucher_id` and never interpreted by Layer 1.
+    #[serde(with = "humoco_proto::types::serde_hex_opt_32")]
+    pub layer2_anchor: Option<[u8; 32]>,
     /// Defines the nominal value of the voucher.
     pub nominal_value: ValueDefinition,
     /// Optional collateral/backing information for the voucher (typically `None` for personal_guarantee).
@@ -485,6 +493,7 @@ impl Voucher {
             creation_date: creation_date_str.clone(),
             valid_until: final_valid_until_dt.to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
             non_redeemable_test_voucher: data.non_redeemable_test_voucher,
+            layer2_anchor: data.layer2_anchor,
             nominal_value: final_nominal_value,
             collateral: final_collateral,
             creator_profile: data.creator_profile,
@@ -1411,6 +1420,7 @@ mod tests {
                 first_name: Some("Alice".to_string()),
                 ..Default::default()
             },
+            layer2_anchor: None,
         };
 
         // 1. Create voucher via model method

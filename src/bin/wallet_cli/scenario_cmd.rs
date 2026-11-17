@@ -424,6 +424,7 @@ fn execute_step(
                 },
                 collateral: None,
                 creator_profile,
+                layer2_anchor: None,
             };
 
             let created = actor

@@ -62,6 +62,7 @@ fn new_test_voucher_data(creator_id: String) -> NewVoucherData {
             description: Some(String::new()),
         },
         collateral: Some(Collateral::default()),
+        layer2_anchor: None,
         creator_profile: human_money_core::models::profile::PublicProfile {
             id: Some(creator_id),
             first_name: Some(String::new()),

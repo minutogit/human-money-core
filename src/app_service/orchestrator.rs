@@ -37,27 +37,13 @@ pub(crate) struct TxPreamble<'a> {
 
 /// Hook that merges live-session state into a freshly reloaded wallet.
 ///
-/// When a Reload-Before-Write occurs, certain in-memory properties that are
-/// intentionally kept only in RAM (and not yet persisted) must survive the
-/// reload. This hook preserves:
-/// - `ram_wallet.profile.l2_server_pubkey` (owner-controlled session trust anchor)
-/// - `ram_wallet.pending_events` (unsaved UI events) – prepended before the
-///   fresh wallet's own sweeps.
+/// When a Reload-Before-Write occurs, unsaved UI events in `ram_wallet.pending_events`
+/// are prepended before the fresh wallet's own sweeps.
 pub struct StateMergeHook;
 
 impl StateMergeHook {
     /// Merges live-session properties from `ram_wallet` into `fresh_wallet`.
     pub fn apply(ram_wallet: &Wallet, fresh_wallet: &mut Wallet) {
-        // Preserve the LIVE-SESSION L2 trust anchor across the mandatory
-        // reload: `l2_server_pubkey` may have been configured on the
-        // in-memory profile by the host application without an intermediate
-        // persist. It is owner-controlled session configuration, NOT part of
-        // the rolled-back disk content under attack; every persisted-
-        // content integrity gate stays fully enforced on the fresh state.
-        if fresh_wallet.profile.l2_server_pubkey.is_none() && ram_wallet.profile.l2_server_pubkey.is_some() {
-            fresh_wallet.profile.l2_server_pubkey = ram_wallet.profile.l2_server_pubkey;
-        }
-
         // Carry unsaved UI events from the live session into the adopted
         // state so a reload cannot silently drop pending history; events
         // emitted by the load's own sweeps are appended after them.

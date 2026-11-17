@@ -100,11 +100,14 @@ impl Wallet {
             service_offer: None,
             needs: None,
             picture_url: None,
-            l2_server_pubkey: None,
-            l2_regional_mesh_policy: None,
             l2_send_intents: std::collections::HashMap::new(),
             l2_checkout_purchases: std::collections::HashMap::new(),
             l2_causal_outputs: std::collections::BTreeMap::new(),
+            l2_anchor_manifests: std::collections::BTreeMap::new(),
+            l2_anchor_nonces: std::collections::BTreeMap::new(),
+            l2_genesis_tickets: std::collections::BTreeMap::new(),
+            l2_root_mig_sigs: std::collections::BTreeMap::new(),
+            l2_quorum_certificates: std::collections::BTreeMap::new(),
         };
 
         let voucher_store = VoucherStore::default();
@@ -430,9 +433,48 @@ impl Wallet {
             prefix,
         )?;
         let proof = crate::services::l2_causality::create_output_proof(&new_voucher, &key)?;
+        let init_t_id = new_voucher.transactions[0].t_id.clone();
         self.profile
             .l2_causal_outputs
-            .insert(new_voucher.transactions[0].t_id.clone(), proof);
+            .insert(init_t_id.clone(), proof);
+
+        if let Some(anchor_id) = new_voucher.layer2_anchor {
+            let anchor_hex = hex::encode(anchor_id);
+            if let (Some(nonce_hex), Some(manifest)) = (
+                self.profile.l2_anchor_nonces.get(&anchor_hex),
+                self.profile.l2_anchor_manifests.get(&anchor_hex),
+            ) {
+                if let Ok(nonce_bytes) = hex::decode(nonce_hex) {
+                    let mig_sk = crate::services::l2_gateway::derive_anchor_mig_signing_key(
+                        identity,
+                        &nonce_bytes,
+                    )?;
+                    if mig_sk.verifying_key().to_bytes() == manifest.authority.creator_mig_pub {
+                        let ds_tag = crate::services::crypto::decode_bs58_fixed::<32>(
+                            &init_t_id,
+                            "init.t_id",
+                        )?;
+                        let root_slot = humoco_proto::derive_slot(&anchor_id, &ds_tag);
+                        let gen_pub = crate::services::crypto::decode_bs58_fixed::<32>(
+                            new_voucher.transactions[0]
+                                .sender_ephemeral_pub
+                                .as_deref()
+                                .unwrap_or(""),
+                            "init.sender_ephemeral_pub",
+                        )?;
+                        let root_sig = crate::services::l2_gateway::sign_root_mig_auth(
+                            &mig_sk,
+                            &anchor_id,
+                            &root_slot,
+                            &gen_pub,
+                        );
+                        self.profile
+                            .l2_root_mig_sigs
+                            .insert(init_t_id, hex::encode(root_sig));
+                    }
+                }
+            }
+        }
 
         // 3. Add the instance with the correct ID and status.
         self.add_voucher_instance(local_id.clone(), new_voucher.clone(), initial_status);

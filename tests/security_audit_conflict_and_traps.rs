@@ -489,7 +489,6 @@ fn audit_5_forged_proof_import_is_rejected_and_victim_stays_active() {
         affected_voucher_name: None,
         voucher_standard_uuid: None,
         resolutions: None,
-        layer2_verdict: None,
         non_redeemable_test_voucher: false,
     };
 

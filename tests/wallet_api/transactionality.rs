@@ -30,7 +30,6 @@ fn create_mock_proof_of_double_spend(
     offender_id: &str,
     victim_id: &str,
     resolutions: Option<Vec<ResolutionEndorsement>>,
-    verdict: Option<human_money_core::models::conflict::Layer2Verdict>,
 ) -> ProofOfDoubleSpend {
     ProofOfDoubleSpend {
         fingerprints: Vec::new(),
@@ -41,7 +40,6 @@ fn create_mock_proof_of_double_spend(
         conflicting_transactions: vec![],
         reporter_id: victim_id.to_string(),
         resolutions,
-        layer2_verdict: verdict,
         fork_point_prev_hash: "dummy_hash".to_string(),
         deletable_at: (Utc::now() + Duration::days(365)).to_rfc3339(),
         report_timestamp: Utc::now().to_rfc3339(),
@@ -486,7 +484,7 @@ fn test_import_endorsement_is_transactional_on_save_failure() {
     let id_victim = service_victim.with_wallet(|w| w.get_user_id().to_string()).unwrap();
 
     // Manually add proof and save via another operation
-    let proof = create_mock_proof_of_double_spend("offender-xyz", &id_victim, None, None);
+    let proof = create_mock_proof_of_double_spend("offender-xyz", &id_victim, None);
     let proof_id = proof.proof_id.clone();
     use human_money_core::models::conflict::{ProofStoreEntry, ConflictRole};
     {
@@ -513,7 +511,7 @@ fn test_import_endorsement_is_transactional_on_save_failure() {
     // Have victim create a valid settlement
     let (wallet_victim, _) = service_victim.get_unlocked_mut_for_test();
     let proof_for_victim =
-        create_mock_proof_of_double_spend("offender-xyz", &id_victim, None, None);
+        create_mock_proof_of_double_spend("offender-xyz", &id_victim, None);
     wallet_victim
         .proof_store
         .proofs

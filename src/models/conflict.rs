@@ -227,13 +227,7 @@ pub struct ProofOfDoubleSpend {
     /// A list of endorsements confirming that the conflict
     /// was settled with the victims. Can be `None` if unresolved.
     pub resolutions: Option<Vec<ResolutionEndorsement>>,
-
-    /// The optional signed verdict of a Layer 2 service.
-    /// If `Some`, this verdict overrides the local "maximum caution" rule.
-    #[serde(default)]
-    pub layer2_verdict: Option<Layer2Verdict>,
     /// Indicates whether this is a conflict involving test vouchers.
-    #[serde(default)]
     pub non_redeemable_test_voucher: bool,
 }
 
@@ -315,18 +309,5 @@ pub struct ProofStore {
     /// The key is the deterministic `proof_id` of the respective conflict.
     #[serde(default)]
     pub proofs: HashMap<String, ProofStoreEntry>,
-}
-
-/// Represents the tamper-proof verdict of a Layer 2 server regarding a conflict.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Layer2Verdict {
-    /// The ID of the server or committee that reached the verdict.
-    pub server_id: String,
-    /// The timestamp of the verdict.
-    pub verdict_timestamp: String,
-    /// The `t_id` of the transaction classified as "valid" (because first seen) by the server.
-    pub valid_transaction_id: String,
-    /// The signature of the server over the hash of this verdict object to make it tamper-proof.
-    pub server_signature: String,
 }
 

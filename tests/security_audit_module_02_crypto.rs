@@ -1568,22 +1568,15 @@ mod security_audit_module_02 {
     fn audit_02_11_lock_entry_signature_without_voucher_binding_must_not_quarantine_foreign_voucher()
      {
         use ed25519_dalek::{Signature as EdSig, Signer, SigningKey, VerifyingKey};
-        use human_money_core::models::layer2_api::{L2LockEntry, L2ResponseEnvelope, L2Verdict};
         use human_money_core::services::crypto::get_hash_from_slices;
         use human_money_core::services::l2_gateway::{
-            VerdictAction, calculate_l2_payload_hash_raw, process_l2_verdict,
+            HopPlaintextPayload, calculate_l2_payload_hash_raw, encrypt_hop_payload,
+            verify_lock_entry_proof,
         };
-        use sha2::{Digest, Sha256};
+        use humoco_proto::{LockEntry, causal::CausalOutputProof, derive_slot};
 
-        // --- Server (trusted key material for envelope authenticity) ---
-        let server_sk = SigningKey::from_bytes(&{
-            let mut s = [0u8; 32];
-            s[..16].copy_from_slice(b"audit-02-11-serv");
-            s
-        });
-        let server_pk = server_sk.verifying_key().to_bytes();
+        human_money_core::set_signature_bypass(false);
 
-        // --- Spender's authentic lock over voucher "A" ---
         let spender_sk = SigningKey::from_bytes(&{
             let mut s = [0u8; 32];
             s[..16].copy_from_slice(b"audit-02-11-spen");
@@ -1592,97 +1585,110 @@ mod security_audit_module_02 {
         let spender_pk = spender_sk.verifying_key().to_bytes();
         let t_id_bytes: [u8; 32] =
             human_money_core::services::crypto::get_raw_hash_from_slices(&[b"audit-02-11-tid"]);
-        let ds_tag = get_hash_from_slices(&[b"audit-02-11", b"prev-hash-input"]);
-        let trap_r = bs58::encode([0x11u8; 32]).into_string();
-        let trap_s = bs58::encode([0x22u8; 32]).into_string();
-        let encrypted_timestamp: u128 = 0xdead_beef_u128;
-        let deletable_at: Option<String> = None;
+        let ds_tag_str = get_hash_from_slices(&[b"audit-02-11", b"prev-hash-input"]);
+        let ds_tag_bytes =
+            human_money_core::services::crypto::decode_bs58_fixed::<32>(&ds_tag_str, "ds").unwrap();
+        let anchor_id = [0xAA; 32];
+        let slot = derive_slot(&anchor_id, &ds_tag_bytes);
+        let parent_slot = derive_slot(&anchor_id, &[0x01; 32]);
 
+        let trap_r_bytes = [0x11u8; 32];
+        let trap_s_bytes = [0x22u8; 32];
+        let trap_r = bs58::encode(trap_r_bytes).into_string();
+        let trap_s = bs58::encode(trap_s_bytes).into_string();
+        let encrypted_timestamp: u128 = 0xdead_beef_u128;
+
+        let voucher_a_hex = hex::encode([0xA1u8; 32]);
+        let voucher_b_hex = hex::encode([0xB2u8; 32]);
         let payload_hash = calculate_l2_payload_hash_raw(
-            "voucher-A-of-spender",
-            &ds_tag,
+            &voucher_a_hex,
+            &ds_tag_str,
             &t_id_bytes,
             &spender_pk,
             &trap_r,
             &trap_s,
             encrypted_timestamp,
             0,
-            deletable_at.as_deref(),
+            None,
             "",
         );
         let l2_signature = spender_sk.sign(&payload_hash).to_bytes();
+        let vk = VerifyingKey::from_bytes(&spender_pk).expect("spender pk");
+        assert!(verify_ed25519(&vk, &payload_hash, &EdSig::from_bytes(&l2_signature)));
 
-        // Sanity: the signature IS mathematically valid for its own fields.
-        {
-            let vk = VerifyingKey::from_bytes(&spender_pk).expect("spender pk");
-            assert!(
-                verify_ed25519(&vk, &payload_hash, &EdSig::from_bytes(&l2_signature)),
-                "Precondition broken: fixture lock signature invalid"
-            );
-        }
+        let mut proof = CausalOutputProof {
+            anchor_id,
+            slot,
+            parent_slot,
+            output_branch: 0,
+            depth: 1,
+            child_lock: t_id_bytes,
+            sender_pubkey: spender_pk,
+            receiver_pubkey_hash: [0x33; 32],
+            change_pubkey_hash: None,
+            causal_sig: [0; 64],
+        };
+        proof.causal_sig = spender_sk.sign(&proof.digest().unwrap()).to_bytes();
 
-        // --- Transplant: relabel the authentic entry onto voucher "B" ---
-        let transplanted = L2LockEntry {
-            causal_output: None,
-            layer2_voucher_id: "voucher-B-of-victim".to_string(), // RELABELED
-            t_id: t_id_bytes,
-            sender_ephemeral_pub: spender_pk,
-            layer2_signature: l2_signature,
-            trap_r: Some(trap_r.clone()),
-            trap_s: Some(trap_s.clone()),
+        let pt = HopPlaintextPayload {
+            is_genesis: false,
+            l2_voucher_id: [0xA1u8; 32],
+            trap_r: trap_r_bytes,
+            trap_s: trap_s_bytes,
+            privacy_guard_hash: None,
             encrypted_timestamp,
             created_at_ms: 0,
-            deletable_at,
-            privacy_guard: None,
+            deletable_at_ms: None,
+            layer2_signature: l2_signature,
+        };
+        let blob =
+            encrypt_hop_payload(&anchor_id, &ds_tag_bytes, &slot, &t_id_bytes, &spender_pk, &pt)
+                .unwrap();
+
+        let entry_a = LockEntry {
+            slot,
+            parent_slot,
+            output_branch: 0,
+            depth: 1,
+            child_lock: t_id_bytes,
+            sender_pubkey: spender_pk,
+            receiver_pubkey_hash: [0x33; 32],
+            change_pubkey_hash: None,
+            causal_sig: proof.causal_sig,
+            root_mig_sig: None,
+            encrypted_payload: blob,
+            pow_nonce: humoco_proto::solve_lock_pow(&slot, &t_id_bytes, 1, 0, 0, 1024).unwrap(),
         };
 
-        let verdict = L2Verdict::Verified {
-            lock_entry: transplanted,
-        };
-        let verdict_bytes = serde_json::to_vec(&verdict).expect("verdict serialization");
-        let mut verdict_hasher = Sha256::new();
-        verdict_hasher.update(&verdict_bytes);
-        let envelope = L2ResponseEnvelope {
-            verdict,
-            server_signature: server_sk.sign(&verdict_hasher.finalize()).to_bytes(),
-            quorum_certificate: None,
-        };
-        let envelope_bytes = serde_json::to_vec(&envelope).expect("envelope serialization");
-
-        // Victim wallet context: querying about ITS transaction on voucher B,
-        // expecting the spender's ephemeral key (full key pinning active!).
-        let local_t_id_of_victim = bs58::encode(get_hash("audit-02-11-victim-tid")).into_string();
-        let outcome = process_l2_verdict(
-            &envelope_bytes,
-            &server_pk,
-            &local_t_id_of_victim,
-            &ds_tag,
-            Some(&bs58::encode(spender_pk).into_string()),
-            "voucher-B-of-victim",
+        // Authentic for voucher-A
+        assert!(
+            verify_lock_entry_proof(
+                &entry_a,
+                &anchor_id,
+                &ds_tag_bytes,
+                &voucher_a_hex,
+                None,
+                Some(&spender_pk),
+                0,
+                None,
+            )
+            .is_ok()
         );
 
-        // --- SOLL-VERHALTEN: the transplant MUST NOT quarantine voucher B ---
-        match outcome {
-            Ok(action) => {
-                let action_desc = match action {
-                    VerdictAction::ConfirmLocal => "ConfirmLocal".to_string(),
-                    VerdictAction::ConfirmFinal { .. } => "ConfirmFinal".to_string(),
-                    VerdictAction::ConfirmProvisional { .. } => "ConfirmProvisional".to_string(),
-                    VerdictAction::TriggerQuarantine(t) => format!("TriggerQuarantine({})", t),
-                    VerdictAction::TriggerSync { sync_point } => {
-                        format!("TriggerSync({})", sync_point)
-                    }
-                };
-                panic!(
-                    "SECURITY VIOLATION HMC-SEC-02-11: process_l2_verdict accepted a \
-                     transplanted lock entry (action {}) whose signature never bound \
-                     the victim voucher id 'voucher-B-of-victim'.",
-                    action_desc
-                );
-            }
-            Err(_) => {
-                // Secure behavior: signature over relabeled voucher id fails.
-            }
-        }
+        // Transplanting the exact entry against victim voucher-B MUST fail closed!
+        assert!(
+            verify_lock_entry_proof(
+                &entry_a,
+                &anchor_id,
+                &ds_tag_bytes,
+                &voucher_b_hex,
+                None,
+                Some(&spender_pk),
+                0,
+                None,
+            )
+            .is_err(),
+            "SECURITY VIOLATION HMC-SEC-02-11: transplanted LockEntry accepted for foreign voucher"
+        );
     }
 }

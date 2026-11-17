@@ -100,6 +100,7 @@ fn test_cryptographic_mnemonic_vault_isolation_and_elevate_session() {
             validity_duration: None,
             non_redeemable_test_voucher: true,
             collateral: None,
+            layer2_anchor: None,
         },
         None,
     );
@@ -167,6 +168,7 @@ fn test_receive_only_and_daily_pay_access_enforcement() {
                 validity_duration: None,
                 non_redeemable_test_voucher: true,
                 collateral: None,
+                layer2_anchor: None,
             },
             Some(alice_pw),
         )

@@ -485,8 +485,8 @@ impl Wallet {
 
         for entry in self.proof_store.proofs.values() {
             if is_same_identity(&entry.proof.offender_id, offender_id) {
-                let is_officially_resolved = entry.proof.resolutions.as_ref().is_some_and(|r| !r.is_empty())
-                    || entry.proof.layer2_verdict.is_some();
+                let is_officially_resolved =
+                    entry.proof.resolutions.as_ref().is_some_and(|r| !r.is_empty());
 
                 if is_officially_resolved || entry.local_override {
                     // Remember the latest resolved one in case no unresolved proof is found.

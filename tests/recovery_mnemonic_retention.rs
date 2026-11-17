@@ -156,6 +156,7 @@ fn test_silent_wipe_protection_after_voucher_mutation_and_relogin() {
             first_name: Some("Bob".to_string()),
             ..Default::default()
         },
+        layer2_anchor: None,
     };
 
     let _voucher = app.create_new_voucher(MINUTO_STANDARD_TOML, voucher_data, Some(password))

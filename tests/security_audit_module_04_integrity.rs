@@ -320,6 +320,7 @@ fn craft_voucher_with_overflowing_split() -> Voucher {
         },
         collateral: None,
         creator_profile: Default::default(),
+        layer2_anchor: None,
         transactions: vec![signed_init, signed_split],
         signatures: vec![],
     }
@@ -760,6 +761,7 @@ fn craft_voucher_with_overlapping_split_anchors() -> Voucher {
         },
         collateral: None,
         creator_profile: Default::default(),
+        layer2_anchor: None,
         transactions: vec![signed_init, signed_split],
         signatures: vec![],
     }
@@ -1505,6 +1507,7 @@ fn craft_public_mode_chain_with_shards(trap_r: String, trap_s: String) -> Vouche
         },
         collateral: None,
         creator_profile: Default::default(),
+        layer2_anchor: None,
         transactions: vec![signed_init, signed_transfer],
         signatures: vec![],
     }

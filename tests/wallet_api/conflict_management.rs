@@ -43,7 +43,6 @@ fn create_mock_proof(offender_id: &str) -> ProofOfDoubleSpend {
         affected_voucher_name: None,
         voucher_standard_uuid: None,
         resolutions: None,
-        layer2_verdict: None,
         non_redeemable_test_voucher: false,
     }
 }

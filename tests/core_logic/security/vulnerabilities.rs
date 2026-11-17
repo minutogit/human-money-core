@@ -161,6 +161,7 @@ fn new_test_voucher_data(creator_id: String) -> NewVoucherData {
             id: Some(creator_id),
             ..Default::default()
         },
+        layer2_anchor: None,
     }
 }
 
@@ -223,6 +224,10 @@ fn create_hacked_bundle_and_container(
         sender_profile_name: None,
         wot_sync_json: None,
         contact_card_json: None,
+        anchor_manifest: None,
+        genesis_tickets: Vec::new(),
+        root_mig_sig: None,
+        quorum_certificates: Vec::new(),
     };
     let bundle_json_for_id = to_canonical_json(&bundle).unwrap();
     bundle.bundle_id = get_hash(bundle_json_for_id);
@@ -349,6 +354,7 @@ fn create_test_voucher_data_with_amount(
         },
         collateral: Some(Collateral::default()),
         creator_profile,
+        layer2_anchor: None,
     }
 }
 

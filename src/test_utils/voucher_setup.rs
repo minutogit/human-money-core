@@ -38,6 +38,7 @@ pub fn setup_voucher_with_one_tx() -> (
             ..Default::default()
         },
         validity_duration: Some("P4Y".to_string()),
+        layer2_anchor: None,
         ..Default::default()
     };
 
@@ -181,6 +182,7 @@ pub fn create_minuto_voucher_data(creator_profile: PublicProfile) -> NewVoucherD
             redeem_condition: Some("".to_string()),
         }),
         creator_profile,
+        layer2_anchor: None,
     }
 }
 
@@ -258,6 +260,7 @@ pub fn create_voucher_for_manipulation(
         nominal_value: final_nominal_value,
         collateral: final_collateral,
         creator_profile: data.creator_profile,
+        layer2_anchor: data.layer2_anchor,
         transactions: vec![],
         signatures: vec![],
     };

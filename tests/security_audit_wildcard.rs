@@ -192,6 +192,7 @@ fn audit_00_wildcard_04_corrupted_voucher_must_not_be_spendable() {
         non_redeemable_test_voucher: false,
         nominal_value: ValueDefinition { unit: "MIN".to_string(), amount: "100.00".to_string(), abbreviation: Some("M".to_string()), description: None },
         collateral: None,
+        layer2_anchor: None,
         creator_profile: PublicProfile { id: Some(alice.user_id.clone()), first_name: Some("Alice".to_string()), ..Default::default() },
     };
     let mut voucher = Voucher::create(alice, standard, standard_hash, data).unwrap();
@@ -318,49 +319,77 @@ fn audit_00_wildcard_07_state_merge_must_not_preserve_attacker_l2_anchor_over_ho
     let attacker_identity = UserIdentity { user_id: attacker_id, signing_key: attacker_sk, public_key: attacker_pk, mnemonic_entropy: None, mnemonic_language: None, has_bip39_passphrase: false };
 
     let mut ram_wallet = human_money_core::test_utils::setup_in_memory_wallet(&attacker_identity);
-    ram_wallet.profile.l2_server_pubkey = Some([0xAA; 32]);
+    ram_wallet.profile.l2_root_mig_sigs.insert("t0".into(), "aa".repeat(64));
 
     let mut fresh_wallet = human_money_core::test_utils::setup_in_memory_wallet(&honest_identity);
-    fresh_wallet.profile.l2_server_pubkey = Some([0xBB; 32]);
+    fresh_wallet.profile.l2_root_mig_sigs.insert("t0".into(), "bb".repeat(64));
 
     StateMergeHook::apply(&ram_wallet, &mut fresh_wallet);
 
     assert_eq!(
-        fresh_wallet.profile.l2_server_pubkey,
-        Some([0xBB; 32]),
-        "AUDIT-00-WILDCARD-07: disk honest l2_server_pubkey must be preserved"
+        fresh_wallet.profile.l2_root_mig_sigs.get("t0").map(String::as_str),
+        Some("bb".repeat(64).as_str()),
+        "AUDIT-00-WILDCARD-07: disk honest Sync Lock root migration sig must be preserved"
     );
 }
 
 // =============================================================================
-// AUDIT-00-WILDCARD-32: Multi-Node L2 Quorum Strict Evaluation
+// AUDIT-00-WILDCARD-32: Committee Quorum Strict Evaluation (Green-Rule)
 // =============================================================================
 
 #[test]
 fn audit_00_wildcard_32_multi_node_quorum_must_not_collapse_syncd_and_leap() {
-    use human_money_core::models::layer2_api::L2Verdict;
-    use human_money_core::services::l2_gateway::{evaluate_multi_node_anchor_verdicts, AnchorSyncVerdict};
+    use ed25519_dalek::{Signer, SigningKey};
+    use humoco_proto::{
+        CheckoutVerdict, LockCommittee, LockReceipt, LockReceiptKind, derive_bucket,
+        evaluate_checkout,
+    };
 
-    let local_t_id_bytes = [1u8; 32];
-    let local_t_id_str = bs58::encode(local_t_id_bytes).into_string();
-    let local_tag = "test_tag";
-    let total_nodes = 5; // required_q = 3
+    let sks: Vec<SigningKey> = (1..=5).map(|i| SigningKey::from_bytes(&[i; 32])).collect();
+    let members: Vec<[u8; 32]> = sks.iter().map(|s| s.verifying_key().to_bytes()).collect();
+    let committee = LockCommittee {
+        members: members.clone(),
+        threshold: 3, // N=5, Q=3 => needed_trusted = 5 - 3 + 1 = 3
+    };
+    let anchor_id = [0x11; 32];
+    let slot = [0x22; 32];
+    let child_a = [0x33; 32];
+    let child_b = [0x44; 32];
+    let nonce = [0x55; 32];
 
-    // 2x Synchronized (MissingLocks matching local), 2x Leap (MissingLocks non-matching), 1x Unknown
-    let verdicts = vec![
-        L2Verdict::MissingLocks { sync_point: local_t_id_str.clone(), anchor_lock: None },
-        L2Verdict::MissingLocks { sync_point: local_t_id_str, anchor_lock: None },
-        L2Verdict::MissingLocks { sync_point: "other_pt".to_string(), anchor_lock: None },
-        L2Verdict::MissingLocks { sync_point: "other_pt".to_string(), anchor_lock: None },
-        L2Verdict::UnknownVoucher,
+    let sign = |sk: &SigningKey, child: [u8; 32]| {
+        let lp = sk.verifying_key().to_bytes();
+        let mut r = LockReceipt {
+            kind: LockReceiptKind::FirstWrite,
+            lock_pub: lp,
+            bucket: derive_bucket(&anchor_id, &lp),
+            slot,
+            child_lock: child,
+            entry_hash: [0x77; 32],
+            retain_until_quarter: 8159,
+            write_seq: 1,
+            bucket_head: [0x88; 32],
+            recipient_nonce: nonce,
+            sig: [0; 64],
+        };
+        r.sig = sk.sign(&r.digest()).to_bytes();
+        r
+    };
+
+    // 2 receipts for child_a + 1 for child_b -> MUST be Red (conflict), never Green!
+    let mixed = vec![
+        sign(&sks[0], child_a),
+        sign(&sks[1], child_a),
+        sign(&sks[2], child_b),
     ];
+    let verdict = evaluate_checkout(&committee, &slot, &child_a, &mixed, &members);
+    assert_eq!(verdict, CheckoutVerdict::Red);
 
-    let result = evaluate_multi_node_anchor_verdicts(&verdicts, &local_t_id_bytes, local_tag, total_nodes);
-    // Must NOT be Synchronized because syncd_count=2 < 3
-    assert_ne!(
-        result,
-        AnchorSyncVerdict::Synchronized,
-        "AUDIT-00-WILDCARD-32: Mixed Syncd(2) + Leap(2) with quorum=3 must not collapse to Synchronized"
+    // Only 2/5 receipts for child_a (threshold = 3) -> MUST be Yellow, never Green!
+    let partial = vec![sign(&sks[0], child_a), sign(&sks[1], child_a)];
+    assert_eq!(
+        evaluate_checkout(&committee, &slot, &child_a, &partial, &members),
+        CheckoutVerdict::Yellow
     );
 }
 
@@ -380,6 +409,7 @@ fn audit_00_wildcard_27_sai_pubkey_equality_in_balance_and_eigen() {
         non_redeemable_test_voucher: false,
         nominal_value: ValueDefinition { unit: "MIN".to_string(), amount: "100.00".to_string(), abbreviation: Some("M".to_string()), description: None },
         collateral: None,
+        layer2_anchor: None,
         creator_profile: PublicProfile { id: Some(alice.user_id.clone()), first_name: Some("Alice".to_string()), ..Default::default() },
     };
     let voucher = Voucher::create(alice, standard, standard_hash, data).unwrap();
@@ -562,6 +592,7 @@ fn audit_00_wildcard_r2_10_sai_alias_balance_must_match() {
         non_redeemable_test_voucher: false,
         nominal_value: ValueDefinition { unit: "MIN".to_string(), amount: "100.00".to_string(), abbreviation: Some("M".to_string()), description: None },
         collateral: None,
+        layer2_anchor: None,
         creator_profile: PublicProfile { id: Some(alice.user_id.clone()), first_name: Some("Alice".to_string()), ..Default::default() },
     };
     let voucher = Voucher::create(alice, standard, standard_hash, data).unwrap();
@@ -631,6 +662,7 @@ fn audit_00_wildcard_35_expired_voucher_spend_must_be_rejected() {
         non_redeemable_test_voucher: false,
         nominal_value: ValueDefinition { unit: "MIN".to_string(), amount: "100.00".to_string(), abbreviation: Some("M".to_string()), description: None },
         collateral: None,
+        layer2_anchor: None,
         creator_profile: PublicProfile { id: Some(alice.user_id.clone()), first_name: Some("Alice".to_string()), ..Default::default() },
     };
     let mut voucher = Voucher::create(alice, standard, standard_hash, data).unwrap();
@@ -872,7 +904,6 @@ fn audit_00_wildcard_42_proof_store_must_enforce_cap() {
             voucher_standard_uuid: None,
             reporter_signature: bs58::encode(vec![0u8;64]).into_string(),
             resolutions: None,
-            layer2_verdict: None,
             deletable_at: "2099-01-01T00:00:00Z".to_string(),
             non_redeemable_test_voucher: false,
         };
@@ -883,33 +914,78 @@ fn audit_00_wildcard_42_proof_store_must_enforce_cap() {
 }
 
 // =============================================================================
-// AUDIT-00-WILDCARD-43 — Static L2 Ephemeral Key
+// AUDIT-00-WILDCARD-43 — Static L2 Batch / Challenge Generation
 // =============================================================================
 
 #[test]
 fn audit_00_wildcard_43_l2_ephemeral_must_be_random() {
+    use ed25519_dalek::SigningKey;
     use human_money_core::test_utils::ACTORS;
+    use humoco_proto::{AnchorAuthority, AnchorManifest, NominatedBy, ServerEntry, derive_slot, encode_quarter};
+
     let alice = &ACTORS.alice.identity;
     let (standard, standard_hash) = &*human_money_core::test_utils::standards::FREETALER_STANDARD;
-    let data = human_money_core::test_utils::voucher_setup::create_minuto_voucher_data(
+    let s1 = SigningKey::from_bytes(&[11; 32]).verifying_key().to_bytes();
+    let creator_mig_sk = SigningKey::from_bytes(&[22; 32]);
+    let manifest = AnchorManifest {
+        revision: 1,
+        threshold: 1,
+        servers: vec![ServerEntry {
+            write_url: "https://s1.example/sync.php".into(),
+            read_url: "https://s1.example/locks".into(),
+            admin_pub: s1,
+            lock_pub: s1,
+            nominated_by: NominatedBy::Creator,
+        }],
+        successors: vec![],
+        authority: AnchorAuthority {
+            creator_mig_pub: creator_mig_sk.verifying_key().to_bytes(),
+            guarantor_mig_pubs: vec![],
+        },
+        migration_chain: vec![],
+        issued_at_ms: 1_760_000_000_000,
+        retain_until_quarter: encode_quarter(2035, 4).unwrap(),
+    };
+    let anchor_id = manifest.rev1_anchor_id().unwrap();
+    let mut data = human_money_core::test_utils::voucher_setup::create_minuto_voucher_data(
         human_money_core::models::profile::PublicProfile { id: Some(alice.user_id.clone()), ..Default::default() }
     );
+    data.layer2_anchor = Some(anchor_id);
     let voucher = human_money_core::models::voucher::Voucher::create(alice, standard, standard_hash, data).unwrap();
+    let init = &voucher.transactions[0];
+    let root_ds = human_money_core::services::crypto::decode_bs58_fixed::<32>(&init.t_id, "id").unwrap();
+    let root_slot = derive_slot(&anchor_id, &root_ds);
+    let gen_pub = human_money_core::services::crypto::decode_bs58_fixed::<32>(
+        init.sender_ephemeral_pub.as_deref().unwrap(),
+        "gp",
+    ).unwrap();
+    let rms = human_money_core::services::l2_gateway::sign_root_mig_auth(&creator_mig_sk, &anchor_id, &root_slot, &gen_pub);
+
     let dir = tempfile::tempdir().unwrap();
     let mut app = AppService::new(dir.path()).unwrap();
     let mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
     app.create_profile("Alice", mnemonic, None, Some("alice"), "password123", human_money_core::MnemonicLanguage::English, "device-id".to_string(), true).unwrap();
+    app.register_l2_anchor_template(manifest, vec![], Some("password123")).unwrap();
+    app.register_l2_root_mig_sig(&init.t_id, rms, Some("password123")).unwrap();
     {
         let (wallet, _) = app.get_unlocked_mut_for_test();
+        let proof = human_money_core::services::l2_causality::create_output_proof(&voucher, &ACTORS.alice.identity.signing_key);
+        if let Ok(p) = proof {
+            wallet.profile.l2_causal_outputs.insert(init.t_id.clone(), p);
+        } else {
+            let nonce = human_money_core::services::crypto::decode_bs58_fixed::<16>(&voucher.voucher_nonce, "vn").unwrap();
+            let prefix = human_money_core::services::crypto::get_prefix_from_user_id(&alice.user_id);
+            let (gk, _) = human_money_core::services::crypto::derive_ephemeral_key_pair(&alice.signing_key, &nonce, "genesis", prefix).unwrap();
+            let p = human_money_core::services::l2_causality::create_output_proof(&voucher, &gk).unwrap();
+            wallet.profile.l2_causal_outputs.insert(init.t_id.clone(), p);
+        }
         wallet.add_voucher_instance("l2-ephem-1".to_string(), voucher.clone(), human_money_core::wallet::instance::VoucherStatus::Active);
     }
-    let req1 = app.generate_l2_lock_request("l2-ephem-1").unwrap();
-    let req2 = app.generate_l2_lock_request("l2-ephem-1").unwrap();
+    let req1 = app.generate_l2_batch_requests("l2-ephem-1", &[0x11; 32], 0, &Default::default()).unwrap();
+    let req2 = app.generate_l2_batch_requests("l2-ephem-1", &[0x22; 32], 0, &Default::default()).unwrap();
     let v1: serde_json::Value = serde_json::from_slice(&req1).unwrap();
     let v2: serde_json::Value = serde_json::from_slice(&req2).unwrap();
-    let eph1 = v1.get("auth").and_then(|a| a.get("ephemeral_pubkey")).cloned().unwrap_or(serde_json::Value::Null);
-    let eph2 = v2.get("auth").and_then(|a| a.get("ephemeral_pubkey")).cloned().unwrap_or(serde_json::Value::Null);
-    assert_ne!(eph1, serde_json::Value::Null, "eph1 must be present in lock request auth");
-    assert_ne!(eph1, eph2, "AUDIT-00-WILDCARD-43: L2 ephemeral keys must be random per request");
+    assert_eq!(v1[0][1]["entries"], v2[0][1]["entries"], "AUDIT-00-WILDCARD-43: Sync Lock entries must be deterministic across retries while recipient_nonce varies");
+    assert_ne!(v1[0][1]["recipient_nonce"], v2[0][1]["recipient_nonce"]);
 }
 
