@@ -31,7 +31,9 @@ use human_money_core::test_utils::{
     self, ACTORS, FREETALER_STANDARD, MINUTO_STANDARD, create_guarantor_signature_data,
     create_minuto_voucher_data,
 };
+use human_money_core::utils::current_unix_timestamp_ms;
 use human_money_core::wallet::instance::VoucherStatus;
+use human_money_core::wallet::{MultiTransferRequest, SourceTransfer};
 use humoco_proto::{
     AnchorAuthority, CREATOR_INACTIVITY_TAKEOVER_SECS, CommitteeSignature,
     DEAD_QUORUM_CLAIM_WINDOW_SECS, DEFAULT_LOCK_POW_BASE_BITS, ImportAck, MigrationCert,
@@ -40,7 +42,7 @@ use humoco_proto::{
     quarter_of_timestamp_ms,
 };
 use rust_decimal::Decimal;
-use tempfile::TempDir;
+use tempfile::{TempDir, tempdir};
 
 fn make_server(idx: u8, nominated_by: NominatedBy) -> (SigningKey, ServerEntry) {
     let sk = SigningKey::from_bytes(&[idx; 32]);
@@ -996,4 +998,267 @@ fn test_core021_dead_quorum_swap_window_deepest_wins_and_fraud_trap() {
         crypto::get_pubkey_from_user_id(&bob.user_id).unwrap(),
         "SST V4 must expose former holder Bob as the fraudulent double-spender"
     );
+}
+
+#[test]
+fn checkout_upgrades_incomplete_purchase_manifest_and_completes_on_rev2() {
+    use human_money_core::models::layer2_api::L2ProcessingOutcome;
+    use human_money_core::services::bundle_processor;
+    use humoco_proto::{LockReceipt, LockReceiptKind};
+
+    let tmp_creator = tempdir().unwrap();
+    let tmp_merchant = tempdir().unwrap();
+    let (mut app_creator, _) =
+        test_utils::setup_service_with_profile(tmp_creator.path(), &ACTORS.alice, "Creator", "pw");
+    let (mut app_merchant, _) =
+        test_utils::setup_service_with_profile(tmp_merchant.path(), &ACTORS.bob, "Merchant", "pw");
+
+    let (standard, _) = (*FREETALER_STANDARD).clone();
+    let toml = std::fs::read_to_string(format!(
+        "{}/voucher_standards/freetaler_v1/standard.toml",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap();
+    let mut standards = HashMap::new();
+    standards.insert(standard.immutable.identity.uuid.clone(), toml.clone());
+
+    let sk1 = SigningKey::from_bytes(&[1u8; 32]);
+    let sk2 = SigningKey::from_bytes(&[2u8; 32]);
+    let sk3 = SigningKey::from_bytes(&[3u8; 32]);
+    let s1 = ServerEntry {
+        write_url: "https://s1.example/sync.php".into(),
+        read_url: "https://s1.example/d".into(),
+        admin_pub: sk1.verifying_key().to_bytes(),
+        lock_pub: sk1.verifying_key().to_bytes(),
+        nominated_by: NominatedBy::Creator,
+    };
+    let s2 = ServerEntry {
+        write_url: "https://s2.example/sync.php".into(),
+        read_url: "https://s2.example/d".into(),
+        admin_pub: sk2.verifying_key().to_bytes(),
+        lock_pub: sk2.verifying_key().to_bytes(),
+        nominated_by: NominatedBy::Guarantor(0),
+    };
+    let s3 = ServerEntry {
+        write_url: "https://s3.example/sync.php".into(),
+        read_url: "https://s3.example/d".into(),
+        admin_pub: sk3.verifying_key().to_bytes(),
+        lock_pub: sk3.verifying_key().to_bytes(),
+        nominated_by: NominatedBy::Creator,
+    };
+
+    let anchor_nonce = [41u8; 32];
+    let c_mig_sk = app_creator
+        .with_wallet_and_identity(|_, id| derive_anchor_mig_signing_key(id, &anchor_nonce))
+        .unwrap()
+        .unwrap();
+    let g_mig_sk = SigningKey::from_bytes(&[42u8; 32]);
+    let retain_q = encode_quarter(2035, 4).unwrap();
+
+    // Committee Rev 1 = [S1(Creator), S2(Guarantor)], threshold 2, standby S3(Creator)
+    let rev1 = AnchorManifest {
+        revision: 1,
+        threshold: 2,
+        servers: vec![s1.clone(), s2.clone()],
+        successors: vec![s3.clone()],
+        authority: AnchorAuthority {
+            creator_mig_pub: c_mig_sk.verifying_key().to_bytes(),
+            guarantor_mig_pubs: vec![g_mig_sk.verifying_key().to_bytes()],
+        },
+        migration_chain: vec![],
+        issued_at_ms: 1_760_000_000_000,
+        retain_until_quarter: retain_q,
+    };
+    let anchor_id = rev1.rev1_anchor_id().unwrap();
+    let t1 = {
+        let mut t = humoco_proto::GenesisTicket {
+            anchor_id,
+            retain_until_quarter: retain_q,
+            issued_at: 1_760_000_000,
+            lock_pub: sk1.verifying_key().to_bytes(),
+            sig: [0; 64],
+        };
+        t.sig = sk1.sign(&t.digest()).to_bytes();
+        t
+    };
+    let t2 = {
+        let mut t = humoco_proto::GenesisTicket {
+            anchor_id,
+            retain_until_quarter: retain_q,
+            issued_at: 1_760_000_000,
+            lock_pub: sk2.verifying_key().to_bytes(),
+            sig: [0; 64],
+        };
+        t.sig = sk2.sign(&t.digest()).to_bytes();
+        t
+    };
+
+    app_creator
+        .register_l2_anchor_template_with_nonce(
+            rev1.clone(),
+            vec![t1, t2],
+            Some(&anchor_nonce),
+            Some("pw"),
+        )
+        .unwrap();
+
+    let v = app_creator
+        .create_new_voucher(
+            &toml,
+            NewVoucherData {
+                creator_profile: PublicProfile {
+                    id: Some(ACTORS.alice.identity.user_id.clone()),
+                    ..Default::default()
+                },
+                nominal_value: ValueDefinition {
+                    amount: "50.00".into(),
+                    ..Default::default()
+                },
+                validity_duration: Some("P1Y".into()),
+                layer2_anchor: Some(anchor_id),
+                ..Default::default()
+            },
+            Some("pw"),
+        )
+        .unwrap();
+    let init = &v.transactions[0];
+    let root_slot = derive_slot(
+        &anchor_id,
+        &decode_bs58_fixed::<32>(&init.t_id, "init.t_id").unwrap(),
+    );
+    let gen_pub =
+        decode_bs58_fixed::<32>(init.sender_ephemeral_pub.as_deref().unwrap(), "gp").unwrap();
+    let rms = sign_root_mig_auth(&c_mig_sk, &anchor_id, &root_slot, &gen_pub);
+    app_creator
+        .register_l2_root_mig_sig(&init.t_id, rms, Some("pw"))
+        .unwrap();
+
+    let creator_local_id = app_creator
+        .with_wallet(|w| w.voucher_store.vouchers.keys().next().cloned())
+        .unwrap()
+        .unwrap();
+    let created = app_creator
+        .create_transfer_bundle_with_l2_intents(
+            MultiTransferRequest {
+                recipient_id: app_merchant
+                    .with_wallet(|w| w.get_user_id().to_string())
+                    .unwrap(),
+                sources: vec![SourceTransfer {
+                    local_instance_id: creator_local_id,
+                    amount_to_send: "50.00".into(),
+                }],
+                notes: None,
+                sender_profile_name: None,
+                use_privacy_mode: Some(false),
+                wot_sync_json: None,
+                contact_card_json: None,
+            },
+            &standards,
+            None,
+            Some("pw"),
+            0,
+        )
+        .unwrap();
+
+    // Rotate committee Rev 1 -> Rev 2 = [S3(Creator), S2(Guarantor)]
+    let prop =
+        build_holder_standby_proposal(anchor_id, &rev1, &[s1.lock_pub], 1_760_000_100).unwrap();
+    let rev2 = simulate_phase2_and_3(
+        &anchor_id,
+        &rev1,
+        &[&sk1, &sk2],
+        &[&sk3, &sk2],
+        prop,
+        1_760_260_000,
+    );
+
+    // 1. Merchant starts checkout with stale Rev-1 bundle sidecar
+    let now_ms = current_unix_timestamp_ms();
+    let (ctx1, reqs1) = app_merchant
+        .prepare_checkout_requests(
+            "purchase-upgrade",
+            &created.bundle_bytes,
+            0,
+            now_ms,
+            &HashMap::new(),
+            Some("pw"),
+        )
+        .unwrap();
+    assert_eq!(ctx1.manifest.revision, 1);
+    assert_eq!(reqs1[0].0.lock_pub, s1.lock_pub);
+
+    // 2. Merchant receives 409 EpochFrozen / Discovery -> updates manifest monotonically to Rev 2
+    app_merchant
+        .update_l2_anchor_manifest(rev2.clone(), Some("pw"))
+        .unwrap();
+
+    // 3. Re-calling prepare_checkout_requests produces Rev 2 committee requests ([S3, S2])
+    let (ctx2, reqs2) = app_merchant
+        .prepare_checkout_requests(
+            "purchase-upgrade",
+            &created.bundle_bytes,
+            0,
+            now_ms + 1,
+            &HashMap::new(),
+            Some("pw"),
+        )
+        .unwrap();
+    assert_eq!(ctx2.manifest.revision, 2);
+    assert_eq!(reqs2[0].0.lock_pub, s3.lock_pub);
+    assert_eq!(reqs2[1].0.lock_pub, s2.lock_pub);
+
+    // 4. Complete checkout with signed receipts from S3 and S2 (where merchant pins S3 + S2)!
+    let opened = app_merchant
+        .with_wallet_and_identity(|_, id| {
+            bundle_processor::open_and_verify_bundle(id, &created.bundle_bytes)
+        })
+        .unwrap()
+        .unwrap();
+    let target_last = opened.vouchers[0].transactions.last().unwrap();
+    let target_child = decode_bs58_fixed::<32>(&target_last.t_id, "child").unwrap();
+    let mut all_entries = std::collections::BTreeMap::new();
+    for tx in &opened.vouchers[0].transactions {
+        all_entries.insert(tx.t_id.clone(), opened.causal_outputs[&tx.t_id].clone());
+    }
+    let batch =
+        build_voucher_lock_batch(&opened.vouchers[0], 0, &all_entries, opened.root_mig_sig, 0)
+            .unwrap();
+    let eh = batch.last().unwrap().entry_hash().unwrap();
+
+    let sign_rcpt = |sk: &SigningKey| {
+        let lp = sk.verifying_key().to_bytes();
+        let mut r = LockReceipt {
+            kind: LockReceiptKind::FirstWrite,
+            lock_pub: lp,
+            bucket: humoco_proto::derive_bucket(&anchor_id, &lp),
+            slot: ctx2.target_slot,
+            child_lock: target_child,
+            entry_hash: eh,
+            retain_until_quarter: retain_q,
+            write_seq: 1,
+            bucket_head: [0x99; 32],
+            recipient_nonce: ctx2.recipient_nonce,
+            sig: [0; 64],
+        };
+        r.sig = sk.sign(&r.digest()).to_bytes();
+        r
+    };
+    let receipts = vec![sign_rcpt(&sk3), sign_rcpt(&sk2)];
+    let completion = app_merchant
+        .complete_checkout_purchase(
+            "purchase-upgrade",
+            &created.bundle_bytes,
+            &receipts,
+            &[s3.lock_pub, s2.lock_pub],
+            &[s3.lock_pub, s2.lock_pub],
+            &standards,
+            now_ms + 2,
+            Some("pw"),
+        )
+        .unwrap();
+    assert!(matches!(
+        completion.verdict.outcome,
+        L2ProcessingOutcome::Confirmed { .. }
+    ));
+    assert!(completion.verdict.can_release_goods_automatically);
 }

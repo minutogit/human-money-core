@@ -225,6 +225,7 @@ impl AppService {
     }
 
     /// Validates a new or migrated `AnchorManifest` and monotonically updates the wallet cache
+    /// (`l2_anchor_manifests`), incomplete checkout contexts, and unresolved L2 send intents
     /// when `manifest.revision >= existing.revision` (`CORE-021`).
     pub fn update_l2_anchor_manifest(
         &mut self,
@@ -238,6 +239,10 @@ impl AppService {
             .verify_anchor_id(&anchor_id)
             .map_err(|e| Error::Validation(ValidationError::SecurityViolation(e.into())))?;
         let anchor_hex = hex::encode(anchor_id);
+        let new_committee = manifest
+            .committee()
+            .map_err(|e| Error::Validation(ValidationError::SecurityViolation(e.into())))?;
+
         self.with_transactional_mut(password, move |wallet, _, _, _| {
             if let Some(existing) = wallet.profile.l2_anchor_manifests.get(&anchor_hex)
                 && manifest.revision < existing.revision
@@ -253,6 +258,25 @@ impl AppService {
                 .profile
                 .l2_anchor_manifests
                 .insert(anchor_hex.clone(), manifest.clone());
+            for purchase in wallet.profile.l2_checkout_purchases.values_mut() {
+                if !purchase.completed
+                    && purchase.context.anchor_id == anchor_id
+                    && manifest.revision > purchase.context.manifest.revision
+                {
+                    purchase.context.manifest = manifest.clone();
+                }
+            }
+            for intent in wallet.profile.l2_send_intents.values_mut() {
+                if intent.terminal_resolution.is_none()
+                    && intent.anchor_id == anchor_id
+                    && manifest.revision > intent.manifest.revision
+                {
+                    intent.manifest = manifest.clone();
+                    intent
+                        .collected_receipts
+                        .retain(|r| new_committee.contains(&r.lock_pub));
+                }
+            }
             TransactionOutcome::Commit(anchor_id)
         })
     }

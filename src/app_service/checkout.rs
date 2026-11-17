@@ -189,9 +189,30 @@ impl AppService {
                     if purchase.completed {
                         return Ok(purchase.context.clone());
                     }
+                    let anchor_hex = hex::encode(purchase.context.anchor_id);
+                    let cached_higher = wallet
+                        .profile
+                        .l2_anchor_manifests
+                        .get(&anchor_hex)
+                        .filter(|m| {
+                            m.revision > purchase.context.manifest.revision
+                                && m.verify_anchor_id(&purchase.context.anchor_id).is_ok()
+                        })
+                        .cloned();
+
                     if now_ms < purchase.expires_at_ms
                         && now_ms < purchase.context.root_valid_until_ms
                     {
+                        if let Some(newer) = cached_higher {
+                            let stored = wallet
+                                .profile
+                                .l2_checkout_purchases
+                                .get_mut(purchase_id)
+                                .ok_or_else(|| invalid("purchase disappeared"))?;
+                            stored.context.manifest = newer;
+                            mutated = true;
+                            return Ok(stored.context.clone());
+                        }
                         return Ok(purchase.context.clone());
                     }
                     if now_ms >= purchase.context.root_valid_until_ms {
@@ -203,6 +224,9 @@ impl AppService {
                         .min(purchase.context.root_valid_until_ms);
                     let mut context = purchase.context;
                     context.recipient_nonce = nonce;
+                    if let Some(newer) = cached_higher {
+                        context.manifest = newer;
+                    }
                     let stored = wallet
                         .profile
                         .l2_checkout_purchases
@@ -229,11 +253,44 @@ impl AppService {
                 let anchor_id = voucher.layer2_anchor.ok_or_else(|| {
                     invalid("offline voucher (N=0) cannot use automatic online checkout")
                 })?;
-                let manifest = bundle
-                    .anchor_manifest
-                    .clone()
-                    .ok_or_else(|| invalid("bundle missing AnchorManifest sidecar"))?;
-                manifest.verify_anchor_id(&anchor_id).map_err(invalid)?;
+                let anchor_hex = hex::encode(anchor_id);
+                let cached_manifest = wallet
+                    .profile
+                    .l2_anchor_manifests
+                    .get(&anchor_hex)
+                    .filter(|m| m.verify_anchor_id(&anchor_id).is_ok())
+                    .cloned();
+                let sidecar_manifest = match bundle.anchor_manifest.clone() {
+                    Some(m) => {
+                        m.verify_anchor_id(&anchor_id).map_err(invalid)?;
+                        Some(m)
+                    }
+                    None => None,
+                };
+                let manifest = match (sidecar_manifest, cached_manifest) {
+                    (Some(sidecar), Some(cached)) => {
+                        if sidecar.revision > cached.revision {
+                            wallet
+                                .profile
+                                .l2_anchor_manifests
+                                .insert(anchor_hex, sidecar.clone());
+                            sidecar
+                        } else {
+                            cached
+                        }
+                    }
+                    (Some(sidecar), None) => {
+                        wallet
+                            .profile
+                            .l2_anchor_manifests
+                            .insert(anchor_hex, sidecar.clone());
+                        sidecar
+                    }
+                    (None, Some(cached)) => cached,
+                    (None, None) => {
+                        return Err(invalid("bundle missing AnchorManifest sidecar"));
+                    }
+                };
 
                 let init = voucher
                     .transactions
