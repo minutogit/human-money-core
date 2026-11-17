@@ -9,7 +9,7 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::time::Duration;
 
 use ed25519_dalek::{Signer, SigningKey};
@@ -53,6 +53,18 @@ fn sync_server_bin() -> PathBuf {
 }
 
 fn allocate_local_port() -> u16 {
+    // Allocate monotonically outside the OS ephemeral port range so parallel tests
+    // never suffer TOCTOU collisions or port reuse across server restarts.
+    static NEXT_TEST_PORT: AtomicU16 = AtomicU16::new(24_000);
+    for _ in 0..8_000 {
+        let port = NEXT_TEST_PORT.fetch_add(1, Ordering::Relaxed);
+        if port >= 32_000 {
+            continue;
+        }
+        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
     listener.local_addr().unwrap().port()
 }
@@ -911,13 +923,12 @@ async fn a9_scenario_4_lying_server_equivocation_proof() {
     let pub3 = sk3.verifying_key().to_bytes();
     let admin3_sk = SigningKey::from_bytes(&[143u8; 32]);
     let admin3_pub = admin3_sk.verifying_key().to_bytes();
-    let port3 = allocate_local_port();
-    let url3 = format!("http://127.0.0.1:{}/sync.php", port3);
-    let retain_q = encode_quarter(2035, 4).unwrap();
-
     let stop_flag = Arc::new(AtomicBool::new(false));
     let stop_clone = stop_flag.clone();
-    let listener = TcpListener::bind(format!("127.0.0.1:{}", port3)).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port3 = listener.local_addr().unwrap().port();
+    let url3 = format!("http://127.0.0.1:{}/sync.php", port3);
+    let retain_q = encode_quarter(2035, 4).unwrap();
     listener.set_nonblocking(true).unwrap();
     let sk3_thread = sk3.clone();
     let handle = std::thread::spawn(move || {
