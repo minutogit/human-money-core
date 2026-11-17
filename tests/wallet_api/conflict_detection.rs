@@ -13,18 +13,19 @@
 //! - Import/export symmetry of fingerprints
 //! - Timestamp encryption (XOR roundtrip, determinism)
 
+use human_money_core::test_utils::{ACTORS, MINUTO_STANDARD};
 use human_money_core::{
     models::{
         conflict::{KnownFingerprints, OwnFingerprints, TransactionFingerprint},
         voucher::Transaction,
     },
     services::conflict_manager::{
-        cleanup_expired_histories, cleanup_known_fingerprints, decrypt_transaction_timestamp,
-        encrypt_transaction_timestamp, export_own_fingerprints, import_foreign_fingerprints,
-        check_for_double_spend, create_fingerprint_for_transaction, create_proof_of_double_spend,
+        check_for_double_spend, cleanup_expired_histories, cleanup_known_fingerprints,
+        create_fingerprint_for_transaction, create_proof_of_double_spend,
+        decrypt_transaction_timestamp, encrypt_transaction_timestamp, export_own_fingerprints,
+        import_foreign_fingerprints,
     },
 };
-use human_money_core::test_utils::{ACTORS, MINUTO_STANDARD};
 
 // =============================================================================
 // Helper Functions
@@ -84,12 +85,12 @@ fn make_fingerprint(ds_tag: &str, t_id: &str, deletable_at: &str) -> Transaction
 /// (anonymization). December rollover must point to Dec 31 (or end of month).
 #[test]
 fn test_fingerprint_valid_until_is_rounded_to_end_of_month() {
-    use human_money_core::test_utils::create_voucher_for_manipulation;
     use human_money_core::NewVoucherData;
-    use human_money_core::models::voucher::ValueDefinition;
     use human_money_core::models::profile::PublicProfile;
+    use human_money_core::models::voucher::ValueDefinition;
     use human_money_core::services::crypto::get_hash;
     use human_money_core::services::utils::to_canonical_json;
+    use human_money_core::test_utils::create_voucher_for_manipulation;
 
     // Use the Minuto standard, but set valid_until manually
     let (std, _std_hash) = &*MINUTO_STANDARD;
@@ -111,7 +112,8 @@ fn test_fingerprint_valid_until_is_rounded_to_end_of_month() {
         ..Default::default()
     };
 
-    let mut voucher = create_voucher_for_manipulation(data, std, &standard_hash, &creator.signing_key);
+    let mut voucher =
+        create_voucher_for_manipulation(data, std, &standard_hash, &creator.signing_key);
 
     // Manually set midmonth -> must be rounded to end of month
     voucher.valid_until = "2025-06-15T12:00:00.000000Z".to_string();
@@ -147,12 +149,12 @@ fn test_fingerprint_valid_until_is_rounded_to_end_of_month() {
 /// In both cases, `ds_tag` must not be empty.
 #[test]
 fn test_fingerprint_ds_tag_is_non_empty() {
-    use human_money_core::test_utils::create_voucher_for_manipulation;
     use human_money_core::NewVoucherData;
-    use human_money_core::models::voucher::ValueDefinition;
     use human_money_core::models::profile::PublicProfile;
+    use human_money_core::models::voucher::ValueDefinition;
     use human_money_core::services::crypto::get_hash;
     use human_money_core::services::utils::to_canonical_json;
+    use human_money_core::test_utils::create_voucher_for_manipulation;
 
     let (std, _) = &*MINUTO_STANDARD;
     let creator = &ACTORS.alice.identity;
@@ -160,17 +162,32 @@ fn test_fingerprint_ds_tag_is_non_empty() {
 
     let mut voucher = create_voucher_for_manipulation(
         NewVoucherData {
-            creator_profile: PublicProfile { id: Some(creator.user_id.clone()), ..Default::default() },
-            nominal_value: ValueDefinition { amount: "5.00".to_string(), ..Default::default() },
+            creator_profile: PublicProfile {
+                id: Some(creator.user_id.clone()),
+                ..Default::default()
+            },
+            nominal_value: ValueDefinition {
+                amount: "5.00".to_string(),
+                ..Default::default()
+            },
             validity_duration: Some("P1Y".to_string()),
             ..Default::default()
         },
-        std, &standard_hash, &creator.signing_key);
+        std,
+        &standard_hash,
+        &creator.signing_key,
+    );
     voucher.valid_until = "2026-03-15T00:00:00.000000Z".to_string();
 
     let fp = create_fingerprint_for_transaction(&voucher.transactions[0], &voucher).unwrap();
-    assert!(!fp.ds_tag.is_empty(), "ds_tag must not be empty (even without TrapData)");
-    assert!(!fp.ds_tag.chars().all(|c| c == '0'), "ds_tag must not be all zeros");
+    assert!(
+        !fp.ds_tag.is_empty(),
+        "ds_tag must not be empty (even without TrapData)"
+    );
+    assert!(
+        !fp.ds_tag.chars().all(|c| c == '0'),
+        "ds_tag must not be all zeros"
+    );
 }
 
 // =============================================================================
@@ -191,13 +208,15 @@ fn test_scan_rebuild_does_not_duplicate_fingerprints_in_known_history() {
 
     add_voucher_to_wallet(&mut wallet, alice, "20.00", std, false).unwrap();
 
-    let (_own, known) = scan_and_rebuild_fingerprints(&wallet.voucher_store, &alice.user_id).unwrap();
+    let (_own, known) =
+        scan_and_rebuild_fingerprints(&wallet.voucher_store, &alice.user_id).unwrap();
 
     // Each ds_tag may only occur once in known.local_history
     for (tag, fps) in &known.local_history {
         let unique_t_ids: std::collections::HashSet<_> = fps.iter().map(|fp| &fp.t_id).collect();
         assert_eq!(
-            fps.len(), unique_t_ids.len(),
+            fps.len(),
+            unique_t_ids.len(),
             "No duplicate fingerprints allowed for ds_tag {tag}"
         );
     }
@@ -214,15 +233,19 @@ fn test_scan_rebuild_does_not_duplicate_fingerprints_in_known_history() {
 fn test_double_spend_detection_classifies_conflicts_correctly() {
     let tag = "test-ds-tag-abc123";
     let fp_a = make_fingerprint(tag, "tid-alice-spend", "2030-12-31T23:59:59.999999Z");
-    let fp_b = make_fingerprint(tag, "tid-bob-spend",   "2030-12-31T23:59:59.999999Z");
+    let fp_b = make_fingerprint(tag, "tid-bob-spend", "2030-12-31T23:59:59.999999Z");
 
     // Scenario 1: Hash in local_history -> verifiable
     let mut own = OwnFingerprints::default();
     own.history.insert(tag.to_string(), vec![fp_a.clone()]);
 
     let mut known = KnownFingerprints::default();
-    known.local_history.insert(tag.to_string(), vec![fp_a.clone()]);
-    known.foreign_fingerprints.insert(tag.to_string(), vec![fp_b.clone()]);
+    known
+        .local_history
+        .insert(tag.to_string(), vec![fp_a.clone()]);
+    known
+        .foreign_fingerprints
+        .insert(tag.to_string(), vec![fp_b.clone()]);
 
     let result = check_for_double_spend(&own, &known);
     assert!(
@@ -236,7 +259,9 @@ fn test_double_spend_detection_classifies_conflicts_correctly() {
     // for DID key extraction, regardless of whether they originate locally or via gossip.
     let own2 = OwnFingerprints::default();
     let mut known2 = KnownFingerprints::default();
-    known2.foreign_fingerprints.insert(tag.to_string(), vec![fp_a.clone(), fp_b.clone()]);
+    known2
+        .foreign_fingerprints
+        .insert(tag.to_string(), vec![fp_a.clone(), fp_b.clone()]);
 
     let result2 = check_for_double_spend(&own2, &known2);
     assert!(
@@ -269,11 +294,19 @@ fn test_double_spend_detection_no_false_positives() {
     own.history.insert(tag.to_string(), vec![fp.clone()]);
 
     let mut known = KnownFingerprints::default();
-    known.local_history.insert(tag.to_string(), vec![fp.clone()]);
+    known
+        .local_history
+        .insert(tag.to_string(), vec![fp.clone()]);
 
     let result = check_for_double_spend(&own, &known);
-    assert!(result.verifiable_conflicts.is_empty(), "No conflict for single t_id");
-    assert!(result.unverifiable_warnings.is_empty(), "No warnings for single t_id");
+    assert!(
+        result.verifiable_conflicts.is_empty(),
+        "No conflict for single t_id"
+    );
+    assert!(
+        result.unverifiable_warnings.is_empty(),
+        "No warnings for single t_id"
+    );
 }
 
 /// All three sources (own.history, known.local_history, known.foreign_fingerprints)
@@ -283,7 +316,7 @@ fn test_double_spend_detection_no_false_positives() {
 fn test_double_spend_detection_merges_all_three_sources() {
     let tag = "cross-source-tag";
     // fp_a only in own.history, fp_b only in foreign_fingerprints
-    let fp_a = make_fingerprint(tag, "tid-own",     "2030-12-31T23:59:59.999999Z");
+    let fp_a = make_fingerprint(tag, "tid-own", "2030-12-31T23:59:59.999999Z");
     let fp_b = make_fingerprint(tag, "tid-foreign", "2030-12-31T23:59:59.999999Z");
 
     let mut own = OwnFingerprints::default();
@@ -291,7 +324,9 @@ fn test_double_spend_detection_merges_all_three_sources() {
 
     let mut known = KnownFingerprints::default();
     known.local_history.insert(tag.to_string(), vec![]);
-    known.foreign_fingerprints.insert(tag.to_string(), vec![fp_b]);
+    known
+        .foreign_fingerprints
+        .insert(tag.to_string(), vec![fp_b]);
 
     let result = check_for_double_spend(&own, &known);
 
@@ -299,10 +334,13 @@ fn test_double_spend_detection_merges_all_three_sources() {
     // local_history has the tag -> verifiable
     // (empty local_history entry suffices: contains_key is true)
     assert!(
-        result.verifiable_conflicts.contains_key(tag) || result.unverifiable_warnings.contains_key(tag),
+        result.verifiable_conflicts.contains_key(tag)
+            || result.unverifiable_warnings.contains_key(tag),
         "Cross-source conflict must be detected"
     );
-    let all = result.verifiable_conflicts.get(tag)
+    let all = result
+        .verifiable_conflicts
+        .get(tag)
         .or_else(|| result.unverifiable_warnings.get(tag))
         .unwrap();
     let unique: std::collections::HashSet<_> = all.iter().map(|fp| &fp.t_id).collect();
@@ -319,9 +357,14 @@ fn test_double_spend_detection_merges_all_three_sources() {
 #[test]
 fn test_proof_id_is_deterministic_and_derived_from_input() {
     let reporter = &ACTORS.reporter.identity;
-    let _alice_id = format!("{}{}",
+    let _alice_id = format!(
+        "{}{}",
         ACTORS.alice.user_id,
-        if ACTORS.alice.user_id.contains("@did:key:z") { "" } else { "@did:key:z6MkAliceTestOnly" }
+        if ACTORS.alice.user_id.contains("@did:key:z") {
+            ""
+        } else {
+            "@did:key:z6MkAliceTestOnly"
+        }
     );
 
     // We need a valid did-key structure (offender_id)
@@ -337,7 +380,8 @@ fn test_proof_id_is_deterministic_and_derived_from_input() {
         "2030-12-31T23:59:59.999999Z".to_string(),
         reporter,
         false,
-    ).unwrap();
+    )
+    .unwrap();
 
     let proof2 = create_proof_of_double_spend(
         offender_id.clone(),
@@ -346,10 +390,14 @@ fn test_proof_id_is_deterministic_and_derived_from_input() {
         "2030-12-31T23:59:59.999999Z".to_string(),
         reporter,
         false,
-    ).unwrap();
+    )
+    .unwrap();
 
     // Deterministic (identical inputs -> identical proof_id)
-    assert_eq!(proof1.proof_id, proof2.proof_id, "Proof ID must be deterministic");
+    assert_eq!(
+        proof1.proof_id, proof2.proof_id,
+        "Proof ID must be deterministic"
+    );
 
     // Non-trivial
     assert!(!proof1.proof_id.is_empty(), "Proof ID must not be empty");
@@ -363,7 +411,8 @@ fn test_proof_id_is_deterministic_and_derived_from_input() {
         "2030-12-31T23:59:59.999999Z".to_string(),
         reporter,
         false,
-    ).unwrap();
+    )
+    .unwrap();
     assert_ne!(
         proof1.proof_id, proof_other_hash.proof_id,
         "Different fork_point_prev_hash must produce different proof_id"
@@ -383,9 +432,15 @@ fn test_proof_creation_fallback_for_anonymous_offender_id() {
         reporter,
         false,
     );
-    assert!(result.is_ok(), "Anonymous offender_id must succeed with fallback");
+    assert!(
+        result.is_ok(),
+        "Anonymous offender_id must succeed with fallback"
+    );
     let proof = result.unwrap();
-    assert!(!proof.proof_id.is_empty(), "Proof ID must not be empty even for anonymous offender");
+    assert!(
+        !proof.proof_id.is_empty(),
+        "Proof ID must not be empty even for anonymous offender"
+    );
     assert_eq!(proof.offender_id, "anonymous");
 }
 
@@ -404,10 +459,14 @@ fn test_cleanup_known_fingerprints_removes_expired_only() {
     let fp_expired = make_fingerprint("tag-expired", "tid-old", "2000-01-01T00:00:00.000000Z");
     // Active: lies far in the future
     // V2: the surviving active entry must pass the signature purge.
-    let fp_active  = make_signed_foreign_fp("tag-active",  "2099-01-01T00:00:00.000000Z");
+    let fp_active = make_signed_foreign_fp("tag-active", "2099-01-01T00:00:00.000000Z");
 
-    known.foreign_fingerprints.insert("tag-expired".to_string(), vec![fp_expired]);
-    known.foreign_fingerprints.insert("tag-active".to_string(),  vec![fp_active]);
+    known
+        .foreign_fingerprints
+        .insert("tag-expired".to_string(), vec![fp_expired]);
+    known
+        .foreign_fingerprints
+        .insert("tag-active".to_string(), vec![fp_active]);
 
     cleanup_known_fingerprints(&mut known);
 
@@ -428,7 +487,9 @@ fn test_cleanup_known_fingerprints_removes_expired_only() {
 fn test_cleanup_removes_empty_entries_from_map() {
     let mut known = KnownFingerprints::default();
     let fp_expired = make_fingerprint("empty-after-purge", "tid", "2000-01-01T00:00:00.000000Z");
-    known.foreign_fingerprints.insert("empty-after-purge".to_string(), vec![fp_expired]);
+    known
+        .foreign_fingerprints
+        .insert("empty-after-purge".to_string(), vec![fp_expired]);
 
     cleanup_known_fingerprints(&mut known);
 
@@ -458,15 +519,21 @@ fn test_cleanup_expired_histories_respects_grace_period() {
     // deletable_at is 2 years in the future
     let far_future = "2099-01-01T00:00:00.000000Z";
 
-    let fp_expired_own   = make_fingerprint("own-old",   "tid-own-old",   far_past);
-    let fp_active_own    = make_fingerprint("own-new",   "tid-own-new",   far_future);
+    let fp_expired_own = make_fingerprint("own-old", "tid-own-old", far_past);
+    let fp_active_own = make_fingerprint("own-new", "tid-own-new", far_future);
     let fp_expired_known = make_fingerprint("known-old", "tid-known-old", far_past);
-    let fp_active_known  = make_fingerprint("known-new", "tid-known-new", far_future);
+    let fp_active_known = make_fingerprint("known-new", "tid-known-new", far_future);
 
-    own.history.insert("own-old".to_string(),   vec![fp_expired_own]);
-    own.history.insert("own-new".to_string(),   vec![fp_active_own]);
-    known.local_history.insert("known-old".to_string(), vec![fp_expired_known]);
-    known.local_history.insert("known-new".to_string(), vec![fp_active_known]);
+    own.history
+        .insert("own-old".to_string(), vec![fp_expired_own]);
+    own.history
+        .insert("own-new".to_string(), vec![fp_active_own]);
+    known
+        .local_history
+        .insert("known-old".to_string(), vec![fp_expired_known]);
+    known
+        .local_history
+        .insert("known-new".to_string(), vec![fp_active_known]);
 
     let now = Utc::now();
     // Grace Period: 1 day — far expired fingerprints are removed
@@ -474,10 +541,22 @@ fn test_cleanup_expired_histories_respects_grace_period() {
 
     cleanup_expired_histories(&mut own, &mut known, &now, &grace);
 
-    assert!(!own.history.contains_key("own-old"),   "Expired own fingerprint must be removed");
-    assert!(own.history.contains_key("own-new"),    "Active own fingerprint must be retained");
-    assert!(!known.local_history.contains_key("known-old"), "Expired known fingerprint must be removed");
-    assert!(known.local_history.contains_key("known-new"),  "Active known fingerprint must be retained");
+    assert!(
+        !own.history.contains_key("own-old"),
+        "Expired own fingerprint must be removed"
+    );
+    assert!(
+        own.history.contains_key("own-new"),
+        "Active own fingerprint must be retained"
+    );
+    assert!(
+        !known.local_history.contains_key("known-old"),
+        "Expired known fingerprint must be removed"
+    );
+    assert!(
+        known.local_history.contains_key("known-new"),
+        "Active known fingerprint must be retained"
+    );
 }
 
 /// With a very long grace period (e.g. 100 years), all fingerprints are retained.
@@ -492,16 +571,28 @@ fn test_cleanup_long_grace_period_retains_all() {
 
     // 5 years in the past
     let past = "2020-01-01T00:00:00.000000Z";
-    own.history.insert("old-but-grace".to_string(), vec![make_fingerprint("old-but-grace", "tid", past)]);
-    known.local_history.insert("old-known-grace".to_string(), vec![make_fingerprint("old-known-grace", "tid2", past)]);
+    own.history.insert(
+        "old-but-grace".to_string(),
+        vec![make_fingerprint("old-but-grace", "tid", past)],
+    );
+    known.local_history.insert(
+        "old-known-grace".to_string(),
+        vec![make_fingerprint("old-known-grace", "tid2", past)],
+    );
 
     let now = Utc::now();
     let grace = Duration::days(365 * 100); // 100 years grace
 
     cleanup_expired_histories(&mut own, &mut known, &now, &grace);
 
-    assert!(own.history.contains_key("old-but-grace"),       "Long grace period must keep old own fingerprints");
-    assert!(known.local_history.contains_key("old-known-grace"), "Long grace period must keep old known fingerprints");
+    assert!(
+        own.history.contains_key("old-but-grace"),
+        "Long grace period must keep old own fingerprints"
+    );
+    assert!(
+        known.local_history.contains_key("old-known-grace"),
+        "Long grace period must keep old known fingerprints"
+    );
 }
 
 // =============================================================================
@@ -525,7 +616,10 @@ fn test_export_import_fingerprints_roundtrip() {
     let count = import_foreign_fingerprints(&mut known, &exported).unwrap();
 
     assert_eq!(count, 1, "One fingerprint must be imported");
-    assert!(known.foreign_fingerprints.contains_key(tag), "Imported fingerprint must be findable by ds_tag");
+    assert!(
+        known.foreign_fingerprints.contains_key(tag),
+        "Imported fingerprint must be findable by ds_tag"
+    );
 }
 
 /// Double import of the same fingerprint must not produce duplicates.
@@ -544,7 +638,10 @@ fn test_import_foreign_fingerprints_deduplication() {
     let count2 = import_foreign_fingerprints(&mut known, &exported).unwrap();
 
     // Second import -> 0 new fingerprints (all already known)
-    assert_eq!(count2, 0, "Re-importing known fingerprints must not increase count");
+    assert_eq!(
+        count2, 0,
+        "Re-importing known fingerprints must not increase count"
+    );
     let fps = known.foreign_fingerprints.get(tag).unwrap();
     assert_eq!(fps.len(), 1, "No duplicates after double import");
 }
@@ -570,10 +667,16 @@ fn test_timestamp_encryption_is_deterministic_and_non_trivial() {
         .timestamp_nanos_opt()
         .unwrap() as u128;
 
-    assert_eq!(decrypted, expected_nanos, "Decrypted value must match original timestamp nanos");
+    assert_eq!(
+        decrypted, expected_nanos,
+        "Decrypted value must match original timestamp nanos"
+    );
 
     // Encryption must not be trivial (no passthrough when key == 0)
-    assert_ne!(encrypted, expected_nanos, "Encrypted value must differ from plaintext nanos");
+    assert_ne!(
+        encrypted, expected_nanos,
+        "Encrypted value must differ from plaintext nanos"
+    );
 }
 
 /// Two different transactions (different prev_hash + t_id) must produce different
@@ -590,12 +693,17 @@ fn test_timestamp_encryption_is_key_specific() {
 
     // Although t_time is identical, encrypted values must differ
     // (since prev_hash and t_id differ -> different XOR key)
-    assert_ne!(enc_a, enc_b, "Different transactions must produce different encrypted timestamps");
+    assert_ne!(
+        enc_a, enc_b,
+        "Different transactions must produce different encrypted timestamps"
+    );
 
     // And its own roundtrip must also work here
-    assert_eq!(decrypt_transaction_timestamp(&tx_b, enc_b).unwrap(),
-               decrypt_transaction_timestamp(&tx_a, enc_a).unwrap(),
-               "Both roundtrips must recover the same original timestamp");
+    assert_eq!(
+        decrypt_transaction_timestamp(&tx_b, enc_b).unwrap(),
+        decrypt_transaction_timestamp(&tx_a, enc_a).unwrap(),
+        "Both roundtrips must recover the same original timestamp"
+    );
 }
 
 // =============================================================================
@@ -615,19 +723,20 @@ fn test_timestamp_encryption_is_key_specific() {
 fn test_earliest_wins_selects_minimum_encrypted_timestamp() {
     // tx_early has smaller nanos than tx_late
     let tx_early = make_test_transaction("early-winner", "2025-01-01T00:00:00.000000Z");
-    let tx_late  = make_test_transaction("late-loser",   "2025-12-31T23:59:59.000000Z");
+    let tx_late = make_test_transaction("late-loser", "2025-12-31T23:59:59.000000Z");
 
     let enc_early = encrypt_transaction_timestamp(&tx_early).unwrap();
-    let enc_late  = encrypt_transaction_timestamp(&tx_late).unwrap();
+    let enc_late = encrypt_transaction_timestamp(&tx_late).unwrap();
 
     let dec_early = decrypt_transaction_timestamp(&tx_early, enc_early).unwrap();
-    let dec_late  = decrypt_transaction_timestamp(&tx_late,  enc_late).unwrap();
+    let dec_late = decrypt_transaction_timestamp(&tx_late, enc_late).unwrap();
 
     // Earlier timestamp (Jan) must have smaller nanos value than later (Dec)
     assert!(
         dec_early < dec_late,
         "Earlier timestamp (Jan) must produce smaller nanos than later (Dec): {} vs {}",
-        dec_early, dec_late
+        dec_early,
+        dec_late
     );
 }
 
@@ -651,8 +760,12 @@ fn test_replay_deduplication_across_sources() {
     own.history.insert(tag.to_string(), vec![fp.clone()]);
 
     let mut known = KnownFingerprints::default();
-    known.local_history.insert(tag.to_string(), vec![fp.clone()]);
-    known.foreign_fingerprints.insert(tag.to_string(), vec![fp.clone()]);
+    known
+        .local_history
+        .insert(tag.to_string(), vec![fp.clone()]);
+    known
+        .foreign_fingerprints
+        .insert(tag.to_string(), vec![fp.clone()]);
 
     let result = check_for_double_spend(&own, &known);
 

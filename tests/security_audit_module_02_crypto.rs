@@ -1266,7 +1266,11 @@ mod security_audit_module_02 {
             .expect("nonce base58");
         let prefix = get_prefix_from_user_id(&id_alice);
         let input_secret = human_money_core::services::crypto::derive_holder_ephemeral_key(
-            &ACTORS.alice.identity.signing_key, &nonce_bytes, prefix).expect("input anchor derivation");
+            &ACTORS.alice.identity.signing_key,
+            &nonce_bytes,
+            prefix,
+        )
+        .expect("input anchor derivation");
         assert_eq!(
             bs58::encode(input_secret.verifying_key().to_bytes()).into_string(),
             eph_b58,
@@ -1614,7 +1618,11 @@ mod security_audit_module_02 {
         );
         let l2_signature = spender_sk.sign(&payload_hash).to_bytes();
         let vk = VerifyingKey::from_bytes(&spender_pk).expect("spender pk");
-        assert!(verify_ed25519(&vk, &payload_hash, &EdSig::from_bytes(&l2_signature)));
+        assert!(verify_ed25519(
+            &vk,
+            &payload_hash,
+            &EdSig::from_bytes(&l2_signature)
+        ));
 
         let mut proof = CausalOutputProof {
             anchor_id,
@@ -1641,9 +1649,15 @@ mod security_audit_module_02 {
             deletable_at_ms: None,
             layer2_signature: l2_signature,
         };
-        let blob =
-            encrypt_hop_payload(&anchor_id, &ds_tag_bytes, &slot, &t_id_bytes, &spender_pk, &pt)
-                .unwrap();
+        let blob = encrypt_hop_payload(
+            &anchor_id,
+            &ds_tag_bytes,
+            &slot,
+            &t_id_bytes,
+            &spender_pk,
+            &pt,
+        )
+        .unwrap();
 
         let entry_a = LockEntry {
             slot,

@@ -2,17 +2,17 @@
 //!
 //! Contains Diffie-Hellman key exchange logic using X25519.
 
+use ed25519_dalek::{SigningKey, VerifyingKey as EdPublicKey};
+use hkdf::Hkdf;
 use rand_core::OsRng;
 use sha2::{Digest, Sha256, Sha512};
-use ed25519_dalek::{SigningKey, VerifyingKey as EdPublicKey};
-use x25519_dalek::{EphemeralSecret, PublicKey as X25519PublicKey, StaticSecret};
-use hkdf::Hkdf;
 use std::convert::TryInto;
+use x25519_dalek::{EphemeralSecret, PublicKey as X25519PublicKey, StaticSecret};
 
-use crate::error::VoucherCoreError;
 use super::constants::HKDF_X25519_EXCHANGE_LABEL;
 use super::symmetric::{decrypt_data, encrypt_data};
 use super::utils::{decode_base64, encode_base64};
+use crate::error::VoucherCoreError;
 
 /// Converts an Ed25519 public key to an X25519 public key for Diffie-Hellman key exchange.
 ///
@@ -35,8 +35,13 @@ pub fn ed25519_pub_to_x25519(ed_pub: &EdPublicKey) -> X25519PublicKey {
 /// Helper: Builds the deterministic info string for HKDF.
 /// The `recipient_id` is mandatory to enforce cryptographic separation
 /// between different SAIs (Separated Account Identities) of the same user.
-pub fn build_hkdf_info(pk1: &X25519PublicKey, pk2: &X25519PublicKey, recipient_id: &str) -> Vec<u8> {
-    let mut info = Vec::with_capacity(HKDF_X25519_EXCHANGE_LABEL.len() + 64 + recipient_id.len() + 2);
+pub fn build_hkdf_info(
+    pk1: &X25519PublicKey,
+    pk2: &X25519PublicKey,
+    recipient_id: &str,
+) -> Vec<u8> {
+    let mut info =
+        Vec::with_capacity(HKDF_X25519_EXCHANGE_LABEL.len() + 64 + recipient_id.len() + 2);
     info.extend_from_slice(HKDF_X25519_EXCHANGE_LABEL);
     info.extend_from_slice(b"|");
     info.extend_from_slice(recipient_id.as_bytes());

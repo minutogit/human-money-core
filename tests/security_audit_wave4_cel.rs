@@ -251,13 +251,9 @@ issuer_name = "Legit Community Issuer"
 /// Signs a definition GENUINELY with the given identity over the canonical
 /// representation (replicating `verify_and_parse_standard` step 2-5) and
 /// serializes the signed definition back to TOML.
-fn sign_and_serialize(
-    mut definition: VoucherStandardDefinition,
-    signer: &UserIdentity,
-) -> String {
+fn sign_and_serialize(mut definition: VoucherStandardDefinition, signer: &UserIdentity) -> String {
     definition.signature = None;
-    let canonical_json =
-        to_canonical_json(&definition).expect("canonicalization failed");
+    let canonical_json = to_canonical_json(&definition).expect("canonicalization failed");
     let signature_hash = get_hash(canonical_json.as_bytes());
     let signature = sign_ed25519(&signer.signing_key, signature_hash.as_bytes());
     definition.signature = Some(SignatureBlock {
@@ -270,7 +266,10 @@ fn sign_and_serialize(
 /// Voucher bound to the audited standard whose validity MASSIVELY exceeds the
 /// issuer window: created 2026-01-01, valid until 2026-12-15 (>11 months vs.
 /// max "P1M").
-fn overlong_voucher(standard_uuid: &str, definition_hash: &str) -> human_money_core::models::voucher::Voucher {
+fn overlong_voucher(
+    standard_uuid: &str,
+    definition_hash: &str,
+) -> human_money_core::models::voucher::Voucher {
     let mut voucher = human_money_core::models::voucher::Voucher::default();
     voucher.voucher_standard.uuid = standard_uuid.to_string();
     voucher.voucher_standard.standard_definition_hash = definition_hash.to_string();
@@ -283,7 +282,10 @@ fn overlong_voucher(standard_uuid: &str, definition_hash: &str) -> human_money_c
 
 /// Short-lived voucher INSIDE the issuer window [P1M, P1M] (used by controls):
 /// min == max == creation + P1M, so only the exact boundary satisfies both.
-fn compliant_voucher(standard_uuid: &str, definition_hash: &str) -> human_money_core::models::voucher::Voucher {
+fn compliant_voucher(
+    standard_uuid: &str,
+    definition_hash: &str,
+) -> human_money_core::models::voucher::Voucher {
     let mut voucher = human_money_core::models::voucher::Voucher::default();
     voucher.voucher_standard.uuid = standard_uuid.to_string();
     voucher.voucher_standard.standard_definition_hash = definition_hash.to_string();
@@ -313,8 +315,7 @@ fn install_then_resign_on_disk() -> (
 
     // 1. Legitimate installation via AppService import.
     let legit_toml = sign_and_serialize(
-        toml::from_str(&standard_body(SWAP_UUID, "Wave4 Integrity Probe"))
-            .expect("body parses"),
+        toml::from_str(&standard_body(SWAP_UUID, "Wave4 Integrity Probe")).expect("body parses"),
         &issuer,
     );
     let imported_uuid = app
@@ -562,8 +563,7 @@ fn finding103_multibyte_prefix_bypasses_negated_position_rule() {
     // 'Ä' (U+00C4, 2 UTF-8 bytes) + "EX": chars ['Ä','E','X'], bytes 4.
     let state = json!({ "unit": "\u{00C4}EX" });
 
-    let result =
-        DynamicPolicyEngine::evaluate_rule("Voucher.unit[1] != 'E'", &state, None);
+    let result = DynamicPolicyEngine::evaluate_rule("Voucher.unit[1] != 'E'", &state, None);
 
     assert!(
         !matches!(result, Ok(true)),

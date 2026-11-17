@@ -23,7 +23,9 @@ use human_money_core::services::l2_gateway::{build_hop_lock_entry, sign_root_mig
 use human_money_core::test_utils::{self, ACTORS, FREETALER_STANDARD};
 use human_money_core::wallet::instance::VoucherStatus;
 use human_money_core::wallet::types::{MultiTransferRequest, SourceTransfer};
-use humoco_proto::{AnchorAuthority, NominatedBy, ServerEntry, derive_bucket, derive_slot, encode_quarter};
+use humoco_proto::{
+    AnchorAuthority, NominatedBy, ServerEntry, derive_bucket, derive_slot, encode_quarter,
+};
 
 struct TestPoSFixture {
     sender: AppService,
@@ -40,7 +42,11 @@ struct TestPoSFixture {
 }
 
 impl TestPoSFixture {
-    fn receipts_for_context(&self, ctx: &CheckoutChallengeContext, keys: &[&SigningKey]) -> Vec<LockReceipt> {
+    fn receipts_for_context(
+        &self,
+        ctx: &CheckoutChallengeContext,
+        keys: &[&SigningKey],
+    ) -> Vec<LockReceipt> {
         keys.iter()
             .map(|sk| {
                 let lp = sk.verifying_key().to_bytes();
@@ -69,8 +75,12 @@ fn setup_pos_fixture(dir: &Path) -> TestPoSFixture {
     let sender_pw = "sender-pw-hardening";
     let receiver_pw = "receiver-pw-hardening";
 
-    let (mut sender, _) =
-        test_utils::setup_service_with_profile(&dir.join("sender"), &ACTORS.alice, "Sender", sender_pw);
+    let (mut sender, _) = test_utils::setup_service_with_profile(
+        &dir.join("sender"),
+        &ACTORS.alice,
+        "Sender",
+        sender_pw,
+    );
     let (receiver, _) = test_utils::setup_service_with_profile(
         &dir.join("receiver"),
         &ACTORS.bob,
@@ -79,7 +89,9 @@ fn setup_pos_fixture(dir: &Path) -> TestPoSFixture {
     );
 
     let sender_id = sender.with_wallet(|w| w.get_user_id().to_string()).unwrap();
-    let recipient_id = receiver.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let recipient_id = receiver
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
 
     let keys = [
         SigningKey::from_bytes(&[21; 32]),
@@ -243,7 +255,9 @@ fn test_build_voucher_status_query_and_reconcile_state_by_deed_voucher_id_and_mu
     let standard_str =
         test_utils::generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
     let standard_def = FREETALER_STANDARD.0.clone();
-    let alice_id = alice_app.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let alice_id = alice_app
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
 
     let v1 = alice_app
         .create_new_voucher(
@@ -306,9 +320,15 @@ fn test_build_voucher_status_query_and_reconcile_state_by_deed_voucher_id_and_mu
     // 1 & 2: Read targets work via both local_instance_id and deed voucher_id, distinct per voucher
     {
         let (wallet, identity) = alice_app.get_unlocked_for_test();
-        let t1 = wallet.build_voucher_read_targets(identity, &v1_local_id, None).unwrap();
-        let t2_local = wallet.build_voucher_read_targets(identity, &v2_local_id, None).unwrap();
-        let t2_deed = wallet.build_voucher_read_targets(identity, &v2.voucher_id, None).unwrap();
+        let t1 = wallet
+            .build_voucher_read_targets(identity, &v1_local_id, None)
+            .unwrap();
+        let t2_local = wallet
+            .build_voucher_read_targets(identity, &v2_local_id, None)
+            .unwrap();
+        let t2_deed = wallet
+            .build_voucher_read_targets(identity, &v2.voucher_id, None)
+            .unwrap();
         assert_eq!(t2_local.slot, t2_deed.slot);
         assert_ne!(t1.slot, t2_local.slot);
     }
@@ -321,11 +341,21 @@ fn test_build_voucher_status_query_and_reconcile_state_by_deed_voucher_id_and_mu
             .unwrap();
         assert!(matches!(res, VoucherReconciliationResult::UnspentSafe));
         assert_eq!(
-            wallet.voucher_store.vouchers.get(&v1_local_id).unwrap().status,
+            wallet
+                .voucher_store
+                .vouchers
+                .get(&v1_local_id)
+                .unwrap()
+                .status,
             VoucherStatus::Active
         );
         assert_eq!(
-            wallet.voucher_store.vouchers.get(&v2_local_id).unwrap().status,
+            wallet
+                .voucher_store
+                .vouchers
+                .get(&v2_local_id)
+                .unwrap()
+                .status,
             VoucherStatus::Active
         );
     }
@@ -348,7 +378,8 @@ fn test_build_voucher_status_query_and_reconcile_state_by_deed_voucher_id_and_mu
         let (wallet, identity) = alice_app.get_unlocked_for_test();
         wallet.rederive_secret_seed(&v2, identity).unwrap()
     };
-    let p2 = human_money_core::services::l2_causality::create_output_proof(&spent_v2, &holder_key).unwrap();
+    let p2 = human_money_core::services::l2_causality::create_output_proof(&spent_v2, &holder_key)
+        .unwrap();
     let mut outputs = std::collections::BTreeMap::new();
     outputs.insert(spent_v2.transactions.last().unwrap().t_id.clone(), p2);
     let entry_t2 = build_hop_lock_entry(&spent_v2, 1, &outputs, None, 0).unwrap();
@@ -356,15 +387,34 @@ fn test_build_voucher_status_query_and_reconcile_state_by_deed_voucher_id_and_mu
     {
         let (wallet, identity) = alice_app.get_unlocked_mut_for_test();
         let res = wallet
-            .reconcile_voucher_state(identity, &v2.voucher_id, Some(&entry_t2), Some(&fix.manifest), 0)
+            .reconcile_voucher_state(
+                identity,
+                &v2.voucher_id,
+                Some(&entry_t2),
+                Some(&fix.manifest),
+                0,
+            )
             .unwrap();
-        assert!(matches!(res, VoucherReconciliationResult::AlreadySpent { .. }));
+        assert!(matches!(
+            res,
+            VoucherReconciliationResult::AlreadySpent { .. }
+        ));
         assert_eq!(
-            wallet.voucher_store.vouchers.get(&v2_local_id).unwrap().status,
+            wallet
+                .voucher_store
+                .vouchers
+                .get(&v2_local_id)
+                .unwrap()
+                .status,
             VoucherStatus::Archived
         );
         assert_eq!(
-            wallet.voucher_store.vouchers.get(&v1_local_id).unwrap().status,
+            wallet
+                .voucher_store
+                .vouchers
+                .get(&v1_local_id)
+                .unwrap()
+                .status,
             VoucherStatus::Active
         );
     }
@@ -375,7 +425,11 @@ fn test_complete_checkout_purchase_oversized_bundle_boundary() {
     let dir = tempfile::TempDir::new().unwrap();
     let mut pos = setup_pos_fixture(dir.path());
     let oversized = vec![0u8; MAX_CONTAINER_BYTES + 1];
-    let trusted: Vec<LockPubKey> = pos.keys.iter().map(|k| k.verifying_key().to_bytes()).collect();
+    let trusted: Vec<LockPubKey> = pos
+        .keys
+        .iter()
+        .map(|k| k.verifying_key().to_bytes())
+        .collect();
     let err = pos
         .receiver
         .complete_checkout_purchase(
@@ -398,7 +452,12 @@ fn test_complete_checkout_purchase_authority_mismatch_network_or_committee() {
     let mut pos = setup_pos_fixture(dir.path());
     let ctx = pos
         .receiver
-        .begin_checkout_purchase("purchase-mismatch", &pos.bundle_bytes, pos.now, Some(pos.receiver_pw))
+        .begin_checkout_purchase(
+            "purchase-mismatch",
+            &pos.bundle_bytes,
+            pos.now,
+            Some(pos.receiver_pw),
+        )
         .unwrap();
     let alt_keys = [
         SigningKey::from_bytes(&[91; 32]),
@@ -406,7 +465,10 @@ fn test_complete_checkout_purchase_authority_mismatch_network_or_committee() {
         SigningKey::from_bytes(&[93; 32]),
     ];
     let bad_receipts = pos.receipts_for_context(&ctx, &[&alt_keys[1], &alt_keys[2]]);
-    let trusted: Vec<LockPubKey> = alt_keys.iter().map(|k| k.verifying_key().to_bytes()).collect();
+    let trusted: Vec<LockPubKey> = alt_keys
+        .iter()
+        .map(|k| k.verifying_key().to_bytes())
+        .collect();
     let err = pos
         .receiver
         .complete_checkout_purchase(
@@ -433,7 +495,10 @@ fn test_complete_checkout_purchase_fails_closed_on_conflicts_or_warnings() {
         "Receiver2",
         pos.receiver_pw,
     );
-    let bob_id = pos.receiver.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let bob_id = pos
+        .receiver
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
     let charlie_id = ACTORS.charlie.identity.user_id.clone();
 
     let standard_str =
@@ -444,7 +509,11 @@ fn test_complete_checkout_purchase_fails_closed_on_conflicts_or_warnings() {
             &standard_str,
             NewVoucherData {
                 creator_profile: PublicProfile {
-                    id: Some(pos.sender.with_wallet(|w| w.get_user_id().to_string()).unwrap()),
+                    id: Some(
+                        pos.sender
+                            .with_wallet(|w| w.get_user_id().to_string())
+                            .unwrap(),
+                    ),
                     ..Default::default()
                 },
                 nominal_value: ValueDefinition {
@@ -519,7 +588,10 @@ fn test_complete_checkout_purchase_fails_closed_on_conflicts_or_warnings() {
     let cloned_identity = human_money_core::UserIdentity {
         signing_key: s_sk,
         public_key: s_pk,
-        user_id: pos.sender.with_wallet(|w| w.get_user_id().to_string()).unwrap(),
+        user_id: pos
+            .sender
+            .with_wallet(|w| w.get_user_id().to_string())
+            .unwrap(),
         mnemonic_entropy: None,
         mnemonic_language: None,
         has_bip39_passphrase: false,
@@ -573,7 +645,11 @@ fn test_complete_checkout_purchase_fails_closed_on_conflicts_or_warnings() {
     };
     cr.sig = pos.keys[2].sign(&cr.digest()).to_bytes();
     conf_receipts.push(cr);
-    let trusted: Vec<LockPubKey> = pos.keys.iter().map(|k| k.verifying_key().to_bytes()).collect();
+    let trusted: Vec<LockPubKey> = pos
+        .keys
+        .iter()
+        .map(|k| k.verifying_key().to_bytes())
+        .collect();
     let res = other_receiver.complete_checkout_purchase(
         "p-ds",
         &b2,
@@ -585,7 +661,11 @@ fn test_complete_checkout_purchase_fails_closed_on_conflicts_or_warnings() {
         Some(pos.receiver_pw),
     );
     assert!(res.is_err());
-    assert!(!other_receiver.is_checkout_purchase_completed("p-ds", &b2).unwrap());
+    assert!(
+        !other_receiver
+            .is_checkout_purchase_completed("p-ds", &b2)
+            .unwrap()
+    );
 }
 
 #[test]
@@ -621,7 +701,13 @@ fn test_complete_intent_reconciliation_invalid_proof_before_root_valid_until_rol
         Some(pos.sender_pw),
     );
     assert!(res.is_err());
-    assert!(pos.sender.pending_l2_send_intent(&local_id).unwrap().terminal_resolution.is_none());
+    assert!(
+        pos.sender
+            .pending_l2_send_intent(&local_id)
+            .unwrap()
+            .terminal_resolution
+            .is_none()
+    );
 }
 
 #[test]
@@ -635,7 +721,10 @@ fn test_complete_intent_reconciliation_conflict_quarantines_only_matching_tx_id(
 
     let standard_str =
         test_utils::generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
-    let sender_id = pos.sender.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let sender_id = pos
+        .sender
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
     let unrelated = pos
         .sender
         .create_new_voucher(
@@ -697,12 +786,19 @@ fn test_complete_intent_reconciliation_conflict_quarantines_only_matching_tx_id(
             Some(pos.sender_pw),
         )
         .unwrap();
-    assert!(matches!(term, Some(IntentTerminalResolution::Conflicted { .. })));
+    assert!(matches!(
+        term,
+        Some(IntentTerminalResolution::Conflicted { .. })
+    ));
 
     pos.sender
         .with_wallet(|w| {
             assert_eq!(
-                w.voucher_store.vouchers.get(&unrelated_local_id).unwrap().status,
+                w.voucher_store
+                    .vouchers
+                    .get(&unrelated_local_id)
+                    .unwrap()
+                    .status,
                 VoucherStatus::Active
             );
             let change_id = intent.created_change_local_id.as_ref().unwrap();
@@ -718,7 +814,8 @@ fn test_complete_intent_reconciliation_conflict_quarantines_only_matching_tx_id(
 fn test_cleanup_terminal_intents_exact_boundary_and_retention() {
     let dir = tempfile::TempDir::new().unwrap();
     let pw = "cleanup-hardening-pw";
-    let (mut app, _) = test_utils::setup_service_with_profile(dir.path(), &ACTORS.alice, "Alice", pw);
+    let (mut app, _) =
+        test_utils::setup_service_with_profile(dir.path(), &ACTORS.alice, "Alice", pw);
     let pos_fix = setup_pos_fixture(&dir.path().join("f"));
 
     let dummy_intent = |local_id: &str, resolution: IntentTerminalResolution| L2SendIntent {
@@ -737,21 +834,35 @@ fn test_cleanup_terminal_intents_exact_boundary_and_retention() {
 
     let intent_expired = dummy_intent(
         "intent_expired",
-        IntentTerminalResolution::Confirmed { resolved_at_ms: 1_000 },
+        IntentTerminalResolution::Confirmed {
+            resolved_at_ms: 1_000,
+        },
     );
     let intent_fresh = dummy_intent(
         "intent_fresh",
-        IntentTerminalResolution::Confirmed { resolved_at_ms: 5_000 },
+        IntentTerminalResolution::Confirmed {
+            resolved_at_ms: 5_000,
+        },
     );
     {
         let (wallet, _) = app.get_unlocked_mut_for_test();
-        wallet.profile.l2_send_intents.insert("intent_expired".into(), intent_expired);
-        wallet.profile.l2_send_intents.insert("intent_fresh".into(), intent_fresh);
+        wallet
+            .profile
+            .l2_send_intents
+            .insert("intent_expired".into(), intent_expired);
+        wallet
+            .profile
+            .l2_send_intents
+            .insert("intent_fresh".into(), intent_fresh);
     }
 
-    let removed = app.cleanup_terminal_intents(1_000, 2_000, Some(pw)).unwrap();
+    let removed = app
+        .cleanup_terminal_intents(1_000, 2_000, Some(pw))
+        .unwrap();
     assert_eq!(removed, 1);
-    let intents = app.with_wallet(|w| w.profile.l2_send_intents.clone()).unwrap();
+    let intents = app
+        .with_wallet(|w| w.profile.l2_send_intents.clone())
+        .unwrap();
     assert!(!intents.contains_key("intent_expired"));
     assert!(intents.contains_key("intent_fresh"));
 }

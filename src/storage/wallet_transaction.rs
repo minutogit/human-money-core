@@ -8,8 +8,8 @@ use super::file_storage::{EncryptedStorageContainer, ProfileStorageContainer};
 use super::key_manager::get_file_key_with_secondary;
 use super::{AuthMethod, FileStorage, StorageError};
 use crate::services::crypto;
-use serde::{Deserialize, Serialize};
 use rand_core::RngCore;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read;
@@ -220,7 +220,9 @@ fn load_seal_record(
     storage: &FileStorage,
     key: &[u8; 32],
 ) -> Result<Option<crate::models::seal::LocalSealRecord>, StorageError> {
-    let path = storage.user_storage_path.join(super::file_storage::SEAL_FILE_NAME);
+    let path = storage
+        .user_storage_path
+        .join(super::file_storage::SEAL_FILE_NAME);
     if !path.try_exists()? {
         return Ok(None);
     }
@@ -378,10 +380,7 @@ impl FileStorage {
             {
                 use std::fs::OpenOptions;
                 use std::io::Write;
-                let mut tmp_file = OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&tmp)?;
+                let mut tmp_file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
                 tmp_file.write_all(&bytes)?;
                 tmp_file.sync_all()?;
             }
@@ -412,7 +411,10 @@ impl FileStorage {
             return Err(invalid("oversized profile header"));
         }
         let profile: ProfileStorageContainer = decode(&envelope.key_profile)?;
-        let secondary_slot = if matches!(auth, AuthMethod::Secondary(_) | AuthMethod::SecondarySessionKey(_)) {
+        let secondary_slot = if matches!(
+            auth,
+            AuthMethod::Secondary(_) | AuthMethod::SecondarySessionKey(_)
+        ) {
             self.load_secondary_slot()?
         } else {
             None
@@ -468,10 +470,14 @@ impl WalletTransaction {
         // Ensure recovery does not restore an unlocked seal over an active fork lock
         if let Ok(Some(current_seal)) = load_seal_record(storage, &self.key) {
             if current_seal.is_locked() {
-                if let Some(undo_seal_file) = self.undo.files.get(super::file_storage::SEAL_FILE_NAME) {
+                if let Some(undo_seal_file) =
+                    self.undo.files.get(super::file_storage::SEAL_FILE_NAME)
+                {
                     if let Ok(undo_seal) = decode_seal_bytes(&self.key, &undo_seal_file.0) {
                         if !undo_seal.is_locked() {
-                            return Err(invalid("refusing to restore unlocked seal over active fork lock"));
+                            return Err(invalid(
+                                "refusing to restore unlocked seal over active fork lock",
+                            ));
                         }
                     }
                 }
@@ -548,10 +554,7 @@ impl WalletTransaction {
         {
             use std::fs::OpenOptions;
             use std::io::Write;
-            let mut tmp_file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&tmp)?;
+            let mut tmp_file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
             tmp_file.write_all(&commit_data)?;
             tmp_file.sync_all()?;
         }
@@ -563,7 +566,9 @@ impl WalletTransaction {
             {
                 if let Ok(inject_target) = std::env::var("HMC_INJECT_COMMIT_DIR_FSYNC_FAIL") {
                     if inject_target == "1" || dest.to_string_lossy().contains(&inject_target) {
-                        return Err(StorageError::Io("injected directory fsync failure".to_string()));
+                        return Err(StorageError::Io(
+                            "injected directory fsync failure".to_string(),
+                        ));
                     }
                 }
             }
@@ -815,11 +820,24 @@ mod tests {
         let _guard = crate::storage::WalletLockGuard::new(&storage).expect("guard");
         let before_generation = storage.read_generation().expect("generation");
         let path = storage.user_storage_path.join("generic_large.enc");
-        fs::File::create(&path).expect("file").set_len(MAX_FILE_BYTES as u64 + 1).expect("length");
-        assert!(storage.begin_wallet_transaction(&AuthMethod::Password(PASSWORD)).is_err());
+        fs::File::create(&path)
+            .expect("file")
+            .set_len(MAX_FILE_BYTES as u64 + 1)
+            .expect("length");
+        assert!(
+            storage
+                .begin_wallet_transaction(&AuthMethod::Password(PASSWORD))
+                .is_err()
+        );
         assert!(!storage.user_storage_path.join(JOURNAL).exists());
-        assert_eq!(storage.read_generation().expect("generation"), before_generation);
-        assert_eq!(fs::metadata(path).expect("metadata").len(), MAX_FILE_BYTES as u64 + 1);
+        assert_eq!(
+            storage.read_generation().expect("generation"),
+            before_generation
+        );
+        assert_eq!(
+            fs::metadata(path).expect("metadata").len(),
+            MAX_FILE_BYTES as u64 + 1
+        );
     }
 
     #[cfg(target_os = "linux")]
@@ -909,7 +927,11 @@ mod tests {
 
         // 1. Must return an explicit UncertainOutcome error, not an ordinary rollback error
         match create_res {
-            Err(crate::Error::UncertainOutcome { reason, transaction_id, recovered_generation }) => {
+            Err(crate::Error::UncertainOutcome {
+                reason,
+                transaction_id,
+                recovered_generation,
+            }) => {
                 assert!(reason.contains("directory fsync failed"));
                 assert_eq!(transaction_id.len(), 36);
                 assert!(recovered_generation > 0);
@@ -918,27 +940,53 @@ mod tests {
         }
 
         // 2. The voucher was installed locally into memory and disk
-        let count = service.with_wallet(|w| w.voucher_store.vouchers.len()).expect("count");
-        assert_eq!(count, 1, "voucher was installed despite directory fsync failure");
-        let voucher_instance_id = service.with_wallet(|w| {
-            w.voucher_store.vouchers.values().next().unwrap().local_instance_id.clone()
-        }).expect("id");
+        let count = service
+            .with_wallet(|w| w.voucher_store.vouchers.len())
+            .expect("count");
+        assert_eq!(
+            count, 1,
+            "voucher was installed despite directory fsync failure"
+        );
+        let voucher_instance_id = service
+            .with_wallet(|w| {
+                w.voucher_store
+                    .vouchers
+                    .values()
+                    .next()
+                    .unwrap()
+                    .local_instance_id
+                    .clone()
+            })
+            .expect("id");
 
         // 3. Prevent replacement spend / conflicting creation
-        let spend_guard = service.with_wallet(|w| {
-            w.voucher_store.vouchers.values().next().unwrap().status == crate::wallet::instance::VoucherStatus::Active
-        }).expect("status");
+        let spend_guard = service
+            .with_wallet(|w| {
+                w.voucher_store.vouchers.values().next().unwrap().status
+                    == crate::wallet::instance::VoucherStatus::Active
+            })
+            .expect("status");
         assert!(spend_guard, "installed voucher is present and tracked");
 
         // 4. Clean reopen/recovery preserves the installed state
         service.logout();
         let service2 = open(dir.path(), &folder);
-        let count2 = service2.with_wallet(|w| w.voucher_store.vouchers.len()).expect("count");
+        let count2 = service2
+            .with_wallet(|w| w.voucher_store.vouchers.len())
+            .expect("count");
         assert_eq!(count2, 1, "recovered state retains the installed voucher");
         assert_eq!(
-            service2.with_wallet(|w| {
-                w.voucher_store.vouchers.values().next().unwrap().local_instance_id.clone()
-            }).expect("id"),
+            service2
+                .with_wallet(|w| {
+                    w.voucher_store
+                        .vouchers
+                        .values()
+                        .next()
+                        .unwrap()
+                        .local_instance_id
+                        .clone()
+                })
+                .expect("id"),
             voucher_instance_id
         );
     }
@@ -964,8 +1012,12 @@ mod tests {
             record.lock_reason = Some(crate::models::seal::SealLockReason::ForkDetected);
             storage.save_seal(&auth, &record).expect("save seal");
             let current_gen = storage.read_generation().expect("read gen");
-            let new_gen = storage.advance_generation(current_gen).expect("advance gen");
-            storage.record_commit_marker(&auth, new_gen).expect("record commit marker");
+            let new_gen = storage
+                .advance_generation(current_gen)
+                .expect("advance gen");
+            storage
+                .record_commit_marker(&auth, new_gen)
+                .expect("record commit marker");
         }
 
         // 3. Inject the authentic stale undo journal from before the fork-lock
@@ -977,7 +1029,10 @@ mod tests {
         let recovery_res = storage.recover_wallet_transaction(&auth);
 
         // Must be rejected!
-        assert!(recovery_res.is_err(), "Recovery must reject stale journal over fork lock");
+        assert!(
+            recovery_res.is_err(),
+            "Recovery must reject stale journal over fork lock"
+        );
         drop(guard);
 
         // 5. Verify the fork lock is STILL active and was NOT erased/unlocked
@@ -986,8 +1041,12 @@ mod tests {
 
         // 6. Login with stale journal present fails during recovery check
         let mut service_with_stale = AppService::new(dir.path()).expect("service");
-        let login_with_stale = service_with_stale.login(&folder, PASSWORD, false, "test-id".to_owned());
-        assert!(login_with_stale.is_err(), "Login must fail with stale journal");
+        let login_with_stale =
+            service_with_stale.login(&folder, PASSWORD, false, "test-id".to_owned());
+        assert!(
+            login_with_stale.is_err(),
+            "Login must fail with stale journal"
+        );
 
         // Clean up the rejected stale journal to test normal login with the locked seal
         fs::remove_file(storage.user_storage_path.join(JOURNAL)).expect("remove rejected journal");
@@ -995,7 +1054,10 @@ mod tests {
         // 7. Login without stale journal must still be refused because of the active fork lock
         let mut service2 = AppService::new(dir.path()).expect("service");
         let login_res = service2.login(&folder, PASSWORD, false, "test-id".to_owned());
-        assert!(matches!(login_res, Err(crate::Error::WalletLockedDueToFork)));
+        assert!(matches!(
+            login_res,
+            Err(crate::Error::WalletLockedDueToFork)
+        ));
     }
 
     #[test]
@@ -1005,13 +1067,19 @@ mod tests {
         let storage = FileStorage::new(dir.path().join(&folder));
 
         // Create recognized temp files without a completed journal
-        let journal_tmp = storage.user_storage_path.join(".wallet.undo.enc.tmp.0123456789abcdef0123456789abcdef");
+        let journal_tmp = storage
+            .user_storage_path
+            .join(".wallet.undo.enc.tmp.0123456789abcdef0123456789abcdef");
         fs::write(&journal_tmp, b"temporary snapshot data").expect("write journal tmp");
 
-        let marker_tmp = storage.user_storage_path.join(".wallet.commit.enc.tmp.fedcba9876543210fedcba9876543210");
+        let marker_tmp = storage
+            .user_storage_path
+            .join(".wallet.commit.enc.tmp.fedcba9876543210fedcba9876543210");
         fs::write(&marker_tmp, b"temporary commit data").expect("write marker tmp");
 
-        let voucher_tmp = storage.user_storage_path.join("vouchers.enc.tmp.aabbccddeeff00112233445566778899");
+        let voucher_tmp = storage
+            .user_storage_path
+            .join("vouchers.enc.tmp.aabbccddeeff00112233445566778899");
         fs::write(&voucher_tmp, b"temporary voucher data").expect("write voucher tmp");
 
         // Create unknown files that MUST be preserved

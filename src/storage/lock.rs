@@ -132,7 +132,8 @@ impl Drop for WalletLockGuard {
         }
 
         // Delete the file ONLY if we created it ourselves (was_already_locked == false)
-        if !self.was_already_locked && self.lock_file_path.exists()
+        if !self.was_already_locked
+            && self.lock_file_path.exists()
             && let Err(e) = fs::remove_file(&self.lock_file_path)
         {
             // IMPORTANT: Never panic in `drop`!
@@ -180,23 +181,25 @@ pub(crate) fn acquire_lock(storage: &FileStorage) -> Result<bool, StorageError> 
                 // Read the existing PID and apply the same checks as before.
                 let pid_result = fs::read_to_string(storage.get_lock_file_path())
                     .map(|s| s.trim().parse::<u32>());
-                let pid_val = match pid_result {
-                    Ok(v) => v.unwrap_or(0),
-                    Err(_) => {
-                        // Unparseable content -> treat as stale, re-acquire atomically.
-                        // SECURITY (AUDIT-00-WILDCARD-23): Use create_new (O_EXCL)
-                        // loop instead of non-atomic create after remove.
-                        let _ = fs::remove_file(storage.get_lock_file_path());
-                        let mut file = fs::File::create_new(storage.get_lock_file_path()).map_err(|e| {
-                            StorageError::LockAcquisitionFailed { reason: format!(
-                                "Konnte Lock-Datei nach Bereinigung nicht erstellen: {}",
-                                e
-                            )}
-                        })?;
-                        file.write_all(pid_str.as_bytes())?;
-                        return Ok(true);
-                    }
-                };
+                let pid_val =
+                    match pid_result {
+                        Ok(v) => v.unwrap_or(0),
+                        Err(_) => {
+                            // Unparseable content -> treat as stale, re-acquire atomically.
+                            // SECURITY (AUDIT-00-WILDCARD-23): Use create_new (O_EXCL)
+                            // loop instead of non-atomic create after remove.
+                            let _ = fs::remove_file(storage.get_lock_file_path());
+                            let mut file = fs::File::create_new(storage.get_lock_file_path())
+                                .map_err(|e| StorageError::LockAcquisitionFailed {
+                                    reason: format!(
+                                        "Konnte Lock-Datei nach Bereinigung nicht erstellen: {}",
+                                        e
+                                    ),
+                                })?;
+                            file.write_all(pid_str.as_bytes())?;
+                            return Ok(true);
+                        }
+                    };
 
                 // --- RE-ENTRANCY CHECK ---
                 if pid_val == current_pid {
@@ -225,10 +228,12 @@ pub(crate) fn acquire_lock(storage: &FileStorage) -> Result<bool, StorageError> 
                         let _ = fs::remove_file(storage.get_lock_file_path());
                         let mut file =
                             fs::File::create_new(storage.get_lock_file_path()).map_err(|e| {
-                                StorageError::LockAcquisitionFailed { reason: format!(
-                                    "Konnte Lock-Datei nach Bereinigung nicht erstellen: {}",
-                                    e
-                                )}
+                                StorageError::LockAcquisitionFailed {
+                                    reason: format!(
+                                        "Konnte Lock-Datei nach Bereinigung nicht erstellen: {}",
+                                        e
+                                    ),
+                                }
                             })?;
                         file.write_all(pid_str.as_bytes())?;
                         return Ok(true);
@@ -239,17 +244,18 @@ pub(crate) fn acquire_lock(storage: &FileStorage) -> Result<bool, StorageError> 
                 #[cfg(target_arch = "wasm32")]
                 {
                     let mut file = fs::File::create(storage.get_lock_file_path()).map_err(|e| {
-                        StorageError::LockAcquisitionFailed { reason: format!("Konnte Lock-Datei nicht erstellen: {}", e)}
+                        StorageError::LockAcquisitionFailed {
+                            reason: format!("Konnte Lock-Datei nicht erstellen: {}", e),
+                        }
                     })?;
                     file.write_all(pid_str.as_bytes())?;
                     Ok(true)
                 }
             } else {
                 // Other I/O error
-                Err(StorageError::LockAcquisitionFailed { reason: format!(
-                    "Fehler beim Erstellen der Lock-Datei: {}",
-                    e
-                )})
+                Err(StorageError::LockAcquisitionFailed {
+                    reason: format!("Fehler beim Erstellen der Lock-Datei: {}", e),
+                })
             }
         }
     }

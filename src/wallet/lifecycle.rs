@@ -68,8 +68,10 @@ impl Wallet {
             .map_err(|e| VoucherCoreError::Crypto(e.to_string()))?;
 
         let (mnemonic_entropy, mnemonic_language) = if retain_mnemonic {
-            let entropy =
-                crate::services::mnemonic::MnemonicProcessor::to_entropy(mnemonic_phrase, language)?;
+            let entropy = crate::services::mnemonic::MnemonicProcessor::to_entropy(
+                mnemonic_phrase,
+                language,
+            )?;
             (Some(entropy), Some(language))
         } else {
             (None, None)
@@ -463,10 +465,7 @@ impl Wallet {
                             "init.sender_ephemeral_pub",
                         )?;
                         let root_sig = crate::services::l2_gateway::sign_root_mig_auth(
-                            &mig_sk,
-                            &anchor_id,
-                            &root_slot,
-                            &gen_pub,
+                            &mig_sk, &anchor_id, &root_slot, &gen_pub,
                         );
                         self.profile
                             .l2_root_mig_sigs

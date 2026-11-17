@@ -6,4 +6,3 @@
 
 pub mod file_archive;
 pub use file_archive::FileVoucherArchive;
-

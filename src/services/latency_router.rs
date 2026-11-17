@@ -127,7 +127,8 @@ pub fn sort_and_select_top3_jittered(
     jitter_seed: u64,
 ) -> Option<PeerLatencyInfo> {
     sort_peers_by_latency(peers);
-    let online_top: Vec<&PeerLatencyInfo> = peers.iter().filter(|p| !p.is_offline).take(3).collect();
+    let online_top: Vec<&PeerLatencyInfo> =
+        peers.iter().filter(|p| !p.is_offline).take(3).collect();
     if online_top.is_empty() {
         return None;
     }
@@ -242,10 +243,26 @@ mod tests {
     #[test]
     fn test_sort_peers_by_latency_online_first() {
         let mut peers = vec![
-            PeerLatencyInfo { url: "c".into(), median_latency_ms: 30, is_offline: false },
-            PeerLatencyInfo { url: "a".into(), median_latency_ms: 10, is_offline: true },
-            PeerLatencyInfo { url: "b".into(), median_latency_ms: 20, is_offline: false },
-            PeerLatencyInfo { url: "d".into(), median_latency_ms: 5, is_offline: true },
+            PeerLatencyInfo {
+                url: "c".into(),
+                median_latency_ms: 30,
+                is_offline: false,
+            },
+            PeerLatencyInfo {
+                url: "a".into(),
+                median_latency_ms: 10,
+                is_offline: true,
+            },
+            PeerLatencyInfo {
+                url: "b".into(),
+                median_latency_ms: 20,
+                is_offline: false,
+            },
+            PeerLatencyInfo {
+                url: "d".into(),
+                median_latency_ms: 5,
+                is_offline: true,
+            },
         ];
         sort_peers_by_latency(&mut peers);
         // online sorted first: b(20), c(30), then offline sorted: d(5), a(10)
@@ -258,8 +275,16 @@ mod tests {
     #[test]
     fn test_select_best_peer() {
         let peers = vec![
-            PeerLatencyInfo { url: "slow".into(), median_latency_ms: 100, is_offline: false },
-            PeerLatencyInfo { url: "fast".into(), median_latency_ms: 10, is_offline: false },
+            PeerLatencyInfo {
+                url: "slow".into(),
+                median_latency_ms: 100,
+                is_offline: false,
+            },
+            PeerLatencyInfo {
+                url: "fast".into(),
+                median_latency_ms: 10,
+                is_offline: false,
+            },
         ];
         let mut sorted = peers.clone();
         sort_peers_by_latency(&mut sorted);
@@ -268,19 +293,37 @@ mod tests {
 
     #[test]
     fn test_select_best_peer_all_offline() {
-        let peers = vec![
-            PeerLatencyInfo { url: "a".into(), median_latency_ms: 10, is_offline: true },
-        ];
+        let peers = vec![PeerLatencyInfo {
+            url: "a".into(),
+            median_latency_ms: 10,
+            is_offline: true,
+        }];
         assert!(select_best_peer(&peers).is_none());
     }
 
     #[test]
     fn test_select_peer_from_top3_jitter() {
         let peers = vec![
-            PeerLatencyInfo { url: "p1".into(), median_latency_ms: 10, is_offline: false },
-            PeerLatencyInfo { url: "p2".into(), median_latency_ms: 20, is_offline: false },
-            PeerLatencyInfo { url: "p3".into(), median_latency_ms: 30, is_offline: false },
-            PeerLatencyInfo { url: "p4".into(), median_latency_ms: 40, is_offline: false },
+            PeerLatencyInfo {
+                url: "p1".into(),
+                median_latency_ms: 10,
+                is_offline: false,
+            },
+            PeerLatencyInfo {
+                url: "p2".into(),
+                median_latency_ms: 20,
+                is_offline: false,
+            },
+            PeerLatencyInfo {
+                url: "p3".into(),
+                median_latency_ms: 30,
+                is_offline: false,
+            },
+            PeerLatencyInfo {
+                url: "p4".into(),
+                median_latency_ms: 40,
+                is_offline: false,
+            },
         ];
         // top3 are p1,p2,p3. seed 0 -> p1, seed1->p2, seed2->p3, seed3->p1 again
         assert_eq!(select_peer_from_top3(&peers, 0).unwrap().url, "p1");
@@ -295,15 +338,25 @@ mod tests {
 
     #[test]
     fn test_select_peer_from_top3_fewer_than_three() {
-        let peers = vec![
-            PeerLatencyInfo { url: "only".into(), median_latency_ms: 10, is_offline: false },
-        ];
+        let peers = vec![PeerLatencyInfo {
+            url: "only".into(),
+            median_latency_ms: 10,
+            is_offline: false,
+        }];
         assert_eq!(select_peer_from_top3(&peers, 0).unwrap().url, "only");
         assert_eq!(select_peer_from_top3(&peers, 99).unwrap().url, "only");
 
         let peers2 = vec![
-            PeerLatencyInfo { url: "a".into(), median_latency_ms: 10, is_offline: false },
-            PeerLatencyInfo { url: "b".into(), median_latency_ms: 20, is_offline: false },
+            PeerLatencyInfo {
+                url: "a".into(),
+                median_latency_ms: 10,
+                is_offline: false,
+            },
+            PeerLatencyInfo {
+                url: "b".into(),
+                median_latency_ms: 20,
+                is_offline: false,
+            },
         ];
         assert_eq!(select_peer_from_top3(&peers2, 0).unwrap().url, "a");
         assert_eq!(select_peer_from_top3(&peers2, 1).unwrap().url, "b");
@@ -313,9 +366,21 @@ mod tests {
     #[test]
     fn test_select_peer_from_top3_ignores_offline() {
         let peers = vec![
-            PeerLatencyInfo { url: "offline_fast".into(), median_latency_ms: 1, is_offline: true },
-            PeerLatencyInfo { url: "online_slow".into(), median_latency_ms: 100, is_offline: false },
-            PeerLatencyInfo { url: "online_fast".into(), median_latency_ms: 10, is_offline: false },
+            PeerLatencyInfo {
+                url: "offline_fast".into(),
+                median_latency_ms: 1,
+                is_offline: true,
+            },
+            PeerLatencyInfo {
+                url: "online_slow".into(),
+                median_latency_ms: 100,
+                is_offline: false,
+            },
+            PeerLatencyInfo {
+                url: "online_fast".into(),
+                median_latency_ms: 10,
+                is_offline: false,
+            },
         ];
         // top online are online_fast, online_slow ; offline should not be considered
         assert_eq!(select_peer_from_top3(&peers, 0).unwrap().url, "online_fast");
@@ -325,9 +390,21 @@ mod tests {
     #[test]
     fn test_sort_and_select_top3_jittered_mutating() {
         let mut peers = vec![
-            PeerLatencyInfo { url: "p3".into(), median_latency_ms: 30, is_offline: false },
-            PeerLatencyInfo { url: "p1".into(), median_latency_ms: 10, is_offline: false },
-            PeerLatencyInfo { url: "p2".into(), median_latency_ms: 20, is_offline: false },
+            PeerLatencyInfo {
+                url: "p3".into(),
+                median_latency_ms: 30,
+                is_offline: false,
+            },
+            PeerLatencyInfo {
+                url: "p1".into(),
+                median_latency_ms: 10,
+                is_offline: false,
+            },
+            PeerLatencyInfo {
+                url: "p2".into(),
+                median_latency_ms: 20,
+                is_offline: false,
+            },
         ];
         let selected = sort_and_select_top3_jittered(&mut peers, 1).unwrap();
         assert_eq!(selected.url, "p2");
@@ -340,8 +417,16 @@ mod tests {
     #[test]
     fn test_select_peer_from_top3_all_offline_none() {
         let peers = vec![
-            PeerLatencyInfo { url: "a".into(), median_latency_ms: 10, is_offline: true },
-            PeerLatencyInfo { url: "b".into(), median_latency_ms: 20, is_offline: true },
+            PeerLatencyInfo {
+                url: "a".into(),
+                median_latency_ms: 10,
+                is_offline: true,
+            },
+            PeerLatencyInfo {
+                url: "b".into(),
+                median_latency_ms: 20,
+                is_offline: true,
+            },
         ];
         assert!(select_peer_from_top3(&peers, 0).is_none());
         let mut peers_mut = peers.clone();

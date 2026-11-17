@@ -49,13 +49,11 @@ pub fn export_profile_as_jws(
 ) -> Result<String, VoucherCoreError> {
     // 1. Create and serialize header
     let header = JwsHeader::default();
-    let header_json = serde_json::to_string(&header)
-        .map_err(VoucherCoreError::from)?;
+    let header_json = serde_json::to_string(&header).map_err(VoucherCoreError::from)?;
     let header_b64 = encode_base64(header_json.as_bytes());
 
     // 2. Serialize payload (the profile)
-    let payload_json = serde_json::to_string(profile)
-        .map_err(VoucherCoreError::from)?;
+    let payload_json = serde_json::to_string(profile).map_err(VoucherCoreError::from)?;
     let payload_b64 = encode_base64(payload_json.as_bytes());
 
     // 3. Create message to sign: header.payload
@@ -66,10 +64,7 @@ pub fn export_profile_as_jws(
     let signature_b64 = encode_base64(signature.to_bytes().as_slice());
 
     // 5. Combine into JWS Compact: header.payload.signature
-    Ok(format!(
-        "{}.{}.{}",
-        header_b64, payload_b64, signature_b64
-    ))
+    Ok(format!("{}.{}.{}", header_b64, payload_b64, signature_b64))
 }
 
 /// Verifies and imports a JWS-encoded profile.
@@ -85,9 +80,9 @@ pub fn verify_and_import_jws_profile(
     // 1. Split into three parts
     let parts: Vec<&str> = jws_compact.split('.').collect();
     if parts.len() != 3 {
-        return Err(crate::Error::Wallet(crate::error::WalletError::JwsError { reason: 
-            "JWS must have exactly 3 parts separated by dots".to_string(),
-         }));
+        return Err(crate::Error::Wallet(crate::error::WalletError::JwsError {
+            reason: "JWS must have exactly 3 parts separated by dots".to_string(),
+        }));
     }
 
     let header_b64 = parts[0];
@@ -96,8 +91,8 @@ pub fn verify_and_import_jws_profile(
 
     // 2. Decode header
     let header_bytes = decode_base64(header_b64)?;
-    let header: JwsHeader = serde_json::from_slice(&header_bytes)
-        .map_err(VoucherCoreError::from)?;
+    let header: JwsHeader =
+        serde_json::from_slice(&header_bytes).map_err(VoucherCoreError::from)?;
 
     // Validate algorithm
     if header.alg != "EdDSA" {
@@ -120,12 +115,14 @@ pub fn verify_and_import_jws_profile(
 
     // 3. Decode payload (profile)
     let payload_bytes = decode_base64(payload_b64)?;
-    let profile: PublicProfile = serde_json::from_slice(&payload_bytes)
-        .map_err(VoucherCoreError::from)?;
+    let profile: PublicProfile =
+        serde_json::from_slice(&payload_bytes).map_err(VoucherCoreError::from)?;
 
     // 4. Extract did:key from profile (if present) or from signature verification
     let did_key = profile.id.clone().ok_or_else(|| {
-        crate::Error::Wallet(crate::error::WalletError::JwsError { reason: "Profile must contain an 'id' field (did:key)".to_string() })
+        crate::Error::Wallet(crate::error::WalletError::JwsError {
+            reason: "Profile must contain an 'id' field (did:key)".to_string(),
+        })
     })?;
 
     // 5. Decode signature
@@ -143,7 +140,9 @@ pub fn verify_and_import_jws_profile(
     // 7. Verify signature
     let signing_input = format!("{}.{}", header_b64, payload_b64);
     if !verify_ed25519(&public_key, signing_input.as_bytes(), &signature) {
-        return Err(VoucherCoreError::Crypto("Signature verification failed".to_string()));
+        return Err(VoucherCoreError::Crypto(
+            "Signature verification failed".to_string(),
+        ));
     }
 
     Ok((profile, did_key))
@@ -167,8 +166,7 @@ pub fn verify_and_import_jws_profile(
 /// # Returns
 /// The EdPublicKey or an error.
 fn extract_pubkey_from_did_key(did_key: &str) -> Result<EdPublicKey, VoucherCoreError> {
-    crate::services::crypto::get_pubkey_from_user_id(did_key)
-        .map_err(VoucherCoreError::from)
+    crate::services::crypto::get_pubkey_from_user_id(did_key).map_err(VoucherCoreError::from)
 }
 
 #[cfg(test)]

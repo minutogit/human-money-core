@@ -25,7 +25,6 @@ pub const MAX_QUARANTINE_PAIRS_PER_VOUCHER: usize = 3;
 pub const MAX_WOT_SYNC_BYTES: usize = 65_536; // 64 KiB
 pub const MAX_CONTACT_CARD_JSON_BYTES: usize = 8192; // 8 KiB
 
-
 /// Creates a `TransactionBundle`, wraps it in a `SecureContainer` and serializes it.
 /// This function is stateless and does not modify any wallet.
 ///
@@ -163,7 +162,10 @@ pub fn create_and_encrypt_bundle_with_sync_locks(
             )),
         ));
     }
-    if wot_sync_json.as_ref().is_some_and(|s| s.len() > MAX_WOT_SYNC_BYTES) {
+    if wot_sync_json
+        .as_ref()
+        .is_some_and(|s| s.len() > MAX_WOT_SYNC_BYTES)
+    {
         return Err(VoucherCoreError::Validation(
             ValidationError::InvalidTransaction(format!(
                 "wot_sync_json exceeds maximum allowed size ({} > {} bytes)",
@@ -172,7 +174,10 @@ pub fn create_and_encrypt_bundle_with_sync_locks(
             )),
         ));
     }
-    if contact_card_json.as_ref().is_some_and(|s| s.len() > MAX_CONTACT_CARD_JSON_BYTES) {
+    if contact_card_json
+        .as_ref()
+        .is_some_and(|s| s.len() > MAX_CONTACT_CARD_JSON_BYTES)
+    {
         return Err(VoucherCoreError::Validation(
             ValidationError::InvalidTransaction(format!(
                 "contact_card_json exceeds maximum allowed size ({} > {} bytes)",
@@ -333,7 +338,11 @@ pub fn open_and_verify_bundle(
     }
     let mut bundle: TransactionBundle = serde_json::from_slice(&decrypted_bundle_bytes)?;
 
-    if bundle.wot_sync_json.as_ref().is_some_and(|s| s.len() > MAX_WOT_SYNC_BYTES) {
+    if bundle
+        .wot_sync_json
+        .as_ref()
+        .is_some_and(|s| s.len() > MAX_WOT_SYNC_BYTES)
+    {
         return Err(VoucherCoreError::Validation(
             ValidationError::InvalidTransaction(format!(
                 "wot_sync_json exceeds maximum allowed size ({} > {} bytes)",
@@ -602,8 +611,7 @@ mod tests {
             has_bip39_passphrase: false,
         };
 
-        let (_, _, _, _, mut stealth_voucher, _) =
-            crate::test_utils::setup_voucher_with_one_tx();
+        let (_, _, _, _, mut stealth_voucher, _) = crate::test_utils::setup_voucher_with_one_tx();
         if let Some(last_tx) = stealth_voucher.transactions.last_mut() {
             last_tx.recipient_id = crate::models::voucher::ANONYMOUS_ID.to_string();
             last_tx.sender_id = None;
@@ -628,7 +636,10 @@ mod tests {
 
         // Verify that in stealth mode, container envelope signature is cleared (HMSEC-SA06-08)
         let container: SecureContainer = serde_json::from_slice(&container_bytes).unwrap();
-        assert!(container.signature.is_empty(), "Stealth mode envelope signature must be cleared");
+        assert!(
+            container.signature.is_empty(),
+            "Stealth mode envelope signature must be cleared"
+        );
 
         // Decrypt on Bob's side
         let opened_bundle = open_and_verify_bundle(&bob, &container_bytes)
@@ -989,7 +1000,10 @@ mod tests {
         )
         .unwrap();
         let res = open_and_verify_bundle(&bob, &serde_json::to_vec(&container).unwrap());
-        assert!(res.is_err(), "Tampered contact_card_json must fail verification");
+        assert!(
+            res.is_err(),
+            "Tampered contact_card_json must fail verification"
+        );
 
         // 2. Tamper by clearing payload (Some -> None)
         let mut tampered_bundle2 = bundle.clone();
@@ -1003,6 +1017,9 @@ mod tests {
         )
         .unwrap();
         let res2 = open_and_verify_bundle(&bob, &serde_json::to_vec(&container2).unwrap());
-        assert!(res2.is_err(), "Removing contact_card_json must fail verification");
+        assert!(
+            res2.is_err(),
+            "Removing contact_card_json must fail verification"
+        );
     }
 }

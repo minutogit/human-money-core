@@ -7,6 +7,7 @@
 //! it operates on `FileStorage`, `UserIdentity` and `Wallet` without holding
 //! any `AppService` state.
 
+use crate::Error;
 use crate::models::profile::UserIdentity;
 use crate::models::seal::{LocalSealRecord, SyncStatus, WalletSeal};
 use crate::models::storage_integrity::StorageIntegrityRecord;
@@ -14,7 +15,6 @@ use crate::services::crypto::get_hash;
 use crate::services::utils::to_canonical_json;
 use crate::storage::{AuthMethod, FileStorage};
 use crate::wallet::Wallet;
-use crate::Error;
 
 /// Stateless service for cryptographic wallet seals.
 pub struct SealService;
@@ -72,7 +72,8 @@ impl SealService {
         let record_opt = storage.load_seal(auth)?;
 
         if let Some(record) = record_opt {
-            let merkle_root = crate::models::seal::calculate_voucher_merkle_root(&wallet.voucher_store.vouchers);
+            let merkle_root =
+                crate::models::seal::calculate_voucher_merkle_root(&wallet.voucher_store.vouchers);
             let own_fp_hash = Self::calculate_state_hash(&wallet.own_fingerprints)?;
 
             let comp_hash = Self::calculate_comprehensive_state_hash(
@@ -109,7 +110,8 @@ impl SealService {
     ) -> Result<(), Error> {
         let record_opt = storage.load_seal(auth)?;
 
-        let merkle_root = crate::models::seal::calculate_voucher_merkle_root(&wallet.voucher_store.vouchers);
+        let merkle_root =
+            crate::models::seal::calculate_voucher_merkle_root(&wallet.voucher_store.vouchers);
         let own_fp_hash = Self::calculate_state_hash(&wallet.own_fingerprints)?;
 
         let updated_seal = match record_opt {
@@ -130,11 +132,9 @@ impl SealService {
                     &own_fp_hash,
                 );
 
-                let seal = record.seal.update(
-                    identity,
-                    &comp_hash,
-                    &wallet.local_instance_id,
-                )?;
+                let seal = record
+                    .seal
+                    .update(identity, &comp_hash, &wallet.local_instance_id)?;
 
                 record.seal = seal.clone();
                 record.sync_status = SyncStatus::PendingUpload;
@@ -143,12 +143,8 @@ impl SealService {
                 seal
             }
             None => {
-                let genesis_hash = Self::calculate_comprehensive_state_hash(
-                    0,
-                    0,
-                    &merkle_root,
-                    &own_fp_hash,
-                );
+                let genesis_hash =
+                    Self::calculate_comprehensive_state_hash(0, 0, &merkle_root, &own_fp_hash);
 
                 let seal = WalletSeal::create_initial(
                     &identity.user_id,
@@ -169,11 +165,8 @@ impl SealService {
 
         // --- INTEGRITY UPDATE ---
         let item_hashes = storage.get_all_item_hashes()?;
-        let integrity_record = StorageIntegrityRecord::create_record(
-            identity,
-            &updated_seal,
-            item_hashes,
-        )?;
+        let integrity_record =
+            StorageIntegrityRecord::create_record(identity, &updated_seal, item_hashes)?;
 
         storage.save_integrity(&integrity_record)?;
 

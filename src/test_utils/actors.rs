@@ -1,6 +1,6 @@
-use crate::services::mnemonic::MnemonicLanguage;
-use crate::services::crypto::{self, create_user_id};
 use crate::UserIdentity;
+use crate::services::crypto::{self, create_user_id};
+use crate::services::mnemonic::MnemonicLanguage;
 use std::ops::Deref;
 
 /// Bundles all information of a test user.
@@ -28,12 +28,17 @@ pub fn user_from_mnemonic_slow(
     passphrase: Option<&'static str>,
     prefix: Option<&'static str>,
 ) -> TestUser {
-    let (public_key, signing_key) = crypto::derive_ed25519_keypair(mnemonic, passphrase, MnemonicLanguage::English)
-        .expect("Failed to derive keypair from test mnemonic");
+    let (public_key, signing_key) =
+        crypto::derive_ed25519_keypair(mnemonic, passphrase, MnemonicLanguage::English)
+            .expect("Failed to derive keypair from test mnemonic");
 
     let user_id = create_user_id(&public_key, prefix).unwrap();
 
-    let (mnemonic_entropy, mnemonic_language) = crate::services::mnemonic::MnemonicProcessor::to_entropy(mnemonic, MnemonicLanguage::English)
+    let (mnemonic_entropy, mnemonic_language) =
+        crate::services::mnemonic::MnemonicProcessor::to_entropy(
+            mnemonic,
+            MnemonicLanguage::English,
+        )
         .map(|e| (Some(e), Some(MnemonicLanguage::English)))
         .unwrap_or((None, None));
     let has_bip39_passphrase = passphrase.is_some_and(|p| !p.is_empty());
@@ -58,8 +63,7 @@ pub fn user_from_mnemonic_slow(
 /// Creates a `TestUser` instance using fast key derivation intended only for tests.
 /// Keeps most tests performant. Ignores passphrases.
 pub fn user_from_mnemonic_fast(mnemonic: &str, prefix: Option<&'static str>) -> TestUser {
-    let (public_key, signing_key) =
-        crypto::generate_ed25519_keypair_for_tests(Some(mnemonic));
+    let (public_key, signing_key) = crypto::generate_ed25519_keypair_for_tests(Some(mnemonic));
 
     let user_id = create_user_id(&public_key, prefix).unwrap();
 

@@ -4,13 +4,13 @@
 //! The Integrity Record functions as a "table of contents with checksums" for all items
 //! in wallet storage.
 
-use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 use crate::error::VoucherCoreError;
 use crate::models::profile::UserIdentity;
 use crate::models::seal::WalletSeal;
 use crate::services::crypto::{get_hash, get_pubkey_from_user_id, sign_ed25519, verify_ed25519};
 use crate::services::utils::{get_current_timestamp, to_canonical_json};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 pub const INTEGRITY_FILE_NAME: &str = "storage_integrity.json";
 
@@ -79,7 +79,9 @@ impl LocalIntegrityRecord {
             &self.signature,
             "integrity signature",
         )
-        .map_err(|e| VoucherCoreError::Bs58Decode(format!("Failed to decode integrity signature: {}", e)))?;
+        .map_err(|e| {
+            VoucherCoreError::Bs58Decode(format!("Failed to decode integrity signature: {}", e))
+        })?;
 
         let signature = ed25519_dalek::Signature::from_bytes(&signature_bytes);
 
@@ -182,10 +184,11 @@ pub enum IntegrityReport {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::crypto::{generate_ed25519_keypair_for_tests, create_user_id};
+    use crate::services::crypto::{create_user_id, generate_ed25519_keypair_for_tests};
 
     fn test_identity() -> UserIdentity {
-        let (public_key, signing_key) = generate_ed25519_keypair_for_tests(Some("integrity_test_seed"));
+        let (public_key, signing_key) =
+            generate_ed25519_keypair_for_tests(Some("integrity_test_seed"));
         let user_id = create_user_id(&public_key, Some("test")).unwrap();
         UserIdentity {
             signing_key,
@@ -205,43 +208,62 @@ mod tests {
             &identity,
             &get_hash("state"),
             "device_a",
-        ).unwrap();
+        )
+        .unwrap();
 
         let mut item_hashes = HashMap::new();
         item_hashes.insert("file_a.json".to_string(), get_hash("content_a"));
         item_hashes.insert("file_b.json".to_string(), get_hash("content_b"));
 
-        let record = StorageIntegrityRecord::create_record(
-            &identity,
-            &seal,
-            item_hashes.clone(),
-        ).unwrap();
+        let record =
+            StorageIntegrityRecord::create_record(&identity, &seal, item_hashes.clone()).unwrap();
 
         // 1. Valid check
-        let report = record.verify(&seal, item_hashes.clone(), &identity.user_id).unwrap();
+        let report = record
+            .verify(&seal, item_hashes.clone(), &identity.user_id)
+            .unwrap();
         assert_eq!(report, IntegrityReport::Valid);
 
         // 2. Missing items check
         let mut partial_hashes = item_hashes.clone();
         partial_hashes.remove("file_a.json");
-        let report_missing = record.verify(&seal, partial_hashes, &identity.user_id).unwrap();
-        assert_eq!(report_missing, IntegrityReport::MissingItems(vec!["file_a.json".to_string()]));
+        let report_missing = record
+            .verify(&seal, partial_hashes, &identity.user_id)
+            .unwrap();
+        assert_eq!(
+            report_missing,
+            IntegrityReport::MissingItems(vec!["file_a.json".to_string()])
+        );
 
         // 3. Manipulated items check
         let mut altered_hashes = item_hashes.clone();
         altered_hashes.insert("file_a.json".to_string(), get_hash("manipulated_content"));
-        let report_manipulated = record.verify(&seal, altered_hashes, &identity.user_id).unwrap();
-        assert_eq!(report_manipulated, IntegrityReport::ManipulatedItems(vec!["file_a.json".to_string()]));
+        let report_manipulated = record
+            .verify(&seal, altered_hashes, &identity.user_id)
+            .unwrap();
+        assert_eq!(
+            report_manipulated,
+            IntegrityReport::ManipulatedItems(vec!["file_a.json".to_string()])
+        );
 
         // 4. Unknown items check
         let mut extra_hashes = item_hashes.clone();
         extra_hashes.insert("unknown.json".to_string(), get_hash("extra"));
-        let report_unknown = record.verify(&seal, extra_hashes, &identity.user_id).unwrap();
-        assert_eq!(report_unknown, IntegrityReport::UnknownItems(vec!["unknown.json".to_string()]));
+        let report_unknown = record
+            .verify(&seal, extra_hashes, &identity.user_id)
+            .unwrap();
+        assert_eq!(
+            report_unknown,
+            IntegrityReport::UnknownItems(vec!["unknown.json".to_string()])
+        );
 
         // 5. Outdated seal check
-        let seal_2 = seal.update(&identity, &get_hash("state_2"), "device_a").unwrap();
-        let report_outdated = record.verify(&seal_2, item_hashes, &identity.user_id).unwrap();
+        let seal_2 = seal
+            .update(&identity, &get_hash("state_2"), "device_a")
+            .unwrap();
+        let report_outdated = record
+            .verify(&seal_2, item_hashes, &identity.user_id)
+            .unwrap();
         assert_eq!(report_outdated, IntegrityReport::IntegrityOutdated);
     }
 }

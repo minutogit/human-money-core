@@ -6,7 +6,7 @@ use human_money_core::services::crypto::{
     create_user_id, ed25519_pk_to_curve_point, get_hash_from_slices,
 };
 use human_money_core::services::trap_manager::{
-    compute_tau, generate_sst_trap, verify_sst_witness, TrapWitness,
+    TrapWitness, compute_tau, generate_sst_trap, verify_sst_witness,
 };
 use human_money_core::services::voucher_validation::validate_voucher_against_standard;
 use human_money_core::test_utils::setup_voucher_with_one_tx;
@@ -22,7 +22,6 @@ fn ds_tag_of(prev_fixture: &[u8], eph_b58: &str) -> String {
     ])
 }
 
-
 #[test]
 fn test_sst_generation_determinism() {
     // The SST engine replaces the old HKDF slope derivation with a fully
@@ -32,23 +31,28 @@ fn test_sst_generation_determinism() {
     // 2. Avalanche effect: changing one bit of the input context (here the
     //    prev_hash inside ds_tag) must change every shard byte.
     let sk = SigningKey::generate(&mut OsRng);
-    let eph_b58 = bs58::encode(human_money_core::test_utils::bound_test_point(&sk))
-        .into_string();
+    let eph_b58 = bs58::encode(human_money_core::test_utils::bound_test_point(&sk)).into_string();
     let eph = human_money_core::test_utils::bound_test_point(&sk);
 
     // 1. Run 100 times, must always be byte-identical
     let ds_tag = ds_tag_of(b"prev_hash_123456789", &eph_b58);
-    let (first_trap, _) = generate_sst_trap(&sk, &ds_tag, &eph, "fixed_t_id", "", &[0u8; 32]).unwrap();
+    let (first_trap, _) =
+        generate_sst_trap(&sk, &ds_tag, &eph, "fixed_t_id", "", &[0u8; 32]).unwrap();
 
     for _ in 0..100 {
-        let (trap, _) = generate_sst_trap(&sk, &ds_tag, &eph, "fixed_t_id", "", &[0u8; 32]).unwrap();
+        let (trap, _) =
+            generate_sst_trap(&sk, &ds_tag, &eph, "fixed_t_id", "", &[0u8; 32]).unwrap();
         assert_eq!(first_trap.trap_r, trap.trap_r);
-        assert_eq!(bs58::decode(&first_trap.trap_s).into_vec().unwrap()[..32], bs58::decode(&trap.trap_s).into_vec().unwrap()[..32]);
+        assert_eq!(
+            bs58::decode(&first_trap.trap_s).into_vec().unwrap()[..32],
+            bs58::decode(&trap.trap_s).into_vec().unwrap()[..32]
+        );
     }
 
     // 2. Avalanche Effect: Change one character of the fork point context
     let ds_tag_modified = ds_tag_of(b"prev_hash_123456788", &eph_b58);
-    let (second_trap, _) = generate_sst_trap(&sk, &ds_tag_modified, &eph, "fixed_t_id", "", &[0u8; 32]).unwrap();
+    let (second_trap, _) =
+        generate_sst_trap(&sk, &ds_tag_modified, &eph, "fixed_t_id", "", &[0u8; 32]).unwrap();
 
     assert_ne!(
         first_trap.trap_r, second_trap.trap_r,
@@ -70,13 +74,13 @@ fn test_sst_collision_math_reconstruction() {
     let sk = SigningKey::generate(&mut OsRng);
     let id_point = ed25519_pk_to_curve_point(&sk.verifying_key()).unwrap();
 
-    let eph_b58 =
-        bs58::encode(human_money_core::test_utils::bound_test_point(&sk)).into_string();
+    let eph_b58 = bs58::encode(human_money_core::test_utils::bound_test_point(&sk)).into_string();
     let eph = human_money_core::test_utils::bound_test_point(&sk);
     let ds_tag = ds_tag_of(b"prev_hash_collision_math", &eph_b58);
 
     // Two forks of the same input => same ds_tag, distinct t_ids.
-    let (trap_a, witness_a) = generate_sst_trap(&sk, &ds_tag, &eph, "tx_A", "", &[0u8; 32]).unwrap();
+    let (trap_a, witness_a) =
+        generate_sst_trap(&sk, &ds_tag, &eph, "tx_A", "", &[0u8; 32]).unwrap();
     let (trap_b, _) = generate_sst_trap(&sk, &ds_tag, &eph, "tx_B", "", &[0u8; 32]).unwrap();
     assert_eq!(trap_a.ds_tag, trap_b.ds_tag);
 
@@ -88,9 +92,7 @@ fn test_sst_collision_math_reconstruction() {
             .unwrap()
     };
     let parse_scalar = |s: &str| -> Scalar {
-        let arr: [u8; 32] = bs58::decode(s)
-            .into_vec()
-            .unwrap()[..32]
+        let arr: [u8; 32] = bs58::decode(s).into_vec().unwrap()[..32]
             .try_into()
             .unwrap();
         Scalar::from_canonical_bytes(arr)
@@ -104,7 +106,10 @@ fn test_sst_collision_math_reconstruction() {
     let s2 = parse_scalar(&trap_b.trap_s);
     let tau1 = compute_tau(&ds_tag, "tx_A", "");
     let tau2 = compute_tau(&ds_tag, "tx_B", "");
-    assert_ne!(tau1, tau2, "distinct t_ids must yield distinct evaluation points");
+    assert_ne!(
+        tau1, tau2,
+        "distinct t_ids must yield distinct evaluation points"
+    );
 
     // Solver logic: polynomial interpolation of the masking values ...
     let delta_tau_inv = (tau1 - tau2).invert();
@@ -122,7 +127,6 @@ fn test_sst_collision_math_reconstruction() {
     assert_eq!(m_hat_r, parse_point(&witness_a.m_r));
     assert_eq!(m_hat_s, parse_scalar(&witness_a.m_s));
     let _ = id_point;
-
 }
 
 #[test]
@@ -138,21 +142,22 @@ fn test_sst_random_mask_substitution_is_futile() {
     //    evaluation points tau(t_id) — hence distinct shards on a common
     //    line, which is precisely what makes collision extraction work.
     let sk = SigningKey::generate(&mut OsRng);
-    let eph_b58 =
-        bs58::encode(human_money_core::test_utils::bound_test_point(&sk)).into_string();
+    let eph_b58 = bs58::encode(human_money_core::test_utils::bound_test_point(&sk)).into_string();
     let eph = human_money_core::test_utils::bound_test_point(&sk);
     let ds_tag = ds_tag_of(b"tag_1", &eph_b58);
 
     // Case 1: identical parameters => identical shard (nothing to vary).
     let (trap_real, _) = generate_sst_trap(&sk, &ds_tag, &eph, "tx_id", "", &[0u8; 32]).unwrap();
-    let (trap_regenerated, _) = generate_sst_trap(&sk, &ds_tag, &eph, "tx_id", "", &[0u8; 32]).unwrap();
+    let (trap_regenerated, _) =
+        generate_sst_trap(&sk, &ds_tag, &eph, "tx_id", "", &[0u8; 32]).unwrap();
     assert_eq!(
         trap_real.trap_r, trap_regenerated.trap_r,
         "SST generation must not leave room for arbitrary mask substitution"
     );
 
     // Case 2: a fork (different t_id) keeps the ds_tag but MUST change shards.
-    let (trap_fork, _) = generate_sst_trap(&sk, &ds_tag, &eph, "tx_id_fork", "", &[0u8; 32]).unwrap();
+    let (trap_fork, _) =
+        generate_sst_trap(&sk, &ds_tag, &eph, "tx_id_fork", "", &[0u8; 32]).unwrap();
     assert_eq!(trap_real.ds_tag, trap_fork.ds_tag);
     assert_ne!(trap_real.trap_r, trap_fork.trap_r);
     assert_ne!(trap_real.trap_s, trap_fork.trap_s);
@@ -212,7 +217,10 @@ fn test_hash_to_curve_not_default() {
     // completely undermines the security of Elliptic Curve Cryptography.
     let point = human_money_core::services::crypto::hash_to_curve(b"test_input");
     let default_point = curve25519_dalek::edwards::EdwardsPoint::default();
-    assert_ne!(point, default_point, "hash_to_curve must not return the default identity point");
+    assert_ne!(
+        point, default_point,
+        "hash_to_curve must not return the default identity point"
+    );
 }
 
 #[test]
@@ -252,7 +260,15 @@ fn test_sst_zero_challenge_forgery_rejected() {
         ..Default::default()
     };
 
-    let verify_result = verify_sst_witness(&witness, &trap_shard, &payer_did, &ds_tag, &eph, "some_t_id", "");
+    let verify_result = verify_sst_witness(
+        &witness,
+        &trap_shard,
+        &payer_did,
+        &ds_tag,
+        &eph,
+        "some_t_id",
+        "",
+    );
 
     // Verification must NOT succeed: with a correctly computed non-zero
     // challenge, s*G == R but R + c*X != R, so the forgery fails. If

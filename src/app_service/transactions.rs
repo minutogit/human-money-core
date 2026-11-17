@@ -6,6 +6,7 @@
 //! Consolidates the former `command_handler.rs` and `app_signature_handler.rs`.
 
 use super::{AppService, TransactionOutcome};
+use crate::Error;
 use crate::archive::FileVoucherArchive;
 use crate::error::ValidationError;
 use crate::models::conflict::ResolutionEndorsement;
@@ -18,7 +19,6 @@ use crate::services::voucher_validation::StandardRegistry;
 use crate::storage::AccessMode;
 use crate::wallet::instance::VoucherStatus;
 use crate::wallet::{CreateBundleResult, MultiTransferRequest, ProcessBundleResult};
-use crate::Error;
 use std::collections::HashMap;
 
 impl AppService {
@@ -37,12 +37,8 @@ impl AppService {
             VoucherStandardDefinition::from_toml(standard_toml_content)?;
 
         self.with_transactional_mut(password, |temp_wallet, identity, _, _| {
-            match temp_wallet.create_new_voucher(
-                identity,
-                &verified_standard,
-                &standard_hash,
-                data,
-            ) {
+            match temp_wallet.create_new_voucher(identity, &verified_standard, &standard_hash, data)
+            {
                 Ok(new_voucher) => TransactionOutcome::Commit(new_voucher),
                 Err(e) => TransactionOutcome::Rollback(e),
             }
@@ -75,7 +71,13 @@ impl AppService {
         archive: Option<&FileVoucherArchive>,
         password: Option<&str>,
         pow_base_bits: u32,
-    ) -> Result<(CreateBundleResult, Vec<crate::models::l2_intent::L2SendIntent>), Error> {
+    ) -> Result<
+        (
+            CreateBundleResult,
+            Vec<crate::models::l2_intent::L2SendIntent>,
+        ),
+        Error,
+    > {
         self.create_transfer_bundle_inner(
             request,
             standard_definitions_toml,
@@ -189,7 +191,10 @@ impl AppService {
         let key = init_t_id.to_string();
         let hex_sig = hex::encode(root_mig_sig);
         self.with_transactional_mut(password, move |wallet, _, _, _| {
-            wallet.profile.l2_root_mig_sigs.insert(key.clone(), hex_sig.clone());
+            wallet
+                .profile
+                .l2_root_mig_sigs
+                .insert(key.clone(), hex_sig.clone());
             TransactionOutcome::Commit(())
         })
     }
@@ -226,7 +231,13 @@ impl AppService {
         archive: Option<&FileVoucherArchive>,
         password: Option<&str>,
         mode: crate::wallet::L2TransferMode,
-    ) -> Result<(CreateBundleResult, Vec<crate::models::l2_intent::L2SendIntent>), Error> {
+    ) -> Result<
+        (
+            CreateBundleResult,
+            Vec<crate::models::l2_intent::L2SendIntent>,
+        ),
+        Error,
+    > {
         self.require_access_mode(AccessMode::DailyPay, password)?;
         // Parse the TOML definitions BEFORE the lock/state swap occurs
         let mut verified_definitions = HashMap::new();
@@ -345,8 +356,7 @@ impl AppService {
         config: ContainerConfig,
     ) -> Result<Vec<u8>, Error> {
         self.with_unlocked_ref(|wallet, identity, _| {
-            wallet
-                .create_signing_request(identity, local_instance_id, config)
+            wallet.create_signing_request(identity, local_instance_id, config)
         })
     }
 
@@ -388,9 +398,7 @@ impl AppService {
             // HMSEC-SA06-09: Strict envelope validation BEFORE payload processing.
             container.verify_integrity()?;
 
-            let payload = container.open(
-                identity, password,
-            )?;
+            let payload = container.open(identity, password)?;
 
             let voucher: Voucher = serde_json::from_slice(&payload).map_err(Error::from)?;
 
@@ -399,7 +407,12 @@ impl AppService {
                 .creator_profile
                 .id
                 .as_deref()
-                .or_else(|| voucher.transactions.first().map(|tx| tx.recipient_id.as_str()))
+                .or_else(|| {
+                    voucher
+                        .transactions
+                        .first()
+                        .map(|tx| tx.recipient_id.as_str())
+                })
                 .ok_or_else(|| {
                     Error::Validation(crate::error::ValidationError::InvalidTransaction(
                         "Voucher for signing is missing creator identity".to_string(),
@@ -407,9 +420,11 @@ impl AppService {
                 })?;
 
             if !container.signature.is_empty() {
-                container
-                    .verify_container_signature(creator_id)?;
-            } else if matches!(container.et, crate::models::secure_container::EncryptionType::Asymmetric) {
+                container.verify_container_signature(creator_id)?;
+            } else if matches!(
+                container.et,
+                crate::models::secure_container::EncryptionType::Asymmetric
+            ) {
                 return Err(Error::Validation(
                     crate::error::ValidationError::InvalidContainerSignature,
                 ));
@@ -494,9 +509,7 @@ impl AppService {
         wallet_password: Option<&str>,
     ) -> Result<String, Error> {
         self.require_access_mode(AccessMode::DailyPay, wallet_password)?;
-        let (verified_standard, _) = VoucherStandardDefinition::from_toml(
-            standard_toml_content,
-        )?;
+        let (verified_standard, _) = VoucherStandardDefinition::from_toml(standard_toml_content)?;
 
         self.with_transactional_mut(wallet_password, |temp_wallet, identity, _, _| {
             // 1. Attach signature to temporary wallet instance.
@@ -510,7 +523,10 @@ impl AppService {
             };
 
             // 2. Determine new status based on result.
-            let instance = match temp_wallet.get_voucher_instance(&updated_instance_id).cloned() {
+            let instance = match temp_wallet
+                .get_voucher_instance(&updated_instance_id)
+                .cloned()
+            {
                 Some(inst) => inst,
                 None => {
                     return TransactionOutcome::Rollback(Error::VoucherNotFound(
@@ -520,11 +536,10 @@ impl AppService {
             };
             let previous_status = instance.status.clone();
 
-            let validation_result =
-                voucher_validation::validate_voucher_against_standard(
-                    &instance.voucher,
-                    &verified_standard,
-                );
+            let validation_result = voucher_validation::validate_voucher_against_standard(
+                &instance.voucher,
+                &verified_standard,
+            );
 
             let (operation_outcome, new_status) = match validation_result {
                 Ok(_) => {
@@ -550,12 +565,13 @@ impl AppService {
                 Err(Error::Validation(validation_err)) => {
                     // This is NOT a fatal error. Operation succeeded,
                     // voucher simply remains incomplete.
-                    let reasons = vec![
-                        crate::ValidationFailureReason::RequiredSignatureMissing {
-                            role_description: validation_err.to_string(),
-                        },
-                    ];
-                    (Ok(updated_instance_id.clone()), VoucherStatus::Incomplete { reasons })
+                    let reasons = vec![crate::ValidationFailureReason::RequiredSignatureMissing {
+                        role_description: validation_err.to_string(),
+                    }];
+                    (
+                        Ok(updated_instance_id.clone()),
+                        VoucherStatus::Incomplete { reasons },
+                    )
                 }
                 Err(fatal_error) => {
                     // THIS is a fatal error (e.g. standard mismatch, crypto error).
@@ -607,18 +623,11 @@ impl AppService {
         role: &str,
         standard_toml_content: &str,
     ) -> Result<voucher_validation::SignatureImpact, Error> {
-        let (verified_standard, _) = VoucherStandardDefinition::from_toml(
-            standard_toml_content,
-        )?;
+        let (verified_standard, _) = VoucherStandardDefinition::from_toml(standard_toml_content)?;
 
         let profile = self.with_wallet(|w| w.profile.to_public_profile())?;
 
-        voucher_validation::evaluate_signature_impact(
-            voucher,
-            &verified_standard,
-            role,
-            &profile,
-        )
+        voucher_validation::evaluate_signature_impact(voucher, &verified_standard, role, &profile)
     }
 
     /// Removes an additional signature (e.g. from guarantors or witnesses) from a voucher.
@@ -645,12 +654,17 @@ impl AppService {
         wallet_password: Option<&str>,
     ) -> Result<(), Error> {
         self.require_access_mode(AccessMode::DailyPay, wallet_password)?;
-        self.with_transactional_mut(wallet_password, |temp_wallet, identity, _, _| {
-            match temp_wallet.remove_signature(identity, local_instance_id, signature_id) {
+        self.with_transactional_mut(
+            wallet_password,
+            |temp_wallet, identity, _, _| match temp_wallet.remove_signature(
+                identity,
+                local_instance_id,
+                signature_id,
+            ) {
                 Ok(()) => TransactionOutcome::Commit(()),
                 Err(e) => TransactionOutcome::Rollback(e),
-            }
-        })
+            },
+        )
     }
 
     /// Deletes an incomplete voucher created by the user before it entered circulation.
@@ -698,7 +712,12 @@ impl AppService {
         wot_bonuses: Option<&HashMap<String, i64>>,
     ) -> Result<Vec<crate::wallet::coin_selection::RankedVoucher>, Error> {
         self.with_wallet(|wallet| {
-            wallet.rank_vouchers_with_wot(target_amount, standard_uuid_filter, recipient_id, wot_bonuses)
+            wallet.rank_vouchers_with_wot(
+                target_amount,
+                standard_uuid_filter,
+                recipient_id,
+                wot_bonuses,
+            )
         })?
     }
 
@@ -723,7 +742,12 @@ impl AppService {
         wot_bonuses: Option<&HashMap<String, i64>>,
     ) -> Result<crate::wallet::coin_selection::TransferPlan, Error> {
         self.with_wallet(|wallet| {
-            wallet.prepare_transfer_with_wot(target_amount, standard_uuid_filter, recipient_id, wot_bonuses)
+            wallet.prepare_transfer_with_wot(
+                target_amount,
+                standard_uuid_filter,
+                recipient_id,
+                wot_bonuses,
+            )
         })?
     }
 }

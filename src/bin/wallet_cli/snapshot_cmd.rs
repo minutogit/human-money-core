@@ -182,15 +182,23 @@ pub fn save_snapshot_internal(
                 profile.profile_name
             );
         }
-        fs::remove_dir_all(&target_snapshot_dir)
-            .with_context(|| format!("Failed to remove old snapshot dir '{}'", target_snapshot_dir.display()))?;
+        fs::remove_dir_all(&target_snapshot_dir).with_context(|| {
+            format!(
+                "Failed to remove old snapshot dir '{}'",
+                target_snapshot_dir.display()
+            )
+        })?;
         if target_meta_path.exists() {
             let _ = fs::remove_file(&target_meta_path);
         }
     }
 
-    fs::create_dir_all(&snapshots_base)
-        .with_context(|| format!("Failed to create snapshot directory '{}'", snapshots_base.display()))?;
+    fs::create_dir_all(&snapshots_base).with_context(|| {
+        format!(
+            "Failed to create snapshot directory '{}'",
+            snapshots_base.display()
+        )
+    })?;
 
     // Copy atomically via temporary staging directory inside .cli_snapshots
     let nonce = uuid::Uuid::new_v4();
@@ -210,8 +218,10 @@ pub fn save_snapshot_internal(
         if staging_dir.exists() {
             let _ = fs::remove_dir_all(&staging_dir);
         }
-        return Err(err)
-            .context(format!("Failed to move staging dir to final snapshot dir '{}'", target_snapshot_dir.display()));
+        return Err(err).context(format!(
+            "Failed to move staging dir to final snapshot dir '{}'",
+            target_snapshot_dir.display()
+        ));
     }
 
     let meta = SnapshotMeta {
@@ -222,10 +232,14 @@ pub fn save_snapshot_internal(
         files_count,
     };
 
-    let serialized_meta = serde_json::to_string_pretty(&meta)
-        .context("Failed to serialize snapshot metadata")?;
-    fs::write(&target_meta_path, serialized_meta)
-        .with_context(|| format!("Failed to write snapshot metadata to '{}'", target_meta_path.display()))?;
+    let serialized_meta =
+        serde_json::to_string_pretty(&meta).context("Failed to serialize snapshot metadata")?;
+    fs::write(&target_meta_path, serialized_meta).with_context(|| {
+        format!(
+            "Failed to write snapshot metadata to '{}'",
+            target_meta_path.display()
+        )
+    })?;
 
     Ok(meta)
 }
@@ -372,12 +386,20 @@ pub fn delete_snapshot_internal(
     };
 
     if snapshot_dir.exists() {
-        fs::remove_dir_all(&snapshot_dir)
-            .with_context(|| format!("Failed to remove snapshot directory '{}'", snapshot_dir.display()))?;
+        fs::remove_dir_all(&snapshot_dir).with_context(|| {
+            format!(
+                "Failed to remove snapshot directory '{}'",
+                snapshot_dir.display()
+            )
+        })?;
     }
     if meta_path.exists() {
-        fs::remove_file(&meta_path)
-            .with_context(|| format!("Failed to remove snapshot metadata file '{}'", meta_path.display()))?;
+        fs::remove_file(&meta_path).with_context(|| {
+            format!(
+                "Failed to remove snapshot metadata file '{}'",
+                meta_path.display()
+            )
+        })?;
     }
 
     Ok(meta)
@@ -494,8 +516,13 @@ fn copy_dir_recursive(src: &Path, dst: &Path, file_count: &mut usize) -> Result<
         if file_type.is_dir() {
             copy_dir_recursive(&src_path, &dst_path, file_count)?;
         } else if file_type.is_file() {
-            fs::copy(&src_path, &dst_path)
-                .with_context(|| format!("Failed to copy '{}' to '{}'", src_path.display(), dst_path.display()))?;
+            fs::copy(&src_path, &dst_path).with_context(|| {
+                format!(
+                    "Failed to copy '{}' to '{}'",
+                    src_path.display(),
+                    dst_path.display()
+                )
+            })?;
             *file_count += 1;
         }
     }
@@ -528,10 +555,19 @@ fn validate_tag_name(tag: &str) -> Result<()> {
         bail!("CRITICAL SECURITY VIOLATION: Tag cannot be named 'instance_id'");
     }
     if tag.len() > 64 {
-        bail!("Snapshot tag '{}' exceeds maximum allowed length of 64 characters", tag);
+        bail!(
+            "Snapshot tag '{}' exceeds maximum allowed length of 64 characters",
+            tag
+        );
     }
-    if !tag.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
-        bail!("Invalid snapshot tag '{}': path separators and traversal not allowed (must be ASCII alphanumeric, '_' or '-')", tag);
+    if !tag
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        bail!(
+            "Invalid snapshot tag '{}': path separators and traversal not allowed (must be ASCII alphanumeric, '_' or '-')",
+            tag
+        );
     }
     Ok(())
 }

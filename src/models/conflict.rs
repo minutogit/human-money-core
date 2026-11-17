@@ -310,4 +310,3 @@ pub struct ProofStore {
     #[serde(default)]
     pub proofs: HashMap<String, ProofStoreEntry>,
 }
-

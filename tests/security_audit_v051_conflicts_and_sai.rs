@@ -67,17 +67,17 @@ use human_money_core::models::conflict::{
 };
 use human_money_core::models::profile::TransactionBundleHeader;
 use human_money_core::models::voucher::{Transaction, ValueDefinition, Voucher};
-use human_money_core::models::voucher_standard_definition::{PrivacyMode, VoucherStandardDefinition};
+use human_money_core::models::voucher_standard_definition::{
+    PrivacyMode, VoucherStandardDefinition,
+};
 use human_money_core::services::conflict_manager::{
     self, create_and_sign_resolution_endorsement, derive_proof_id,
 };
-use human_money_core::services::crypto::{
-    self, create_user_id, get_hash, sign_ed25519,
-};
+use human_money_core::services::crypto::{self, create_user_id, get_hash, sign_ed25519};
 use human_money_core::services::trap_manager::generate_sst_trap;
 use human_money_core::services::utils::to_canonical_json;
 use human_money_core::test_utils::{
-    self, setup_in_memory_wallet, sign_proof_fingerprints, ACTORS, FREETALER_STANDARD,
+    self, ACTORS, FREETALER_STANDARD, setup_in_memory_wallet, sign_proof_fingerprints,
 };
 use human_money_core::wallet::types::{CreateBundleResult, MultiTransferRequest, SourceTransfer};
 use human_money_core::{NewVoucherData, UserIdentity, VoucherStatus};
@@ -297,7 +297,13 @@ fn test_v051_01_spendable_balance_matches_prefixed_sai_and_bare_did() {
         "Non-DID colon strings must never collide via Option::None == Option::None"
     );
 
-    let bob_voucher = &bob_wallet.voucher_store.vouchers.values().next().unwrap().voucher;
+    let bob_voucher = &bob_wallet
+        .voucher_store
+        .vouchers
+        .values()
+        .next()
+        .unwrap()
+        .voucher;
     let bare_bob_did = create_user_id(&ACTORS.bob.public_key, None).unwrap();
 
     // Querying Bob's spendable balance using his prefixed SAI succeeds, while Root sub-account stays isolated (SAI design invariant)
@@ -538,7 +544,9 @@ fn test_v051_03_import_proof_never_resurrects_quarantined_or_archived_voucher() 
         vec![tx_early.clone(), tx_late.clone()],
     );
 
-    wallet.import_proof(proof).expect("import_proof should succeed");
+    wallet
+        .import_proof(proof)
+        .expect("import_proof should succeed");
 
     let instance = wallet.voucher_store.vouchers.get(&instance_id).unwrap();
     assert!(
@@ -549,17 +557,9 @@ fn test_v051_03_import_proof_never_resurrects_quarantined_or_archived_voucher() 
 
     // Test with Archived status as well
     let archived_id = "inst_archived_1".to_string();
-    wallet.add_voucher_instance(
-        archived_id.clone(),
-        voucher,
-        VoucherStatus::Archived,
-    );
+    wallet.add_voucher_instance(archived_id.clone(), voucher, VoucherStatus::Archived);
 
-    let proof2 = build_test_proof(
-        &ACTORS.hacker.user_id,
-        &fork_prev,
-        vec![tx_early, tx_late],
-    );
+    let proof2 = build_test_proof(&ACTORS.hacker.user_id, &fork_prev, vec![tx_early, tx_late]);
     let _ = wallet.import_proof(proof2);
 
     let archived_inst = wallet.voucher_store.vouchers.get(&archived_id).unwrap();
@@ -597,11 +597,7 @@ fn test_v051_03_import_proof_disqualifies_epoch_backdated_transaction() {
     voucher.transactions.push(tx_honest.clone());
 
     let instance_id = "inst_active_honest".to_string();
-    wallet.add_voucher_instance(
-        instance_id.clone(),
-        voucher,
-        VoucherStatus::Active,
-    );
+    wallet.add_voucher_instance(instance_id.clone(), voucher, VoucherStatus::Active);
 
     // Attacker crafts an epoch-backdated sibling transaction ("1970-01-01")
     let mut tx_backdated = Transaction::default();
@@ -616,7 +612,9 @@ fn test_v051_03_import_proof_disqualifies_epoch_backdated_transaction() {
         vec![tx_honest, tx_backdated],
     );
 
-    wallet.import_proof(proof).expect("import_proof should succeed");
+    wallet
+        .import_proof(proof)
+        .expect("import_proof should succeed");
 
     let instance = wallet.voucher_store.vouchers.get(&instance_id).unwrap();
     assert_eq!(
@@ -721,11 +719,7 @@ fn test_v051_04_import_proof_clamps_future_report_timestamp() {
     tx2.prev_hash = fork.clone();
     tx2.sender_ephemeral_pub = Some(eph_str.clone());
 
-    let mut proof = build_test_proof(
-        &format!("ephemeral:{}", eph_str),
-        &fork,
-        vec![tx1, tx2],
-    );
+    let mut proof = build_test_proof(&format!("ephemeral:{}", eph_str), &fork, vec![tx1, tx2]);
     proof.report_timestamp = "9999-12-31T23:59:59Z".to_string();
     let proof_id = proof.proof_id.clone();
 
@@ -802,12 +796,7 @@ fn test_v051_05_quarantine_pairs_ingress_deduplicates_across_time_and_respects_b
     for _ in 0..3 {
         std::thread::sleep(std::time::Duration::from_millis(1));
         wallet
-            .process_received_fingerprints(
-                &header,
-                &vouchers,
-                &[],
-                &[[fp1.clone(), fp2.clone()]],
-            )
+            .process_received_fingerprints(&header, &vouchers, &[], &[[fp1.clone(), fp2.clone()]])
             .expect("processing should succeed");
     }
 
@@ -835,12 +824,7 @@ fn test_v051_05_quarantine_pairs_ingress_deduplicates_across_time_and_respects_b
         f_b.t_id = format!("tx_bulk_{}_b", i);
 
         wallet
-            .process_received_fingerprints(
-                &header,
-                &dummy_vouchers,
-                &[],
-                &[[f_a, f_b]],
-            )
+            .process_received_fingerprints(&header, &dummy_vouchers, &[], &[[f_a, f_b]])
             .expect("bulk processing should succeed");
     }
 

@@ -19,7 +19,9 @@
 //! - **Full transfer:** Correct creation of a transaction without remaining amount
 //!   when the entire balance is transferred.
 
-use human_money_core::test_utils::{ACTORS, FREETALER_STANDARD, create_custom_standard, derive_recipient_holder_key};
+use human_money_core::test_utils::{
+    ACTORS, FREETALER_STANDARD, create_custom_standard, derive_recipient_holder_key,
+};
 use human_money_core::{
     // Structs/Enums from the crate root (or re-exported there)
     NewVoucherData,
@@ -39,11 +41,11 @@ fn test_chained_transaction_math_and_scaling() {
     // (AUDIT-M03-010 enforces signature validity when the standard enters validation).
     let (standard_obj, standard_hash_val) = create_custom_standard(&FREETALER_STANDARD.0, |s| {
         s.immutable.features.amount_decimal_places = 4;
-        s.immutable.features.privacy_mode = human_money_core::models::voucher_standard_definition::PrivacyMode::Public;
+        s.immutable.features.privacy_mode =
+            human_money_core::models::voucher_standard_definition::PrivacyMode::Public;
     });
     let standard = &standard_obj;
     let standard_hash = &standard_hash_val;
-
 
     // Create Alice (sender) and Bob (recipient)
     let alice = &ACTORS.alice;
@@ -67,15 +69,20 @@ fn test_chained_transaction_math_and_scaling() {
         voucher_data,
         standard,
         standard_hash,
-        &alice.signing_key)
+        &alice.signing_key,
+    )
     .unwrap();
     validate_voucher_against_standard(&current_voucher, standard).unwrap();
     assert_eq!(
-        current_voucher.spendable_balance_for_user( &alice.user_id, standard, None).unwrap(),
+        current_voucher
+            .spendable_balance_for_user(&alice.user_id, standard, None)
+            .unwrap(),
         dec!(100)
     );
     assert_eq!(
-        current_voucher.spendable_balance_for_user( &bob.user_id, standard, None).unwrap(),
+        current_voucher
+            .spendable_balance_for_user(&bob.user_id, standard, None)
+            .unwrap(),
         dec!(0)
     );
 
@@ -98,11 +105,15 @@ fn test_chained_transaction_math_and_scaling() {
 
     validate_voucher_against_standard(&current_voucher, standard).unwrap();
     assert_eq!(
-        current_voucher.spendable_balance_for_user( &alice.user_id, standard, None).unwrap(),
+        current_voucher
+            .spendable_balance_for_user(&alice.user_id, standard, None)
+            .unwrap(),
         dec!(60)
     );
     assert_eq!(
-        current_voucher.spendable_balance_for_user( &bob.user_id, standard, None).unwrap(),
+        current_voucher
+            .spendable_balance_for_user(&bob.user_id, standard, None)
+            .unwrap(),
         dec!(40)
     );
     let tx1 = current_voucher.transactions.last().unwrap();
@@ -129,11 +140,15 @@ fn test_chained_transaction_math_and_scaling() {
     current_voucher = v;
     validate_voucher_against_standard(&current_voucher, standard).unwrap();
     assert_eq!(
-        current_voucher.spendable_balance_for_user( &alice.user_id, standard, None).unwrap(),
+        current_voucher
+            .spendable_balance_for_user(&alice.user_id, standard, None)
+            .unwrap(),
         dec!(49.8766)
     );
     assert_eq!(
-        current_voucher.spendable_balance_for_user( &bob.user_id, standard, None).unwrap(),
+        current_voucher
+            .spendable_balance_for_user(&bob.user_id, standard, None)
+            .unwrap(),
         dec!(10.1234) // Balance is only the amount of the last transaction
     );
 
@@ -157,11 +172,15 @@ fn test_chained_transaction_math_and_scaling() {
     current_voucher = v;
     validate_voucher_against_standard(&current_voucher, standard).unwrap();
     assert_eq!(
-        current_voucher.spendable_balance_for_user( &alice.user_id, standard, None).unwrap(),
+        current_voucher
+            .spendable_balance_for_user(&alice.user_id, standard, None)
+            .unwrap(),
         dec!(40.8766)
     );
     assert_eq!(
-        current_voucher.spendable_balance_for_user( &bob.user_id, standard, None).unwrap(),
+        current_voucher
+            .spendable_balance_for_user(&bob.user_id, standard, None)
+            .unwrap(),
         dec!(9.0000) // Balance is only the amount of the last transaction
     );
     let tx3 = current_voucher.transactions.last().unwrap();
@@ -186,11 +205,15 @@ fn test_chained_transaction_math_and_scaling() {
     current_voucher = v;
     validate_voucher_against_standard(&current_voucher, standard).unwrap();
     assert_eq!(
-        current_voucher.spendable_balance_for_user( &alice.user_id, standard, None).unwrap(),
+        current_voucher
+            .spendable_balance_for_user(&alice.user_id, standard, None)
+            .unwrap(),
         dec!(40.0066)
     );
     assert_eq!(
-        current_voucher.spendable_balance_for_user( &bob.user_id, standard, None).unwrap(),
+        current_voucher
+            .spendable_balance_for_user(&bob.user_id, standard, None)
+            .unwrap(),
         dec!(0.8700) // Balance is only the amount of the last transaction
     );
     let tx4 = current_voucher.transactions.last().unwrap();
@@ -215,11 +238,15 @@ fn test_chained_transaction_math_and_scaling() {
     current_voucher = v;
     validate_voucher_against_standard(&current_voucher, standard).unwrap();
     assert_eq!(
-        current_voucher.spendable_balance_for_user( &alice.user_id, standard, None).unwrap(),
+        current_voucher
+            .spendable_balance_for_user(&alice.user_id, standard, None)
+            .unwrap(),
         dec!(0)
     );
     assert_eq!(
-        current_voucher.spendable_balance_for_user( &bob.user_id, standard, None).unwrap(),
+        current_voucher
+            .spendable_balance_for_user(&bob.user_id, standard, None)
+            .unwrap(),
         dec!(40.0066) // Balance is only the amount of the last transaction
     );
     let tx5 = current_voucher.transactions.last().unwrap();
@@ -248,11 +275,15 @@ fn test_chained_transaction_math_and_scaling() {
 
     // Check balances after the first return transaction
     assert_eq!(
-        current_voucher.spendable_balance_for_user( &bob.user_id, standard, None).unwrap(),
+        current_voucher
+            .spendable_balance_for_user(&bob.user_id, standard, None)
+            .unwrap(),
         dec!(30.0066) // Bob's remaining balance
     );
     assert_eq!(
-        current_voucher.spendable_balance_for_user( &alice.user_id, standard, None).unwrap(),
+        current_voucher
+            .spendable_balance_for_user(&alice.user_id, standard, None)
+            .unwrap(),
         dec!(10.0000) // Alice's new balance
     );
 
@@ -276,11 +307,15 @@ fn test_chained_transaction_math_and_scaling() {
 
     // Check balances after the second return transaction
     assert_eq!(
-        current_voucher.spendable_balance_for_user( &bob.user_id, standard, None).unwrap(),
+        current_voucher
+            .spendable_balance_for_user(&bob.user_id, standard, None)
+            .unwrap(),
         dec!(30.0000) // Bob's remaining balance
     );
     assert_eq!(
-        current_voucher.spendable_balance_for_user( &alice.user_id, standard, None).unwrap(),
+        current_voucher
+            .spendable_balance_for_user(&alice.user_id, standard, None)
+            .unwrap(),
         dec!(0.0066) // Alice's new balance
     );
 }
@@ -291,7 +326,8 @@ fn test_transaction_fails_on_excess_precision() {
     // Re-signed mutated clone (see AUDIT-M03-010 note above).
     let (standard_obj, standard_hash_val) = create_custom_standard(&FREETALER_STANDARD.0, |s| {
         s.immutable.features.amount_decimal_places = 4;
-        s.immutable.features.privacy_mode = human_money_core::models::voucher_standard_definition::PrivacyMode::Public;
+        s.immutable.features.privacy_mode =
+            human_money_core::models::voucher_standard_definition::PrivacyMode::Public;
     });
     let standard = &standard_obj;
     let standard_hash = &standard_hash_val;
@@ -315,7 +351,8 @@ fn test_transaction_fails_on_excess_precision() {
         voucher_data,
         standard,
         standard_hash,
-        &alice.signing_key)
+        &alice.signing_key,
+    )
     .unwrap();
 
     // --- ACTION & VERIFICATION ---

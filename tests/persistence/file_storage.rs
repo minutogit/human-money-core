@@ -5,12 +5,12 @@
 //! including password recovery logic and edge cases.
 //! Originally in `tests/test_file_storage.rs`.
 
+use human_money_core::NewVoucherData;
 use human_money_core::UserIdentity;
 use human_money_core::VoucherStatus;
 use human_money_core::error::VoucherCoreError;
 use human_money_core::models::voucher::{ValueDefinition, Voucher};
 use human_money_core::services::crypto;
-use human_money_core::NewVoucherData;
 use human_money_core::storage::AuthMethod;
 use human_money_core::{FileStorage, StorageError, Wallet};
 use std::fs;
@@ -50,7 +50,8 @@ fn create_test_voucher(identity: &UserIdentity) -> Voucher {
         new_voucher_data,
         standard,
         standard_hash,
-        &identity.signing_key)
+        &identity.signing_key,
+    )
     .expect("Voucher creation failed")
 }
 
@@ -83,14 +84,22 @@ fn test_wallet_creation_save_and_load() {
         .expect("Failed to save wallet");
 
     // 3. Load and verify
-    let (loaded_wallet, loaded_identity) =
-        Wallet::load(&storage, &AuthMethod::Password(password), "test-id".to_string()).expect("Failed to load wallet");
+    let (loaded_wallet, loaded_identity) = Wallet::load(
+        &storage,
+        &AuthMethod::Password(password),
+        "test-id".to_string(),
+    )
+    .expect("Failed to load wallet");
     assert_eq!(wallet.profile.user_id, loaded_wallet.profile.user_id);
     assert_eq!(identity.user_id, loaded_identity.user_id);
     assert!(loaded_wallet.voucher_store.vouchers.is_empty());
 
     // 4. Error case: Wrong password
-    let result = Wallet::load(&storage, &AuthMethod::Password("wrongpassword"), "test-id".to_string());
+    let result = Wallet::load(
+        &storage,
+        &AuthMethod::Password("wrongpassword"),
+        "test-id".to_string(),
+    );
     assert!(matches!(
         result,
         Err(VoucherCoreError::Storage(
@@ -135,9 +144,12 @@ fn test_password_recovery_and_reset_with_data() {
 
     // 2. Recovery with the mnemonic phrase (identity).
     // Create an identity for reference (borrow) and a second for value passing (move).
-    let (recovered_wallet, recovered_identity) =
-        Wallet::load(&storage, &AuthMethod::RecoveryIdentity(identity), "test-id".to_string())
-            .expect("Recovery with correct identity should succeed");
+    let (recovered_wallet, recovered_identity) = Wallet::load(
+        &storage,
+        &AuthMethod::RecoveryIdentity(identity),
+        "test-id".to_string(),
+    )
+    .expect("Recovery with correct identity should succeed");
 
     // Verify that the recovered data (including voucher) is correct.
     assert_eq!(wallet.profile.user_id, recovered_wallet.profile.user_id);
@@ -162,7 +174,11 @@ fn test_password_recovery_and_reset_with_data() {
 
     // 4. Verification after reset.
     // Login with old password must fail.
-    let result = Wallet::load(&storage, &AuthMethod::Password(initial_password), "test-id".to_string());
+    let result = Wallet::load(
+        &storage,
+        &AuthMethod::Password(initial_password),
+        "test-id".to_string(),
+    );
     assert!(matches!(
         result,
         Err(VoucherCoreError::Storage(
@@ -171,8 +187,12 @@ fn test_password_recovery_and_reset_with_data() {
     ));
 
     // Login with new password must succeed and data must be intact.
-    let (final_wallet, _) = Wallet::load(&storage, &AuthMethod::Password(new_password), "test-id".to_string())
-        .expect("Login with new password should succeed");
+    let (final_wallet, _) = Wallet::load(
+        &storage,
+        &AuthMethod::Password(new_password),
+        "test-id".to_string(),
+    )
+    .expect("Login with new password should succeed");
 
     assert_eq!(wallet.profile.user_id, final_wallet.profile.user_id);
     assert_eq!(
@@ -184,7 +204,11 @@ fn test_password_recovery_and_reset_with_data() {
 
     // 5. Error case: Recovery with the wrong identity.
     let imposter_identity = &ACTORS.hacker;
-    let result = Wallet::load(&storage, &AuthMethod::RecoveryIdentity(imposter_identity), "test-id".to_string());
+    let result = Wallet::load(
+        &storage,
+        &AuthMethod::RecoveryIdentity(imposter_identity),
+        "test-id".to_string(),
+    );
     assert!(matches!(
         result,
         Err(VoucherCoreError::Storage(
@@ -220,8 +244,12 @@ fn test_load_with_missing_voucher_store() {
     fs::remove_file(storage.user_storage_path.join("vouchers.enc")).unwrap();
 
     // Loading should still succeed and return an empty store
-    let (loaded_wallet, _) = Wallet::load(&storage, &AuthMethod::Password(password), "test-id".to_string())
-        .expect("Loading with missing voucher store should succeed");
+    let (loaded_wallet, _) = Wallet::load(
+        &storage,
+        &AuthMethod::Password(password),
+        "test-id".to_string(),
+    )
+    .expect("Loading with missing voucher store should succeed");
 
     assert_eq!(wallet.profile.user_id, loaded_wallet.profile.user_id);
     assert!(
@@ -261,7 +289,11 @@ fn test_load_from_corrupted_profile_file() {
     fs::write(&profile_path, contents).unwrap();
 
     // Loading should fail with a deserialization or format error
-    let result = Wallet::load(&storage, &AuthMethod::Password(password), "test-id".to_string());
+    let result = Wallet::load(
+        &storage,
+        &AuthMethod::Password(password),
+        "test-id".to_string(),
+    );
     assert!(matches!(
         result,
         Err(VoucherCoreError::Storage(StorageError::InvalidFormat(_)))
@@ -307,19 +339,31 @@ fn test_empty_password_handling() {
 
     // Resetting an existing wallet's password to empty must be rejected too.
     wallet
-        .save(&mut storage, identity, &AuthMethod::Password("a-real-password"))
+        .save(
+            &mut storage,
+            identity,
+            &AuthMethod::Password("a-real-password"),
+        )
         .expect("Saving with a real password should succeed");
     storage
         .reset_password(identity, empty_password)
         .expect_err("Resetting the password to empty must be rejected");
 
     // Loading with the still-valid password keeps working.
-    let (loaded_wallet, _) = Wallet::load(&storage, &AuthMethod::Password("a-real-password"), "test-id".to_string())
-        .expect("Loading with the valid password should succeed");
+    let (loaded_wallet, _) = Wallet::load(
+        &storage,
+        &AuthMethod::Password("a-real-password"),
+        "test-id".to_string(),
+    )
+    .expect("Loading with the valid password should succeed");
     assert_eq!(wallet.profile.user_id, loaded_wallet.profile.user_id);
 
     // Loading with a wrong, different password should fail
-    let result = Wallet::load(&storage, &AuthMethod::Password("another-password"), "test-id".to_string());
+    let result = Wallet::load(
+        &storage,
+        &AuthMethod::Password("another-password"),
+        "test-id".to_string(),
+    );
     assert!(matches!(
         result,
         Err(VoucherCoreError::Storage(
@@ -384,12 +428,7 @@ fn test_save_and_load_with_bundle_history() {
     );
 
     let _ = alice_wallet
-        .execute_multi_transfer_and_bundle(
-            alice_identity,
-            &standards,
-            request,
-            None,
-        )
+        .execute_multi_transfer_and_bundle(alice_identity, &standards, request, None)
         .expect("Transfer failed");
 
     // Verify state before saving
@@ -415,8 +454,12 @@ fn test_save_and_load_with_bundle_history() {
     assert!(storage.user_storage_path.join("bundles.meta.enc").exists());
 
     // 4. Load and verify
-    let (loaded_wallet, _) =
-        Wallet::load(&storage, &AuthMethod::Password(password), "test-id".to_string()).expect("Failed to load wallet");
+    let (loaded_wallet, _) = Wallet::load(
+        &storage,
+        &AuthMethod::Password(password),
+        "test-id".to_string(),
+    )
+    .expect("Failed to load wallet");
 
     // **The crucial check:** Was history loaded correctly?
     assert_eq!(
@@ -487,14 +530,12 @@ fn test_save_and_load_arbitrary_data() {
     // 3. Save the data
     println!("--> Saving blobs to storage...");
     storage
-        .save_arbitrary_data(&AuthMethod::Password(password),
-            blob_name1,
-            &simple_data,
-        )
+        .save_arbitrary_data(&AuthMethod::Password(password), blob_name1, &simple_data)
         .expect("Saving simple blob should succeed");
 
     storage
-        .save_arbitrary_data(&AuthMethod::Password(password),
+        .save_arbitrary_data(
+            &AuthMethod::Password(password),
             blob_name2,
             &complex_data_bytes,
         )
@@ -523,16 +564,12 @@ fn test_save_and_load_arbitrary_data() {
 
     // 4. Load and verify
     let loaded_simple_data = storage
-        .load_arbitrary_data(&AuthMethod::Password(password),
-            blob_name1,
-        )
+        .load_arbitrary_data(&AuthMethod::Password(password), blob_name1)
         .expect("Loading simple blob should succeed");
     assert_eq!(simple_data, loaded_simple_data);
 
     let loaded_complex_data_bytes = storage
-        .load_arbitrary_data(&AuthMethod::Password(password),
-            blob_name2,
-        )
+        .load_arbitrary_data(&AuthMethod::Password(password), blob_name2)
         .expect("Loading complex blob should succeed");
     let loaded_complex_data: AppSettings =
         bincode::deserialize(&loaded_complex_data_bytes).unwrap();
@@ -540,30 +577,25 @@ fn test_save_and_load_arbitrary_data() {
 
     // 5. Error cases
     // Wrong password
-    let res = storage.load_arbitrary_data(&AuthMethod::Password("wrong-pass"),
-        blob_name1,
-    );
+    let res = storage.load_arbitrary_data(&AuthMethod::Password("wrong-pass"), blob_name1);
     assert!(matches!(res, Err(StorageError::AuthenticationFailed)));
 
     // Non-existent data
-    let res = storage.load_arbitrary_data(&AuthMethod::Password(password),
-        "non-existent-blob",
-    );
+    let res = storage.load_arbitrary_data(&AuthMethod::Password(password), "non-existent-blob");
     assert!(matches!(res, Err(StorageError::NotFound)));
 
     // 6. Test overwriting
     let new_simple_data = b"this is updated data".to_vec();
     storage
-        .save_arbitrary_data(&AuthMethod::Password(password),
+        .save_arbitrary_data(
+            &AuthMethod::Password(password),
             blob_name1,
             &new_simple_data,
         )
         .expect("Overwriting blob should succeed");
 
     let reloaded_data = storage
-        .load_arbitrary_data(&AuthMethod::Password(password),
-            blob_name1,
-        )
+        .load_arbitrary_data(&AuthMethod::Password(password), blob_name1)
         .expect("Loading overwritten blob should succeed");
     assert_eq!(new_simple_data, reloaded_data);
     assert_ne!(simple_data, reloaded_data);
@@ -612,10 +644,8 @@ fn test_storage_reentrancy_same_process() {
     // 4. ACT: Attempt to save data.
     // This internally calls lock(). If the re-entrancy fix is missing, it would see the lock file,
     // read the PID, and throw LockFailed because it "thinks" it is blocked.
-    let res = storage2.save_arbitrary_data(&AuthMethod::Password(password),
-        "reentrancy_blob",
-        b"data",
-    );
+    let res =
+        storage2.save_arbitrary_data(&AuthMethod::Password(password), "reentrancy_blob", b"data");
 
     // 5. ASSERT
     assert!(
@@ -682,10 +712,7 @@ fn test_lock_file_is_deleted_after_unlock() {
 
     // Perform a write operation – this internally calls lock() and unlock().
     storage
-        .save_arbitrary_data(&AuthMethod::Password(password),
-            "lock_test",
-            b"payload",
-        )
+        .save_arbitrary_data(&AuthMethod::Password(password), "lock_test", b"payload")
         .expect("save_arbitrary_data should succeed");
 
     // After writing, the lock file MUST have been removed.
@@ -796,8 +823,7 @@ fn test_known_fingerprints_persist_and_load() {
         "There must be exactly 1 fingerprint in local_history['voucher-abc']"
     );
     assert_eq!(
-        loaded.local_history["voucher-abc"][0].ds_tag,
-        "tag-1",
+        loaded.local_history["voucher-abc"][0].ds_tag, "tag-1",
         "The ds_tag of the loaded fingerprint must be 'tag-1'"
     );
 }
@@ -817,9 +843,10 @@ fn test_own_fingerprints_persist_and_load() {
 
     // Create an OwnFingerprints store with a concrete entry in history.
     let mut store = OwnFingerprints::default();
-    store
-        .history
-        .insert("voucher-xyz".to_string(), vec![dummy_fingerprint("own-tag-1")]);
+    store.history.insert(
+        "voucher-xyz".to_string(),
+        vec![dummy_fingerprint("own-tag-1")],
+    );
 
     // Save.
     storage
@@ -836,8 +863,7 @@ fn test_own_fingerprints_persist_and_load() {
         "'voucher-xyz' must be present in OwnFingerprints::history after loading"
     );
     assert_eq!(
-        loaded.history["voucher-xyz"][0].ds_tag,
-        "own-tag-1",
+        loaded.history["voucher-xyz"][0].ds_tag, "own-tag-1",
         "The ds_tag of the loaded fingerprint must be 'own-tag-1'"
     );
 }
@@ -894,7 +920,8 @@ fn test_wallet_lock_guard_does_not_delete_persistent_lock() {
 
     // 2. Simulate temporary data operation (e.g. save_encrypted_data)
     {
-        let _guard = WalletLockGuard::new(&storage).expect("Guard creation should succeed via re-entrancy");
+        let _guard =
+            WalletLockGuard::new(&storage).expect("Guard creation should succeed via re-entrancy");
         assert!(
             storage.get_lock_file_path().exists(),
             "Lock file should exist inside guard scope"
@@ -936,6 +963,7 @@ fn test_wallet_lock_guard_concurrent_same_process_rejected() {
     drop(guard1);
 
     // Now acquisition must succeed again
-    let guard3 = WalletLockGuard::new(&storage).expect("Guard acquisition should succeed after drop");
+    let guard3 =
+        WalletLockGuard::new(&storage).expect("Guard acquisition should succeed after drop");
     drop(guard3);
 }

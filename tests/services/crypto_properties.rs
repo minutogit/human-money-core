@@ -18,8 +18,8 @@
 use human_money_core::MnemonicLanguage;
 use human_money_core::error::ValidationError;
 use human_money_core::services::crypto::{
-    create_user_id, decrypt_data, generate_ed25519_keypair_for_tests,
-    generate_mnemonic, validate_user_id,
+    create_user_id, decrypt_data, generate_ed25519_keypair_for_tests, generate_mnemonic,
+    validate_user_id,
 };
 
 // =============================================================================
@@ -51,9 +51,18 @@ fn test_mnemonic_generation_covers_all_bip39_sizes() -> Result<(), Box<dyn std::
 /// must be rejected with an error.
 #[test]
 fn test_mnemonic_generation_rejects_unsupported_sizes() {
-    assert!(generate_mnemonic(11, MnemonicLanguage::English).is_err(), "11 words is not a BIP-39 size");
-    assert!(generate_mnemonic(13, MnemonicLanguage::English).is_err(), "13 words is not a BIP-39 size");
-    assert!(generate_mnemonic(0,  MnemonicLanguage::English).is_err(), "0 words makes no sense");
+    assert!(
+        generate_mnemonic(11, MnemonicLanguage::English).is_err(),
+        "11 words is not a BIP-39 size"
+    );
+    assert!(
+        generate_mnemonic(13, MnemonicLanguage::English).is_err(),
+        "13 words is not a BIP-39 size"
+    );
+    assert!(
+        generate_mnemonic(0, MnemonicLanguage::English).is_err(),
+        "0 words makes no sense"
+    );
 }
 
 // =============================================================================
@@ -70,14 +79,20 @@ fn test_short_hash_is_deterministic_unique_and_fixed_size() {
     use human_money_core::services::crypto::get_short_hash_from_user_id;
 
     let hash_alice = get_short_hash_from_user_id("alice@did:key:z6MkTest1");
-    let hash_bob   = get_short_hash_from_user_id("bob@did:key:z6MkTest2");
+    let hash_bob = get_short_hash_from_user_id("bob@did:key:z6MkTest2");
 
     // Different IDs -> different hashes (no constant return value)
-    assert_ne!(hash_alice, hash_bob, "Different user IDs must produce different short hashes");
+    assert_ne!(
+        hash_alice, hash_bob,
+        "Different user IDs must produce different short hashes"
+    );
 
     // Deterministic: same input -> same hash
     let hash_alice_again = get_short_hash_from_user_id("alice@did:key:z6MkTest1");
-    assert_eq!(hash_alice, hash_alice_again, "Short hash must be deterministic");
+    assert_eq!(
+        hash_alice, hash_alice_again,
+        "Short hash must be deterministic"
+    );
 
     // No trivial constants as return value
     assert_ne!(hash_alice, [0u8; 4], "Short hash must not be all-zero");
@@ -85,7 +100,11 @@ fn test_short_hash_is_deterministic_unique_and_fixed_size() {
 
     // Output length is always exactly 4 bytes, regardless of input length
     let hash_single_char = get_short_hash_from_user_id("x");
-    assert_eq!(hash_single_char.len(), 4, "Short hash must always be exactly 4 bytes");
+    assert_eq!(
+        hash_single_char.len(),
+        4,
+        "Short hash must always be exactly 4 bytes"
+    );
 }
 
 // =============================================================================
@@ -109,12 +128,18 @@ fn test_hkdf_info_contains_key_material_and_differs_per_keypair() {
     // Non-empty vector
     assert!(!info.is_empty(), "HKDF info must not be empty");
     // Must contain the label (32 bytes) plus at least one key (32 bytes)
-    assert!(info.len() > 32, "HKDF info must include label + key material (> 32 bytes)");
+    assert!(
+        info.len() > 32,
+        "HKDF info must include label + key material (> 32 bytes)"
+    );
 
     // Different keys -> different info vector
     let (pk3, _) = generate_ephemeral_x25519_keypair();
     let info_different = build_hkdf_info(&pk1, &pk3, "test-id");
-    assert_ne!(info, info_different, "Different key pairs must produce different HKDF info");
+    assert_ne!(
+        info, info_different,
+        "Different key pairs must produce different HKDF info"
+    );
 }
 
 /// The info vector must be identical regardless of argument order
@@ -162,7 +187,9 @@ fn test_hkdf_info_is_independent_of_argument_order() {
 #[test]
 fn test_recipient_payload_decryption_requires_minimum_byte_length() {
     use base64::Engine as _;
-    use human_money_core::services::crypto::{decrypt_recipient_payload, generate_ed25519_keypair_for_tests};
+    use human_money_core::services::crypto::{
+        decrypt_recipient_payload, generate_ed25519_keypair_for_tests,
+    };
     let engine = base64::engine::general_purpose::STANDARD;
 
     let (_, sk) = generate_ed25519_keypair_for_tests(Some("min-length-test"));
@@ -214,7 +241,9 @@ fn test_symmetric_decryption_distinguishes_length_error_from_decryption_error() 
     let err_11 = decrypt_data(&key, &[0u8; 11]).unwrap_err();
     let err_str_11 = format!("{err_11:?}");
     assert!(
-        err_str_11.contains("InvalidLength") || err_str_11.contains("nonce") || err_str_11.contains("12"),
+        err_str_11.contains("InvalidLength")
+            || err_str_11.contains("nonce")
+            || err_str_11.contains("12"),
         "Input shorter than NONCE_SIZE must produce an InvalidLength error, got: {err_str_11}"
     );
 
@@ -242,12 +271,17 @@ fn test_user_id_prefix_length_is_enforced_at_63_chars() {
     let (pub_key, _) = generate_ed25519_keypair_for_tests(Some("length-boundary"));
 
     let result_63 = create_user_id(&pub_key, Some(&"a".repeat(63)));
-    assert!(result_63.is_ok(), "63-char prefix must be accepted, got: {:?}", result_63.err());
+    assert!(
+        result_63.is_ok(),
+        "63-char prefix must be accepted, got: {:?}",
+        result_63.err()
+    );
 
     let result_64 = create_user_id(&pub_key, Some(&"a".repeat(64)));
     assert!(
         matches!(result_64, Err(ValidationError::PrefixTooLong(_))),
-        "64-char prefix must be rejected as PrefixTooLong, got: {:?}", result_64
+        "64-char prefix must be rejected as PrefixTooLong, got: {:?}",
+        result_64
     );
 }
 
@@ -260,20 +294,25 @@ fn test_user_id_prefix_only_allows_lowercase_digits_and_hyphens() {
 
     // Uppercase letters are normalized via to_lowercase -> valid
     let result_upper = create_user_id(&pub_key, Some("ABC"));
-    assert!(result_upper.is_ok(), "Uppercase 'ABC' is normalized to 'abc' and must be accepted");
+    assert!(
+        result_upper.is_ok(),
+        "Uppercase 'ABC' is normalized to 'abc' and must be accepted"
+    );
 
     // Space -> invalid
     let result_space = create_user_id(&pub_key, Some("my prefix"));
     assert!(
         matches!(result_space, Err(ValidationError::InvalidPrefixChars)),
-        "Space in prefix must be rejected as InvalidPrefixChars, got: {:?}", result_space
+        "Space in prefix must be rejected as InvalidPrefixChars, got: {:?}",
+        result_space
     );
 
     // '@' character -> invalid (collides with the ID format delimiter)
     let result_at = create_user_id(&pub_key, Some("pre@fix"));
     assert!(
         matches!(result_at, Err(ValidationError::InvalidPrefixChars)),
-        "'@' in prefix must be rejected as InvalidPrefixChars, got: {:?}", result_at
+        "'@' in prefix must be rejected as InvalidPrefixChars, got: {:?}",
+        result_at
     );
 }
 
@@ -287,18 +326,24 @@ fn test_user_id_prefix_cannot_start_or_end_with_hyphen() {
     let r_leading = create_user_id(&pub_key, Some("-prefix"));
     assert!(
         matches!(r_leading, Err(ValidationError::InvalidPrefixStartEnd)),
-        "Leading hyphen must be rejected, got: {:?}", r_leading
+        "Leading hyphen must be rejected, got: {:?}",
+        r_leading
     );
 
     let r_trailing = create_user_id(&pub_key, Some("prefix-"));
     assert!(
         matches!(r_trailing, Err(ValidationError::InvalidPrefixStartEnd)),
-        "Trailing hyphen must be rejected, got: {:?}", r_trailing
+        "Trailing hyphen must be rejected, got: {:?}",
+        r_trailing
     );
 
     // Hyphen in the middle is allowed (common separator in context names)
     let r_middle = create_user_id(&pub_key, Some("my-prefix"));
-    assert!(r_middle.is_ok(), "Hyphen in the middle must be accepted, got: {:?}", r_middle.err());
+    assert!(
+        r_middle.is_ok(),
+        "Hyphen in the middle must be accepted, got: {:?}",
+        r_middle.err()
+    );
 }
 
 /// Consecutive delimiters (`--`) are not allowed, as they do not represent a reasonable naming pattern
@@ -309,14 +354,27 @@ fn test_user_id_prefix_cannot_contain_consecutive_hyphens() {
 
     let r_double = create_user_id(&pub_key, Some("my--prefix"));
     assert!(
-        matches!(r_double, Err(ValidationError::PrefixHasConsecutiveSeparators)),
-        "Double hyphen '--' must be rejected, got: {:?}", r_double
+        matches!(
+            r_double,
+            Err(ValidationError::PrefixHasConsecutiveSeparators)
+        ),
+        "Double hyphen '--' must be rejected, got: {:?}",
+        r_double
     );
 
     // Colons are also disallowed as characters
-    assert!(create_user_id(&pub_key, Some(":prefix")).is_err(),  "Leading ':' must fail");
-    assert!(create_user_id(&pub_key, Some("ab::cd")).is_err(),   "'::' must fail");
-    assert!(create_user_id(&pub_key, Some("prefix:")).is_err(),  "Trailing ':' must fail");
+    assert!(
+        create_user_id(&pub_key, Some(":prefix")).is_err(),
+        "Leading ':' must fail"
+    );
+    assert!(
+        create_user_id(&pub_key, Some("ab::cd")).is_err(),
+        "'::' must fail"
+    );
+    assert!(
+        create_user_id(&pub_key, Some("prefix:")).is_err(),
+        "Trailing ':' must fail"
+    );
 
     // Single hyphen remains allowed
     let r_single = create_user_id(&pub_key, Some("my-prefix"));
@@ -333,11 +391,11 @@ fn test_user_id_prefix_cannot_contain_consecutive_hyphens() {
 #[test]
 fn test_user_id_validation_rejects_malformed_input_and_detects_tampering() {
     // 1. Structurally invalid strings must be rejected
-    assert!(!validate_user_id(""),              "Empty string must fail");
+    assert!(!validate_user_id(""), "Empty string must fail");
     assert!(!validate_user_id("not-a-user-id"), "Plain string must fail");
-    assert!(!validate_user_id("only@one"),      "Missing DID part must fail");
+    assert!(!validate_user_id("only@one"), "Missing DID part must fail");
     assert!(!validate_user_id("a@@did:key:z"), "Double '@' must fail");
-    assert!(!validate_user_id("x@NOTADID"),    "Non-DID suffix must fail");
+    assert!(!validate_user_id("x@NOTADID"), "Non-DID suffix must fail");
 
     // 2. Root account (pure did:key) must be accepted
     let (pub_key_root, _) = generate_ed25519_keypair_for_tests(Some("root-ok"));
@@ -347,13 +405,19 @@ fn test_user_id_validation_rejects_malformed_input_and_detects_tampering() {
     // 3. Correct prefix ID must be accepted
     let (pub_key_prefix, _) = generate_ed25519_keypair_for_tests(Some("validate-ok"));
     let valid_id = create_user_id(&pub_key_prefix, Some("test")).unwrap();
-    assert!(validate_user_id(&valid_id), "Correctly generated prefix ID must be valid");
+    assert!(
+        validate_user_id(&valid_id),
+        "Correctly generated prefix ID must be valid"
+    );
 
     // Tampered checksum must be detected and rejected
     let mut tampered = valid_id.clone();
     let last = tampered.pop().unwrap();
     tampered.push(if last == 'A' { 'B' } else { 'A' });
-    assert!(!validate_user_id(&tampered), "Tampered checksum must be detected and rejected");
+    assert!(
+        !validate_user_id(&tampered),
+        "Tampered checksum must be detected and rejected"
+    );
 }
 
 /// A prefix with more than 63 characters in a manually constructed ID
@@ -368,15 +432,21 @@ fn test_user_id_validation_enforces_prefix_length_limit() {
 
     // Valid ID with max 63-char prefix must be accepted
     let valid_id = create_user_id(&pub_key, Some(&"a".repeat(63))).unwrap();
-    assert!(validate_user_id(&valid_id), "Max-length (63-char) prefix must be valid");
+    assert!(
+        validate_user_id(&valid_id),
+        "Max-length (63-char) prefix must be valid"
+    );
 
     // Manually constructed ID with 64-char prefix must be rejected
-    let at_pos     = valid_id.find('@').unwrap();
-    let did_part   = &valid_id[at_pos..];
+    let at_pos = valid_id.find('@').unwrap();
+    let did_part = &valid_id[at_pos..];
     let last_colon = valid_id[..at_pos].rfind(':').unwrap();
-    let checksum   = &valid_id[last_colon + 1..at_pos];
-    let oversized  = format!("{}:{}{}", "a".repeat(64), checksum, did_part);
-    assert!(!validate_user_id(&oversized), "Over-length prefix ID must be rejected by validator");
+    let checksum = &valid_id[last_colon + 1..at_pos];
+    let oversized = format!("{}:{}{}", "a".repeat(64), checksum, did_part);
+    assert!(
+        !validate_user_id(&oversized),
+        "Over-length prefix ID must be rejected by validator"
+    );
 }
 
 /// Each individual prefix format rule must independently trigger rejection.
@@ -389,11 +459,11 @@ fn test_user_id_validation_enforces_prefix_length_limit() {
 #[test]
 fn test_user_id_validation_each_prefix_rule_independently_triggers_rejection() {
     let (pub_key, _) = generate_ed25519_keypair_for_tests(Some("indep-rules"));
-    let valid_id   = create_user_id(&pub_key, Some("valid")).unwrap();
-    let at_pos     = valid_id.find('@').unwrap();
-    let did_part   = &valid_id[at_pos..];
+    let valid_id = create_user_id(&pub_key, Some("valid")).unwrap();
+    let at_pos = valid_id.find('@').unwrap();
+    let did_part = &valid_id[at_pos..];
     let last_colon = valid_id[..at_pos].rfind(':').unwrap();
-    let checksum   = &valid_id[last_colon + 1..at_pos];
+    let checksum = &valid_id[last_colon + 1..at_pos];
 
     // Leading hyphen only -> must reject
     assert!(
@@ -414,7 +484,10 @@ fn test_user_id_validation_each_prefix_rule_independently_triggers_rejection() {
     );
 
     // Original valid ID still passes (positive control)
-    assert!(validate_user_id(&valid_id), "Original valid ID must still pass");
+    assert!(
+        validate_user_id(&valid_id),
+        "Original valid ID must still pass"
+    );
 }
 
 /// Hyphens and digits are explicitly allowed in the prefix.
@@ -425,7 +498,10 @@ fn test_user_id_validation_accepts_hyphens_and_digits_in_prefix() {
 
     // Digits in prefix -> allowed
     let id_digit = create_user_id(&pub_key, Some("pre1fix")).unwrap();
-    assert!(validate_user_id(&id_digit), "Prefix containing a digit must be valid");
+    assert!(
+        validate_user_id(&id_digit),
+        "Prefix containing a digit must be valid"
+    );
 
     // Hyphen in the middle -> allowed
     let id_hyphen = create_user_id(&pub_key, Some("my-account")).unwrap();
@@ -436,11 +512,20 @@ fn test_user_id_validation_accepts_hyphens_and_digits_in_prefix() {
 
     // Multiple hyphens (non-consecutive) -> allowed
     let id_multi = create_user_id(&pub_key, Some("my-long-id")).unwrap();
-    assert!(validate_user_id(&id_multi), "Prefix 'my-long-id' with multiple hyphens must be valid");
+    assert!(
+        validate_user_id(&id_multi),
+        "Prefix 'my-long-id' with multiple hyphens must be valid"
+    );
 
     // Invalid characters in constructed IDs -> must be rejected
-    assert!(!validate_user_id("pre@fix:abc@did:key:zabc"), "Prefix with '@' must be rejected");
-    assert!(!validate_user_id("pre fix:abc@did:key:zabc"), "Prefix with space must be rejected");
+    assert!(
+        !validate_user_id("pre@fix:abc@did:key:zabc"),
+        "Prefix with '@' must be rejected"
+    );
+    assert!(
+        !validate_user_id("pre fix:abc@did:key:zabc"),
+        "Prefix with space must be rejected"
+    );
 }
 
 // =============================================================================
@@ -482,14 +567,29 @@ fn test_get_pubkey_error_has_readable_messages_and_correct_cause_chain() {
         GetPubkeyError::InvalidMulticodec,
         GetPubkeyError::InvalidLength(10),
     ] {
-        assert!(!format!("{e}").is_empty(), "Display for {e:?} must not be empty");
+        assert!(
+            !format!("{e}").is_empty(),
+            "Display for {e:?} must not be empty"
+        );
     }
 
     // Variants without cause -> source() == None
-    assert!(GetPubkeyError::InvalidPrefix.source().is_none(),    "No source for InvalidPrefix");
-    assert!(GetPubkeyError::InvalidDidFormat.source().is_none(), "No source for InvalidDidFormat");
-    assert!(GetPubkeyError::InvalidMulticodec.source().is_none(),"No source for InvalidMulticodec");
-    assert!(GetPubkeyError::InvalidLength(0).source().is_none(), "No source for InvalidLength");
+    assert!(
+        GetPubkeyError::InvalidPrefix.source().is_none(),
+        "No source for InvalidPrefix"
+    );
+    assert!(
+        GetPubkeyError::InvalidDidFormat.source().is_none(),
+        "No source for InvalidDidFormat"
+    );
+    assert!(
+        GetPubkeyError::InvalidMulticodec.source().is_none(),
+        "No source for InvalidMulticodec"
+    );
+    assert!(
+        GetPubkeyError::InvalidLength(0).source().is_none(),
+        "No source for InvalidLength"
+    );
 
     // DecodingFailed wraps a bs58 error -> source() must forward the cause
     let decode_err = bs58::decode("!invalid!").into_vec().unwrap_err();
@@ -536,4 +636,3 @@ fn test_curve_point_derivation_is_injective_and_deterministic() {
         "Same public key must always produce the same curve point"
     );
 }
-

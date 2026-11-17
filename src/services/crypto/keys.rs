@@ -2,22 +2,22 @@
 //!
 //! Contains Ed25519 key derivation and test helpers.
 
-#[cfg(any(test, feature = "test-utils"))]
-use rand_core::{OsRng, RngCore};
-use sha2::{Sha256, Sha512};
-#[allow(unused_imports)]
-use sha2::Digest;
-use ed25519_dalek::{Signer, SigningKey, VerifyingKey as EdPublicKey};
-use hkdf::Hkdf;
-use hmac::{Hmac, Mac};
-use std::convert::TryInto;
+use super::utils::{ed25519_pk_to_curve_point, get_secret_scalar};
 use curve25519_dalek::constants::ED25519_BASEPOINT_POINT;
 use curve25519_dalek::edwards::EdwardsPoint;
 use curve25519_dalek::scalar::Scalar;
-use super::utils::{ed25519_pk_to_curve_point, get_secret_scalar};
+use ed25519_dalek::{Signer, SigningKey, VerifyingKey as EdPublicKey};
+use hkdf::Hkdf;
+use hmac::{Hmac, Mac};
+#[cfg(any(test, feature = "test-utils"))]
+use rand_core::{OsRng, RngCore};
+#[allow(unused_imports)]
+use sha2::Digest;
+use sha2::{Sha256, Sha512};
+use std::convert::TryInto;
 
-use crate::error::VoucherCoreError;
 use super::constants::SLIP10_ED25519_SEED_LABEL;
+use crate::error::VoucherCoreError;
 use crate::services::mnemonic::{MnemonicLanguage, MnemonicProcessor};
 
 /// Derives an Ed25519 keypair from a mnemonic phrase and an optional passphrase.
@@ -41,11 +41,8 @@ pub fn derive_ed25519_keypair(
     language: MnemonicLanguage,
 ) -> Result<(EdPublicKey, SigningKey), VoucherCoreError> {
     // Generate the standard BIP-39 seed (uses PBKDF2-HMAC-SHA512 with 2048 rounds)
-    let bip39_seed = MnemonicProcessor::to_seed(
-        mnemonic_phrase,
-        passphrase.unwrap_or(""),
-        language,
-    )?;
+    let bip39_seed =
+        MnemonicProcessor::to_seed(mnemonic_phrase, passphrase.unwrap_or(""), language)?;
 
     // Standard SLIP-0010 Master Key Derivation for Ed25519
     // I = HMAC-SHA512(key="ed25519 seed", Data=Seed)
@@ -55,9 +52,9 @@ pub fn derive_ed25519_keypair(
     let result = hmac.finalize().into_bytes();
 
     // The first 32 bytes (I_L) are used as the secret seed for Ed25519
-    let ed25519_seed: [u8; 32] = result[..32]
-        .try_into()
-        .map_err(|_| VoucherCoreError::Crypto("Invalid seed length from HMAC-SHA512".to_string()))?;
+    let ed25519_seed: [u8; 32] = result[..32].try_into().map_err(|_| {
+        VoucherCoreError::Crypto("Invalid seed length from HMAC-SHA512".to_string())
+    })?;
 
     // SigningKey::from_bytes takes the 32-byte seed
     let signing_key = SigningKey::from_bytes(&ed25519_seed);
@@ -169,7 +166,10 @@ pub fn derive_stealth_ephemeral_point(
     let recipient_point = ed25519_pk_to_curve_point(recipient_pubkey)?;
     let h = crate::services::trap_manager::sst_scalar(
         crate::services::trap_manager::SST_DOMAIN_STEALTH_BLIND,
-        &[recipient_seed.as_slice(), recipient_point.compress().as_bytes()],
+        &[
+            recipient_seed.as_slice(),
+            recipient_point.compress().as_bytes(),
+        ],
     );
     Ok(recipient_point + h * ED25519_BASEPOINT_POINT)
 }
@@ -191,8 +191,12 @@ pub fn derive_stealth_secret_key(
     let x_eph = x_bob + h;
     let p_eph = x_eph * ED25519_BASEPOINT_POINT;
     let p_eph_compressed = p_eph.compress();
-    let verifying_key = EdPublicKey::from_bytes(&p_eph_compressed.to_bytes())
-        .map_err(|e| VoucherCoreError::Crypto(format!("Failed to create VerifyingKey from stealth point: {}", e)))?;
+    let verifying_key = EdPublicKey::from_bytes(&p_eph_compressed.to_bytes()).map_err(|e| {
+        VoucherCoreError::Crypto(format!(
+            "Failed to create VerifyingKey from stealth point: {}",
+            e
+        ))
+    })?;
     Ok((x_eph, p_eph, verifying_key))
 }
 
@@ -222,8 +226,9 @@ impl EphemeralKey {
         input_seed: [u8; 32],
     ) -> Result<Self, VoucherCoreError> {
         let compressed = public_point.compress();
-        let verifying_key = EdPublicKey::from_bytes(&compressed.to_bytes())
-            .map_err(|e| VoucherCoreError::Crypto(format!("Invalid public key from EdwardsPoint: {}", e)))?;
+        let verifying_key = EdPublicKey::from_bytes(&compressed.to_bytes()).map_err(|e| {
+            VoucherCoreError::Crypto(format!("Invalid public key from EdwardsPoint: {}", e))
+        })?;
         Ok(EphemeralKey::Stealth {
             secret_scalar,
             public_point,
@@ -236,7 +241,9 @@ impl EphemeralKey {
     pub fn input_seed(&self) -> Result<[u8; 32], VoucherCoreError> {
         match self {
             Self::Stealth { input_seed, .. } => Ok(*input_seed),
-            Self::Standard(_) => Err(VoucherCoreError::Crypto("Unbound legacy output key rejected".into())),
+            Self::Standard(_) => Err(VoucherCoreError::Crypto(
+                "Unbound legacy output key rejected".into(),
+            )),
         }
     }
 
@@ -250,15 +257,20 @@ impl EphemeralKey {
     pub fn sign(&self, message: &[u8]) -> ed25519_dalek::Signature {
         match self {
             EphemeralKey::Standard(sk) => sk.sign(message),
-            EphemeralKey::Stealth { secret_scalar, public_point, .. } => {
-                super::utils::sign_ed25519_scalar(secret_scalar, public_point, message)
-            }
+            EphemeralKey::Stealth {
+                secret_scalar,
+                public_point,
+                ..
+            } => super::utils::sign_ed25519_scalar(secret_scalar, public_point, message),
         }
     }
 }
 
 impl ed25519_dalek::Signer<ed25519_dalek::Signature> for EphemeralKey {
-    fn try_sign(&self, message: &[u8]) -> Result<ed25519_dalek::Signature, ed25519_dalek::SignatureError> {
+    fn try_sign(
+        &self,
+        message: &[u8],
+    ) -> Result<ed25519_dalek::Signature, ed25519_dalek::SignatureError> {
         Ok(self.sign(message))
     }
 }
@@ -325,14 +337,21 @@ mod tests {
         // Expected Public Key (hex): e96b1c6b8769fdb0b34fbecfdf85c33b053cecad9517e1ab88cba614335775c1
 
         let mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-        let (pub_key, priv_key) = derive_ed25519_keypair(mnemonic, None, MnemonicLanguage::English).unwrap();
+        let (pub_key, priv_key) =
+            derive_ed25519_keypair(mnemonic, None, MnemonicLanguage::English).unwrap();
 
         let pub_hex = hex::encode(pub_key.as_bytes());
         let priv_hex = hex::encode(priv_key.to_bytes());
-        
+
         // Assert that we match the SLIP-0010 Master Key derivation
-        assert_eq!(priv_hex, "560f9f3c94558b6551928bb781cf6092c6b8800b4fc544af2c9444ed126d51aa");
-        assert_eq!(pub_hex, "e96b1c6b8769fdb0b34fbecfdf85c33b053cecad9517e1ab88cba614335775c1");
+        assert_eq!(
+            priv_hex,
+            "560f9f3c94558b6551928bb781cf6092c6b8800b4fc544af2c9444ed126d51aa"
+        );
+        assert_eq!(
+            pub_hex,
+            "e96b1c6b8769fdb0b34fbecfdf85c33b053cecad9517e1ab88cba614335775c1"
+        );
     }
 
     #[test]
@@ -340,22 +359,29 @@ mod tests {
         // BIP-39 + SLIP-0010 Vector with Passphrase
         // Mnemonic: abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about
         // Passphrase: TREZOR
-        
+
         // NOTE: The derived seed matches the output of the Rust `bip39` crate for these inputs.
-        // Some online sources for Vector 1 show a slightly different seed starting with "c5525984" 
+        // Some online sources for Vector 1 show a slightly different seed starting with "c5525984"
         // due to environment-specific normalization; we use the value consistent with our toolchain.
-        
+
         let mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
         let passphrase = Some("TREZOR");
-        
-        let (pub_key, priv_key) = derive_ed25519_keypair(mnemonic, passphrase, MnemonicLanguage::English).unwrap();
-        
+
+        let (pub_key, priv_key) =
+            derive_ed25519_keypair(mnemonic, passphrase, MnemonicLanguage::English).unwrap();
+
         let priv_hex = hex::encode(priv_key.to_bytes());
-        assert_eq!(priv_hex, "5c74be5597f0750c4afeb185c0f08df35dffc55cb858fae6bf64a45427bccb86");
-        
+        assert_eq!(
+            priv_hex,
+            "5c74be5597f0750c4afeb185c0f08df35dffc55cb858fae6bf64a45427bccb86"
+        );
+
         let pub_hex = hex::encode(pub_key.as_bytes());
         // The public key is derived deterministically from the private seed
-        assert_eq!(pub_hex, "8e07aa919abc1427adf010d10467dfba6f1f354b6707916dc9c059771ec13ecd");
+        assert_eq!(
+            pub_hex,
+            "8e07aa919abc1427adf010d10467dfba6f1f354b6707916dc9c059771ec13ecd"
+        );
     }
 
     #[test]
@@ -365,7 +391,10 @@ mod tests {
         let mut mac = <Hmac<Sha512> as hmac::Mac>::new_from_slice(key).unwrap();
         mac.update(data);
         let result = mac.finalize().into_bytes();
-        assert_eq!(hex::encode(result), "287a0fb89a7fbdfa5b5538636918e537a5b83065e4ff331268b7aaa115dde047a9b0f4fb5b828608fc0b6327f10055f7637b058e9e0dbb9e698901a3e6dd461c");
+        assert_eq!(
+            hex::encode(result),
+            "287a0fb89a7fbdfa5b5538636918e537a5b83065e4ff331268b7aaa115dde047a9b0f4fb5b828608fc0b6327f10055f7637b058e9e0dbb9e698901a3e6dd461c"
+        );
     }
 
     #[test]
@@ -379,28 +408,43 @@ mod tests {
         mac.update(&data);
         let result = mac.finalize().into_bytes();
         let il = hex::encode(&result[..32]);
-        assert_eq!(il, "2b4be7f19ee27bbf30c667b642d5f4aa69fd169872f8fc3059c08ebae2eb19e7");
+        assert_eq!(
+            il,
+            "2b4be7f19ee27bbf30c667b642d5f4aa69fd169872f8fc3059c08ebae2eb19e7"
+        );
     }
 
     #[test]
     fn test_derive_deterministic_change_key() {
         let mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-        let (_, signing_key) = derive_ed25519_keypair(mnemonic, None, MnemonicLanguage::English).unwrap();
+        let (_, signing_key) =
+            derive_ed25519_keypair(mnemonic, None, MnemonicLanguage::English).unwrap();
         let user_id = "test:abcd@did:key:z6MkpTHR8VNsBxYAAWHut2Geadd9jSwuBV8xRoAnwA8PhDU";
         let prev_hash = "5HueCGU8rMjxEXxiPuD5BDu4V9a2a3P8F6Z7xW9Y2qN3m";
 
         // Determinism: same inputs yield same key
         let key1 = derive_deterministic_change_key(&signing_key, user_id, prev_hash).unwrap();
         let key2 = derive_deterministic_change_key(&signing_key, user_id, prev_hash).unwrap();
-        assert_eq!(key1.verifying_key().to_bytes(), key2.verifying_key().to_bytes());
+        assert_eq!(
+            key1.verifying_key().to_bytes(),
+            key2.verifying_key().to_bytes()
+        );
 
         // Different prev_hash yields different key
-        let key3 = derive_deterministic_change_key(&signing_key, user_id, "different_prev_hash").unwrap();
-        assert_ne!(key1.verifying_key().to_bytes(), key3.verifying_key().to_bytes());
+        let key3 =
+            derive_deterministic_change_key(&signing_key, user_id, "different_prev_hash").unwrap();
+        assert_ne!(
+            key1.verifying_key().to_bytes(),
+            key3.verifying_key().to_bytes()
+        );
 
         // Different prefix yields different key (context binding)
         let root_user_id = "did:key:z6MkpTHR8VNsBxYAAWHut2Geadd9jSwuBV8xRoAnwA8PhDU";
-        let key_root = derive_deterministic_change_key(&signing_key, root_user_id, prev_hash).unwrap();
-        assert_ne!(key1.verifying_key().to_bytes(), key_root.verifying_key().to_bytes());
+        let key_root =
+            derive_deterministic_change_key(&signing_key, root_user_id, prev_hash).unwrap();
+        assert_ne!(
+            key1.verifying_key().to_bytes(),
+            key_root.verifying_key().to_bytes()
+        );
     }
 }

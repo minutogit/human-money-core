@@ -5,20 +5,22 @@
 //! These IDs must be path-dependent and owner-specific to
 //! prevent collisions in splits and bounce-backs.
 
-use human_money_core::test_utils::{self, ACTORS};
-use human_money_core::Wallet;
-use human_money_core::NewVoucherData;
-use human_money_core::models::{profile::PublicProfile, voucher::ValueDefinition};
-use human_money_core::VoucherCoreError;
 use bs58;
+use human_money_core::NewVoucherData;
+use human_money_core::VoucherCoreError;
+use human_money_core::Wallet;
+use human_money_core::models::{profile::PublicProfile, voucher::ValueDefinition};
+use human_money_core::test_utils::{self, ACTORS};
 
 #[test]
 fn test_correct_id_after_split_and_uniqueness() {
     let (_, _, alice, bob, voucher_after_split, _) = test_utils::setup_voucher_with_one_tx();
     let split_tx = voucher_after_split.transactions.last().unwrap();
 
-    let alice_local_id = Wallet::calculate_local_instance_id(&voucher_after_split, &alice.user_id).unwrap();
-    let bob_local_id = Wallet::calculate_local_instance_id(&voucher_after_split, &bob.user_id).unwrap();
+    let alice_local_id =
+        Wallet::calculate_local_instance_id(&voucher_after_split, &alice.user_id).unwrap();
+    let bob_local_id =
+        Wallet::calculate_local_instance_id(&voucher_after_split, &bob.user_id).unwrap();
 
     let expected_alice_id = human_money_core::services::crypto::get_hash(format!(
         "{}{}{}",
@@ -50,10 +52,12 @@ fn test_path_dependency_long_chain() {
         &charlie.user_id,
         "40.00",
         None,
-    ).unwrap();
+    )
+    .unwrap();
     let final_tx = voucher_after_tx2.transactions.last().unwrap();
 
-    let charlie_local_id = Wallet::calculate_local_instance_id(&voucher_after_tx2, &charlie.user_id).unwrap();
+    let charlie_local_id =
+        Wallet::calculate_local_instance_id(&voucher_after_tx2, &charlie.user_id).unwrap();
 
     let expected_charlie_id = human_money_core::services::crypto::get_hash(format!(
         "{}{}{}",
@@ -64,7 +68,8 @@ fn test_path_dependency_long_chain() {
 
 #[test]
 fn test_path_dependency_bounce_back() {
-    let (standard, _, alice, bob, voucher_after_tx1, secrets) = test_utils::setup_voucher_with_one_tx();
+    let (standard, _, alice, bob, voucher_after_tx1, secrets) =
+        test_utils::setup_voucher_with_one_tx();
 
     let bob_ephemeral_key = test_utils::derive_recipient_holder_key(bob, &secrets.recipient_seed);
 
@@ -77,10 +82,12 @@ fn test_path_dependency_bounce_back() {
         &alice.user_id,
         "40.00",
         None,
-    ).unwrap();
+    )
+    .unwrap();
     let final_tx = voucher_after_tx2.transactions.last().unwrap();
 
-    let alice_final_local_id = Wallet::calculate_local_instance_id(&voucher_after_tx2, &alice.user_id).unwrap();
+    let alice_final_local_id =
+        Wallet::calculate_local_instance_id(&voucher_after_tx2, &alice.user_id).unwrap();
 
     let expected_alice_id = human_money_core::services::crypto::get_hash(format!(
         "{}{}{}",
@@ -91,11 +98,18 @@ fn test_path_dependency_bounce_back() {
 
 #[test]
 fn test_correct_id_for_archived_state() {
-    let (standard, _, alice, bob, initial_voucher, secrets) = test_utils::setup_voucher_with_one_tx();
+    let (standard, _, alice, bob, initial_voucher, secrets) =
+        test_utils::setup_voucher_with_one_tx();
 
-    let alice_change_seed = secrets.change_seed.expect("Alice should have received change from split");
+    let alice_change_seed = secrets
+        .change_seed
+        .expect("Alice should have received change from split");
     let alice_change_key_bytes = bs58::decode(alice_change_seed).into_vec().unwrap();
-    let alice_ephemeral_key = human_money_core::services::crypto::derive_owned_ephemeral_key(&alice.signing_key, &alice_change_key_bytes.try_into().unwrap()).unwrap();
+    let alice_ephemeral_key = human_money_core::services::crypto::derive_owned_ephemeral_key(
+        &alice.signing_key,
+        &alice_change_key_bytes.try_into().unwrap(),
+    )
+    .unwrap();
 
     let (voucher_after_full_transfer, _) = human_money_core::models::voucher::Transaction::create(
         &initial_voucher,
@@ -106,10 +120,12 @@ fn test_correct_id_for_archived_state() {
         &bob.user_id,
         "60.00",
         None,
-    ).unwrap();
+    )
+    .unwrap();
     let final_tx = voucher_after_full_transfer.transactions.last().unwrap();
 
-    let alice_archived_id = Wallet::calculate_local_instance_id(&voucher_after_full_transfer, &alice.user_id).unwrap();
+    let alice_archived_id =
+        Wallet::calculate_local_instance_id(&voucher_after_full_transfer, &alice.user_id).unwrap();
 
     let expected_alice_id = human_money_core::services::crypto::get_hash(format!(
         "{}{}{}",
@@ -121,22 +137,41 @@ fn test_correct_id_for_archived_state() {
 #[test]
 fn test_error_when_user_has_no_balance_or_history() {
     // We use an explicitly public standard here so DIDs can be compared.
-    let (standard, standard_hash) = (&test_utils::FREETALER_STANDARD.0, &test_utils::FREETALER_STANDARD.1);
+    let (standard, standard_hash) = (
+        &test_utils::FREETALER_STANDARD.0,
+        &test_utils::FREETALER_STANDARD.1,
+    );
     let mut public_standard = standard.clone();
-    public_standard.immutable.features.privacy_mode = human_money_core::models::voucher_standard_definition::PrivacyMode::Public;
-    
+    public_standard.immutable.features.privacy_mode =
+        human_money_core::models::voucher_standard_definition::PrivacyMode::Public;
+
     let creator = &test_utils::ACTORS.alice.identity;
     let voucher_data = NewVoucherData {
-        creator_profile: PublicProfile { id: Some(creator.user_id.clone()), ..Default::default() },
-        nominal_value: ValueDefinition { amount: "100".to_string(), ..Default::default() },
+        creator_profile: PublicProfile {
+            id: Some(creator.user_id.clone()),
+            ..Default::default()
+        },
+        nominal_value: ValueDefinition {
+            amount: "100".to_string(),
+            ..Default::default()
+        },
         ..Default::default()
     };
-    let voucher = human_money_core::models::voucher::Voucher::create_with_key(voucher_data, &public_standard, standard_hash, &creator.signing_key).unwrap();
+    let voucher = human_money_core::models::voucher::Voucher::create_with_key(
+        voucher_data,
+        &public_standard,
+        standard_hash,
+        &creator.signing_key,
+    )
+    .unwrap();
 
     let charlie = &ACTORS.charlie;
 
     let result = Wallet::calculate_local_instance_id(&voucher, &charlie.user_id);
 
     assert!(result.is_err());
-    assert!(matches!(result.unwrap_err(), VoucherCoreError::VoucherOwnershipNotFound(_)));
+    assert!(matches!(
+        result.unwrap_err(),
+        VoucherCoreError::VoucherOwnershipNotFound(_)
+    ));
 }

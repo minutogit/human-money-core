@@ -6,33 +6,31 @@
 //! cryptographic operations of the `UserIdentity`.
 
 // Declares the `instance` module as a public part of the `wallet` module.
-pub mod instance;
-pub mod types;
-pub mod routing_memory;
 pub mod coin_selection;
-pub mod reconciliation;
 mod conflicts;
+pub mod instance;
 mod lifecycle;
 mod queries;
+pub mod reconciliation;
+pub mod routing_memory;
 mod transactions;
+pub mod types;
 
 // in src/wallet/mod.rs
 // ...
 #[cfg(test)]
-mod tests;
-#[cfg(test)]
 mod reputation_tests;
+#[cfg(test)]
+mod tests;
 
 // NEW: Export all public types from the types module
-pub use types::*;
 pub use lifecycle::MAX_PENDING_EVENTS;
+pub use types::*;
 
 pub(crate) use crate::wallet::types::format_bff_name;
 pub(crate) use transactions::L2TransferMode;
 
-use crate::models::conflict::{
-    ActiveGossipState, KnownFingerprints, OwnFingerprints, ProofStore,
-};
+use crate::models::conflict::{ActiveGossipState, KnownFingerprints, OwnFingerprints, ProofStore};
 use crate::models::profile::{BundleMetadataStore, UserProfile, VoucherStore};
 
 // ALL STRUCT DEFINITIONS WERE MOVED TO src/wallet/types.rs.

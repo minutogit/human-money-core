@@ -16,11 +16,9 @@ use human_money_core::{
         signature::DetachedSignature,
         voucher::{ValueDefinition, Voucher, VoucherSignature},
     },
-    services::{
-        voucher_validation,
-    },
+    services::voucher_validation,
     test_utils::{
-        self, ACTORS, MINUTO_STANDARD, FREETALER_STANDARD, add_voucher_to_wallet,
+        self, ACTORS, FREETALER_STANDARD, MINUTO_STANDARD, add_voucher_to_wallet,
         create_additional_signature_data, create_voucher_for_manipulation, debug_open_container,
         generate_signed_standard_toml, setup_in_memory_wallet,
     },
@@ -53,7 +51,8 @@ fn setup_voucher_for_alice(
         voucher_data,
         standard,
         standard_hash,
-        &alice_identity.signing_key);
+        &alice_identity.signing_key,
+    );
     let local_id = Wallet::calculate_local_instance_id(&voucher, &alice_identity.user_id).unwrap();
     alice_wallet.voucher_store.vouchers.insert(
         local_id.clone(),
@@ -97,15 +96,18 @@ fn api_wallet_full_signature_workflow() {
     );
 
     let request_container_bytes = alice_wallet
-        .create_signing_request(&alice.identity, &local_id, ContainerConfig::TargetDid(bob.identity.user_id.clone(), PrivacyMode::TrialDecryption))
+        .create_signing_request(
+            &alice.identity,
+            &local_id,
+            ContainerConfig::TargetDid(bob.identity.user_id.clone(), PrivacyMode::TrialDecryption),
+        )
         .unwrap();
     let request_file_path: PathBuf = temp_dir.path().join("request.secure");
     fs::write(&request_file_path, request_container_bytes).unwrap();
 
     let received_request_bytes = fs::read(&request_file_path).unwrap();
     let container: SecureContainer = serde_json::from_slice(&received_request_bytes).unwrap();
-    let decrypted_payload =
-        container.open(&bob.identity, None).unwrap();
+    let decrypted_payload = container.open(&bob.identity, None).unwrap();
     let voucher_from_alice: Voucher = serde_json::from_slice(&decrypted_payload).unwrap();
 
     let guarantor_metadata = VoucherSignature {
@@ -118,7 +120,10 @@ fn api_wallet_full_signature_workflow() {
             &voucher_from_alice,
             DetachedSignature::Signature(guarantor_metadata),
             true, // include_details
-            ContainerConfig::TargetDid(alice.identity.user_id.clone(), PrivacyMode::TrialDecryption),
+            ContainerConfig::TargetDid(
+                alice.identity.user_id.clone(),
+                PrivacyMode::TrialDecryption,
+            ),
         )
         .unwrap();
     let response_file_path: PathBuf = temp_dir.path().join("response.secure");
@@ -166,7 +171,11 @@ fn api_wallet_signature_fail_wrong_recipient() {
     let (_, local_id) = setup_voucher_for_alice(&mut alice_wallet, &alice.identity);
 
     let request_bytes = alice_wallet
-        .create_signing_request(&alice.identity, &local_id, ContainerConfig::TargetDid(bob.identity.user_id.clone(), PrivacyMode::TrialDecryption))
+        .create_signing_request(
+            &alice.identity,
+            &local_id,
+            ContainerConfig::TargetDid(bob.identity.user_id.clone(), PrivacyMode::TrialDecryption),
+        )
         .unwrap();
 
     let container: SecureContainer = serde_json::from_slice(&request_bytes).unwrap();
@@ -205,7 +214,10 @@ fn api_wallet_signature_fail_tampered_container() {
             &voucher,
             DetachedSignature::Signature(guarantor_metadata),
             true, // include_details
-            ContainerConfig::TargetDid(alice.identity.user_id.clone(), PrivacyMode::TrialDecryption),
+            ContainerConfig::TargetDid(
+                alice.identity.user_id.clone(),
+                PrivacyMode::TrialDecryption,
+            ),
         )
         .unwrap();
 
@@ -264,7 +276,8 @@ fn api_wallet_signature_fail_mismatched_voucher_id() {
         voucher_data_b,
         minuto_standard,
         minuto_standard_hash,
-        &alice.identity.signing_key);
+        &alice.identity.signing_key,
+    );
 
     let guarantor_metadata = VoucherSignature {
         role: "guarantor".to_string(),
@@ -276,7 +289,10 @@ fn api_wallet_signature_fail_mismatched_voucher_id() {
             &voucher_b,
             DetachedSignature::Signature(guarantor_metadata),
             true, // include_details
-            ContainerConfig::TargetDid(alice.identity.user_id.clone(), PrivacyMode::TrialDecryption),
+            ContainerConfig::TargetDid(
+                alice.identity.user_id.clone(),
+                PrivacyMode::TrialDecryption,
+            ),
         )
         .unwrap();
 
@@ -303,7 +319,14 @@ fn api_wallet_signature_fail_wrong_payload_type() {
     let (_, local_id) = setup_voucher_for_alice(&mut alice_wallet, &alice.identity);
 
     let request_container_bytes = alice_wallet
-        .create_signing_request(&alice.identity, &local_id, ContainerConfig::TargetDid(alice.identity.user_id.clone(), PrivacyMode::TrialDecryption))
+        .create_signing_request(
+            &alice.identity,
+            &local_id,
+            ContainerConfig::TargetDid(
+                alice.identity.user_id.clone(),
+                PrivacyMode::TrialDecryption,
+            ),
+        )
         .unwrap();
 
     let result =
@@ -346,14 +369,20 @@ fn api_app_service_full_signature_workflow() {
         "Guarantor",
         password,
     );
-    let id_guarantor = service_guarantor.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let id_guarantor = service_guarantor
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
 
     let _voucher = service_creator
         .create_new_voucher(
             &freetaler_standard_toml,
             NewVoucherData {
                 creator_profile: PublicProfile {
-                    id: Some(service_creator.with_wallet(|w| w.get_user_id().to_string()).unwrap()),
+                    id: Some(
+                        service_creator
+                            .with_wallet(|w| w.get_user_id().to_string())
+                            .unwrap(),
+                    ),
                     ..Default::default()
                 },
                 nominal_value: ValueDefinition {
@@ -372,12 +401,20 @@ fn api_app_service_full_signature_workflow() {
         .clone();
 
     let request_bytes = service_creator
-        .create_signing_request_bundle(&local_id, ContainerConfig::TargetDid(id_guarantor.clone(), PrivacyMode::TrialDecryption))
+        .create_signing_request_bundle(
+            &local_id,
+            ContainerConfig::TargetDid(id_guarantor.clone(), PrivacyMode::TrialDecryption),
+        )
         .unwrap();
 
     let voucher_to_sign = {
         service_guarantor
-            .login(&profile_guarantor.folder_name, password, false, "test-id".to_string())
+            .login(
+                &profile_guarantor.folder_name,
+                password,
+                false,
+                "test-id".to_string(),
+            )
             .unwrap();
         let guarantor_identity = service_guarantor.get_unlocked_mut_for_test().1;
         // The sender (creator) is known; we do not need to extract them from the container.
@@ -393,16 +430,28 @@ fn api_app_service_full_signature_workflow() {
             &voucher_to_sign,
             "notary", // Role (based on `create_additional_signature_data`)
             true,     // include_details
-            ContainerConfig::TargetDid(service_creator.with_wallet(|w| w.get_user_id().to_string()).unwrap(), PrivacyMode::TrialDecryption),
+            ContainerConfig::TargetDid(
+                service_creator
+                    .with_wallet(|w| w.get_user_id().to_string())
+                    .unwrap(),
+                PrivacyMode::TrialDecryption,
+            ),
             Some(password),
         )
         .unwrap();
 
     service_creator
-        .process_and_attach_signature(&response_bytes, &freetaler_standard_toml, None, Some(password))
+        .process_and_attach_signature(
+            &response_bytes,
+            &freetaler_standard_toml,
+            None,
+            Some(password),
+        )
         .unwrap();
 
-    let details = service_creator.with_wallet(|w| w.get_voucher_details(&local_id).unwrap()).unwrap();
+    let details = service_creator
+        .with_wallet(|w| w.get_voucher_details(&local_id).unwrap())
+        .unwrap();
     // FIX: 2 signatures (creator + notary)
     assert_eq!(details.voucher.signatures.len(), 2);
     // FIX: Find the signature that is *not* "creator" and *not* "guarantor".
@@ -448,7 +497,11 @@ fn api_wallet_signature_roundtrip_minuto_required() {
 
     // Alice creates a signing request for Bob
     let request_bytes = alice_wallet
-        .create_signing_request(&alice.identity, &voucher_id, ContainerConfig::TargetDid(bob.identity.user_id.clone(), PrivacyMode::TrialDecryption))
+        .create_signing_request(
+            &alice.identity,
+            &voucher_id,
+            ContainerConfig::TargetDid(bob.identity.user_id.clone(), PrivacyMode::TrialDecryption),
+        )
         .unwrap();
 
     // Bob processes the request and creates a response
@@ -476,7 +529,10 @@ fn api_wallet_signature_roundtrip_minuto_required() {
             &voucher_for_signing,
             signature_data_enum,
             true,
-            ContainerConfig::TargetDid(alice.identity.user_id.clone(), PrivacyMode::TrialDecryption),
+            ContainerConfig::TargetDid(
+                alice.identity.user_id.clone(),
+                PrivacyMode::TrialDecryption,
+            ),
         )
         .unwrap();
 
@@ -530,25 +586,31 @@ fn test_full_guarantor_workflow_via_app_service() {
     let password = "password123";
 
     let minuto_standard_toml =
-        generate_signed_standard_toml("voucher_standards/minuto_v1/standard.toml");    // Creator Service
+        generate_signed_standard_toml("voucher_standards/minuto_v1/standard.toml"); // Creator Service
     let creator = &ACTORS.alice;
     let (mut service_creator, _) =
         test_utils::setup_service_with_profile(dir_creator.path(), creator, "Creator", password);
-    let creator_id = service_creator.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let creator_id = service_creator
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
     let (mut service_g1, profile_g1) = test_utils::setup_service_with_profile(
         dir_g1.path(),
         &ACTORS.male_guarantor,
         "Male Guarantor",
         password,
     );
-    let g1_id = service_g1.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let g1_id = service_g1
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
     let (mut service_g2, profile_g2) = test_utils::setup_service_with_profile(
         dir_g2.path(),
         &ACTORS.female_guarantor,
         "Female Guarantor",
         password,
     );
-    let g2_id = service_g2.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let g2_id = service_g2
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
 
     // --- 2. Step 1: Creation of incomplete voucher ---
     // NOW CALL THE FIXED API FUNCTION
@@ -591,13 +653,21 @@ fn test_full_guarantor_workflow_via_app_service() {
 
     // --- Signature from Guarantor 1 ---
     let _request_bundle_1 = service_creator
-        .create_signing_request_bundle(&local_id, ContainerConfig::TargetDid(g1_id.clone(), PrivacyMode::TrialDecryption))
+        .create_signing_request_bundle(
+            &local_id,
+            ContainerConfig::TargetDid(g1_id.clone(), PrivacyMode::TrialDecryption),
+        )
         .expect("Failed to create signing request for G1");
 
     // FIX: We must populate G1's (Guarantor 1) profile with
     // gender data *before* the signature is created.
     service_g1
-        .login(&profile_g1.folder_name, password, false, "test-id".to_string())
+        .login(
+            &profile_g1.folder_name,
+            password,
+            false,
+            "test-id".to_string(),
+        )
         .unwrap();
     let (wallet_g1, _) = service_g1.get_unlocked_mut_for_test();
     wallet_g1.profile.gender = Some("1".to_string());
@@ -612,14 +682,26 @@ fn test_full_guarantor_workflow_via_app_service() {
             &details_before.voucher,
             "guarantor",
             true, // include_details
-            ContainerConfig::TargetDid(service_creator.with_wallet(|w| w.get_user_id().to_string()).unwrap(), PrivacyMode::TrialDecryption),
+            ContainerConfig::TargetDid(
+                service_creator
+                    .with_wallet(|w| w.get_user_id().to_string())
+                    .unwrap(),
+                PrivacyMode::TrialDecryption,
+            ),
             Some(password),
         )
         .expect("Failed to create signature response from G1");
     service_creator
-        .process_and_attach_signature(&response_bundle_1, &minuto_standard_toml, None, Some(password))
+        .process_and_attach_signature(
+            &response_bundle_1,
+            &minuto_standard_toml,
+            None,
+            Some(password),
+        )
         .expect("Failed to attach G1's signature");
-    let details_mid = service_creator.with_wallet(|w| w.get_voucher_details(&local_id).unwrap()).unwrap();
+    let details_mid = service_creator
+        .with_wallet(|w| w.get_voucher_details(&local_id).unwrap())
+        .unwrap();
     assert!(matches!(
         details_mid.status,
         VoucherStatus::Incomplete { .. }
@@ -627,13 +709,21 @@ fn test_full_guarantor_workflow_via_app_service() {
 
     // --- Signature from Guarantor 2 ---
     let _request_bundle_2 = service_creator
-        .create_signing_request_bundle(&local_id, ContainerConfig::TargetDid(g2_id.clone(), PrivacyMode::TrialDecryption))
+        .create_signing_request_bundle(
+            &local_id,
+            ContainerConfig::TargetDid(g2_id.clone(), PrivacyMode::TrialDecryption),
+        )
         .expect("Failed to create signing request for G2");
 
     // FIX: We must populate G2's (Guarantor 2) profile with
     // gender data *before* the signature is created.
     service_g2
-        .login(&profile_g2.folder_name, password, false, "test-id".to_string())
+        .login(
+            &profile_g2.folder_name,
+            password,
+            false,
+            "test-id".to_string(),
+        )
         .unwrap();
     let (wallet_g2, _) = service_g2.get_unlocked_mut_for_test();
     wallet_g2.profile.gender = Some("2".to_string());
@@ -645,16 +735,28 @@ fn test_full_guarantor_workflow_via_app_service() {
             &details_mid.voucher,
             "guarantor",
             true, // include_details
-            ContainerConfig::TargetDid(service_creator.with_wallet(|w| w.get_user_id().to_string()).unwrap(), PrivacyMode::TrialDecryption),
+            ContainerConfig::TargetDid(
+                service_creator
+                    .with_wallet(|w| w.get_user_id().to_string())
+                    .unwrap(),
+                PrivacyMode::TrialDecryption,
+            ),
             Some(password),
         )
         .expect("Failed to create signature response from G2");
     service_creator
-        .process_and_attach_signature(&response_bundle_2, &minuto_standard_toml, None, Some(password))
+        .process_and_attach_signature(
+            &response_bundle_2,
+            &minuto_standard_toml,
+            None,
+            Some(password),
+        )
         .expect("Failed to attach G2's signature");
 
     // --- 5. Assertion 3: Verify final `Active` state ---
-    let details_after = service_creator.with_wallet(|w| w.get_voucher_details(&local_id).unwrap()).unwrap();
+    let details_after = service_creator
+        .with_wallet(|w| w.get_voucher_details(&local_id).unwrap())
+        .unwrap();
     assert_eq!(
         details_after.status,
         VoucherStatus::Active,
@@ -722,7 +824,11 @@ fn api_wallet_signature_roundtrip_silver_optional() {
     .unwrap();
 
     let request_bytes = alice_wallet
-        .create_signing_request(&alice.identity, &voucher_id, ContainerConfig::TargetDid(bob.identity.user_id.clone(), PrivacyMode::TrialDecryption))
+        .create_signing_request(
+            &alice.identity,
+            &voucher_id,
+            ContainerConfig::TargetDid(bob.identity.user_id.clone(), PrivacyMode::TrialDecryption),
+        )
         .unwrap();
 
     let voucher_for_signing = debug_open_container(&request_bytes, &bob.identity).unwrap();
@@ -743,7 +849,10 @@ fn api_wallet_signature_roundtrip_silver_optional() {
             &voucher_for_signing,
             signature_data_enum,
             false, // include_details
-            ContainerConfig::TargetDid(alice.identity.user_id.clone(), PrivacyMode::TrialDecryption),
+            ContainerConfig::TargetDid(
+                alice.identity.user_id.clone(),
+                PrivacyMode::TrialDecryption,
+            ),
         )
         .unwrap();
 
@@ -776,8 +885,12 @@ fn api_app_service_symmetric_signature_workflow() {
 
     let creator = &ACTORS.alice;
     let guarantor = &ACTORS.guarantor1;
-    let (mut service_creator, _) =
-        test_utils::setup_service_with_profile(dir_creator.path(), creator, "Creator", wallet_password);
+    let (mut service_creator, _) = test_utils::setup_service_with_profile(
+        dir_creator.path(),
+        creator,
+        "Creator",
+        wallet_password,
+    );
     let (mut service_guarantor, profile_guarantor) = test_utils::setup_service_with_profile(
         dir_guarantor.path(),
         guarantor,
@@ -791,7 +904,11 @@ fn api_app_service_symmetric_signature_workflow() {
             &freetaler_standard_toml,
             NewVoucherData {
                 creator_profile: PublicProfile {
-                    id: Some(service_creator.with_wallet(|w| w.get_user_id().to_string()).unwrap()),
+                    id: Some(
+                        service_creator
+                            .with_wallet(|w| w.get_user_id().to_string())
+                            .unwrap(),
+                    ),
                     ..Default::default()
                 },
                 nominal_value: ValueDefinition {
@@ -811,21 +928,31 @@ fn api_app_service_symmetric_signature_workflow() {
 
     // 2. Creator creates a signing request encrypted with a PASSWORD (instead of DID)
     let request_bytes = service_creator
-        .create_signing_request_bundle(&local_id, ContainerConfig::Password(container_password.to_string()))
+        .create_signing_request_bundle(
+            &local_id,
+            ContainerConfig::Password(container_password.to_string()),
+        )
         .unwrap();
 
     // 3. Guarantor opens the container with the same password
-    service_guarantor.login(&profile_guarantor.folder_name, wallet_password, false, "test-id".to_string()).unwrap();
+    service_guarantor
+        .login(
+            &profile_guarantor.folder_name,
+            wallet_password,
+            false,
+            "test-id".to_string(),
+        )
+        .unwrap();
     let unlocked_guarantor = service_guarantor.get_unlocked_mut_for_test();
     let guarantor_identity = unlocked_guarantor.1;
 
     let request_container: SecureContainer = serde_json::from_slice(&request_bytes).unwrap();
-    let opened_payload = request_container.open(
-        guarantor_identity,
-        Some(container_password),
-    ).expect("Symmetric container opening failed");
-    
-    let voucher_to_sign: human_money_core::models::voucher::Voucher = serde_json::from_slice(&opened_payload).unwrap();
+    let opened_payload = request_container
+        .open(guarantor_identity, Some(container_password))
+        .expect("Symmetric container opening failed");
+
+    let voucher_to_sign: human_money_core::models::voucher::Voucher =
+        serde_json::from_slice(&opened_payload).unwrap();
 
     // 4. Guarantor creates a response also encrypted with the same PASSWORD
     let response_bytes = service_guarantor
@@ -848,7 +975,9 @@ fn api_app_service_symmetric_signature_workflow() {
         )
         .expect("Attaching symmetric signature response failed");
 
-    let details = service_creator.with_wallet(|w| w.get_voucher_details(&local_id).unwrap()).unwrap();
+    let details = service_creator
+        .with_wallet(|w| w.get_voucher_details(&local_id).unwrap())
+        .unwrap();
     assert_eq!(details.voucher.signatures.len(), 2);
 }
 
@@ -902,7 +1031,10 @@ fn test_remove_signature_success_incomplete_state() {
             &voucher_for_signing,
             signature_data_enum,
             false,
-            ContainerConfig::TargetDid(alice.identity.user_id.clone(), PrivacyMode::TrialDecryption),
+            ContainerConfig::TargetDid(
+                alice.identity.user_id.clone(),
+                PrivacyMode::TrialDecryption,
+            ),
         )
         .unwrap();
 
@@ -962,7 +1094,10 @@ fn test_remove_signature_fails_active_state() {
     .unwrap();
 
     // Add two guarantor signatures (Minuto requires 2)
-    for (signer, wallet) in [(&bob.identity, &bob_wallet), (&charlie.identity, &charlie_wallet)] {
+    for (signer, wallet) in [
+        (&bob.identity, &bob_wallet),
+        (&charlie.identity, &charlie_wallet),
+    ] {
         let request_bytes = alice_wallet
             .create_signing_request(
                 &alice.identity,
@@ -985,7 +1120,10 @@ fn test_remove_signature_fails_active_state() {
                 &voucher_for_signing,
                 signature_data_enum,
                 false,
-                ContainerConfig::TargetDid(alice.identity.user_id.clone(), PrivacyMode::TrialDecryption),
+                ContainerConfig::TargetDid(
+                    alice.identity.user_id.clone(),
+                    PrivacyMode::TrialDecryption,
+                ),
             )
             .unwrap();
 
@@ -1017,7 +1155,10 @@ fn test_remove_signature_fails_active_state() {
             &voucher_for_signing,
             signature_data_enum,
             false,
-            ContainerConfig::TargetDid(alice.identity.user_id.clone(), PrivacyMode::TrialDecryption),
+            ContainerConfig::TargetDid(
+                alice.identity.user_id.clone(),
+                PrivacyMode::TrialDecryption,
+            ),
         )
         .unwrap();
 
@@ -1040,7 +1181,7 @@ fn test_remove_signature_fails_active_state() {
 
     // Remove surplus signature
     let result = alice_wallet.remove_signature(&alice.identity, &voucher_id, &extra_signature_id);
-    
+
     assert!(matches!(
         result.expect_err("Should fail to remove signature from active voucher"),
         VoucherCoreError::SignatureRemovalRequiresIncomplete(VoucherStatus::Active)
@@ -1084,7 +1225,10 @@ fn test_remove_signature_triggers_status_downgrade() {
     .unwrap();
 
     // Add two guarantor signatures (Minuto requires 2: 1 male, 1 female)
-    for (signer, wallet) in [(&bob.identity, &bob_wallet), (&charlie.identity, &charlie_wallet)] {
+    for (signer, wallet) in [
+        (&bob.identity, &bob_wallet),
+        (&charlie.identity, &charlie_wallet),
+    ] {
         let request_bytes = alice_wallet
             .create_signing_request(
                 &alice.identity,
@@ -1097,7 +1241,11 @@ fn test_remove_signature_triggers_status_downgrade() {
 
         let signature_data_enum = test_utils::create_guarantor_signature_data(
             signer,
-            if signer.user_id == bob.identity.user_id { "1" } else { "2" },
+            if signer.user_id == bob.identity.user_id {
+                "1"
+            } else {
+                "2"
+            },
             &voucher_for_signing.voucher_id,
         );
 
@@ -1107,7 +1255,10 @@ fn test_remove_signature_triggers_status_downgrade() {
                 &voucher_for_signing,
                 signature_data_enum,
                 false,
-                ContainerConfig::TargetDid(alice.identity.user_id.clone(), PrivacyMode::TrialDecryption),
+                ContainerConfig::TargetDid(
+                    alice.identity.user_id.clone(),
+                    PrivacyMode::TrialDecryption,
+                ),
             )
             .unwrap();
 
@@ -1134,11 +1285,14 @@ fn test_remove_signature_triggers_status_downgrade() {
         .unwrap();
     assert_eq!(instance_after_update.status, VoucherStatus::Active);
 
-    let guarantor_signature_id = instance_after_update.voucher.signatures[1].signature_id.clone();
+    let guarantor_signature_id = instance_after_update.voucher.signatures[1]
+        .signature_id
+        .clone();
 
     // Remove one of the guarantors -> Should fail because Active
-    let result = alice_wallet.remove_signature(&alice.identity, &voucher_id, &guarantor_signature_id);
-    
+    let result =
+        alice_wallet.remove_signature(&alice.identity, &voucher_id, &guarantor_signature_id);
+
     assert!(matches!(
         result.expect_err("Should fail to remove signature from active voucher"),
         VoucherCoreError::SignatureRemovalRequiresIncomplete(VoucherStatus::Active)
@@ -1226,7 +1380,10 @@ fn test_remove_signature_fails_not_the_creator() {
     // Bob attempts to remove a signature
     let result = alice_wallet.remove_signature(&bob.identity, &voucher_id, "any-signature-id");
 
-    assert!(matches!(result.unwrap_err(), VoucherCoreError::NotTheCreator));
+    assert!(matches!(
+        result.unwrap_err(),
+        VoucherCoreError::NotTheCreator
+    ));
 }
 
 /// Tests that signatures cannot be removed when the voucher is already in circulation via transfer.
@@ -1258,7 +1415,7 @@ fn test_remove_signature_fails_already_in_circulation_via_transfer() {
         .vouchers
         .get_mut(&voucher_id)
         .unwrap();
-    
+
     // Add a dummy transaction to simulate circulation
     let mut dummy_tx = instance.voucher.transactions[0].clone();
     dummy_tx.t_id = format!("{}-2", dummy_tx.t_id);
@@ -1303,7 +1460,7 @@ fn test_remove_signature_fails_already_in_circulation_via_split() {
         .vouchers
         .get_mut(&voucher_id)
         .unwrap();
-    
+
     // Add a dummy transaction to simulate circulation
     let mut dummy_tx = instance.voucher.transactions[0].clone();
     dummy_tx.t_id = format!("{}-2", dummy_tx.t_id);

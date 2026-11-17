@@ -52,7 +52,6 @@ pub enum AppError {
     LockTimeout { reason: String },
 
     // --- Phase 4: Typed app-service validation (replacing Error::ValidationFailed ad-hoc) ---
-
     /// Invalid payload type for voucher signing bundle.
     #[error("Invalid payload type: expected VoucherForSigning")]
     InvalidPayloadTypeVoucherForSigning,
@@ -106,11 +105,15 @@ pub enum AppError {
     InvalidUtf8InStandardFile { reason: String },
 
     /// Invalid standard uuid: path separators not permitted.
-    #[error("Invalid standard uuid '{uuid}': path separators and traversal tokens are not permitted.")]
+    #[error(
+        "Invalid standard uuid '{uuid}': path separators and traversal tokens are not permitted."
+    )]
     InvalidStandardUuid { uuid: String },
 
     /// Conflict: different standard already installed under uuid.
-    #[error("Conflict: a different standard is already installed under uuid '{uuid}'. Refusing to overwrite it silently.")]
+    #[error(
+        "Conflict: a different standard is already installed under uuid '{uuid}'. Refusing to overwrite it silently."
+    )]
     StandardAlreadyInstalled { uuid: String },
 
     /// Invalid standard ID for deletion.

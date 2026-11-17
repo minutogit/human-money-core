@@ -3,11 +3,11 @@
 use crate::context::CliContext;
 use anyhow::{Context, Result, bail};
 use clap::Subcommand;
-use human_money_core::models::conflict::{
-    ProofOfDoubleSpend, ResolutionEndorsement, TrustStatus,
-};
+use human_money_core::models::conflict::{ProofOfDoubleSpend, ResolutionEndorsement, TrustStatus};
 use human_money_core::models::l2_intent::L2SendIntent;
-use human_money_core::models::layer2_api::{AnchorManifest, L2ProcessingOutcome, SyncLockBatchResponse};
+use human_money_core::models::layer2_api::{
+    AnchorManifest, L2ProcessingOutcome, SyncLockBatchResponse,
+};
 use human_money_core::services::l2_gateway;
 use human_money_core::wallet::ProofOfDoubleSpendSummary;
 use serde::Serialize;
@@ -441,9 +441,7 @@ fn check_reputation(ctx: &CliContext, profile: &str, did: &str) -> Result<()> {
                 is_local,
                 note,
             } => {
-                println!(
-                    "  Status: Resolved (proof: {proof_id}, local_override: {is_local})"
-                );
+                println!("  Status: Resolved (proof: {proof_id}, local_override: {is_local})");
                 if let Some(n) = note {
                     println!("  Note: {n}");
                 }
@@ -684,7 +682,12 @@ fn import_endorsement(ctx: &CliContext, profile: &str, input: &Path) -> Result<(
     Ok(())
 }
 
-fn lock_request(ctx: &CliContext, profile: &str, local_id: &str, out: Option<PathBuf>) -> Result<()> {
+fn lock_request(
+    ctx: &CliContext,
+    profile: &str,
+    local_id: &str,
+    out: Option<PathBuf>,
+) -> Result<()> {
     use rand_core::RngCore;
     let (app, _profile_info, _pwd) = ctx.unlock_profile(profile)?;
     let mut nonce = [0u8; 32];
@@ -705,7 +708,10 @@ fn lock_request(ctx: &CliContext, profile: &str, local_id: &str, out: Option<Pat
         requests: json_val,
     };
     ctx.output(&result, |o| {
-        println!("Sync Lock Batch Requests for voucher '{}':", o.local_instance_id);
+        println!(
+            "Sync Lock Batch Requests for voucher '{}':",
+            o.local_instance_id
+        );
         if let Ok(pretty) = serde_json::to_string_pretty(&o.requests) {
             println!("{pretty}");
         }
@@ -713,7 +719,12 @@ fn lock_request(ctx: &CliContext, profile: &str, local_id: &str, out: Option<Pat
     Ok(())
 }
 
-fn status_query(ctx: &CliContext, profile: &str, local_id: &str, out: Option<PathBuf>) -> Result<()> {
+fn status_query(
+    ctx: &CliContext,
+    profile: &str,
+    local_id: &str,
+    out: Option<PathBuf>,
+) -> Result<()> {
     let (app, _profile_info, _pwd) = ctx.unlock_profile(profile)?;
     let targets = app
         .generate_l2_read_urls(local_id)
@@ -730,7 +741,10 @@ fn status_query(ctx: &CliContext, profile: &str, local_id: &str, out: Option<Pat
         targets,
     };
     ctx.output(&result, |o| {
-        println!("Sync Lock Static Read Targets for voucher '{}':", o.local_instance_id);
+        println!(
+            "Sync Lock Static Read Targets for voucher '{}':",
+            o.local_instance_id
+        );
         for t in &o.targets {
             println!("  - {t}");
         }
@@ -801,7 +815,9 @@ fn sync_l2(ctx: &CliContext, profile: &str, local_id: &str) -> Result<()> {
         collected.extend(resp.receipts);
         if let Some(c) = resp.conflict {
             collected.push(c.receipt);
-            if let Ok(entry) = human_money_core::humoco_proto::LockEntry::from_wire_hex(&c.competing_entry) {
+            if let Ok(entry) =
+                human_money_core::humoco_proto::LockEntry::from_wire_hex(&c.competing_entry)
+            {
                 competing = Some(entry);
             }
         }
@@ -818,7 +834,10 @@ fn sync_l2(ctx: &CliContext, profile: &str, local_id: &str) -> Result<()> {
         Some(&pwd),
     )?;
     if let Some(ep) = eq {
-        bail!("Server equivocation detected during Sync: {:?}", ep.verify());
+        bail!(
+            "Server equivocation detected during Sync: {:?}",
+            ep.verify()
+        );
     }
     let outcome = match term {
         Some(human_money_core::models::l2_intent::IntentTerminalResolution::Conflicted {
@@ -829,7 +848,8 @@ fn sync_l2(ctx: &CliContext, profile: &str, local_id: &str) -> Result<()> {
         },
         _ => {
             let trusted: Vec<_> = intent.manifest.servers.iter().map(|s| s.lock_pub).collect();
-            let voucher = app.with_wallet(|w| w.get_voucher_instance(local_id).map(|v| v.voucher.clone()))?;
+            let voucher =
+                app.with_wallet(|w| w.get_voucher_instance(local_id).map(|v| v.voucher.clone()))?;
             if let Some(v) = voucher {
                 let target_entry = intent.entries.last().unwrap();
                 l2_gateway::evaluate_bundle_checkout(
@@ -855,6 +875,11 @@ fn sync_l2(ctx: &CliContext, profile: &str, local_id: &str) -> Result<()> {
         local_instance_id: local_id.to_string(),
         outcome,
     };
-    ctx.output(&out, |o| println!("Sync Lock result for '{}': {:?}", o.local_instance_id, o.outcome))?;
+    ctx.output(&out, |o| {
+        println!(
+            "Sync Lock result for '{}': {:?}",
+            o.local_instance_id, o.outcome
+        )
+    })?;
     Ok(())
 }

@@ -1,18 +1,18 @@
-mod identity;
-mod rules;
 mod chain;
-mod signatures;
+mod identity;
 pub mod pipeline;
+mod rules;
+mod signatures;
 
 use crate::error::{ValidationError, VoucherCoreError};
 use crate::models::voucher::Voucher;
 use crate::models::voucher_standard_definition::VoucherStandardDefinition;
 
-pub use identity::*;
-pub use rules::*;
 pub use chain::*;
-pub use signatures::*;
+pub use identity::*;
 pub use pipeline::{StandardRegistry, ValidationPipeline};
+pub use rules::*;
+pub use signatures::*;
 
 /// Validates the common structural and business-rule aspects of a voucher
 /// (Nominal, Hash, Anti-Spoofing, Date Logic, Validity Duration, Transaction
@@ -87,7 +87,7 @@ mod anti_spoofing_tests {
         let mut voucher = Voucher::default();
         voucher.non_redeemable_test_voucher = false;
         voucher.nominal_value.unit = "TEST-Euro".to_string();
-        
+
         let result = identity::verify_anti_spoofing(&voucher);
         assert!(result.is_err());
         match result {
@@ -103,7 +103,7 @@ mod anti_spoofing_tests {
         let mut voucher = Voucher::default();
         voucher.non_redeemable_test_voucher = false;
         voucher.voucher_standard.name = "test_minuto".to_string();
-        
+
         let result = identity::verify_anti_spoofing(&voucher);
         assert!(result.is_err());
         match result {

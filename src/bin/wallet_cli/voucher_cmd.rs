@@ -409,9 +409,8 @@ pub fn handle_standards(ctx: &CliContext, args: StandardsArgs) -> Result<()> {
 /// Handles the `balance` subcommand: displays aggregated balances across active vouchers.
 pub fn handle_balance(ctx: &CliContext, args: BalanceArgs) -> Result<()> {
     let (app, profile_info, _pwd) = ctx.unlock_profile(&args.profile)?;
-    let balances = app.with_wallet_and_identity(|w, id| {
-        w.get_total_balance_by_currency(Some(id))
-    })?;
+    let balances =
+        app.with_wallet_and_identity(|w, id| w.get_total_balance_by_currency(Some(id)))?;
 
     ctx.output(&balances, |list| {
         println!("Balances for profile '{}':", profile_info.profile_name);
@@ -419,10 +418,7 @@ pub fn handle_balance(ctx: &CliContext, args: BalanceArgs) -> Result<()> {
             println!("  (no active voucher balances)");
             return;
         }
-        println!(
-            "  {:<25} {:<15} {:<15} TEST?",
-            "STANDARD", "AMOUNT", "UNIT"
-        );
+        println!("  {:<25} {:<15} {:<15} TEST?", "STANDARD", "AMOUNT", "UNIT");
         println!("  {}", "-".repeat(65));
         for b in list {
             println!(
@@ -552,7 +548,11 @@ pub fn handle_voucher(ctx: &CliContext, cmd: VoucherCommand) -> Result<()> {
 
                 let creator_name = format!(
                     "{} {}",
-                    d.voucher.creator_profile.first_name.as_deref().unwrap_or(""),
+                    d.voucher
+                        .creator_profile
+                        .first_name
+                        .as_deref()
+                        .unwrap_or(""),
                     d.voucher.creator_profile.last_name.as_deref().unwrap_or("")
                 );
                 let creator_name = creator_name.trim();
@@ -603,7 +603,9 @@ pub fn handle_voucher(ctx: &CliContext, cmd: VoucherCommand) -> Result<()> {
                 .as_deref()
                 .map(humoco_proto::types::decode_hex_fixed::<32>)
                 .transpose()
-                .map_err(|e| anyhow::anyhow!("Invalid --layer2-anchor (must be 64 lowercase hex chars): {e}"))?;
+                .map_err(|e| {
+                    anyhow::anyhow!("Invalid --layer2-anchor (must be 64 lowercase hex chars): {e}")
+                })?;
             let (mut app, _profile_info, pwd) = ctx.unlock_profile(&profile)?;
 
             let creator_profile = app.with_wallet(|w| w.profile.to_public_profile())?;
@@ -635,9 +637,7 @@ pub fn handle_voucher(ctx: &CliContext, cmd: VoucherCommand) -> Result<()> {
                         .find(|(_, inst)| inst.voucher.voucher_id == voucher.voucher_id)
                         .map(|(lid, inst)| (lid.clone(), inst.status.clone()))
                 })?
-                .ok_or_else(|| {
-                    anyhow!("Created voucher not found in local wallet storage")
-                })?;
+                .ok_or_else(|| anyhow!("Created voucher not found in local wallet storage"))?;
 
             let result = CreatedVoucherInfo {
                 local_instance_id,
@@ -665,9 +665,7 @@ pub fn handle_voucher(ctx: &CliContext, cmd: VoucherCommand) -> Result<()> {
         VoucherCommand::DeleteIncomplete { profile, local_id } => {
             let (mut app, _profile_info, pwd) = ctx.unlock_profile(&profile)?;
             app.delete_incomplete_voucher(&local_id, Some(&pwd))
-                .with_context(|| {
-                    format!("Failed to delete incomplete voucher '{}'", local_id)
-                })?;
+                .with_context(|| format!("Failed to delete incomplete voucher '{}'", local_id))?;
 
             let result = DeleteIncompleteResult {
                 deleted: true,
@@ -811,9 +809,8 @@ pub fn handle_sign(ctx: &CliContext, cmd: SignCommand) -> Result<()> {
             container_password,
         } => {
             let (mut app, profile_info, pwd) = ctx.unlock_profile(&profile)?;
-            let req_bytes = fs::read(&input).with_context(|| {
-                format!("Failed to read request file '{}'", input.display())
-            })?;
+            let req_bytes = fs::read(&input)
+                .with_context(|| format!("Failed to read request file '{}'", input.display()))?;
 
             let voucher = app
                 .open_voucher_signing_request(&req_bytes, container_password.as_deref())
@@ -825,10 +822,13 @@ pub fn handle_sign(ctx: &CliContext, cmd: SignCommand) -> Result<()> {
                 .creator_profile
                 .id
                 .clone()
-                .or_else(|| voucher.transactions.first().map(|tx| tx.recipient_id.clone()))
-                .ok_or_else(|| {
-                    anyhow!("Voucher for signing is missing creator identity (DID)")
-                })?;
+                .or_else(|| {
+                    voucher
+                        .transactions
+                        .first()
+                        .map(|tx| tx.recipient_id.clone())
+                })
+                .ok_or_else(|| anyhow!("Voucher for signing is missing creator identity (DID)"))?;
 
             let config = if cleartext {
                 ContainerConfig::Cleartext
@@ -856,9 +856,8 @@ pub fn handle_sign(ctx: &CliContext, cmd: SignCommand) -> Result<()> {
                     fs::create_dir_all(parent)?;
                 }
             }
-            fs::write(&out, &resp_bytes).with_context(|| {
-                format!("Failed to write endorsement to '{}'", out.display())
-            })?;
+            fs::write(&out, &resp_bytes)
+                .with_context(|| format!("Failed to write endorsement to '{}'", out.display()))?;
 
             let res = EndorseResult {
                 voucher_id: voucher.voucher_id,
@@ -999,9 +998,7 @@ pub fn handle_tx(ctx: &CliContext, cmd: TxCommand) -> Result<()> {
                 let mut list = Vec::new();
                 for s in &source {
                     let parts: Vec<&str> = s.split(':').collect();
-                    if parts.len() != 2
-                        || parts[0].trim().is_empty()
-                        || parts[1].trim().is_empty()
+                    if parts.len() != 2 || parts[0].trim().is_empty() || parts[1].trim().is_empty()
                     {
                         bail!(
                             "Invalid --source specification '{}'. Expected format '<local_instance_id>:<amount>'",
@@ -1027,9 +1024,8 @@ pub fn handle_tx(ctx: &CliContext, cmd: TxCommand) -> Result<()> {
                     ),
                 };
 
-                let target = Decimal::from_str(amount_str).with_context(|| {
-                    format!("Invalid transfer amount '{}'", amount_str)
-                })?;
+                let target = Decimal::from_str(amount_str)
+                    .with_context(|| format!("Invalid transfer amount '{}'", amount_str))?;
                 if target <= Decimal::ZERO {
                     bail!(
                         "Transfer amount must be strictly positive (got '{}')",
@@ -1076,11 +1072,7 @@ pub fn handle_tx(ctx: &CliContext, cmd: TxCommand) -> Result<()> {
                     if remaining <= Decimal::ZERO {
                         break;
                     }
-                    let to_take = if amt <= remaining {
-                        amt
-                    } else {
-                        remaining
-                    };
+                    let to_take = if amt <= remaining { amt } else { remaining };
                     list.push(SourceTransfer {
                         local_instance_id: lid,
                         amount_to_send: to_take.to_string(),
@@ -1162,10 +1154,7 @@ pub fn handle_tx(ctx: &CliContext, cmd: TxCommand) -> Result<()> {
             ..
         } => {
             let bytes = fs::read(&input).with_context(|| {
-                format!(
-                    "Failed to read incoming bundle file '{}'",
-                    input.display()
-                )
+                format!("Failed to read incoming bundle file '{}'", input.display())
             })?;
 
             let standards_map = ctx.load_standards_toml_map(&standard_file)?;

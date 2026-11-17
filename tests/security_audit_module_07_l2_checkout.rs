@@ -20,7 +20,9 @@ use human_money_core::services::l2_gateway::{
 use human_money_core::test_utils::{self, ACTORS, FREETALER_STANDARD};
 use human_money_core::wallet::instance::VoucherStatus;
 use human_money_core::wallet::types::{MultiTransferRequest, SourceTransfer};
-use humoco_proto::{AnchorAuthority, NominatedBy, ServerEntry, derive_bucket, derive_slot, encode_quarter};
+use humoco_proto::{
+    AnchorAuthority, NominatedBy, ServerEntry, derive_bucket, derive_slot, encode_quarter,
+};
 
 struct TestPoSFixture {
     sender: AppService,
@@ -38,7 +40,10 @@ struct TestPoSFixture {
 
 impl TestPoSFixture {
     fn trusted_all(&self) -> Vec<LockPubKey> {
-        self.keys.iter().map(|k| k.verifying_key().to_bytes()).collect()
+        self.keys
+            .iter()
+            .map(|k| k.verifying_key().to_bytes())
+            .collect()
     }
 
     fn sign_receipts(&self, ctx: &CheckoutChallengeContext, idxs: &[usize]) -> Vec<LockReceipt> {
@@ -70,8 +75,12 @@ fn setup_pos_fixture(dir: &Path) -> TestPoSFixture {
     human_money_core::set_signature_bypass(false);
     let sender_pw = "sender-pw-07";
     let receiver_pw = "receiver-pw-07";
-    let (mut sender, _) =
-        test_utils::setup_service_with_profile(&dir.join("sender"), &ACTORS.alice, "Sender", sender_pw);
+    let (mut sender, _) = test_utils::setup_service_with_profile(
+        &dir.join("sender"),
+        &ACTORS.alice,
+        "Sender",
+        sender_pw,
+    );
     let (receiver, _) = test_utils::setup_service_with_profile(
         &dir.join("receiver"),
         &ACTORS.bob,
@@ -80,7 +89,9 @@ fn setup_pos_fixture(dir: &Path) -> TestPoSFixture {
     );
 
     let sender_id = sender.with_wallet(|w| w.get_user_id().to_string()).unwrap();
-    let recipient_id = receiver.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let recipient_id = receiver
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
 
     let keys = [
         SigningKey::from_bytes(&[51; 32]),
@@ -239,18 +250,27 @@ fn audit_07_01_backup_restore_queries_outgoing_ds_tag_not_incoming_or_genesis_ta
     let dir = tempfile::tempdir().unwrap();
     let pos = setup_pos_fixture(dir.path());
     let pw = "audit07-01";
-    let (mut alice_app, _) = test_utils::setup_service_with_profile(&dir.path().join("a07"), &ACTORS.alice, "A", pw);
+    let (mut alice_app, _) =
+        test_utils::setup_service_with_profile(&dir.path().join("a07"), &ACTORS.alice, "A", pw);
     alice_app
         .register_l2_anchor_template(pos.manifest.clone(), vec![], Some(pw))
         .unwrap();
     let std_str = pos.standards.values().next().unwrap().clone();
-    let aid = alice_app.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let aid = alice_app
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
     let v = alice_app
         .create_new_voucher(
             &std_str,
             NewVoucherData {
-                creator_profile: PublicProfile { id: Some(aid), ..Default::default() },
-                nominal_value: ValueDefinition { amount: "100".into(), ..Default::default() },
+                creator_profile: PublicProfile {
+                    id: Some(aid),
+                    ..Default::default()
+                },
+                nominal_value: ValueDefinition {
+                    amount: "100".into(),
+                    ..Default::default()
+                },
                 layer2_anchor: Some(pos.anchor_id),
                 ..Default::default()
             },
@@ -305,8 +325,14 @@ fn audit_07_01_backup_restore_queries_outgoing_ds_tag_not_incoming_or_genesis_ta
     let res = wallet
         .reconcile_voucher_state(identity, &lid, Some(&successor), Some(&pos.manifest), 0)
         .unwrap();
-    assert!(matches!(res, VoucherReconciliationResult::AlreadySpent { .. }));
-    assert_eq!(wallet.get_voucher_instance(&lid).unwrap().status, VoucherStatus::Archived);
+    assert!(matches!(
+        res,
+        VoucherReconciliationResult::AlreadySpent { .. }
+    ));
+    assert_eq!(
+        wallet.get_voucher_instance(&lid).unwrap().status,
+        VoucherStatus::Archived
+    );
 }
 
 #[test]
@@ -335,7 +361,12 @@ fn audit_07_02_complete_checkout_fails_closed_when_l1_import_quarantines_double_
     // Replay of same bundle under a second purchase ID fails closed on L1 duplicate spend!
     let ctx2 = pos
         .receiver
-        .begin_checkout_purchase("p-02-dup", &pos.bundle_bytes, pos.now + 60, Some(pos.receiver_pw))
+        .begin_checkout_purchase(
+            "p-02-dup",
+            &pos.bundle_bytes,
+            pos.now + 60,
+            Some(pos.receiver_pw),
+        )
         .unwrap();
     let receipts2 = pos.sign_receipts(&ctx2, &[1, 2]);
     let err = pos
@@ -391,10 +422,19 @@ fn audit_07_03_zero_child_lock_rejected_split_change_quarantined_and_confirmed_s
             Some(pos.sender_pw),
         )
         .unwrap();
-    assert!(matches!(term, Some(IntentTerminalResolution::Conflicted { .. })));
+    assert!(matches!(
+        term,
+        Some(IntentTerminalResolution::Conflicted { .. })
+    ));
     assert!(matches!(
         pos.sender
-            .with_wallet(|w| w.voucher_store.vouchers.get(&change_id).unwrap().status.clone())
+            .with_wallet(|w| w
+                .voucher_store
+                .vouchers
+                .get(&change_id)
+                .unwrap()
+                .status
+                .clone())
             .unwrap(),
         VoucherStatus::Quarantined { .. }
     ));
@@ -535,7 +575,8 @@ fn audit_07_08_authority_verdict_rejects_missing_quorum_certificate_and_bare_ok(
 fn audit_07_bug_03_backup_profile_name_sanitization_and_disambiguation() {
     let dir = tempfile::TempDir::new().unwrap();
     let pw = "bug-03-password";
-    let (mut app, _prof) = test_utils::setup_service_with_profile(dir.path(), &ACTORS.alice, "Alice", pw);
+    let (mut app, _prof) =
+        test_utils::setup_service_with_profile(dir.path(), &ACTORS.alice, "Alice", pw);
     let backup_diff = app
         .create_differential_backup(None, BackupProtection::CustomBackupPassword(pw), Some(pw))
         .unwrap();

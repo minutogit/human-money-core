@@ -101,7 +101,11 @@ impl CliContext {
             .unwrap_or_else(|| PathBuf::from(DEFAULT_DATA_DIR));
 
         let resolved_standards_dir = standards_dir
-            .or_else(|| std::env::var("HUMOCO_STANDARDS_DIR").ok().map(PathBuf::from))
+            .or_else(|| {
+                std::env::var("HUMOCO_STANDARDS_DIR")
+                    .ok()
+                    .map(PathBuf::from)
+            })
             .unwrap_or_else(|| PathBuf::from(DEFAULT_STANDARDS_DIR));
 
         let resolved_password = password.or_else(|| std::env::var("HUMOCO_PASSWORD").ok());
@@ -123,9 +127,7 @@ impl CliContext {
     /// Returns the configured wallet password or a clear actionable error.
     pub fn require_password(&self) -> Result<&str> {
         self.password.as_deref().ok_or_else(|| {
-            anyhow!(
-                "Wallet password required. Pass `--password <PW>` or set `HUMOCO_PASSWORD`."
-            )
+            anyhow!("Wallet password required. Pass `--password <PW>` or set `HUMOCO_PASSWORD`.")
         })
     }
 
@@ -221,7 +223,10 @@ impl CliContext {
                         "Login blocked by WalletSeal device binding ({err_msg}). Pass `--auto-handover` (or matching `--device-id`) to bind this profile to the CLI."
                     );
                 } else {
-                    bail!("Failed to unlock profile '{}': {err_msg}", profile.profile_name);
+                    bail!(
+                        "Failed to unlock profile '{}': {err_msg}",
+                        profile.profile_name
+                    );
                 }
             }
         }
@@ -348,10 +353,7 @@ impl CliContext {
         extra_files: &[PathBuf],
     ) -> Result<HashMap<String, String>> {
         let list = self.load_standards(extra_files)?;
-        Ok(list
-            .into_iter()
-            .map(|s| (s.uuid, s.toml_content))
-            .collect())
+        Ok(list.into_iter().map(|s| (s.uuid, s.toml_content)).collect())
     }
 
     /// Resolves a single voucher standard by `.toml` file path, exact UUID, unit/abbreviation, or substring match.
@@ -367,10 +369,7 @@ impl CliContext {
         }
 
         let standards = self.load_standards(extra_files)?;
-        if let Some(s) = standards
-            .iter()
-            .find(|s| s.uuid.eq_ignore_ascii_case(spec))
-        {
+        if let Some(s) = standards.iter().find(|s| s.uuid.eq_ignore_ascii_case(spec)) {
             return Ok(s.clone());
         }
         if let Some(s) = standards.iter().find(|s| {
@@ -386,7 +385,10 @@ impl CliContext {
             .filter(|s| {
                 s.name.to_lowercase().contains(&spec_lower)
                     || s.uuid.to_lowercase().contains(&spec_lower)
-                    || s.path.to_string_lossy().to_lowercase().contains(&spec_lower)
+                    || s.path
+                        .to_string_lossy()
+                        .to_lowercase()
+                        .contains(&spec_lower)
             })
             .collect();
         if fuzzy.len() == 1 {

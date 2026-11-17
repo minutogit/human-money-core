@@ -178,7 +178,14 @@ pub fn rank_vouchers(
     recipient_id: &str,
     routing_memory: &RoutingMemoryStore,
 ) -> Vec<RankedVoucher> {
-    rank_vouchers_with_wot(wallet, target, standard_uuid_filter, recipient_id, routing_memory, None)
+    rank_vouchers_with_wot(
+        wallet,
+        target,
+        standard_uuid_filter,
+        recipient_id,
+        routing_memory,
+        None,
+    )
 }
 
 /// Rank all active vouchers for a given target, recipient, and optional WoT score bonuses.
@@ -190,7 +197,15 @@ pub fn rank_vouchers_with_wot(
     routing_memory: &RoutingMemoryStore,
     wot_bonuses: Option<&HashMap<String, i64>>,
 ) -> Vec<RankedVoucher> {
-    rank_vouchers_internal(wallet, target, standard_uuid_filter, recipient_id, routing_memory, wot_bonuses, Utc::now())
+    rank_vouchers_internal(
+        wallet,
+        target,
+        standard_uuid_filter,
+        recipient_id,
+        routing_memory,
+        wot_bonuses,
+        Utc::now(),
+    )
 }
 
 fn rank_vouchers_internal(
@@ -308,10 +323,15 @@ fn rank_vouchers_internal(
         // Eigen: creator == wallet owner? (SAI / prefix tolerant)
         let is_eigen = inst.voucher.is_to_creator(&wallet.profile.user_id);
 
-        let corridor_weight = routing_memory.get_weight(&inst.voucher.voucher_standard.uuid, recipient_id, now);
+        let corridor_weight =
+            routing_memory.get_weight(&inst.voucher.voucher_standard.uuid, recipient_id, now);
 
         let age_secs = age_map.get(lid).copied().unwrap_or(0.0);
-        let age_ratio = if max_age_secs > 0.0 { age_secs / max_age_secs } else { 0.0 };
+        let age_ratio = if max_age_secs > 0.0 {
+            age_secs / max_age_secs
+        } else {
+            0.0
+        };
 
         let chain_len = inst.voucher.transactions.len().saturating_sub(1);
 
@@ -346,7 +366,11 @@ fn rank_vouchers_internal(
     }
 
     // Deterministic sort: descending score, then lexicographic local_instance_id
-    ranked.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.local_instance_id.cmp(&b.local_instance_id)));
+    ranked.sort_by(|a, b| {
+        b.score
+            .cmp(&a.score)
+            .then_with(|| a.local_instance_id.cmp(&b.local_instance_id))
+    });
     ranked
 }
 
@@ -370,7 +394,14 @@ pub fn prepare_transfer(
     recipient_id: &str,
     routing_memory: &RoutingMemoryStore,
 ) -> Result<TransferPlan, crate::error::VoucherCoreError> {
-    prepare_transfer_with_wot(wallet, target, standard_uuid_filter, recipient_id, routing_memory, None)
+    prepare_transfer_with_wot(
+        wallet,
+        target,
+        standard_uuid_filter,
+        recipient_id,
+        routing_memory,
+        None,
+    )
 }
 
 /// Prepare a transfer plan for a given target amount with optional WoT score bonuses.
@@ -390,7 +421,14 @@ pub fn prepare_transfer_with_wot(
         ));
     }
 
-    let ranked = rank_vouchers_with_wot(wallet, target, standard_uuid_filter, recipient_id, routing_memory, wot_bonuses);
+    let ranked = rank_vouchers_with_wot(
+        wallet,
+        target,
+        standard_uuid_filter,
+        recipient_id,
+        routing_memory,
+        wot_bonuses,
+    );
 
     if ranked.is_empty() {
         return Err(crate::error::VoucherCoreError::Wallet(
@@ -536,7 +574,8 @@ fn find_exact_subset(ranked: &[RankedVoucher], target: Decimal) -> Option<Vec<Ra
             let should_insert = match dp.get(&new_sum) {
                 Some((existing_score, existing_subset)) => {
                     new_score > *existing_score
-                        || (new_score == *existing_score && new_subset.len() < existing_subset.len())
+                        || (new_score == *existing_score
+                            && new_subset.len() < existing_subset.len())
                 }
                 None => true,
             };
@@ -584,16 +623,56 @@ mod tests {
 
     #[test]
     fn test_score_boomerang_dominates() {
-        let (score_b, _) = score_voucher(dec!(10), dec!(10), true, false, 0, 0.5, 0, "uuid", "did:key:zBob");
-        let (score_no, _) = score_voucher(dec!(10), dec!(10), false, false, 0, 0.5, 0, "uuid", "did:key:zBob");
+        let (score_b, _) = score_voucher(
+            dec!(10),
+            dec!(10),
+            true,
+            false,
+            0,
+            0.5,
+            0,
+            "uuid",
+            "did:key:zBob",
+        );
+        let (score_no, _) = score_voucher(
+            dec!(10),
+            dec!(10),
+            false,
+            false,
+            0,
+            0.5,
+            0,
+            "uuid",
+            "did:key:zBob",
+        );
         assert!(score_b > score_no);
         assert!(score_b - score_no >= 9000);
     }
 
     #[test]
     fn test_score_eigen_penalty() {
-        let (score_eigen, _) = score_voucher(dec!(10), dec!(10), false, true, 0, 0.5, 0, "uuid", "did:key:zBob");
-        let (score_normal, _) = score_voucher(dec!(10), dec!(10), false, false, 0, 0.5, 0, "uuid", "did:key:zBob");
+        let (score_eigen, _) = score_voucher(
+            dec!(10),
+            dec!(10),
+            false,
+            true,
+            0,
+            0.5,
+            0,
+            "uuid",
+            "did:key:zBob",
+        );
+        let (score_normal, _) = score_voucher(
+            dec!(10),
+            dec!(10),
+            false,
+            false,
+            0,
+            0.5,
+            0,
+            "uuid",
+            "did:key:zBob",
+        );
         assert!(score_normal > score_eigen);
         assert_eq!(score_normal - score_eigen, 2500);
     }
@@ -644,7 +723,9 @@ mod tests {
         let subset = find_exact_subset(&ranked, dec!(10));
         assert!(subset.is_some());
         let s = subset.unwrap();
-        let total: Decimal = s.iter().fold(Decimal::ZERO, |acc, v| acc.saturating_add(v.amount));
+        let total: Decimal = s
+            .iter()
+            .fold(Decimal::ZERO, |acc, v| acc.saturating_add(v.amount));
         assert_eq!(total, dec!(10));
     }
 
@@ -671,7 +752,7 @@ mod tests {
 
     #[test]
     fn test_rank_vouchers_with_wot_bonus_clamping_and_ordering() {
-        use crate::test_utils::{setup_in_memory_wallet, ACTORS};
+        use crate::test_utils::{ACTORS, setup_in_memory_wallet};
         let alice = &ACTORS.alice.identity;
         let bob_id = ACTORS.bob.identity.user_id.clone();
         let mut wallet = setup_in_memory_wallet(alice);
@@ -706,7 +787,14 @@ mod tests {
         // With WoT bonus: inst-b gets 500 bonus, should now rank first
         let mut bonuses = HashMap::new();
         bonuses.insert("inst-b".to_string(), 500);
-        let ranked = rank_vouchers_with_wot(&wallet, dec!(10), Some("std-1"), &bob_id, &mem, Some(&bonuses));
+        let ranked = rank_vouchers_with_wot(
+            &wallet,
+            dec!(10),
+            Some("std-1"),
+            &bob_id,
+            &mem,
+            Some(&bonuses),
+        );
         assert_eq!(ranked[0].local_instance_id, "inst-b");
         assert_eq!(ranked[0].breakdown.s_wot, 500);
         assert_eq!(ranked[1].local_instance_id, "inst-a");
@@ -717,7 +805,14 @@ mod tests {
         let mut clamped_bonuses = HashMap::new();
         clamped_bonuses.insert("inst-a".to_string(), 3000); // should clamp to 1500
         clamped_bonuses.insert("inst-b".to_string(), -200); // should clamp to 0
-        let ranked_clamped = rank_vouchers_with_wot(&wallet, dec!(10), Some("std-1"), &bob_id, &mem, Some(&clamped_bonuses));
+        let ranked_clamped = rank_vouchers_with_wot(
+            &wallet,
+            dec!(10),
+            Some("std-1"),
+            &bob_id,
+            &mem,
+            Some(&clamped_bonuses),
+        );
         assert_eq!(ranked_clamped[0].local_instance_id, "inst-a");
         assert_eq!(ranked_clamped[0].breakdown.s_wot, 1500);
         assert_eq!(ranked_clamped[1].local_instance_id, "inst-b");
@@ -726,7 +821,7 @@ mod tests {
 
     #[test]
     fn test_prepare_transfer_with_wot() {
-        use crate::test_utils::{setup_in_memory_wallet, ACTORS};
+        use crate::test_utils::{ACTORS, setup_in_memory_wallet};
         let alice = &ACTORS.alice.identity;
         let bob_id = ACTORS.bob.identity.user_id.clone();
         let mut wallet = setup_in_memory_wallet(alice);
@@ -756,7 +851,15 @@ mod tests {
         let mut bonuses = HashMap::new();
         bonuses.insert("inst-b".to_string(), 750);
 
-        let plan = prepare_transfer_with_wot(&wallet, dec!(10), Some("std-1"), &bob_id, &mem, Some(&bonuses)).unwrap();
+        let plan = prepare_transfer_with_wot(
+            &wallet,
+            dec!(10),
+            Some("std-1"),
+            &bob_id,
+            &mem,
+            Some(&bonuses),
+        )
+        .unwrap();
         assert_eq!(plan.selected[0].local_instance_id, "inst-b");
         assert_eq!(plan.selected[0].breakdown.s_wot, 750);
     }

@@ -13,15 +13,17 @@ use chrono::{Duration, Utc};
 
 use human_money_core::test_utils;
 use human_money_core::{
-    VoucherStatus,
+    NewVoucherData, VoucherStatus,
     models::{
         conflict::{ProofOfDoubleSpend, ResolutionEndorsement},
         profile::PublicProfile,
         secure_container::{ContainerConfig, PrivacyMode, SecureContainer},
         voucher::ValueDefinition,
     },
-    services::crypto, NewVoucherData,
-    test_utils::{ACTORS, FREETALER_STANDARD, create_custom_standard, generate_signed_standard_toml},
+    services::crypto,
+    test_utils::{
+        ACTORS, FREETALER_STANDARD, create_custom_standard, generate_signed_standard_toml,
+    },
 };
 
 /// Local test helper function to generate a mock `ProofOfDoubleSpend`.
@@ -67,12 +69,15 @@ fn test_transfer_bundle_is_transactional_on_save_failure() {
 
     // Create a Flexible FreeTaler Standard to allow non-DID recipients
     let (flexible_standard, _) = create_custom_standard(&FREETALER_STANDARD.0, |s| {
-        s.immutable.features.privacy_mode = human_money_core::models::voucher_standard_definition::PrivacyMode::Flexible;
+        s.immutable.features.privacy_mode =
+            human_money_core::models::voucher_standard_definition::PrivacyMode::Flexible;
     });
     let flexible_toml =
         toml::to_string(&flexible_standard).expect("Failed to serialize flexible standard");
 
-    let user_id = service.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let user_id = service
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
 
     service
         .create_new_voucher(
@@ -100,7 +105,9 @@ fn test_transfer_bundle_is_transactional_on_save_failure() {
     let recipient = &ACTORS.recipient1;
     let (service_recipient, _) =
         test_utils::setup_service_with_profile(dir.path(), recipient, "Recipient", "pwd");
-    let id_recipient = service_recipient.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let id_recipient = service_recipient
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
 
     let request = human_money_core::wallet::MultiTransferRequest {
         recipient_id: id_recipient.clone(),
@@ -155,7 +162,14 @@ fn test_transfer_bundle_is_transactional_on_save_failure() {
     // authenticated durable snapshot before asserting that no mutation escaped.
     assert!(service.with_wallet(|_| ()).is_err());
     let profile = service.list_profiles().unwrap().remove(0);
-    service.login(&profile.folder_name, correct_password, false, "test-id".into()).unwrap();
+    service
+        .login(
+            &profile.folder_name,
+            correct_password,
+            false,
+            "test-id".into(),
+        )
+        .unwrap();
     let summaries_after = service
         .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
         .unwrap();
@@ -192,13 +206,18 @@ fn test_receive_bundle_is_transactional_on_save_failure() {
 
     // Create a Flexible FreeTaler Standard
     let (flexible_standard, _) = create_custom_standard(&FREETALER_STANDARD.0, |s| {
-        s.immutable.features.privacy_mode = human_money_core::models::voucher_standard_definition::PrivacyMode::Flexible;
+        s.immutable.features.privacy_mode =
+            human_money_core::models::voucher_standard_definition::PrivacyMode::Flexible;
     });
     let flexible_toml =
         toml::to_string(&flexible_standard).expect("Failed to serialize flexible standard");
 
-    let id_sender = service_sender.with_wallet(|w| w.get_user_id().to_string()).unwrap();
-    let id_recipient = service_recipient.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let id_sender = service_sender
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
+    let id_recipient = service_recipient
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
 
     // FIX: Use explicit voucher data instead of Default::default() to avoid panic.
     service_sender
@@ -250,7 +269,10 @@ fn test_receive_bundle_is_transactional_on_save_failure() {
         .unwrap();
 
     let mut standards_map = HashMap::new();
-    standards_map.insert(flexible_standard.immutable.identity.uuid.clone(), flexible_toml);
+    standards_map.insert(
+        flexible_standard.immutable.identity.uuid.clone(),
+        flexible_toml,
+    );
 
     // 2. ACT: Attempt to receive the bundle with the wrong password.
     let result = service_recipient.receive_bundle(
@@ -275,7 +297,14 @@ fn test_receive_bundle_is_transactional_on_save_failure() {
     // authenticated durable snapshot before asserting that no mutation escaped.
     assert!(service_recipient.with_wallet(|_| ()).is_err());
     let profile = service_recipient.list_profiles().unwrap().remove(0);
-    service_recipient.login(&profile.folder_name, correct_password, false, "test-id".into()).unwrap();
+    service_recipient
+        .login(
+            &profile.folder_name,
+            correct_password,
+            false,
+            "test-id".into(),
+        )
+        .unwrap();
     let summaries_after = service_recipient
         .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
         .unwrap();
@@ -299,18 +328,26 @@ fn test_attach_signature_is_transactional_on_save_failure() {
         "Creator",
         correct_password,
     );
-    let id_creator = service_creator.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let id_creator = service_creator
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
 
-    let freetaler_toml = generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+    let freetaler_toml =
+        generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
     let (freetaler_standard, _) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
     let mut standards_map = HashMap::new();
-    standards_map.insert(freetaler_standard.immutable.identity.uuid.clone(), freetaler_toml.clone());
+    standards_map.insert(
+        freetaler_standard.immutable.identity.uuid.clone(),
+        freetaler_toml.clone(),
+    );
 
     let signer = &ACTORS.guarantor1;
     let dir_signer = tempdir().unwrap();
     let (mut service_signer, _) =
         test_utils::setup_service_with_profile(dir_signer.path(), signer, "Signer", "pwd");
-    let id_signer = service_signer.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let id_signer = service_signer
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
 
     // Create voucher -> Status: Active (since no guarantors are required)
     // FIX: Use explicit voucher data instead of Default::default() to avoid panic.
@@ -341,7 +378,9 @@ fn test_attach_signature_is_transactional_on_save_failure() {
         .unwrap()[0]
         .local_instance_id
         .clone();
-    let details_before = service_creator.with_wallet(|w| w.get_voucher_details(&local_id).unwrap()).unwrap();
+    let details_before = service_creator
+        .with_wallet(|w| w.get_voucher_details(&local_id).unwrap())
+        .unwrap();
     // FIX: After refactoring, the voucher already contains
     // the creator's signature (role: "creator") upon creation.
     //
@@ -353,17 +392,16 @@ fn test_attach_signature_is_transactional_on_save_failure() {
 
     // 1. Prepare signature from external signer (Additional Signature)
     let bundle_req = service_creator
-        .create_signing_request_bundle(&local_id, ContainerConfig::TargetDid(id_signer.clone(), PrivacyMode::TrialDecryption))
+        .create_signing_request_bundle(
+            &local_id,
+            ContainerConfig::TargetDid(id_signer.clone(), PrivacyMode::TrialDecryption),
+        )
         .unwrap();
 
     let (_, signer_identity_ref) = service_signer.get_unlocked_mut_for_test();
     let signer_identity = signer_identity_ref.clone();
     let request_container: SecureContainer = serde_json::from_slice(&bundle_req).unwrap();
-    let payload = request_container.open(
-        &signer_identity,
-        None,
-    )
-    .unwrap();
+    let payload = request_container.open(&signer_identity, None).unwrap();
     let voucher_from_request: human_money_core::models::voucher::Voucher =
         serde_json::from_slice(&payload).unwrap();
 
@@ -389,10 +427,17 @@ fn test_attach_signature_is_transactional_on_save_failure() {
 
     // FIX: The 2nd argument is the standard TOML, not the local_id.
     service_creator
-        .process_and_attach_signature(&detached_sig1, &freetaler_toml, None, Some(correct_password))
+        .process_and_attach_signature(
+            &detached_sig1,
+            &freetaler_toml,
+            None,
+            Some(correct_password),
+        )
         .expect("First signature attachment failed. The utility logic should now be correct.");
 
-    let details_mid = service_creator.with_wallet(|w| w.get_voucher_details(&local_id).unwrap()).unwrap();
+    let details_mid = service_creator
+        .with_wallet(|w| w.get_voucher_details(&local_id).unwrap())
+        .unwrap();
     assert_eq!(
         details_mid.voucher.signatures.len(),
         2, // creator + sig 1
@@ -411,11 +456,7 @@ fn test_attach_signature_is_transactional_on_save_failure() {
     let (_, signer_identity_ref2) = service_signer.get_unlocked_mut_for_test();
     let signer_identity2 = signer_identity_ref2.clone();
     let request_container2: SecureContainer = serde_json::from_slice(&bundle_req2).unwrap();
-    let payload2 = request_container2.open(
-        &signer_identity2,
-        None,
-    )
-    .unwrap();
+    let payload2 = request_container2.open(&signer_identity2, None).unwrap();
     let voucher_from_request2: human_money_core::models::voucher::Voucher =
         serde_json::from_slice(&payload2).unwrap();
 
@@ -450,8 +491,17 @@ fn test_attach_signature_is_transactional_on_save_failure() {
     // authenticated durable snapshot before asserting that no mutation escaped.
     assert!(service_creator.with_wallet(|_| ()).is_err());
     let profile = service_creator.list_profiles().unwrap().remove(0);
-    service_creator.login(&profile.folder_name, correct_password, false, "test-id".into()).unwrap();
-    let details_after = service_creator.with_wallet(|w| w.get_voucher_details(&local_id).unwrap()).unwrap();
+    service_creator
+        .login(
+            &profile.folder_name,
+            correct_password,
+            false,
+            "test-id".into(),
+        )
+        .unwrap();
+    let details_after = service_creator
+        .with_wallet(|w| w.get_voucher_details(&local_id).unwrap())
+        .unwrap();
     assert_eq!(
         details_after.voucher.signatures.len(),
         2, // creator + sig 1
@@ -481,20 +531,25 @@ fn test_import_endorsement_is_transactional_on_save_failure() {
     );
     let (mut service_victim, _) =
         test_utils::setup_service_with_profile(dir_victim.path(), victim, "Victim", "pwd");
-    let id_victim = service_victim.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let id_victim = service_victim
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
 
     // Manually add proof and save via another operation
     let proof = create_mock_proof_of_double_spend("offender-xyz", &id_victim, None);
     let proof_id = proof.proof_id.clone();
-    use human_money_core::models::conflict::{ProofStoreEntry, ConflictRole};
+    use human_money_core::models::conflict::{ConflictRole, ProofStoreEntry};
     {
         let (wallet, _identity) = service_reporter.get_unlocked_mut_for_test();
-        wallet
-            .proof_store
-            .proofs
-            .insert(proof.proof_id.clone(), ProofStoreEntry { 
-                proof: proof.clone(), local_override: false, local_note: None, conflict_role: ConflictRole::Witness 
-            });
+        wallet.proof_store.proofs.insert(
+            proof.proof_id.clone(),
+            ProofStoreEntry {
+                proof: proof.clone(),
+                local_override: false,
+                local_note: None,
+                conflict_role: ConflictRole::Witness,
+            },
+        );
     }
     // FIX: `wallet.save` is not directly usable. Perform another `AppService` action
     // to save the state (including the manually added proof). (Mode A)
@@ -510,14 +565,16 @@ fn test_import_endorsement_is_transactional_on_save_failure() {
 
     // Have victim create a valid settlement
     let (wallet_victim, _) = service_victim.get_unlocked_mut_for_test();
-    let proof_for_victim =
-        create_mock_proof_of_double_spend("offender-xyz", &id_victim, None);
-    wallet_victim
-        .proof_store
-        .proofs
-        .insert(proof_for_victim.proof_id.clone(), ProofStoreEntry { 
-            proof: proof_for_victim, local_override: false, local_note: None, conflict_role: ConflictRole::Witness 
-        });
+    let proof_for_victim = create_mock_proof_of_double_spend("offender-xyz", &id_victim, None);
+    wallet_victim.proof_store.proofs.insert(
+        proof_for_victim.proof_id.clone(),
+        ProofStoreEntry {
+            proof: proof_for_victim,
+            local_override: false,
+            local_note: None,
+            conflict_role: ConflictRole::Witness,
+        },
+    );
     let endorsement = service_victim
         .create_resolution_endorsement(&proof_id, Some("We settled this.".to_string()))
         .unwrap();
@@ -533,7 +590,14 @@ fn test_import_endorsement_is_transactional_on_save_failure() {
     // authenticated durable snapshot before asserting that no mutation escaped.
     assert!(service_reporter.with_wallet(|_| ()).is_err());
     let profile = service_reporter.list_profiles().unwrap().remove(0);
-    service_reporter.login(&profile.folder_name, correct_password, false, "test-id".into()).unwrap();
+    service_reporter
+        .login(
+            &profile.folder_name,
+            correct_password,
+            false,
+            "test-id".into(),
+        )
+        .unwrap();
     let conflicts_after = service_reporter.list_conflicts().unwrap();
     assert_eq!(conflicts_after.len(), 1);
     assert!(
@@ -567,14 +631,22 @@ fn test_receive_bundle_is_transactional_on_conflict_and_save_failure() {
         test_utils::setup_service_with_profile(dir_alice.path(), alice, "Alice", "pwd");
     let (mut service_david, _) =
         test_utils::setup_service_with_profile(dir_david.path(), david, "David", correct_password);
-    let id_david = service_david.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let id_david = service_david
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
 
-    let freetaler_toml = generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+    let freetaler_toml =
+        generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
     let mut standards_map = HashMap::new();
-    standards_map.insert(FREETALER_STANDARD.0.immutable.identity.uuid.clone(), freetaler_toml.clone());
+    standards_map.insert(
+        FREETALER_STANDARD.0.immutable.identity.uuid.clone(),
+        freetaler_toml.clone(),
+    );
 
     // FIX: Use explicit voucher data instead of Default::default() to avoid panic.
-    let id_alice = service_alice.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let id_alice = service_alice
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
     let identity_alice = alice.identity.clone();
     let voucher_v1 = service_alice
         .create_new_voucher(
@@ -641,7 +713,7 @@ fn test_receive_bundle_is_transactional_on_conflict_and_save_failure() {
         None,
     )
     .unwrap();
-    
+
     // Path B (triggers the conflict)
     let mut tx_b = human_money_core::models::voucher::Transaction {
         prev_hash: prev_tx_hash,
@@ -673,7 +745,13 @@ fn test_receive_bundle_is_transactional_on_conflict_and_save_failure() {
 
     // David receives Path A successfully
     service_david
-        .receive_bundle(&bundle_a, &standards_map, None, Some(correct_password), false)
+        .receive_bundle(
+            &bundle_a,
+            &standards_map,
+            None,
+            Some(correct_password),
+            false,
+        )
         .unwrap();
     assert_eq!(
         service_david
@@ -685,8 +763,13 @@ fn test_receive_bundle_is_transactional_on_conflict_and_save_failure() {
     assert!(service_david.list_conflicts().unwrap().is_empty());
 
     // 2. ACT: David attempts to receive the conflicting bundle B with wrong password.
-    let result =
-        service_david.receive_bundle(&bundle_b, &standards_map, None, Some("WRONG_PASSWORD"), false);
+    let result = service_david.receive_bundle(
+        &bundle_b,
+        &standards_map,
+        None,
+        Some("WRONG_PASSWORD"),
+        false,
+    );
 
     // 3. ASSERT: Operation fails, state is completely rolled back.
     assert!(
@@ -698,7 +781,14 @@ fn test_receive_bundle_is_transactional_on_conflict_and_save_failure() {
     // authenticated durable snapshot before asserting that no mutation escaped.
     assert!(service_david.with_wallet(|_| ()).is_err());
     let profile = service_david.list_profiles().unwrap().remove(0);
-    service_david.login(&profile.folder_name, correct_password, false, "test-id".into()).unwrap();
+    service_david
+        .login(
+            &profile.folder_name,
+            correct_password,
+            false,
+            "test-id".into(),
+        )
+        .unwrap();
     let summaries_after = service_david
         .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
         .unwrap();
@@ -726,25 +816,21 @@ fn test_receive_bundle_is_transactional_on_conflict_and_save_failure() {
 fn test_balances_are_summable_behavior() {
     let dir_recipient = tempdir().unwrap();
     let dir_sender = tempdir().unwrap();
-    
+
     let test_user = &ACTORS.test_user;
     let sender_user = &ACTORS.sender;
 
-    let (mut service, _) = test_utils::setup_service_with_profile(
-        dir_recipient.path(),
-        test_user,
-        "Recipient",
-        "pwd",
-    );
-    let (mut service_sender, _) = test_utils::setup_service_with_profile(
-        dir_sender.path(),
-        sender_user,
-        "Sender",
-        "pwd",
-    );
+    let (mut service, _) =
+        test_utils::setup_service_with_profile(dir_recipient.path(), test_user, "Recipient", "pwd");
+    let (mut service_sender, _) =
+        test_utils::setup_service_with_profile(dir_sender.path(), sender_user, "Sender", "pwd");
 
-    let user_id = service.with_wallet(|w| w.get_user_id().to_string()).unwrap();
-    let sender_id = service_sender.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let user_id = service
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
+    let sender_id = service_sender
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
 
     // 1. Create summable standard (balances_are_summable = true)
     let (summable_standard, _) = create_custom_standard(&FREETALER_STANDARD.0, |s| {
@@ -773,48 +859,61 @@ fn test_balances_are_summable_behavior() {
     // 3. Create vouchers for both standards in SENDER wallet
     // Summable: 2x 10.0
     for _ in 0..2 {
-        service_sender.create_new_voucher(
-            &summable_toml,
-            NewVoucherData {
-                creator_profile: PublicProfile { id: Some(sender_id.clone()), ..Default::default() },
-                nominal_value: ValueDefinition {
-                    amount: "10.0".to_string(),
-                    unit: "EUR".to_string(),
-                    abbreviation: None,
-                    description: None,
+        service_sender
+            .create_new_voucher(
+                &summable_toml,
+                NewVoucherData {
+                    creator_profile: PublicProfile {
+                        id: Some(sender_id.clone()),
+                        ..Default::default()
+                    },
+                    nominal_value: ValueDefinition {
+                        amount: "10.0".to_string(),
+                        unit: "EUR".to_string(),
+                        abbreviation: None,
+                        description: None,
+                    },
+                    ..Default::default()
                 },
-                ..Default::default()
-            },
-            Some("pwd"),
-        ).unwrap();
+                Some("pwd"),
+            )
+            .unwrap();
     }
 
     // Non-Summable: 2x 1.0
     for _ in 0..2 {
-        service_sender.create_new_voucher(
-            &non_summable_toml,
-            NewVoucherData {
-                creator_profile: PublicProfile { id: Some(sender_id.clone()), ..Default::default() },
-                nominal_value: ValueDefinition {
-                    amount: "1.0".to_string(),
-                    unit: "ITEM".to_string(),
-                    abbreviation: None,
-                    description: None,
+        service_sender
+            .create_new_voucher(
+                &non_summable_toml,
+                NewVoucherData {
+                    creator_profile: PublicProfile {
+                        id: Some(sender_id.clone()),
+                        ..Default::default()
+                    },
+                    nominal_value: ValueDefinition {
+                        amount: "1.0".to_string(),
+                        unit: "ITEM".to_string(),
+                        abbreviation: None,
+                        description: None,
+                    },
+                    ..Default::default()
                 },
-                ..Default::default()
-            },
-            Some("pwd"),
-        ).unwrap();
+                Some("pwd"),
+            )
+            .unwrap();
     }
 
     // 4. Sender transfers all vouchers to Recipient
     let source_vouchers = service_sender
         .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
         .unwrap();
-    let sources = source_vouchers.into_iter().map(|s| human_money_core::wallet::SourceTransfer {
-        local_instance_id: s.local_instance_id,
-        amount_to_send: s.current_amount,
-    }).collect::<Vec<_>>();
+    let sources = source_vouchers
+        .into_iter()
+        .map(|s| human_money_core::wallet::SourceTransfer {
+            local_instance_id: s.local_instance_id,
+            amount_to_send: s.current_amount,
+        })
+        .collect::<Vec<_>>();
 
     let request = human_money_core::wallet::MultiTransferRequest {
         recipient_id: user_id.clone(),
@@ -826,18 +925,39 @@ fn test_balances_are_summable_behavior() {
         contact_card_json: None,
     };
 
-    let bundle_res = service_sender.create_transfer_bundle(request, &standards_map, None, Some("pwd")).unwrap();
+    let bundle_res = service_sender
+        .create_transfer_bundle(request, &standards_map, None, Some("pwd"))
+        .unwrap();
 
     // 5. Process bundle in Recipient wallet
-    let result = service.receive_bundle(&bundle_res.bundle_bytes, &standards_map, None, Some("pwd"), false).unwrap();
+    let result = service
+        .receive_bundle(
+            &bundle_res.bundle_bytes,
+            &standards_map,
+            None,
+            Some("pwd"),
+            false,
+        )
+        .unwrap();
 
     // 6. ASSERT TransferSummary
     // Summable (EUR): 10.0 + 10.0 = 20.0 (in summable_amounts)
     // Note: current_amount in summaries is formatted with 4 decimal places, hence "20.00"
-    assert_eq!(result.transfer_summary.summable_amounts.get("EUR").unwrap(), "20.00");
+    assert_eq!(
+        result.transfer_summary.summable_amounts.get("EUR").unwrap(),
+        "20.00"
+    );
     assert!(!result.transfer_summary.countable_items.contains_key("EUR"));
 
     // Non-Summable (ITEM): 2 items (in countable_items)
-    assert_eq!(*result.transfer_summary.countable_items.get("ITEM").unwrap(), 2);
-    assert!(!result.transfer_summary.summable_amounts.contains_key("ITEM"));
+    assert_eq!(
+        *result.transfer_summary.countable_items.get("ITEM").unwrap(),
+        2
+    );
+    assert!(
+        !result
+            .transfer_summary
+            .summable_amounts
+            .contains_key("ITEM")
+    );
 }

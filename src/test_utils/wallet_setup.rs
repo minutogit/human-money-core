@@ -1,16 +1,19 @@
+use super::ACTORS;
+use super::voucher_setup::{create_guarantor_signature_data, create_voucher_for_manipulation};
 use crate::app_service::{AppService, ProfileInfo};
 use crate::models::conflict::{ActiveGossipState, KnownFingerprints, OwnFingerprints, ProofStore};
 use crate::models::profile::{BundleMetadataStore, PublicProfile, UserProfile, VoucherStore};
 use crate::models::voucher::{Address, ValueDefinition};
 use crate::models::voucher_standard_definition::VoucherStandardDefinition;
+use crate::services::bundle_processor;
 use crate::services::crypto::{create_user_id, generate_ed25519_keypair_for_tests, get_hash};
 use crate::services::mnemonic::MnemonicLanguage;
 use crate::services::utils::to_canonical_json;
-use crate::services::bundle_processor;
-use super::ACTORS;
-use super::voucher_setup::{create_guarantor_signature_data, create_voucher_for_manipulation};
 use crate::wallet::Wallet;
-use crate::{UserIdentity, VoucherCoreError, VoucherInstance, VoucherStatus, models::signature::DetachedSignature, models::voucher::Voucher};
+use crate::{
+    UserIdentity, VoucherCoreError, VoucherInstance, VoucherStatus,
+    models::signature::DetachedSignature, models::voucher::Voucher,
+};
 use std::path::Path;
 
 #[allow(dead_code)]
@@ -113,16 +116,10 @@ pub fn add_voucher_to_wallet(
     );
 
     if with_valid_guarantors {
-        let sig_data1 = create_guarantor_signature_data(
-            &ACTORS.guarantor1.identity,
-            "1",
-            &voucher.voucher_id,
-        );
-        let sig_data2 = create_guarantor_signature_data(
-            &ACTORS.guarantor2.identity,
-            "2",
-            &voucher.voucher_id,
-        );
+        let sig_data1 =
+            create_guarantor_signature_data(&ACTORS.guarantor1.identity, "1", &voucher.voucher_id);
+        let sig_data2 =
+            create_guarantor_signature_data(&ACTORS.guarantor2.identity, "2", &voucher.voucher_id);
 
         let details1 = match &sig_data1 {
             DetachedSignature::Signature(s) => s.details.clone(),

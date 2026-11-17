@@ -47,7 +47,6 @@
 //!   disk, so deleting (or injecting) whole records is detected instead of
 //!   silently serving a rolled-back history. The manifest is sealed under the
 //!   same key source, making undetected manifest edits impossible.
-use crate::storage::StorageError;
 use crate::models::voucher::Transaction;
 use crate::models::voucher::Voucher;
 use crate::models::voucher_standard_definition::VoucherStandardDefinition;
@@ -55,6 +54,7 @@ use crate::services::crypto::symmetric::{
     decrypt_data, decrypt_symmetric_password, encrypt_data, encrypt_symmetric_password,
 };
 use crate::services::utils::to_canonical_json;
+use crate::storage::StorageError;
 use base64::{Engine as _, engine::general_purpose};
 use rand_core::{OsRng, RngCore};
 use std::{fs, path::Path, path::PathBuf};
@@ -82,19 +82,14 @@ fn write_atomic_archive(dest: &Path, data: &[u8]) -> Result<(), StorageError> {
     let nonce = hex::encode(nonce_bytes);
     let tmp = dest.with_file_name(format!(
         "{}.tmp.{}",
-        dest.file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("tmp"),
+        dest.file_name().and_then(|n| n.to_str()).unwrap_or("tmp"),
         nonce
     ));
     #[cfg(not(target_arch = "wasm32"))]
     {
         use std::fs::OpenOptions;
         use std::io::Write;
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)?;
+        let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
         f.write_all(data)?;
         f.sync_all()?;
     }
@@ -102,10 +97,7 @@ fn write_atomic_archive(dest: &Path, data: &[u8]) -> Result<(), StorageError> {
     {
         use std::fs::OpenOptions;
         use std::io::Write;
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)?;
+        let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
         f.write_all(data)?;
     }
     fs::rename(&tmp, dest)?;
@@ -205,15 +197,22 @@ impl FileVoucherArchive {
                 return Err(StorageError::EmptyPassword);
             }
             ArchiveKeySource::RawKey(key) if key.iter().all(|&b| b == 0) => {
-                return Err(StorageError::InvariantViolation { message: "Refusing to seal archive records under a degenerate all-zero key.".to_string() });
+                return Err(StorageError::InvariantViolation {
+                    message: "Refusing to seal archive records under a degenerate all-zero key."
+                        .to_string(),
+                });
             }
             _ => {}
         }
 
         match &self.key_source {
             ArchiveKeySource::Password(password) => {
-                let (ciphertext, salt) = encrypt_symmetric_password(plaintext, password)
-                    .map_err(|e| StorageError::EncryptionFailed { reason: format!("Archive encryption failed: {}", e) })?;
+                let (ciphertext, salt) =
+                    encrypt_symmetric_password(plaintext, password).map_err(|e| {
+                        StorageError::EncryptionFailed {
+                            reason: format!("Archive encryption failed: {}", e),
+                        }
+                    })?;
                 Ok(serde_json::json!({
                     "format": FORMAT_ID,
                     "kdf": KDF_PBKDF2_SHA512,
@@ -222,8 +221,10 @@ impl FileVoucherArchive {
                 }))
             }
             ArchiveKeySource::RawKey(key) => {
-                let ciphertext = encrypt_data(key, plaintext)
-                    .map_err(|e| StorageError::EncryptionFailed { reason: format!("Archive encryption failed: {}", e) })?;
+                let ciphertext =
+                    encrypt_data(key, plaintext).map_err(|e| StorageError::EncryptionFailed {
+                        reason: format!("Archive encryption failed: {}", e),
+                    })?;
                 Ok(serde_json::json!({
                     "format": FORMAT_ID,
                     "kdf": KDF_RAW,
@@ -285,14 +286,19 @@ impl FileVoucherArchive {
                     path.display()
                 ))
             })?;
-        let ciphertext = general_purpose::STANDARD.decode(ciphertext_b64).map_err(|_| {
-            StorageError::IntegrityViolation(format!(
-                "Archive record {} contains corrupt ciphertext material.",
-                path.display()
-            ))
-        })?;
+        let ciphertext = general_purpose::STANDARD
+            .decode(ciphertext_b64)
+            .map_err(|_| {
+                StorageError::IntegrityViolation(format!(
+                    "Archive record {} contains corrupt ciphertext material.",
+                    path.display()
+                ))
+            })?;
 
-        let kdf = value.get("kdf").and_then(|v| v.as_str()).unwrap_or_default();
+        let kdf = value
+            .get("kdf")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default();
 
         match kdf {
             KDF_PBKDF2_SHA512 => {
@@ -559,7 +565,8 @@ impl FileVoucherArchive {
 
         if !manifest_path.exists() {
             if actual.len() <= 1 {
-                return self.write_manifest(voucher_dir, Self::collect_manifest_entries(voucher_dir)?);
+                return self
+                    .write_manifest(voucher_dir, Self::collect_manifest_entries(voucher_dir)?);
             }
             return Err(StorageError::IntegrityViolation(format!(
                 "Refusing to bootstrap archive manifest for {}: directory \
@@ -588,8 +595,7 @@ impl FileVoucherArchive {
                 let path = voucher_dir.join(format!("{}.json", extra));
                 self.read_record(&path)?;
             }
-            return self
-                .write_manifest(voucher_dir, Self::collect_manifest_entries(voucher_dir)?);
+            return self.write_manifest(voucher_dir, Self::collect_manifest_entries(voucher_dir)?);
         }
 
         Err(StorageError::IntegrityViolation(format!(
@@ -628,7 +634,10 @@ fn validate_archive_id(id: &str, field_name: &str) -> Result<(), StorageError> {
             reason: format!("{field_name} contains path traversal characters"),
         });
     }
-    if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+    if !id
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
         return Err(StorageError::InvalidItemName {
             name: id.to_string(),
             reason: format!("{field_name} contains invalid non-alphanumeric characters"),
@@ -648,9 +657,13 @@ impl FileVoucherArchive {
         validate_archive_id(&voucher.voucher_id, "voucher_id")?;
 
         // Each state is uniquely identified by the ID of the last transaction.
-        let last_tx = voucher.transactions.last().ok_or_else(|| {
-            StorageError::InvariantViolation { message: "Cannot archive voucher with no transactions.".to_string() }
-        })?;
+        let last_tx =
+            voucher
+                .transactions
+                .last()
+                .ok_or_else(|| StorageError::InvariantViolation {
+                    message: "Cannot archive voucher with no transactions.".to_string(),
+                })?;
 
         // Validate t_id against path traversal
         validate_archive_id(&last_tx.t_id, "t_id")?;
@@ -708,8 +721,7 @@ impl FileVoucherArchive {
 
         // Decrypt and verify every archived state of this voucher. Any integrity
         // violation aborts the lookup (detect-before-deserialize invariant).
-        let mut expected: Vec<String> =
-            expected_entries.iter().map(|e| e.id.clone()).collect();
+        let mut expected: Vec<String> = expected_entries.iter().map(|e| e.id.clone()).collect();
         expected.sort();
         let actual = Self::collect_record_ids(&voucher_dir)?;
         if actual != expected {
@@ -740,18 +752,18 @@ impl FileVoucherArchive {
             if path.is_file() && path.extension().is_some_and(|s| s == "json") {
                 let bytes = fs::read(&path)?;
                 if let Some(stem) = path.file_stem().and_then(|s| s.to_str())
-                    && let Some(expected_hash) = hash_by_id.get(stem) {
-                        let actual_hash =
-                            crate::services::crypto::get_hash(&bytes);
-                        if actual_hash != *expected_hash {
-                            return Err(StorageError::IntegrityViolation(format!(
-                                "Archive record {} does not match its sealed \
+                    && let Some(expected_hash) = hash_by_id.get(stem)
+                {
+                    let actual_hash = crate::services::crypto::get_hash(&bytes);
+                    if actual_hash != *expected_hash {
+                        return Err(StorageError::IntegrityViolation(format!(
+                            "Archive record {} does not match its sealed \
                                  manifest entry (content substituted or rolled \
                                  back).",
-                                path.display()
-                            )));
-                        }
+                            path.display()
+                        )));
                     }
+                }
                 states.push(self.decode_record(&bytes, &path)?);
             }
         }

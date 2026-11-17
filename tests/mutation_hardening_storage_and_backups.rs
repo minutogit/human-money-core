@@ -6,7 +6,7 @@
 //! - WalletTransaction::recover active fork lock preservation (preventing restoration of unlocked seals)
 //! - WalletTransaction::recover idempotent commit marker verification (generation and path consistency)
 
-use base64::{engine::general_purpose::STANDARD, Engine};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use human_money_core::{
     app_service::AppService,
     models::{
@@ -16,16 +16,14 @@ use human_money_core::{
     services::{crypto, mnemonic::MnemonicLanguage},
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use std::{
-    collections::BTreeMap,
-    fs,
-    path::Path,
-};
+use std::{collections::BTreeMap, fs, path::Path};
 use tempfile::tempdir;
 
 const PASSWORD: &str = "hardening-test-password-123";
-const PHRASE_ALICE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-const PHRASE_BOB: &str = "legal winner thank year wave sausage worth useful legal winner thank yellow";
+const PHRASE_ALICE: &str =
+    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+const PHRASE_BOB: &str =
+    "legal winner thank year wave sausage worth useful legal winner thank yellow";
 
 mod base64_serde {
     use super::*;
@@ -106,12 +104,7 @@ fn extract_master_key(wallet_path: &Path, password: &str) -> [u8; 32] {
     master.try_into().expect("32 byte key")
 }
 
-fn write_journal(
-    wallet_path: &Path,
-    master_key: &[u8; 32],
-    key_profile: &[u8],
-    undo: &Undo,
-) {
+fn write_journal(wallet_path: &Path, master_key: &[u8; 32], key_profile: &[u8], undo: &Undo) {
     let plain = serde_json::to_vec(undo).expect("encode undo");
     let encrypted_store_payload =
         crypto::encrypt_data(master_key, &plain).expect("encrypt undo payload");
@@ -215,7 +208,7 @@ fn test_inspect_backup_sync_state_strictly_matches_unlocked_user() {
             PASSWORD,
             MnemonicLanguage::English,
             "dev-b".into(),
-        true,
+            true,
         )
         .expect("create bob");
 
@@ -459,7 +452,10 @@ fn test_wallet_transaction_validate_file_entry_bounds_and_paths() {
     {
         let mut files = BTreeMap::new();
         files.insert("profile.enc".to_string(), SavedFile(key_profile.clone()));
-        files.insert("malicious_shell.sh".to_string(), SavedFile(b"#!/bin/sh".to_vec()));
+        files.insert(
+            "malicious_shell.sh".to_string(),
+            SavedFile(b"#!/bin/sh".to_vec()),
+        );
         let undo = Undo {
             version: 1,
             wallet_path: canonical_path.clone(),

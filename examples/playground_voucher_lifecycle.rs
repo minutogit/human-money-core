@@ -19,12 +19,12 @@
 //! 6. **Verification:** The new balances are verified for both participants.
 //! 7. **Raw Data Output:** The final voucher state is printed as JSON.
 
+use human_money_core::MnemonicLanguage;
 use human_money_core::app_service::AppService;
 use human_money_core::models::secure_container::{ContainerConfig, PrivacyMode};
 use human_money_core::models::voucher::ValueDefinition;
 use human_money_core::models::voucher_standard_definition::VoucherStandardDefinition;
 use human_money_core::{NewVoucherData, VoucherStatus};
-use human_money_core::MnemonicLanguage;
 use std::collections::HashMap;
 use tempfile::tempdir;
 
@@ -243,8 +243,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ..Default::default()
     };
     service_creator.unlock_session(password, 60).unwrap();
-    let created_voucher =
-        service_creator.create_new_voucher(&standard_toml, voucher_data, None)?;
+    let created_voucher = service_creator.create_new_voucher(&standard_toml, voucher_data, None)?;
 
     let summary = service_creator
         .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))?
@@ -262,7 +261,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // **Part A: Guarantor 1**
     println!("\n  -> Ersteller sendet Signaturanfrage an Bürge 1...");
-    let _request_bundle_to_g1 = service_creator.create_signing_request_bundle(&local_id, ContainerConfig::TargetDid(g1_id.clone(), PrivacyMode::TrialDecryption))?;
+    let _request_bundle_to_g1 = service_creator.create_signing_request_bundle(
+        &local_id,
+        ContainerConfig::TargetDid(g1_id.clone(), PrivacyMode::TrialDecryption),
+    )?;
     // In a real app, request_bundle_to_g1 would be transferred e.g. via QR code.
 
     println!("  -> Bürge 1 empfängt die Anfrage, signiert und sendet die Signatur zurück...");
@@ -295,7 +297,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // **Part B: Guarantor 2**
     println!("\n  -> Ersteller sendet Signaturanfrage an Bürge 2...");
-    let _request_bundle_to_g2 = service_creator.create_signing_request_bundle(&local_id, ContainerConfig::TargetDid(g2_id.clone(), PrivacyMode::TrialDecryption))?;
+    let _request_bundle_to_g2 = service_creator.create_signing_request_bundle(
+        &local_id,
+        ContainerConfig::TargetDid(g2_id.clone(), PrivacyMode::TrialDecryption),
+    )?;
 
     println!("  -> Bürge 2 empfängt, signiert und sendet zurück...");
     let response_bundle_from_g2 = service_g2.create_detached_signature_response_bundle(
@@ -326,7 +331,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // --- 5. Partial transfer ---
     println!("\n--- SCHRITT 5: Ersteller sendet 25 Minuto an den Empfänger ---");
     let mut standards_map = HashMap::new();
-    standards_map.insert(standard.immutable.identity.uuid.clone(), standard_toml.clone());
+    standards_map.insert(
+        standard.immutable.identity.uuid.clone(),
+        standard_toml.clone(),
+    );
 
     let request = human_money_core::wallet::MultiTransferRequest {
         recipient_id: recipient_id.clone(),
@@ -341,7 +349,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         contact_card_json: None,
     };
     let mut standards_toml = std::collections::HashMap::new();
-    standards_toml.insert(standard.immutable.identity.uuid.clone(), standard_toml.clone());
+    standards_toml.insert(
+        standard.immutable.identity.uuid.clone(),
+        standard_toml.clone(),
+    );
     let human_money_core::wallet::CreateBundleResult {
         bundle_bytes: transfer_bundle,
         ..
@@ -349,10 +360,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // --- 6. Balance verification ---
     println!("\n--- SCHRITT 6: Empfänger erhält das Bundle und Kontostände werden geprüft ---");
-    service_recipient.receive_bundle(&transfer_bundle, &standards_map, None, Some(password), false)?;
+    service_recipient.receive_bundle(
+        &transfer_bundle,
+        &standards_map,
+        None,
+        Some(password),
+        false,
+    )?;
 
-    let balance_creator = service_creator.with_wallet_and_identity(|w, id| w.get_total_balance_by_currency(Some(id)))?;
-    let balance_recipient = service_recipient.with_wallet_and_identity(|w, id| w.get_total_balance_by_currency(Some(id)))?;
+    let balance_creator = service_creator
+        .with_wallet_and_identity(|w, id| w.get_total_balance_by_currency(Some(id)))?;
+    let balance_recipient = service_recipient
+        .with_wallet_and_identity(|w, id| w.get_total_balance_by_currency(Some(id)))?;
 
     println!("   -> Kontostand Ersteller: {:?}", balance_creator);
     println!("   -> Kontostand Empfänger: {:?}", balance_recipient);
@@ -395,7 +414,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         contact_card_json: None,
     };
     let mut standards_toml = std::collections::HashMap::new();
-    standards_toml.insert(standard.immutable.identity.uuid.clone(), standard_toml.clone());
+    standards_toml.insert(
+        standard.immutable.identity.uuid.clone(),
+        standard_toml.clone(),
+    );
     let human_money_core::wallet::CreateBundleResult {
         bundle_bytes: transfer_bundle_to_charlie,
         ..
@@ -411,8 +433,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
 
     // Verify final balances
-    let balance_recipient_after_send = service_recipient.with_wallet_and_identity(|w, id| w.get_total_balance_by_currency(Some(id)))?;
-    let balance_charlie = service_charlie.with_wallet_and_identity(|w, id| w.get_total_balance_by_currency(Some(id)))?;
+    let balance_recipient_after_send = service_recipient
+        .with_wallet_and_identity(|w, id| w.get_total_balance_by_currency(Some(id)))?;
+    let balance_charlie = service_charlie
+        .with_wallet_and_identity(|w, id| w.get_total_balance_by_currency(Some(id)))?;
     println!(
         "   -> Kontostand Empfänger (jetzt Sender): {:?}",
         balance_recipient_after_send
@@ -441,8 +465,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))?
         .pop()
         .unwrap();
-    let charlie_voucher_details =
-        service_charlie.with_wallet(|w| w.get_voucher_details(&charlie_summary.local_instance_id))??;
+    let charlie_voucher_details = service_charlie
+        .with_wallet(|w| w.get_voucher_details(&charlie_summary.local_instance_id))??;
     println!(
         "{}",
         serde_json::to_string_pretty(&charlie_voucher_details.voucher)?

@@ -6,7 +6,10 @@ use crate::{
         AnchorManifest, CheckoutReleaseVerdict, DurablePurchaseBinding, L2ProcessingOutcome,
         LockEntry, LockPubKey, LockReceipt, ServerEntry, SyncLockBatchRequest,
     },
-    services::{bundle_processor, conflict_manager, l2_gateway, trap_manager, voucher_validation::StandardRegistry},
+    services::{
+        bundle_processor, conflict_manager, l2_gateway, trap_manager,
+        voucher_validation::StandardRegistry,
+    },
 };
 use humoco_proto::{derive_slot, retention_covers};
 use rand_core::{OsRng, RngCore};
@@ -327,7 +330,13 @@ impl AppService {
         now_ms: u64,
         known_head_receipts: &HashMap<LockPubKey, LockReceipt>,
         password: Option<&str>,
-    ) -> Result<(CheckoutChallengeContext, Vec<(ServerEntry, SyncLockBatchRequest)>), Error> {
+    ) -> Result<
+        (
+            CheckoutChallengeContext,
+            Vec<(ServerEntry, SyncLockBatchRequest)>,
+        ),
+        Error,
+    > {
         let context = self.begin_checkout_purchase(purchase_id, bundle_data, now_ms, password)?;
         let bundle = self.with_unlocked_ref(|_wallet, identity, _storage| {
             bundle_processor::open_and_verify_bundle(identity, bundle_data)
@@ -442,9 +451,9 @@ impl AppService {
                     independently_pinned_creator_keys,
                 );
                 let new_qcs = match &eval_outcome {
-                    L2ProcessingOutcome::Confirmed { quorum_certificates } => {
-                        quorum_certificates.clone()
-                    }
+                    L2ProcessingOutcome::Confirmed {
+                        quorum_certificates,
+                    } => quorum_certificates.clone(),
                     L2ProcessingOutcome::Yellow { reason }
                     | L2ProcessingOutcome::Quarantined { reason } => {
                         return TransactionOutcome::Rollback(invalid(reason));
@@ -510,7 +519,8 @@ impl AppService {
                 if !wallet.profile.mark_checkout_purchase_completed(purchase_id) {
                     return TransactionOutcome::Rollback(invalid("purchase disappeared"));
                 }
-                if let Some(purchase_mut) = wallet.profile.l2_checkout_purchases.get_mut(purchase_id)
+                if let Some(purchase_mut) =
+                    wallet.profile.l2_checkout_purchases.get_mut(purchase_id)
                 {
                     purchase_mut.imported_local_instance_id = Some(imported_id.clone());
                 }
@@ -573,7 +583,8 @@ impl AppService {
                     continue;
                 };
 
-                let local_fp = conflict_manager::create_fingerprint_for_transaction(hop_tx, voucher)?;
+                let local_fp =
+                    conflict_manager::create_fingerprint_for_transaction(hop_tx, voucher)?;
                 let voucher_clone = voucher.clone();
                 let hop_clone = hop_tx.clone();
                 let ds_tag_str = competing_fp.ds_tag.clone();
@@ -584,16 +595,25 @@ impl AppService {
                         .foreign_fingerprints
                         .entry(ds_tag_str.clone())
                         .or_default();
-                    if !entry.iter().any(|existing| existing.t_id == competing_fp.t_id) {
+                    if !entry
+                        .iter()
+                        .any(|existing| existing.t_id == competing_fp.t_id)
+                    {
                         entry.push(competing_fp.clone());
                     }
 
                     // Attempt direct SST V4 offender attribution if both spends are present.
-                    let eph_bytes =
-                        crate::services::crypto::decode_bs58_fixed::<32>(&local_fp.sender_ephemeral_pub, "eph");
+                    let eph_bytes = crate::services::crypto::decode_bs58_fixed::<32>(
+                        &local_fp.sender_ephemeral_pub,
+                        "eph",
+                    );
                     let offender_id = if let Ok(eph) = eph_bytes
-                        && let Ok(pt) =
-                            trap_manager::extract_sst_identity(&ds_tag_str, &eph, &local_fp, &competing_fp)
+                        && let Ok(pt) = trap_manager::extract_sst_identity(
+                            &ds_tag_str,
+                            &eph,
+                            &local_fp,
+                            &competing_fp,
+                        )
                         && let Ok(pk) =
                             ed25519_dalek::VerifyingKey::from_bytes(&pt.compress().to_bytes())
                         && let Ok(did) = crate::services::crypto::create_user_id(&pk, None)
@@ -701,8 +721,12 @@ mod tests {
 
         let sender_pw = "sender-pass";
         let receiver_pw = "receiver-pass";
-        let (mut sender, _) =
-            setup_service_with_profile(&dir.path().join("sender"), &ACTORS.alice, "Alice", sender_pw);
+        let (mut sender, _) = setup_service_with_profile(
+            &dir.path().join("sender"),
+            &ACTORS.alice,
+            "Alice",
+            sender_pw,
+        );
         let (receiver, _) = setup_service_with_profile(
             &dir.path().join("receiver"),
             &ACTORS.bob,
@@ -828,8 +852,12 @@ mod tests {
             "gen_pub",
         )
         .unwrap();
-        let root_mig_sig =
-            l2_gateway::sign_root_mig_auth(&fix.creator_mig_sk, &fix.anchor_id, &root_slot, &gen_pub);
+        let root_mig_sig = l2_gateway::sign_root_mig_auth(
+            &fix.creator_mig_sk,
+            &fix.anchor_id,
+            &root_slot,
+            &gen_pub,
+        );
         fix.sender
             .register_l2_root_mig_sig(&init.t_id, root_mig_sig, Some(fix.sender_pw))
             .unwrap();
@@ -981,7 +1009,12 @@ mod tests {
             .unwrap();
         assert!(!replay.newly_committed);
         assert!(replay.verdict.is_goods_release_authorized);
-        let _ = (&fix.standard, &fix.standard_hash, &fix.manifest, &fix.tickets);
+        let _ = (
+            &fix.standard,
+            &fix.standard_hash,
+            &fix.manifest,
+            &fix.tickets,
+        );
     }
 
     #[test]
@@ -1039,8 +1072,12 @@ mod tests {
             "gen_pub",
         )
         .unwrap();
-        let root_mig_sig =
-            l2_gateway::sign_root_mig_auth(&fix.creator_mig_sk, &fix.anchor_id, &root_slot, &gen_pub);
+        let root_mig_sig = l2_gateway::sign_root_mig_auth(
+            &fix.creator_mig_sk,
+            &fix.anchor_id,
+            &root_slot,
+            &gen_pub,
+        );
         fix.sender
             .register_l2_root_mig_sig(&init.t_id, root_mig_sig, Some(fix.sender_pw))
             .unwrap();

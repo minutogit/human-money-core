@@ -85,7 +85,8 @@ impl DetachedSignature {
                                     merged_details.gender = profile_details.gender.clone();
                                 }
                                 if profile_details.organization.is_some() {
-                                    merged_details.organization = profile_details.organization.clone();
+                                    merged_details.organization =
+                                        profile_details.organization.clone();
                                 }
                                 if profile_details.community.is_some() {
                                     merged_details.community = profile_details.community.clone();
@@ -100,7 +101,8 @@ impl DetachedSignature {
                                     merged_details.url = profile_details.url.clone();
                                 }
                                 if profile_details.coordinates.is_some() {
-                                    merged_details.coordinates = profile_details.coordinates.clone();
+                                    merged_details.coordinates =
+                                        profile_details.coordinates.clone();
                                 }
                                 if profile_details.address.is_some() {
                                     merged_details.address = profile_details.address.clone();
@@ -192,10 +194,13 @@ impl DetachedSignature {
         }
 
         let public_key = get_pubkey_from_user_id(&signer_id)?;
-        let signature_array = crate::services::crypto::decode_bs58_fixed::<64>(&signature_b58, "signature")
-            .map_err(|e| {
-                VoucherCoreError::Validation(ValidationError::SignatureDecodeError(e.to_string()))
-            })?;
+        let signature_array = crate::services::crypto::decode_bs58_fixed::<64>(
+            &signature_b58,
+            "signature",
+        )
+        .map_err(|e| {
+            VoucherCoreError::Validation(ValidationError::SignatureDecodeError(e.to_string()))
+        })?;
         let signature = ed25519_dalek::Signature::from_bytes(&signature_array);
 
         if !verify_ed25519(&public_key, expected_sig_id.as_bytes(), &signature) {

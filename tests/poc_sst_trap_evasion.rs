@@ -8,12 +8,13 @@ use curve25519_dalek::scalar::Scalar;
 use human_money_core::models::conflict::TransactionFingerprint;
 use human_money_core::models::voucher::TrapData;
 use human_money_core::services::crypto::{
-    derive_stealth_ephemeral_point, derive_stealth_secret_key, ed25519_pk_to_curve_point,
-    get_hash, get_secret_scalar, EphemeralKey,
+    EphemeralKey, derive_stealth_ephemeral_point, derive_stealth_secret_key,
+    ed25519_pk_to_curve_point, get_hash, get_secret_scalar,
 };
 use human_money_core::services::trap_manager::{
-    compute_sst_challenge, compute_tau, compute_trap_message_mu, extract_sst_identity,
-    generate_sst_trap, sst_scalar, verify_sst_witness, SST_DOMAIN_STEALTH_BLIND, TrapWitness,
+    SST_DOMAIN_STEALTH_BLIND, TrapWitness, compute_sst_challenge, compute_tau,
+    compute_trap_message_mu, extract_sst_identity, generate_sst_trap, sst_scalar,
+    verify_sst_witness,
 };
 use rand::RngCore;
 
@@ -76,7 +77,9 @@ fn malicious_sst_trap(
             s_sig: bs58::encode(s_sig.as_bytes()).into_string(),
             m_r: bs58::encode(m_r.compress().as_bytes()).into_string(),
             m_s: bs58::encode(m_s.as_bytes()).into_string(),
-            ..generate_sst_trap(sk, ds_tag, eph, t_id, "", &[0; 32]).unwrap().1
+            ..generate_sst_trap(sk, ds_tag, eph, t_id, "", &[0; 32])
+                .unwrap()
+                .1
         },
     )
 }
@@ -96,7 +99,8 @@ fn poc_fresh_nonce_per_fork_evades_identity_extraction() {
     let t_b = bs58::encode(rand32()).into_string();
 
     // Fork A: completely honest generation.
-    let (trap_a, mut wit_a) = generate_sst_trap(&attacker, &ds_tag, &eph, &t_a, "", &[0u8; 32]).unwrap();
+    let (trap_a, mut wit_a) =
+        generate_sst_trap(&attacker, &ds_tag, &eph, &t_a, "", &[0u8; 32]).unwrap();
     // Fork B: modified client with fresh random nonce/masks.
     let (trap_b, wit_b) = malicious_sst_trap(&attacker, &ds_tag, &eph, &t_b);
 
@@ -141,7 +145,10 @@ fn poc_retained_recipient_seed_cross_identity_fork_evades_extraction() {
 
     // Bob derives his stealth key using his private signing key and the seed
     let (bob_scalar, bob_point, bob_vk) = derive_stealth_secret_key(&bob, &recipient_seed).unwrap();
-    assert_eq!(bob_point, p_eph, "Bob derives the exact public point Alice committed to");
+    assert_eq!(
+        bob_point, p_eph,
+        "Bob derives the exact public point Alice committed to"
+    );
     assert_eq!(
         get_hash(bob_vk.as_bytes()),
         expected_anchor,
@@ -223,6 +230,7 @@ fn ed25519_sign_randomized(sk: &ed25519_dalek::SigningKey, msg: &[u8]) -> [u8; 6
 /// carry DIFFERENT ds_tags -> no collision, no trap, no detection at all.
 #[test]
 fn poc_genesis_resignature_creates_two_uncolliding_copies() {
+    use human_money_core::NewVoucherData;
     use human_money_core::models::profile::PublicProfile;
     use human_money_core::models::voucher::ValueDefinition;
     use human_money_core::models::voucher_standard_definition::PrivacyMode;
@@ -231,9 +239,8 @@ fn poc_genesis_resignature_creates_two_uncolliding_copies() {
     };
     use human_money_core::services::voucher_validation::validate_voucher_against_standard;
     use human_money_core::test_utils::{
-        create_custom_standard, derive_holder_key, ACTORS, FREETALER_STANDARD,
+        ACTORS, FREETALER_STANDARD, create_custom_standard, derive_holder_key,
     };
-    use human_money_core::NewVoucherData;
 
     let (standard, standard_hash) = create_custom_standard(&FREETALER_STANDARD.0, |s| {
         s.immutable.features.privacy_mode = PrivacyMode::Public;
@@ -301,20 +308,25 @@ fn poc_genesis_resignature_creates_two_uncolliding_copies() {
     validate_voucher_against_standard(&branch_a, &standard).expect("branch A valid");
     validate_voucher_against_standard(&branch_b, &standard).expect("branch B valid");
 
-    let fp_a =
-        create_fingerprint_for_transaction(branch_a.transactions.last().unwrap(), &branch_a)
-            .unwrap();
-    let fp_b =
-        create_fingerprint_for_transaction(branch_b.transactions.last().unwrap(), &branch_b)
-            .unwrap();
-    assert_eq!(fp_a.ds_tag, fp_b.ds_tag, "same input must produce IDENTICAL ds_tags");
+    let fp_a = create_fingerprint_for_transaction(branch_a.transactions.last().unwrap(), &branch_a)
+        .unwrap();
+    let fp_b = create_fingerprint_for_transaction(branch_b.transactions.last().unwrap(), &branch_b)
+        .unwrap();
+    assert_eq!(
+        fp_a.ds_tag, fp_b.ds_tag,
+        "same input must produce IDENTICAL ds_tags"
+    );
 
     let own = human_money_core::models::conflict::OwnFingerprints {
-        history: [(fp_a.ds_tag.clone(), vec![fp_a.clone()])].into_iter().collect(),
+        history: [(fp_a.ds_tag.clone(), vec![fp_a.clone()])]
+            .into_iter()
+            .collect(),
         ..Default::default()
     };
     let known = human_money_core::models::conflict::KnownFingerprints {
-        local_history: [(fp_b.ds_tag.clone(), vec![fp_b.clone()])].into_iter().collect(),
+        local_history: [(fp_b.ds_tag.clone(), vec![fp_b.clone()])]
+            .into_iter()
+            .collect(),
         ..Default::default()
     };
     let result = check_for_double_spend(&own, &known);
@@ -411,5 +423,3 @@ fn poc_mixed_local_and_gossip_proof_omits_trap_data_and_fails_import() {
         "Proof produced from 1 local tx + 1 gossip fingerprint must pass Gate 3b on import!"
     );
 }
-
-

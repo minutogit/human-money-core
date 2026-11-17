@@ -20,7 +20,6 @@ lazy_static! {
     pub static ref ACTORS: actors::TestActors = actors::init_actors();
 }
 
-
 #[cfg(test)]
 mod tests {
     use crate::services::utils::{get_current_timestamp, get_timestamp};

@@ -39,12 +39,11 @@ use human_money_core::test_utils;
 use human_money_core::error::ValidationError;
 use human_money_core::services::crypto::get_hash;
 use human_money_core::test_utils::{
-    ACTORS, MINUTO_STANDARD, FREETALER_STANDARD, create_custom_standard, setup_in_memory_wallet,
+    ACTORS, FREETALER_STANDARD, MINUTO_STANDARD, create_custom_standard, setup_in_memory_wallet,
 };
 use human_money_core::{
     Collateral, NewVoucherData, Transaction, ValueDefinition, Voucher, VoucherCoreError,
-    VoucherInstance, VoucherStatus, crypto,
-    models::profile::PublicProfile, to_canonical_json,
+    VoucherInstance, VoucherStatus, crypto, models::profile::PublicProfile, to_canonical_json,
     validate_voucher_against_standard,
 };
 use rust_decimal::Decimal;
@@ -75,7 +74,8 @@ fn test_full_creation_and_validation_cycle() {
         voucher_data,
         &minuto_standard_with_rounding,
         &standard_hash,
-        &identity.signing_key);
+        &identity.signing_key,
+    );
     assert!(!voucher.voucher_id.is_empty());
     // CHECK: The creator signature must now be in the array.
     assert!(voucher.signatures.iter().any(|s| s.role == "creator"));
@@ -146,7 +146,8 @@ fn test_serialization_deserialization() {
         voucher_data,
         minuto_standard,
         standard_hash,
-        &identity.signing_key);
+        &identity.signing_key,
+    );
 
     // 2. Serialize to JSON
     let json_string = original_voucher.to_json_string().unwrap();
@@ -174,7 +175,8 @@ fn test_validation_fails_on_invalid_signature() {
         voucher_data,
         minuto_standard,
         standard_hash,
-        &identity.signing_key);
+        &identity.signing_key,
+    );
 
     // Add required guarantors to make the voucher valid BEFORE we tamper with it.
     // Otherwise validation would already fail due to missing guarantors.
@@ -230,7 +232,6 @@ fn test_validation_fails_on_missing_required_field() {
     // 2. Tamper with the standard at runtime to add a custom rule
     // that enforces the presence of the optional field `creator.phone`.
     let mut standard = minuto_standard.clone();
-    
 
     standard.immutable.custom_rules.insert(
         "creator_phone_required".to_string(),
@@ -250,7 +251,8 @@ fn test_validation_fails_on_missing_required_field() {
         voucher_data,
         &standard,
         &new_hash,
-        &identity.signing_key);
+        &identity.signing_key,
+    );
 
     // Add valid guarantors so validation does not fail on count
     // before the content rule is even evaluated.
@@ -294,11 +296,12 @@ fn test_validation_fails_on_inconsistent_unit() {
     let voucher_data = human_money_core::test_utils::create_minuto_voucher_data(creator);
 
     let mut standard_obj = FREETALER_STANDARD.0.clone();
-    standard_obj.immutable.features.privacy_mode = human_money_core::models::voucher_standard_definition::PrivacyMode::Public;
+    standard_obj.immutable.features.privacy_mode =
+        human_money_core::models::voucher_standard_definition::PrivacyMode::Public;
     let mut standard_to_hash = standard_obj.clone();
     standard_to_hash.signature = None;
     let standard_hash_val = human_money_core::services::crypto::get_hash(
-        human_money_core::services::utils::to_canonical_json(&standard_to_hash.immutable).unwrap()
+        human_money_core::services::utils::to_canonical_json(&standard_to_hash.immutable).unwrap(),
     );
     let freetaler_standard = &standard_obj;
     let standard_hash = &standard_hash_val;
@@ -306,7 +309,6 @@ fn test_validation_fails_on_inconsistent_unit() {
     // CORRECTION: The test must modify the standard BEFORE voucher creation
     // to avoid hash errors.
     let mut standard_with_rule = freetaler_standard.clone();
-    
 
     standard_with_rule.immutable.custom_rules.insert(
         "fixed_unit".to_string(),
@@ -329,7 +331,8 @@ fn test_validation_fails_on_inconsistent_unit() {
         voucher_data,
         freetaler_standard,
         standard_hash,
-        &identity.signing_key)
+        &identity.signing_key,
+    )
     .unwrap();
 
     // Tamper with the unit AFTER creation to produce an inconsistent state.
@@ -371,7 +374,8 @@ fn test_validation_fails_on_guarantor_count() {
         voucher_data,
         minuto_standard,
         standard_hash,
-        &identity.signing_key);
+        &identity.signing_key,
+    );
 
     // Remove all signatures EXCEPT the "creator" signature.
     // The voucher now has 0 guarantors (gender: 1, gender: 2).
@@ -382,7 +386,11 @@ fn test_validation_fails_on_guarantor_count() {
     match validation_result.unwrap_err() {
         // CORRECTION: Expect the correct error from CEL evaluation.
         VoucherCoreError::Validation(ValidationError::BusinessRuleViolated(msg))
-            if msg.contains("männlicher") || msg.contains("weibliche") || msg.contains("Bürg") || msg.contains("guarantor") || msg.contains("required") => {} // Correct
+            if msg.contains("männlicher")
+                || msg.contains("weibliche")
+                || msg.contains("Bürg")
+                || msg.contains("guarantor")
+                || msg.contains("required") => {} // Correct
         e => panic!(
             "Expected BusinessRuleViolated error for gender validation, but got {:?}",
             e
@@ -410,13 +418,15 @@ fn test_canonical_json_is_deterministic_and_sorted() {
         data1,
         minuto_standard,
         standard_hash,
-        &identity.signing_key);
+        &identity.signing_key,
+    );
     std::thread::sleep(std::time::Duration::from_micros(10));
     let voucher2 = self::test_utils::create_voucher_for_manipulation(
         data2,
         minuto_standard,
         standard_hash,
-        &identity.signing_key);
+        &identity.signing_key,
+    );
 
     // Verify that vouchers are NOT identical, as their timestamps
     // and derived fields (IDs, signatures) must differ.
@@ -455,7 +465,8 @@ fn test_validation_succeeds_with_extra_fields_in_json() {
         voucher_data,
         minuto_standard,
         standard_hash,
-        &identity.signing_key);
+        &identity.signing_key,
+    );
 
     // Add guarantors required for Minuto standard.
     let g1 = &ACTORS.guarantor1;
@@ -531,12 +542,18 @@ fn test_split_transaction_cycle_and_balance_check() {
     // Re-sign the mutated clone so it stays self-consistent at validation time
     // (AUDIT-M03-010 enforces signature validity when the standard enters validation).
     let (standard_obj, standard_hash_val) = create_custom_standard(&FREETALER_STANDARD.0, |s| {
-        s.immutable.features.privacy_mode = human_money_core::models::voucher_standard_definition::PrivacyMode::Public;
+        s.immutable.features.privacy_mode =
+            human_money_core::models::voucher_standard_definition::PrivacyMode::Public;
     });
     let freetaler_standard = &standard_obj;
     let standard_hash = &standard_hash_val;
-    
-    assert!(freetaler_standard.immutable.features.allow_partial_transfers);
+
+    assert!(
+        freetaler_standard
+            .immutable
+            .features
+            .allow_partial_transfers
+    );
 
     // 2. Create sender and recipient
     let sender = &ACTORS.alice;
@@ -554,13 +571,15 @@ fn test_split_transaction_cycle_and_balance_check() {
         voucher_data,
         freetaler_standard,
         standard_hash,
-        &sender.signing_key)
+        &sender.signing_key,
+    )
     .unwrap();
 
     // 4. Check initial state and balance
     assert!(validate_voucher_against_standard(&initial_voucher, freetaler_standard).is_ok());
-    let initial_balance =
-        initial_voucher.spendable_balance_for_user( &sender.user_id, freetaler_standard, None).unwrap();
+    let initial_balance = initial_voucher
+        .spendable_balance_for_user(&sender.user_id, freetaler_standard, None)
+        .unwrap();
     assert_eq!(initial_balance, dec!(100.00));
 
     // 5. Perform a split transaction: Send 30.50 to recipient
@@ -594,10 +613,12 @@ fn test_split_transaction_cycle_and_balance_check() {
     );
 
     // 7. Check balances of both parties
-    let sender_balance_after_split =
-        voucher_after_split.spendable_balance_for_user( &sender.user_id, freetaler_standard, None).unwrap();
-    let recipient_balance_after_split =
-        voucher_after_split.spendable_balance_for_user( &recipient.user_id, freetaler_standard, None).unwrap();
+    let sender_balance_after_split = voucher_after_split
+        .spendable_balance_for_user(&sender.user_id, freetaler_standard, None)
+        .unwrap();
+    let recipient_balance_after_split = voucher_after_split
+        .spendable_balance_for_user(&recipient.user_id, freetaler_standard, None)
+        .unwrap();
 
     assert_eq!(sender_balance_after_split, dec!(69.50)); // 100.00 - 30.50
     assert_eq!(recipient_balance_after_split, dec!(30.50));
@@ -618,7 +639,8 @@ fn test_split_fails_on_insufficient_funds() {
 
     // Re-signed mutated clone (see AUDIT-M03-010 note above).
     let (standard_obj, standard_hash_val) = create_custom_standard(&FREETALER_STANDARD.0, |s| {
-        s.immutable.features.privacy_mode = human_money_core::models::voucher_standard_definition::PrivacyMode::Public;
+        s.immutable.features.privacy_mode =
+            human_money_core::models::voucher_standard_definition::PrivacyMode::Public;
     });
     let freetaler_standard = &standard_obj;
     let standard_hash = &standard_hash_val;
@@ -627,7 +649,8 @@ fn test_split_fails_on_insufficient_funds() {
         voucher_data,
         freetaler_standard,
         standard_hash,
-        &sender.signing_key)
+        &sender.signing_key,
+    )
     .unwrap();
 
     // Attempt to send 50.1 (more than available)
@@ -678,7 +701,8 @@ fn test_fails_to_create_forbidden_transaction_type() {
         voucher_data,
         &standard,
         &standard_hash,
-        &sender.signing_key)
+        &sender.signing_key,
+    )
     .unwrap();
     assert!(validate_voucher_against_standard(&initial_voucher, &standard).is_ok());
 
@@ -731,7 +755,8 @@ fn test_split_fails_on_non_allow_partial_transfers_voucher() {
         voucher_data,
         &standard,
         &new_hash,
-        &sender.signing_key)
+        &sender.signing_key,
+    )
     .unwrap();
 
     let holder_key = self::test_utils::derive_holder_key(&initial_voucher, &sender.signing_key);
@@ -771,7 +796,8 @@ fn test_validity_duration_rules() {
         short_duration_data,
         minuto_standard,
         standard_hash,
-        &identity.signing_key);
+        &identity.signing_key,
+    );
 
     assert!(
         matches!(
@@ -808,7 +834,8 @@ fn test_validation_fails_on_tampered_guarantor_signature() {
         self::test_utils::create_minuto_voucher_data(creator),
         minuto_standard,
         standard_hash,
-        &identity.signing_key);
+        &identity.signing_key,
+    );
 
     let g1 = &ACTORS.guarantor1;
     let g2 = &ACTORS.guarantor2;
@@ -873,7 +900,8 @@ fn test_double_spend_detection_logic() {
     // the double spend logic.
     // Re-signed mutated clone (see AUDIT-M03-010 note above).
     let (standard_obj, standard_hash_val) = create_custom_standard(&FREETALER_STANDARD.0, |s| {
-        s.immutable.features.privacy_mode = human_money_core::models::voucher_standard_definition::PrivacyMode::Public;
+        s.immutable.features.privacy_mode =
+            human_money_core::models::voucher_standard_definition::PrivacyMode::Public;
     });
     let freetaler_standard = &standard_obj;
     let standard_hash = &standard_hash_val;
@@ -882,7 +910,8 @@ fn test_double_spend_detection_logic() {
         voucher_data,
         freetaler_standard,
         standard_hash,
-        &alice.signing_key);
+        &alice.signing_key,
+    );
     assert!(validate_voucher_against_standard(&initial_voucher, freetaler_standard).is_ok());
 
     // 3. Alice performs a first, legitimate transaction: sends 40 to Bob.
@@ -967,7 +996,9 @@ fn get_balance_at_transaction(
 
     for tx in history {
         let tx_amount = Decimal::from_str_exact(&tx.amount).unwrap_or_default();
-        if tx.recipient_id == user_id || tx.recipient_id == human_money_core::models::voucher::ANONYMOUS_ID {
+        if tx.recipient_id == user_id
+            || tx.recipient_id == human_money_core::models::voucher::ANONYMOUS_ID
+        {
             if tx.t_type == "init" {
                 current_balance = total_amount;
             } else {
@@ -1041,7 +1072,8 @@ fn test_secure_voucher_transfer_via_encrypted_bundle() {
 
     // Re-signed mutated clone (see AUDIT-M03-010 note above).
     let (standard_obj, standard_hash_val) = create_custom_standard(&FREETALER_STANDARD.0, |s| {
-        s.immutable.features.privacy_mode = human_money_core::models::voucher_standard_definition::PrivacyMode::Public;
+        s.immutable.features.privacy_mode =
+            human_money_core::models::voucher_standard_definition::PrivacyMode::Public;
     });
     let freetaler_standard = &standard_obj;
     let standard_hash = &standard_hash_val;
@@ -1050,7 +1082,8 @@ fn test_secure_voucher_transfer_via_encrypted_bundle() {
         voucher_data,
         freetaler_standard,
         standard_hash,
-        &alice_identity.signing_key);
+        &alice_identity.signing_key,
+    );
     let local_id = calculate_local_instance_id(&voucher, &alice_identity.user_id);
 
     alice_wallet.voucher_store.vouchers.insert(
@@ -1089,12 +1122,7 @@ fn test_secure_voucher_transfer_via_encrypted_bundle() {
         bundle_bytes: encrypted_bundle_for_bob,
         ..
     } = alice_wallet
-        .execute_multi_transfer_and_bundle(
-            alice_identity,
-            &standards,
-            request,
-            None,
-        )
+        .execute_multi_transfer_and_bundle(alice_identity, &standards, request, None)
         .unwrap();
 
     // AFTER CHANGE: The old instance is deleted. Only one new, archived instance should remain in wallet.
@@ -1205,7 +1233,7 @@ fn test_pending_events_bounded_eviction() {
 #[test]
 fn test_bundle_metadata_store_bounded_eviction() {
     let mut store = human_money_core::models::profile::BundleMetadataStore::default();
-    
+
     for i in 0..1050 {
         let header = human_money_core::models::profile::TransactionBundleHeader {
             bundle_id: format!("bundle_{:04}", i),
@@ -1256,7 +1284,16 @@ fn test_spendable_balance_fail_closed_zero_on_malformed_amount() {
     }
 
     // Unparseable amount must fail-closed cleanly as Decimal::ZERO (not Decimal::MIN or panic)
-    assert_eq!(voucher.spendable_balance(None, Some(alice)), rust_decimal::Decimal::ZERO);
-    assert_eq!(voucher.spendable_balance(None, Some(bob)), rust_decimal::Decimal::ZERO);
-    assert_eq!(voucher.spendable_balance(None, None), rust_decimal::Decimal::ZERO);
+    assert_eq!(
+        voucher.spendable_balance(None, Some(alice)),
+        rust_decimal::Decimal::ZERO
+    );
+    assert_eq!(
+        voucher.spendable_balance(None, Some(bob)),
+        rust_decimal::Decimal::ZERO
+    );
+    assert_eq!(
+        voucher.spendable_balance(None, None),
+        rust_decimal::Decimal::ZERO
+    );
 }

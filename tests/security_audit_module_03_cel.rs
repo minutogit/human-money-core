@@ -210,13 +210,13 @@
 //!             signature validity alone cannot prevent the swap. A control
 //!             pins that re-importing IDENTICAL content stays allowed.
 
+use human_money_core::app_service::AppService;
+use human_money_core::models::profile::UserIdentity;
 use human_money_core::models::voucher_standard_definition::VoucherStandardDefinition;
 use human_money_core::services::crypto::{get_hash, sign_ed25519};
 use human_money_core::services::dynamic_policy_engine::{DynamicPolicyEngine, PolicyEngineError};
 use human_money_core::services::utils::to_canonical_json;
 use human_money_core::test_utils::actors::user_from_mnemonic_fast;
-use human_money_core::app_service::AppService;
-use human_money_core::models::profile::UserIdentity;
 use serde_json::json;
 use std::fs;
 
@@ -280,8 +280,7 @@ fn signed_standard_toml(
     let mut definition: human_money_core::VoucherStandardDefinition =
         toml::from_str(&body).expect("standard body must parse");
     definition.signature = None;
-    let canonical_json =
-        to_canonical_json(&definition).expect("canonicalization failed");
+    let canonical_json = to_canonical_json(&definition).expect("canonicalization failed");
     let signature_hash = get_hash(canonical_json.as_bytes());
     let signature = sign_ed25519(&issuer.signing_key, signature_hash.as_bytes());
     format!(
@@ -329,8 +328,7 @@ fn tx_state_without_sender() -> serde_json::Value {
 fn finding01_bracket_inequality_over_absent_voucher_field_must_fail_closed() {
     let voucher = voucher_state_minimal();
 
-    let result =
-        DynamicPolicyEngine::evaluate_rule("Voucher['valid_until'] != ''", &voucher, None);
+    let result = DynamicPolicyEngine::evaluate_rule("Voucher['valid_until'] != ''", &voucher, None);
 
     assert!(
         !matches!(result, Ok(true)),
@@ -391,11 +389,8 @@ fn finding01_logical_not_over_bracket_accessed_absent_field_must_fail_closed() {
 fn finding01_out_of_bounds_index_null_propagation_must_fail_closed() {
     let voucher = voucher_state_minimal();
 
-    let result = DynamicPolicyEngine::evaluate_rule(
-        "Voucher.nominal_value.unit[999] != ''",
-        &voucher,
-        None,
-    );
+    let result =
+        DynamicPolicyEngine::evaluate_rule("Voucher.nominal_value.unit[999] != ''", &voucher, None);
 
     assert!(
         !matches!(result, Ok(true)),
@@ -476,11 +471,8 @@ fn finding03_min_limit_over_string_amount_must_not_pass_for_violating_value() {
     let voucher = voucher_state_minimal();
     let tx = tx_state_with_amount("9");
 
-    let result = DynamicPolicyEngine::evaluate_rule(
-        "Transaction.amount >= '15'",
-        &voucher,
-        Some(&tx),
-    );
+    let result =
+        DynamicPolicyEngine::evaluate_rule("Transaction.amount >= '15'", &voucher, Some(&tx));
 
     assert!(
         !matches!(result, Ok(true)),
@@ -508,9 +500,9 @@ fn finding04_import_same_uuid_divergent_content_must_not_overwrite_installed_sta
 
     // Two genuinely self-consistent (correctly signed) standards sharing ONE
     // UUID but differing in the immutable zone (2 vs 5 decimal places).
-    let toml_original = signed_standard_toml("audit-m03-0004-uuid", "Original Standard", 2, &issuer);
-    let toml_weakened =
-        signed_standard_toml("audit-m03-0004-uuid", "Weakened Clone", 5, &issuer);
+    let toml_original =
+        signed_standard_toml("audit-m03-0004-uuid", "Original Standard", 2, &issuer);
+    let toml_weakened = signed_standard_toml("audit-m03-0004-uuid", "Weakened Clone", 5, &issuer);
 
     // Sanity: both verify WITHOUT any test-utils bypass -> signature validity
     // alone cannot distinguish them; the conflict guard is required.
@@ -524,7 +516,9 @@ fn finding04_import_same_uuid_divergent_content_must_not_overwrite_installed_sta
         .expect("initial import of the original standard failed");
     assert_eq!(uuid, "audit-m03-0004-uuid");
 
-    let installed_file = standards_dir.join("audit-m03-0004-uuid").join("standard.toml");
+    let installed_file = standards_dir
+        .join("audit-m03-0004-uuid")
+        .join("standard.toml");
     assert_eq!(
         fs::read_to_string(&installed_file).expect("installed standard readable"),
         toml_original,
@@ -630,11 +624,8 @@ fn control_u64_max_value_preserved_exactly_without_float_detour() {
     );
 
     // Off-by-one must be distinguished: exactness, not approximate equality.
-    let result_off_by_one = DynamicPolicyEngine::evaluate_rule(
-        "Voucher.big == 18446744073709551614u",
-        &voucher,
-        None,
-    );
+    let result_off_by_one =
+        DynamicPolicyEngine::evaluate_rule("Voucher.big == 18446744073709551614u", &voucher, None);
     assert_eq!(
         result_off_by_one,
         Ok(false),
@@ -652,18 +643,12 @@ fn control_cross_type_uint_vs_int_comparison_is_exact() {
 
     // u64::MAX > i64::MAX must hold exactly (no f64 collapse, which would
     // render both sides equal).
-    let greater = DynamicPolicyEngine::evaluate_rule(
-        "Voucher.big > 9223372036854775807",
-        &voucher,
-        None,
-    );
+    let greater =
+        DynamicPolicyEngine::evaluate_rule("Voucher.big > 9223372036854775807", &voucher, None);
     assert_eq!(greater, Ok(true), "UInt-vs-Int boundary comparison broke");
 
-    let equal_wrongly = DynamicPolicyEngine::evaluate_rule(
-        "Voucher.big == 9223372036854775807",
-        &voucher,
-        None,
-    );
+    let equal_wrongly =
+        DynamicPolicyEngine::evaluate_rule("Voucher.big == 9223372036854775807", &voucher, None);
     assert_eq!(
         equal_wrongly,
         Ok(false),
@@ -699,7 +684,11 @@ fn control_dot_access_over_missing_fields_already_fails_closed() {
         "Voucher.collateral.type != 'unbacked'",
         "Transaction.sender_id != 'did:key:EVIL'",
     ] {
-        let tx_ref = if expr.starts_with("Transaction") { Some(&tx) } else { None };
+        let tx_ref = if expr.starts_with("Transaction") {
+            Some(&tx)
+        } else {
+            None
+        };
         let result = DynamicPolicyEngine::evaluate_rule(expr, &voucher, tx_ref);
         assert!(
             matches!(result, Err(PolicyEngineError::EvaluationError(_))),
@@ -803,20 +792,12 @@ fn control_numeric_ordering_predicates_remain_functional() {
     let voucher_one_sig = voucher_state_minimal(); // signatures.len() == 1
 
     assert_eq!(
-        DynamicPolicyEngine::evaluate_rule(
-            "size(Voucher.signatures) < 2",
-            &voucher_one_sig,
-            None
-        ),
+        DynamicPolicyEngine::evaluate_rule("size(Voucher.signatures) < 2", &voucher_one_sig, None),
         Ok(true),
         "Numeric `<` over sizes must keep evaluating normally"
     );
     assert_eq!(
-        DynamicPolicyEngine::evaluate_rule(
-            "size(Voucher.signatures) <= 0",
-            &voucher_one_sig,
-            None
-        ),
+        DynamicPolicyEngine::evaluate_rule("size(Voucher.signatures) <= 0", &voucher_one_sig, None),
         Ok(false),
         "Numeric `<=` must keep correctly rejecting"
     );
@@ -838,8 +819,7 @@ fn finding05_deeply_nested_expression_must_err_not_abort() {
     // Comfortably inside the measured crash zone (> 16).
     let expression = format!("{}1{}", "(".repeat(64), ")".repeat(64));
 
-    let result =
-        DynamicPolicyEngine::evaluate_rule(&expression, &voucher, None);
+    let result = DynamicPolicyEngine::evaluate_rule(&expression, &voucher, None);
 
     assert!(
         matches!(result, Err(PolicyEngineError::CompilationError(_))),
@@ -863,15 +843,11 @@ fn finding05_deeply_nested_expression_must_err_not_abort() {
 /// depending on scheduler load.
 #[test]
 fn finding05_comprehension_over_large_array_must_respect_iteration_budget() {
-    let big_items: Vec<serde_json::Value> =
-        std::iter::repeat_n(json!({ "x": 1 }), 5_000).collect();
+    let big_items: Vec<serde_json::Value> = std::iter::repeat_n(json!({ "x": 1 }), 5_000).collect();
     let voucher = json!({ "items": big_items });
 
-    let result = DynamicPolicyEngine::evaluate_rule(
-        "Voucher.items.all(i, i.x == 1)",
-        &voucher,
-        None,
-    );
+    let result =
+        DynamicPolicyEngine::evaluate_rule("Voucher.items.all(i, i.x == 1)", &voucher, None);
 
     assert!(
         matches!(result, Err(PolicyEngineError::EvaluationError(_))),
@@ -1189,8 +1165,7 @@ fn finding09_import_must_reject_path_traversal_and_absolute_uuid() {
         .expect("precondition: benign import must succeed");
 
     // --- Variant A: RELATIVE traversal escaping the standards tree ---------
-    let toml_traversal =
-        signed_standard_toml("../m03_w3_escape_probe", "Escape Probe", 2, &issuer);
+    let toml_traversal = signed_standard_toml("../m03_w3_escape_probe", "Escape Probe", 2, &issuer);
     assert!(
         VoucherStandardDefinition::from_toml(&toml_traversal).is_ok(),
         "precondition: traversal-uuid standard must be self-consistently signed — \
@@ -1207,10 +1182,18 @@ fn finding09_import_must_reject_path_traversal_and_absolute_uuid() {
          Expected: Err(...) (fail-closed)."
     );
     assert!(
-        !standards_dir.parent().unwrap().join("m03_w3_escape_probe").exists(),
+        !standards_dir
+            .parent()
+            .unwrap()
+            .join("m03_w3_escape_probe")
+            .exists(),
         "AUDIT-M03-009 PATH TRAVERSAL: directory '{}' was created OUTSIDE the \
          voucher_standards tree. Installation must stay confined to the configured root.",
-        standards_dir.parent().unwrap().join("m03_w3_escape_probe").display()
+        standards_dir
+            .parent()
+            .unwrap()
+            .join("m03_w3_escape_probe")
+            .display()
     );
 
     // --- Variant B: ABSOLUTE path injection (join replaces the base) --------
@@ -1225,8 +1208,7 @@ fn finding09_import_must_reject_path_traversal_and_absolute_uuid() {
         VoucherStandardDefinition::from_toml(&toml_absolute).is_ok(),
         "precondition: absolute-path-uuid standard must be self-consistently signed"
     );
-    let res_absolute =
-        app.import_voucher_standard(toml_absolute.as_bytes(), None, &standards_dir);
+    let res_absolute = app.import_voucher_standard(toml_absolute.as_bytes(), None, &standards_dir);
     assert!(
         res_absolute.is_err(),
         "AUDIT-M03-009 ABSOLUTE PATH INJECTION: import accepted absolute uuid '{}' \
@@ -1302,13 +1284,12 @@ fn finding09_import_must_reject_path_traversal_and_absolute_uuid() {
 ///             pins that the PRISTINE definition passes, isolating the fault
 ///             to the missing re-verification rather than setup errors.
 #[test]
-fn finding10_usage_time_identity_check_must_reject_tampered_mutable_zone_and_stripped_signature()
-{
+fn finding10_usage_time_identity_check_must_reject_tampered_mutable_zone_and_stripped_signature() {
     let issuer = test_issuer();
     let toml = signed_standard_toml("audit-m03-0010-uuid", "Integrity Probe", 2, &issuer);
 
-    let (mut def, logic_hash) =
-        VoucherStandardDefinition::from_toml(&toml).expect("precondition: pristine standard verifies");
+    let (mut def, logic_hash) = VoucherStandardDefinition::from_toml(&toml)
+        .expect("precondition: pristine standard verifies");
 
     // Voucher bound to THIS installation (uuid + immutable-zone hash match).
     let mut voucher = human_money_core::models::voucher::Voucher::default();

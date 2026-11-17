@@ -46,8 +46,14 @@ fn test_jws_profile_roundtrip_complete() {
     let (imported_profile, imported_did) = import_result.unwrap();
 
     // Compare imported profile with original
-    assert_eq!(imported_profile, profile, "Imported profile should match original");
-    assert_eq!(imported_did, did_key, "Imported did:key should match original");
+    assert_eq!(
+        imported_profile, profile,
+        "Imported profile should match original"
+    );
+    assert_eq!(
+        imported_did, did_key,
+        "Imported did:key should match original"
+    );
 }
 
 #[test]
@@ -93,7 +99,10 @@ fn test_jws_profile_invalid_signature() {
     jws.push(if last_char == 'A' { 'B' } else { 'A' });
 
     let result = verify_and_import_jws_profile(&jws);
-    assert!(result.is_err(), "Invalid signature should fail verification");
+    assert!(
+        result.is_err(),
+        "Invalid signature should fail verification"
+    );
 }
 
 #[test]
@@ -169,4 +178,3 @@ fn test_jws_profile_unicode_support() {
         Some("Müller-Lüdenscheidt".to_string())
     );
 }
-

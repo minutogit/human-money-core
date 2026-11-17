@@ -3,8 +3,8 @@
 //! Verification tests for Stage 1 (CORE-015):
 //! Encrypted BIP-39 mnemonic entropy retention in ProfilePayload and password-verified export_mnemonic.
 
-use human_money_core::models::backup::{BackupProtection, BackupRestoreCredentials};
 use human_money_core::app_service::AppService;
+use human_money_core::models::backup::{BackupProtection, BackupRestoreCredentials};
 use human_money_core::models::storage_integrity::IntegrityReport;
 use human_money_core::models::voucher::ValueDefinition;
 use human_money_core::services::mnemonic::{MnemonicLanguage, MnemonicProcessor};
@@ -53,13 +53,15 @@ fn test_mnemonic_entropy_conversion_roundtrip() {
     assert!(MnemonicProcessor::from_entropy(&[0u8; 33], MnemonicLanguage::German).is_err());
 
     // Error check: Invalid checksum in German phrase
-    let bad_checksum_german = "abbau abbau abbau abbau abbau abbau abbau abbau abbau abbau abbau abbau";
+    let bad_checksum_german =
+        "abbau abbau abbau abbau abbau abbau abbau abbau abbau abbau abbau abbau";
     let res = MnemonicProcessor::to_entropy(bad_checksum_german, MnemonicLanguage::German);
     assert!(res.is_err());
     assert!(res.unwrap_err().to_string().contains("checksum mismatch"));
 
     // Error check: Invalid word in German phrase (CWE-209 safe message)
-    let bad_word_german = "abbau abbau abbau abbau abbau abbau abbau abbau abbau abbau abbau invalidgermanword";
+    let bad_word_german =
+        "abbau abbau abbau abbau abbau abbau abbau abbau abbau abbau abbau invalidgermanword";
     let res = MnemonicProcessor::to_entropy(bad_word_german, MnemonicLanguage::German);
     assert!(res.is_err());
     let err_msg = res.unwrap_err().to_string();
@@ -90,24 +92,35 @@ fn test_create_profile_retain_mnemonic_and_password_verified_export() {
     .expect("Profile creation must succeed");
 
     // 1. Correct password exports the mnemonic
-    let export_result = app.export_mnemonic(password).expect("export_mnemonic must succeed with correct password");
+    let export_result = app
+        .export_mnemonic(password)
+        .expect("export_mnemonic must succeed with correct password");
     assert!(export_result.is_some());
     let (exported_phrase, exported_lang, has_passphrase) = export_result.unwrap();
     assert_eq!(exported_phrase, mnemonic);
     assert_eq!(exported_lang, MnemonicLanguage::English);
-    assert!(has_passphrase, "has_bip39_passphrase must be true when passphrase was provided");
+    assert!(
+        has_passphrase,
+        "has_bip39_passphrase must be true when passphrase was provided"
+    );
     // CRITICAL: The 25th-word passphrase must NEVER be included in the phrase
     assert!(!exported_phrase.contains(secret_passphrase));
 
     // 2. Wrong password fails
     let wrong_res = app.export_mnemonic("wrong-password");
     assert!(wrong_res.is_err());
-    assert!(matches!(wrong_res.unwrap_err(), Error::Storage(StorageError::AuthenticationFailed)));
+    assert!(matches!(
+        wrong_res.unwrap_err(),
+        Error::Storage(StorageError::AuthenticationFailed)
+    ));
 
     // 3. Empty password fails
     let empty_res = app.export_mnemonic("");
     assert!(empty_res.is_err());
-    assert!(matches!(empty_res.unwrap_err(), Error::Storage(StorageError::EmptyPassword)));
+    assert!(matches!(
+        empty_res.unwrap_err(),
+        Error::Storage(StorageError::EmptyPassword)
+    ));
 
     // 4. Locked wallet fails
     app.logout();
@@ -159,7 +172,8 @@ fn test_silent_wipe_protection_after_voucher_mutation_and_relogin() {
         layer2_anchor: None,
     };
 
-    let _voucher = app.create_new_voucher(MINUTO_STANDARD_TOML, voucher_data, Some(password))
+    let _voucher = app
+        .create_new_voucher(MINUTO_STANDARD_TOML, voucher_data, Some(password))
         .expect("Voucher creation must succeed");
 
     // Logout and relogin
@@ -170,13 +184,20 @@ fn test_silent_wipe_protection_after_voucher_mutation_and_relogin() {
         .expect("Login must succeed");
 
     // export_mnemonic must still return the exact original phrase and German language
-    let export_result = app.export_mnemonic(password)
+    let export_result = app
+        .export_mnemonic(password)
         .expect("export_mnemonic must succeed after relogin")
         .expect("Mnemonic must still be present");
 
-    assert_eq!(export_result.0, mnemonic, "Original German mnemonic must survive wallet.save and relogin without silent wipe");
+    assert_eq!(
+        export_result.0, mnemonic,
+        "Original German mnemonic must survive wallet.save and relogin without silent wipe"
+    );
     assert_eq!(export_result.1, MnemonicLanguage::German);
-    assert!(!export_result.2, "has_bip39_passphrase must be false when no passphrase was given");
+    assert!(
+        !export_result.2,
+        "has_bip39_passphrase must be false when no passphrase was given"
+    );
 }
 
 /// Test 4: Backup roundtrip test
@@ -233,14 +254,22 @@ fn test_backup_roundtrip_preserves_mnemonic_retention() {
         .expect("export_mnemonic on restored wallet must succeed")
         .expect("Mnemonic must be retained in restored wallet");
 
-    assert_eq!(export_res.0, mnemonic, "Restored phrase must match original phrase exactly");
+    assert_eq!(
+        export_res.0, mnemonic,
+        "Restored phrase must match original phrase exactly"
+    );
     assert_eq!(export_res.1, MnemonicLanguage::English);
     assert!(export_res.2, "has_bip39_passphrase must still be true");
 
     // Relogin check on restored device
     restored_app.logout();
     restored_app
-        .login(&restore_result.folder_name, new_password, false, "device-beta".into())
+        .login(
+            &restore_result.folder_name,
+            new_password,
+            false,
+            "device-beta".into(),
+        )
         .expect("Login on restored device must succeed");
 
     let post_relogin_export = restored_app
@@ -278,19 +307,27 @@ fn test_retain_mnemonic_false_expert_mode() {
 
     // 1. export_mnemonic returns Ok(None)
     let export_res = app.export_mnemonic(password).expect("Call must succeed");
-    assert!(export_res.is_none(), "export_mnemonic must return None when retain_mnemonic is false");
+    assert!(
+        export_res.is_none(),
+        "export_mnemonic must return None when retain_mnemonic is false"
+    );
 
     // 2. Integrity check passes cleanly
-    let integrity = app.check_integrity(Some(password)).expect("check_integrity must succeed");
+    let integrity = app
+        .check_integrity(Some(password))
+        .expect("check_integrity must succeed");
     assert_eq!(integrity, IntegrityReport::Valid);
 
     // 3. Logout and login
     app.logout();
-    app.login(&folder_name, password, false, "device-zk".into()).expect("Login must succeed");
+    app.login(&folder_name, password, false, "device-zk".into())
+        .expect("Login must succeed");
 
     let post_login_export = app.export_mnemonic(password).expect("Call must succeed");
     assert!(post_login_export.is_none());
 
-    let post_login_integrity = app.check_integrity(Some(password)).expect("check_integrity must succeed");
+    let post_login_integrity = app
+        .check_integrity(Some(password))
+        .expect("check_integrity must succeed");
     assert_eq!(post_login_integrity, IntegrityReport::Valid);
 }

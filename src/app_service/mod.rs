@@ -208,7 +208,9 @@ impl AppService {
                             reason: "Session timed out. Please provide password.".to_string(),
                         }))
                     } else if cache.is_secondary {
-                        Ok(crate::storage::AuthMethod::SecondarySessionKey(cache.session_key))
+                        Ok(crate::storage::AuthMethod::SecondarySessionKey(
+                            cache.session_key,
+                        ))
                     } else {
                         Ok(crate::storage::AuthMethod::SessionKey(cache.session_key))
                     }
@@ -395,9 +397,7 @@ impl AppService {
     /// Note: prefer `get_session_auth_method` when handling both primary and secondary sessions.
     pub fn get_session_key(&mut self) -> Result<[u8; 32], crate::Error> {
         match &mut self.state {
-            AppState::Unlocked {
-                session_cache, ..
-            } => {
+            AppState::Unlocked { session_cache, .. } => {
                 if let Some(cache) = session_cache {
                     // Panic-free deadline check (see resolve_auth_method).
                     if cache.last_activity.elapsed() > cache.session_duration {

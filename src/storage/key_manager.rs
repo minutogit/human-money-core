@@ -81,13 +81,8 @@ pub(crate) fn get_file_key_with_secondary(
                 return Err(StorageError::EmptyPassword);
             }
             let slot = secondary_slot.ok_or(StorageError::AuthenticationFailed)?;
-            let sec_key = derive_secondary_key(
-                secret,
-                &slot.kdf_salt,
-                slot.m_kib,
-                slot.t_cost,
-                slot.p_cost,
-            )?;
+            let sec_key =
+                derive_secondary_key(secret, &slot.kdf_salt, slot.m_kib, slot.t_cost, slot.p_cost)?;
             crypto::decrypt_data(&sec_key, &slot.wrapped_file_key_with_nonce)
                 .map_err(|_| StorageError::AuthenticationFailed)
         }
@@ -267,10 +262,7 @@ pub(crate) fn derive_key_from_signing_key(
 }
 
 /// Derives the mnemonic-vault wrapping key directly from raw BIP-39 entropy (never from signing_key).
-pub(crate) fn derive_key_from_entropy(
-    entropy: &[u8],
-    salt: &[u8; SALT_SIZE],
-) -> [u8; KEY_SIZE] {
+pub(crate) fn derive_key_from_entropy(entropy: &[u8], salt: &[u8; SALT_SIZE]) -> [u8; KEY_SIZE] {
     let mut key = [0u8; KEY_SIZE];
     hkdf::Hkdf::<sha2::Sha256>::new(Some(salt), entropy)
         .expand(b"HMC_VAULT_ENTROPY_WRAP_V1", &mut key)
@@ -344,8 +336,11 @@ pub(crate) fn repackage_profile_for_backup_with_slot(
                 }
             });
             let vault_key = zeroize::Zeroizing::new(
-                crypto::decrypt_data(&old_pw_key, &container.password_wrapped_vault_key_with_nonce)
-                    .map_err(|_| StorageError::AuthenticationFailed)?,
+                crypto::decrypt_data(
+                    &old_pw_key,
+                    &container.password_wrapped_vault_key_with_nonce,
+                )
+                .map_err(|_| StorageError::AuthenticationFailed)?,
             );
             let wrapping = zeroize::Zeroizing::new(derive_key_from_password(
                 password,

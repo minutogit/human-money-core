@@ -128,10 +128,7 @@ pub enum ScenarioStep {
     },
 
     /// Flushes and drops an actor's lock, then restores the profile directory from a snapshot.
-    SnapshotRestore {
-        profile: String,
-        tag: String,
-    },
+    SnapshotRestore { profile: String, tag: String },
 }
 
 /// Execution report summarizing a scenario run.
@@ -208,8 +205,12 @@ fn run_scenario(ctx: &CliContext, scenario_path: &Path) -> Result<()> {
     let raw_content = fs::read_to_string(scenario_path)
         .with_context(|| format!("Failed to read scenario file '{}'", scenario_path.display()))?;
 
-    let scenario: ScenarioFile = serde_json::from_str(&raw_content)
-        .with_context(|| format!("Failed to parse scenario JSON '{}'", scenario_path.display()))?;
+    let scenario: ScenarioFile = serde_json::from_str(&raw_content).with_context(|| {
+        format!(
+            "Failed to parse scenario JSON '{}'",
+            scenario_path.display()
+        )
+    })?;
 
     let start_overall = Instant::now();
 
@@ -284,7 +285,10 @@ fn run_scenario(ctx: &CliContext, scenario_path: &Path) -> Result<()> {
             rep.completed_steps, rep.total_steps, rep.total_duration_ms
         );
 
-        println!("{:<4} {:<18} {:<40} {:<10}", "#", "ACTION", "DETAILS", "DURATION");
+        println!(
+            "{:<4} {:<18} {:<40} {:<10}",
+            "#", "ACTION", "DETAILS", "DURATION"
+        );
         println!("{}", "-".repeat(76));
         for r in &rep.step_results {
             println!(
@@ -373,7 +377,12 @@ fn execute_step(
             let profile = profiles
                 .into_iter()
                 .find(|p| p.profile_name == name)
-                .ok_or_else(|| anyhow!("Profile '{}' not found in profiles index after creation", name))?;
+                .ok_or_else(|| {
+                    anyhow!(
+                        "Profile '{}' not found in profiles index after creation",
+                        name
+                    )
+                })?;
 
             known_actors.insert(
                 name.clone(),
@@ -427,9 +436,11 @@ fn execute_step(
                 layer2_anchor: None,
             };
 
-            let created = actor
-                .app
-                .create_new_voucher(&std_info.toml_content, voucher_data, Some(&actor.password))?;
+            let created = actor.app.create_new_voucher(
+                &std_info.toml_content,
+                voucher_data,
+                Some(&actor.password),
+            )?;
 
             let local_id = actor
                 .app
@@ -480,7 +491,10 @@ fn execute_step(
                                 .map(|(id, _)| id.clone())
                         })?
                         .ok_or_else(|| {
-                            anyhow!("No active or incomplete voucher found in creator '{}' wallet", creator)
+                            anyhow!(
+                                "No active or incomplete voucher found in creator '{}' wallet",
+                                creator
+                            )
                         })?
                 }
             };
@@ -545,7 +559,8 @@ fn execute_step(
                 Some(s) => ctx.resolve_standard(&s, &[])?.toml_content,
                 None => {
                     let uuid = {
-                        let creator_actor = get_or_unlock_actor(actors, known_actors, ctx, &creator)?;
+                        let creator_actor =
+                            get_or_unlock_actor(actors, known_actors, ctx, &creator)?;
                         creator_actor
                             .app
                             .with_wallet(|w| {
@@ -554,7 +569,9 @@ fn execute_step(
                                     .get(&local_id)
                                     .map(|inst| inst.voucher.voucher_standard.uuid.clone())
                             })?
-                            .ok_or_else(|| anyhow!("Voucher '{}' not found in creator wallet", local_id))?
+                            .ok_or_else(|| {
+                                anyhow!("Voucher '{}' not found in creator wallet", local_id)
+                            })?
                     };
                     ctx.resolve_standard(&uuid, &[])?.toml_content
                 }
@@ -604,14 +621,16 @@ fn execute_step(
             // Greedy coin selection from sender's active vouchers
             let sources = {
                 let from_actor = get_or_unlock_actor(actors, known_actors, ctx, &from)?;
-                let summaries = from_actor.app.with_wallet_and_identity(|wallet, identity| {
-                    wallet.list_vouchers(
-                        Some(identity),
-                        Some(std::slice::from_ref(&std_info.uuid)),
-                        Some(&[VoucherStatus::Active]),
-                        None,
-                    )
-                })?;
+                let summaries = from_actor
+                    .app
+                    .with_wallet_and_identity(|wallet, identity| {
+                        wallet.list_vouchers(
+                            Some(identity),
+                            Some(std::slice::from_ref(&std_info.uuid)),
+                            Some(&[VoucherStatus::Active]),
+                            None,
+                        )
+                    })?;
 
                 let mut available = Vec::new();
                 for s in summaries {
@@ -711,10 +730,9 @@ fn execute_step(
             force_accept_tolerance,
         } => {
             let bundle_bytes = match (bundle_ref, in_file) {
-                (Some(r), _) => bundles
-                    .get(&r)
-                    .cloned()
-                    .ok_or_else(|| anyhow!("Bundle reference '{r}' not found in scenario bundles"))?,
+                (Some(r), _) => bundles.get(&r).cloned().ok_or_else(|| {
+                    anyhow!("Bundle reference '{r}' not found in scenario bundles")
+                })?,
                 (None, Some(p)) => fs::read(&p)
                     .with_context(|| format!("Failed to read bundle file '{}'", p.display()))?,
                 (None, None) => bail!("ReceiveBundle requires either `bundle_ref` or `in_file`"),
@@ -741,7 +759,12 @@ fn execute_step(
         } => {
             let cred = known_actors
                 .get(&profile)
-                .ok_or_else(|| anyhow!("Profile '{}' is not registered among scenario actors", profile))?
+                .ok_or_else(|| {
+                    anyhow!(
+                        "Profile '{}' is not registered among scenario actors",
+                        profile
+                    )
+                })?
                 .clone();
 
             // CRITICAL LOCK RULE: Drop open AppService so .wallet.lock is freed and files flushed
@@ -762,7 +785,12 @@ fn execute_step(
         ScenarioStep::SnapshotRestore { profile, tag } => {
             let cred = known_actors
                 .get(&profile)
-                .ok_or_else(|| anyhow!("Profile '{}' is not registered among scenario actors", profile))?
+                .ok_or_else(|| {
+                    anyhow!(
+                        "Profile '{}' is not registered among scenario actors",
+                        profile
+                    )
+                })?
                 .clone();
 
             // CRITICAL LOCK RULE: Drop open AppService before restoring disk state
@@ -770,11 +798,7 @@ fn execute_step(
                 drop(active);
             }
 
-            crate::snapshot_cmd::restore_snapshot_internal(
-                &ctx.data_dir,
-                &cred.profile,
-                &tag,
-            )?;
+            crate::snapshot_cmd::restore_snapshot_internal(&ctx.data_dir, &cred.profile, &tag)?;
 
             Ok(())
         }
@@ -822,7 +846,9 @@ fn get_or_unlock_actor<'a>(
         );
     }
 
-    Ok(actors.get_mut(name).expect("Actor guaranteed to exist in map"))
+    Ok(actors
+        .get_mut(name)
+        .expect("Actor guaranteed to exist in map"))
 }
 
 fn step_action_name(step: &ScenarioStep) -> &'static str {
@@ -864,7 +890,9 @@ fn step_description(step: &ScenarioStep) -> String {
             amount,
             ..
         } => format!("{amount} {standard} from '{from}' to '{to}'"),
-        ScenarioStep::ReceiveBundle { profile, .. } => format!("Profile '{profile}' ingested bundle"),
+        ScenarioStep::ReceiveBundle { profile, .. } => {
+            format!("Profile '{profile}' ingested bundle")
+        }
         ScenarioStep::SnapshotSave { profile, tag, .. } => {
             format!("Profile '{profile}' snapshot '{tag}'")
         }
@@ -887,7 +915,10 @@ fn truncate_str(s: &str, max_len: usize) -> String {
 /// Emits scenario schema documentation and a complete runnable example JSON playbook.
 fn print_schema(ctx: &CliContext) -> Result<()> {
     let example = ScenarioFile {
-        description: Some("Multi-actor Minuto issuance, guarantor endorsement, and offline double-spend test".to_string()),
+        description: Some(
+            "Multi-actor Minuto issuance, guarantor endorsement, and offline double-spend test"
+                .to_string(),
+        ),
         steps: vec![
             ScenarioStep::CreateProfile {
                 name: "Alice".to_string(),

@@ -7,9 +7,7 @@
 
 use ed25519_dalek::{Signer, SigningKey};
 use human_money_core::VoucherCoreError;
-use human_money_core::models::layer2_api::{
-    L2ProcessingOutcome, VoucherReconciliationResult,
-};
+use human_money_core::models::layer2_api::{L2ProcessingOutcome, VoucherReconciliationResult};
 use human_money_core::models::profile::PublicProfile;
 use human_money_core::models::seal::calculate_voucher_merkle_root;
 use human_money_core::models::voucher::{NewVoucherData, ValueDefinition, Voucher};
@@ -23,7 +21,13 @@ use humoco_proto::{
     derive_bucket, derive_slot, encode_quarter,
 };
 
-fn make_manifest() -> (AnchorManifest, SigningKey, SigningKey, SigningKey, SigningKey) {
+fn make_manifest() -> (
+    AnchorManifest,
+    SigningKey,
+    SigningKey,
+    SigningKey,
+    SigningKey,
+) {
     let s1 = SigningKey::from_bytes(&[1; 32]);
     let s2 = SigningKey::from_bytes(&[2; 32]);
     let s3 = SigningKey::from_bytes(&[3; 32]);
@@ -96,7 +100,9 @@ fn test_gateway_retry_preserves_identical_payload_and_handles_200_and_201() {
         &identity.signing_key,
     )
     .unwrap();
-    let local_id = human_money_core::wallet::Wallet::calculate_local_instance_id(&v0, &identity.user_id).unwrap();
+    let local_id =
+        human_money_core::wallet::Wallet::calculate_local_instance_id(&v0, &identity.user_id)
+            .unwrap();
     wallet.add_voucher_instance(local_id.clone(), v0.clone(), VoucherStatus::Active);
 
     let spent = wallet
@@ -112,7 +118,8 @@ fn test_gateway_retry_preserves_identical_payload_and_handles_200_and_201() {
         )
         .unwrap();
     let holder_key = test_utils::derive_holder_key(&v0, &identity.signing_key);
-    let proof = human_money_core::services::l2_causality::create_output_proof(&spent, &holder_key).unwrap();
+    let proof =
+        human_money_core::services::l2_causality::create_output_proof(&spent, &holder_key).unwrap();
     let mut outputs = std::collections::BTreeMap::new();
     outputs.insert(spent.transactions.last().unwrap().t_id.clone(), proof);
 
@@ -205,7 +212,9 @@ fn test_wallet_backup_restore_reconciles_already_spent_voucher_via_status_query(
         &identity.signing_key,
     )
     .unwrap();
-    let local_id = human_money_core::wallet::Wallet::calculate_local_instance_id(&v0, &identity.user_id).unwrap();
+    let local_id =
+        human_money_core::wallet::Wallet::calculate_local_instance_id(&v0, &identity.user_id)
+            .unwrap();
     wallet.add_voucher_instance(local_id.clone(), v0.clone(), VoucherStatus::Active);
 
     let init = &v0.transactions[0];
@@ -245,14 +254,21 @@ fn test_wallet_backup_restore_reconciles_already_spent_voucher_via_status_query(
         )
         .unwrap();
     let holder_key = test_utils::derive_holder_key(&v0, &identity.signing_key);
-    let proof = human_money_core::services::l2_causality::create_output_proof(&spent, &holder_key).unwrap();
+    let proof =
+        human_money_core::services::l2_causality::create_output_proof(&spent, &holder_key).unwrap();
     let mut outputs = std::collections::BTreeMap::new();
     outputs.insert(spent.transactions.last().unwrap().t_id.clone(), proof);
     let successor_entry = build_hop_lock_entry(&spent, 1, &outputs, None, 0).unwrap();
     assert_eq!(successor_entry.slot, target.slot);
 
     let res = wallet
-        .reconcile_voucher_state(&identity, &local_id, Some(&successor_entry), Some(&manifest), 0)
+        .reconcile_voucher_state(
+            &identity,
+            &local_id,
+            Some(&successor_entry),
+            Some(&manifest),
+            0,
+        )
         .unwrap();
     assert_eq!(
         res,
@@ -300,7 +316,9 @@ fn test_wallet_prevents_accidental_double_spend_after_status_detects_successor()
         &identity.signing_key,
     )
     .unwrap();
-    let local_id = human_money_core::wallet::Wallet::calculate_local_instance_id(&v0, &identity.user_id).unwrap();
+    let local_id =
+        human_money_core::wallet::Wallet::calculate_local_instance_id(&v0, &identity.user_id)
+            .unwrap();
     wallet.add_voucher_instance(local_id.clone(), v0.clone(), VoucherStatus::Active);
 
     let mut remote_wallet = wallet.clone();
@@ -317,15 +335,25 @@ fn test_wallet_prevents_accidental_double_spend_after_status_detects_successor()
         )
         .unwrap();
     let holder_key = test_utils::derive_holder_key(&v0, &identity.signing_key);
-    let proof = human_money_core::services::l2_causality::create_output_proof(&spent, &holder_key).unwrap();
+    let proof =
+        human_money_core::services::l2_causality::create_output_proof(&spent, &holder_key).unwrap();
     let mut outputs = std::collections::BTreeMap::new();
     outputs.insert(spent.transactions.last().unwrap().t_id.clone(), proof);
     let successor_entry = build_hop_lock_entry(&spent, 1, &outputs, None, 0).unwrap();
 
     let res = wallet
-        .reconcile_voucher_state(&identity, &local_id, Some(&successor_entry), Some(&manifest), 0)
+        .reconcile_voucher_state(
+            &identity,
+            &local_id,
+            Some(&successor_entry),
+            Some(&manifest),
+            0,
+        )
         .unwrap();
-    assert!(matches!(res, VoucherReconciliationResult::AlreadySpent { .. }));
+    assert!(matches!(
+        res,
+        VoucherReconciliationResult::AlreadySpent { .. }
+    ));
     assert_eq!(
         wallet.get_voucher_instance(&local_id).unwrap().status,
         VoucherStatus::Archived

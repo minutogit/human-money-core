@@ -11,6 +11,7 @@
 //! `services/voucher_math/balance.rs` (issuance attribution + ordering).
 
 use ed25519_dalek::SigningKey;
+use human_money_core::VoucherCoreError;
 use human_money_core::archive::FileVoucherArchive;
 use human_money_core::error::ValidationError;
 use human_money_core::models::profile::PublicProfile;
@@ -27,11 +28,10 @@ use human_money_core::services::voucher_validation::{
     validate_voucher_against_standard, verify_transactions,
 };
 use human_money_core::test_utils::{
-    add_voucher_to_wallet, create_test_wallet, resign_transaction_ext, FREETALER_STANDARD,
-    MINUTO_STANDARD,
+    FREETALER_STANDARD, MINUTO_STANDARD, add_voucher_to_wallet, create_test_wallet,
+    resign_transaction_ext,
 };
 use human_money_core::wallet::{MultiTransferRequest, SourceTransfer};
-use human_money_core::VoucherCoreError;
 use std::collections::HashMap;
 
 // =============================================================================
@@ -97,14 +97,15 @@ fn wh4_04_501_init_without_attributed_creator_must_fail_validation() {
     let male_guarantor_key = SigningKey::from_bytes(&[0x54u8; 32]);
     let female_guarantor_key = SigningKey::from_bytes(&[0x55u8; 32]);
 
-    let attacker_did = create_user_id(&attacker_key.verifying_key(), None)
-        .expect("attacker DID creation failed");
+    let attacker_did =
+        create_user_id(&attacker_key.verifying_key(), None).expect("attacker DID creation failed");
 
     // --- Decodable identifiers (16-byte nonce) ---
     let nonce_bytes: [u8; 16] = core::array::from_fn(|i| (i as u8) ^ 0x41);
     let voucher_nonce = bs58::encode(nonce_bytes).into_string();
-    let voucher_nonce_decoded =
-        bs58::decode(&voucher_nonce).into_vec().expect("decode nonce");
+    let voucher_nonce_decoded = bs58::decode(&voucher_nonce)
+        .into_vec()
+        .expect("decode nonce");
 
     const T0: &str = "2026-01-01T00:00:00.000000Z";
     const VALID_UNTIL: &str = "2031-01-01T00:00:00.000000Z"; // P5Y: within [P1Y, P10Y], satisfies P3Y firewall
@@ -189,12 +190,9 @@ fn wh4_04_501_init_without_attributed_creator_must_fail_validation() {
     // Guarantor minima of Minuto ([2,2], roles "guarantor", ISO-5218 gender
     // parity CEL rules) are satisfied entirely with ATTACKER-owned keys --
     // none of them is bound to any issuer identity.
-    for (key, gender) in [
-        (&male_guarantor_key, "1"),
-        (&female_guarantor_key, "2"),
-    ] {
-        let guarantor_did = create_user_id(&key.verifying_key(), None)
-            .expect("guarantor DID creation failed");
+    for (key, gender) in [(&male_guarantor_key, "1"), (&female_guarantor_key, "2")] {
+        let guarantor_did =
+            create_user_id(&key.verifying_key(), None).expect("guarantor DID creation failed");
         let mut sig = VoucherSignature {
             voucher_id: voucher.voucher_id.clone(),
             signature_id: String::new(),
@@ -208,13 +206,13 @@ fn wh4_04_501_init_without_attributed_creator_must_fail_validation() {
             }),
         };
         sig.signature_id = get_hash_from_slices(&[
-            to_canonical_json(&sig).expect("canonicalize signature").as_bytes(),
+            to_canonical_json(&sig)
+                .expect("canonicalize signature")
+                .as_bytes(),
             voucher.transactions[0].t_id.as_bytes(),
         ]);
-        sig.signature = bs58::encode(
-            sign_ed25519(key, sig.signature_id.as_bytes()).to_bytes(),
-        )
-        .into_string();
+        sig.signature =
+            bs58::encode(sign_ed25519(key, sig.signature_id.as_bytes()).to_bytes()).into_string();
         voucher.signatures.push(sig);
     }
 
@@ -295,14 +293,15 @@ fn wh4_04_502_chain_time_ordering_must_reject_offset_confusion() {
     let genesis_key = SigningKey::from_bytes(&[0x62u8; 32]); // holds value after init
     let next_output_key = SigningKey::from_bytes(&[0x63u8; 32]); // transfer output anchor
 
-    let attacker_did = create_user_id(&attacker_key.verifying_key(), None)
-        .expect("attacker DID creation failed");
+    let attacker_did =
+        create_user_id(&attacker_key.verifying_key(), None).expect("attacker DID creation failed");
 
     // --- Decodable identifiers ---
     let nonce_bytes: [u8; 16] = core::array::from_fn(|i| (i as u8) ^ 0x72);
     let voucher_nonce = bs58::encode(nonce_bytes).into_string();
-    let voucher_nonce_decoded =
-        bs58::decode(&voucher_nonce).into_vec().expect("decode nonce");
+    let voucher_nonce_decoded = bs58::decode(&voucher_nonce)
+        .into_vec()
+        .expect("decode nonce");
 
     // Mixed-offset attack times:
     //   string order : T_TRANSFER > T_INIT   ('1' > '0' at index 10)
@@ -393,9 +392,7 @@ fn wh4_04_502_chain_time_ordering_must_reject_offset_confusion() {
         amount: "100.00".to_string(), // full-balance transfer
         sender_remaining_amount: None,
         sender_ephemeral_pub: Some(bs58::encode(input_pub_bytes).into_string()),
-        receiver_ephemeral_pub_hash: Some(get_hash(
-            next_output_key.verifying_key().to_bytes(),
-        )),
+        receiver_ephemeral_pub_hash: Some(get_hash(next_output_key.verifying_key().to_bytes())),
         change_ephemeral_pub_hash: None,
         privacy_guard: None,
         trap_data: None,
@@ -404,13 +401,14 @@ fn wh4_04_502_chain_time_ordering_must_reject_offset_confusion() {
         sender_identity_signature: None,
     };
     // t_id preimage excludes trap_data (V3 rule) -> compute id first...
-    transfer_tx.t_id =
-        get_hash(to_canonical_json(&transfer_tx).expect("canonicalize transfer tx"));
+    transfer_tx.t_id = get_hash(to_canonical_json(&transfer_tx).expect("canonicalize transfer tx"));
 
     // ...then attach structurally valid SST shards for THIS spend
     // (ds_tag = H(prev_hash || revealed eph pub), tau depends on t_id).
     let ds_tag = get_hash_from_slices(&[
-        &bs58::decode(&transfer_prev_hash).into_vec().expect("decode prev_hash")[..],
+        &bs58::decode(&transfer_prev_hash)
+            .into_vec()
+            .expect("decode prev_hash")[..],
         &input_pub_bytes[..],
     ]);
     let (trap, _witness) = generate_sst_trap(
@@ -418,7 +416,9 @@ fn wh4_04_502_chain_time_ordering_must_reject_offset_confusion() {
         &ds_tag,
         &input_pub_bytes,
         &transfer_tx.t_id,
-     "", &[0u8; 32],)
+        "",
+        &[0u8; 32],
+    )
     .expect("SST trap generation failed");
     transfer_tx.trap_data = Some(trap);
 
@@ -461,8 +461,6 @@ fn wh4_04_502_chain_time_ordering_must_reject_offset_confusion() {
         ),
     }
 }
-
-
 
 // =============================================================================
 // FINDING AUDIT-W4-INT-503 (WH4-04-K4)
@@ -517,22 +515,10 @@ fn wh4_04_k4_committed_multi_send_must_not_silently_lose_forensics() {
     let (standard, _logic_hash) = &*FREETALER_STANDARD;
 
     // Two healthy sources, fully sent in one atomic operation.
-    let id_a = add_voucher_to_wallet(
-        &mut sender_wallet,
-        &sender_identity,
-        "100",
-        standard,
-        true,
-    )
-    .expect("source A setup failed");
-    let id_b = add_voucher_to_wallet(
-        &mut sender_wallet,
-        &sender_identity,
-        "100",
-        standard,
-        true,
-    )
-    .expect("source B setup failed");
+    let id_a = add_voucher_to_wallet(&mut sender_wallet, &sender_identity, "100", standard, true)
+        .expect("source A setup failed");
+    let id_b = add_voucher_to_wallet(&mut sender_wallet, &sender_identity, "100", standard, true)
+        .expect("source B setup failed");
 
     let recipient_did = human_money_core::services::crypto::create_user_id(
         &SigningKey::from_bytes(&[0x7Au8; 32]).verifying_key(),

@@ -42,7 +42,10 @@ pub trait TrustProvider: Send + Sync {
 
     /// Convenience: `true` if `check_reputation` returns `KnownOffender`.
     fn is_known_offender(&self, subject_id: &str) -> bool {
-        matches!(self.check_reputation(subject_id), TrustStatus::KnownOffender(_))
+        matches!(
+            self.check_reputation(subject_id),
+            TrustStatus::KnownOffender(_)
+        )
     }
 
     /// Convenience: `true` if `check_reputation` returns `Clean`.

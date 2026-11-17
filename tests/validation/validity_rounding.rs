@@ -1,14 +1,14 @@
 // tests/validation/validity_rounding.rs
 // cargo test --test integration_tests validation::validity_rounding
 
+use human_money_core::NewVoucherData;
 use human_money_core::error::{ValidationError, VoucherCoreError};
 use human_money_core::models::profile::PublicProfile;
 use human_money_core::models::voucher::ValueDefinition;
-use human_money_core::NewVoucherData;
 use human_money_core::services::voucher_validation::validate_voucher_against_standard;
 use human_money_core::test_utils::{
-    create_custom_standard, create_female_guarantor_signature, create_male_guarantor_signature,
-    ACTORS, MINUTO_STANDARD,
+    ACTORS, MINUTO_STANDARD, create_custom_standard, create_female_guarantor_signature,
+    create_male_guarantor_signature,
 };
 
 #[test]
@@ -153,23 +153,30 @@ fn test_validation_rejects_voucher_exceeding_rounded_max_duration() {
     // Manipulate valid_until to 1 year beyond the allowed rounded maximum
     let original_valid_until_dt =
         chrono::DateTime::parse_from_rfc3339(&voucher.valid_until).unwrap();
-    let exceeded_valid_until_dt =
-        human_money_core::services::utils::add_iso8601_duration(original_valid_until_dt.into(), "P1Y")
-            .unwrap();
+    let exceeded_valid_until_dt = human_money_core::services::utils::add_iso8601_duration(
+        original_valid_until_dt.into(),
+        "P1Y",
+    )
+    .unwrap();
     voucher.valid_until = exceeded_valid_until_dt.to_rfc3339();
 
     // Check validity duration validation directly
-    let validation_result = human_money_core::services::voucher_validation::verify_validity_duration(&voucher, &custom_standard);
+    let validation_result =
+        human_money_core::services::voucher_validation::verify_validity_duration(
+            &voucher,
+            &custom_standard,
+        );
     assert!(
         validation_result.is_err(),
         "Validation should fail when valid_until exceeds rounded max duration"
     );
 
     match validation_result {
-        Err(VoucherCoreError::Validation(ValidationError::ValidityDurationTooLong { max_allowed })) => {
+        Err(VoucherCoreError::Validation(ValidationError::ValidityDurationTooLong {
+            max_allowed,
+        })) => {
             assert_eq!(max_allowed, "P5Y");
         }
         other => panic!("Expected ValidityDurationTooLong, got: {:?}", other),
     }
 }
-

@@ -13,20 +13,32 @@ pub fn verify_signatures(
 ) -> Result<(), VoucherCoreError> {
     let mut seen_signers: HashSet<[u8; 32]> = HashSet::new();
 
-    let init_tx = voucher
-        .transactions
-        .first()
-        .ok_or_else(|| {
-            VoucherCoreError::Validation(ValidationError::VoucherMustHaveInitTransaction)
-        })?;
+    let init_tx = voucher.transactions.first().ok_or_else(|| {
+        VoucherCoreError::Validation(ValidationError::VoucherMustHaveInitTransaction)
+    })?;
     let init_t_id = &init_tx.t_id;
-    let init_tx_hash = crate::services::crypto::get_hash(
-        crate::services::utils::to_canonical_json(init_tx)?
-    );
+    let init_tx_hash =
+        crate::services::crypto::get_hash(crate::services::utils::to_canonical_json(init_tx)?);
 
-    let allowed_roles = standard.immutable.issuance.allowed_signature_roles.as_slice();
-    let min_sigs = standard.immutable.issuance.additional_signatures_range.first().copied().unwrap_or(0);
-    let max_sigs = standard.immutable.issuance.additional_signatures_range.get(1).copied().unwrap_or(0);
+    let allowed_roles = standard
+        .immutable
+        .issuance
+        .allowed_signature_roles
+        .as_slice();
+    let min_sigs = standard
+        .immutable
+        .issuance
+        .additional_signatures_range
+        .first()
+        .copied()
+        .unwrap_or(0);
+    let max_sigs = standard
+        .immutable
+        .issuance
+        .additional_signatures_range
+        .get(1)
+        .copied()
+        .unwrap_or(0);
 
     let mut additional_sig_count = 0;
 
@@ -68,16 +80,11 @@ pub fn verify_signatures(
         // interchangeable, while a foreign key can never hijack the creator
         // attribution (guaranty/reputation fraud vector).
         if signature_obj.role == "creator" {
-            let creator_id = voucher
-                .creator_profile
-                .id
-                .as_deref()
-                .ok_or_else(|| {
-                    ValidationError::BusinessRuleViolated(
-                        "Creator-role signature present but the creator profile has no id."
-                            .to_string(),
-                    )
-                })?;
+            let creator_id = voucher.creator_profile.id.as_deref().ok_or_else(|| {
+                ValidationError::BusinessRuleViolated(
+                    "Creator-role signature present but the creator profile has no id.".to_string(),
+                )
+            })?;
             let creator_pk = get_pubkey_from_user_id(creator_id)
                 .map_err(|e| ValidationError::InvalidCreatorId(e.to_string()))?;
             if pk.to_bytes() != creator_pk.to_bytes() {
@@ -161,11 +168,9 @@ fn is_signature_valid(
         Ok(pk) => pk,
         Err(e) => return Err(ValidationError::InvalidCreatorId(e.to_string())),
     };
-    let signature_array = crate::services::crypto::decode_bs58_fixed::<64>(
-        &signature_obj.signature,
-        "signature",
-    )
-    .map_err(|e| ValidationError::SignatureDecodeError(e.to_string()))?;
+    let signature_array =
+        crate::services::crypto::decode_bs58_fixed::<64>(&signature_obj.signature, "signature")
+            .map_err(|e| ValidationError::SignatureDecodeError(e.to_string()))?;
     let signature = Signature::from_bytes(&signature_array);
 
     if !verify_ed25519(
@@ -240,15 +245,24 @@ pub fn evaluate_signature_impact(
     // gentle_hints: Scan the raw CEL expressions of the rules in List B for known profile attributes
     let mut gentle_hints = Vec::new();
     let keywords = vec![
-        ".gender", "gender",
-        ".location", "location",
-        ".age", "age",
-        ".first_name", "first_name",
-        ".last_name", "last_name",
-        ".email", "email",
-        ".phone", "phone",
-        ".organization", "organization",
-        ".community", "community",
+        ".gender",
+        "gender",
+        ".location",
+        "location",
+        ".age",
+        "age",
+        ".first_name",
+        "first_name",
+        ".last_name",
+        "last_name",
+        ".email",
+        "email",
+        ".phone",
+        "phone",
+        ".organization",
+        "organization",
+        ".community",
+        "community",
     ];
 
     for rule_msg in &failing_hyp {
@@ -298,7 +312,8 @@ mod tests {
         custom_rules.insert(
             "require_female".to_string(),
             DynamicRule {
-                expression: "Voucher.signatures.exists(s, s.details.gender == 'Female')".to_string(),
+                expression: "Voucher.signatures.exists(s, s.details.gender == 'Female')"
+                    .to_string(),
                 message: "A female profile is required.".to_string(),
             },
         );
@@ -312,7 +327,8 @@ mod tests {
         custom_rules.insert(
             "require_location".to_string(),
             DynamicRule {
-                expression: "Voucher.signatures.exists(s, s.details.location == 'Berlin')".to_string(),
+                expression: "Voucher.signatures.exists(s, s.details.location == 'Berlin')"
+                    .to_string(),
                 message: "Location must be Berlin.".to_string(),
             },
         );
@@ -355,8 +371,16 @@ mod tests {
         let impact = evaluate_signature_impact(&voucher, &standard, "guarantor", &profile).unwrap();
 
         assert!(impact.is_allowed_role);
-        assert!(impact.fatal_conflicts.contains(&"Males are not allowed.".to_string()));
-        assert!(!impact.resolved_rules.contains(&"A female profile is required.".to_string()));
+        assert!(
+            impact
+                .fatal_conflicts
+                .contains(&"Males are not allowed.".to_string())
+        );
+        assert!(
+            !impact
+                .resolved_rules
+                .contains(&"A female profile is required.".to_string())
+        );
         assert!(impact.gentle_hints.iter().any(|h| h.contains("gender")));
     }
 
@@ -372,7 +396,15 @@ mod tests {
         let impact = evaluate_signature_impact(&voucher, &standard, "guarantor", &profile).unwrap();
 
         assert!(impact.is_allowed_role);
-        assert!(!impact.fatal_conflicts.contains(&"A female profile is required.".to_string()));
-        assert!(impact.resolved_rules.contains(&"A female profile is required.".to_string()));
+        assert!(
+            !impact
+                .fatal_conflicts
+                .contains(&"A female profile is required.".to_string())
+        );
+        assert!(
+            impact
+                .resolved_rules
+                .contains(&"A female profile is required.".to_string())
+        );
     }
 }

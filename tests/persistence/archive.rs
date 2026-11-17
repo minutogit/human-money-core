@@ -5,12 +5,8 @@
 //! Originally in `tests/test_archive.rs`.
 
 use human_money_core::{
-    NewVoucherData,
-    VoucherStatus,
-    archive::file_archive::FileVoucherArchive,
-    models::voucher::ValueDefinition,
-    
-    wallet::Wallet,
+    NewVoucherData, VoucherStatus, archive::file_archive::FileVoucherArchive,
+    models::voucher::ValueDefinition, wallet::Wallet,
 };
 use tempfile::tempdir;
 
@@ -27,7 +23,8 @@ fn test_voucher_archiving_on_full_spend() {
     let alice_identity = &ACTORS.alice;
     let bob_identity = &ACTORS.bob;
 
-    let mut alice_wallet = human_money_core::test_utils::setup_in_memory_wallet(&alice_identity.identity);
+    let mut alice_wallet =
+        human_money_core::test_utils::setup_in_memory_wallet(&alice_identity.identity);
 
     // Create Alice's archive in the temporary directory.
     let temp_dir = tempdir().unwrap();
@@ -57,7 +54,8 @@ fn test_voucher_archiving_on_full_spend() {
             voucher_data,
             standard,
             standard_hash,
-            &alice_identity.signing_key)
+            &alice_identity.signing_key,
+        )
         .unwrap()
     };
 

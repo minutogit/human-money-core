@@ -2,20 +2,20 @@
 // cargo test --test core_logic_tests
 
 // NOTE: Imports module provided in `mod.rs`.
-use self::test_utils::{ACTORS, FREETALER_STANDARD, setup_in_memory_wallet, create_custom_standard};
+use self::test_utils::{
+    ACTORS, FREETALER_STANDARD, create_custom_standard, setup_in_memory_wallet,
+};
 use super::test_utils;
 use ed25519_dalek::SigningKey;
+use human_money_core::NewVoucherData;
 use human_money_core::crypto;
 use human_money_core::models::voucher::{Collateral, ValueDefinition, Voucher, VoucherSignature};
-use human_money_core::services::crypto::{
-    create_user_id, get_hash_from_slices, sign_ed25519,
-};
+use human_money_core::services::crypto::{create_user_id, get_hash_from_slices, sign_ed25519};
 use human_money_core::services::utils::get_current_timestamp;
-use human_money_core::NewVoucherData;
 
+use human_money_core::to_canonical_json;
 use human_money_core::wallet::Wallet;
 use human_money_core::{UserIdentity, VoucherStatus};
-use human_money_core::to_canonical_json;
 use rust_decimal_macros::dec;
 
 // ===================================================================================
@@ -88,7 +88,8 @@ fn test_wallet_state_management_on_split() {
     // Re-sign the mutated clone so it stays self-consistent at validation
     // time (AUDIT-M03-010 enforces signature validity at use time).
     let (standard_obj, standard_hash_val) = create_custom_standard(&FREETALER_STANDARD.0, |s| {
-        s.immutable.features.privacy_mode = human_money_core::models::voucher_standard_definition::PrivacyMode::Public;
+        s.immutable.features.privacy_mode =
+            human_money_core::models::voucher_standard_definition::PrivacyMode::Public;
     });
     let standard = &standard_obj;
     let standard_hash = &standard_hash_val;
@@ -97,7 +98,8 @@ fn test_wallet_state_management_on_split() {
         voucher_data,
         standard,
         standard_hash,
-        &a_identity.signing_key)
+        &a_identity.signing_key,
+    )
     .unwrap();
 
     let local_id =
@@ -146,10 +148,7 @@ fn test_wallet_state_management_on_split() {
 
     // CORRECTION: The map must contain the standard being processed.
     let mut standards_for_bob = std::collections::HashMap::new();
-    standards_for_bob.insert(
-        standard.immutable.identity.uuid.clone(),
-        standard.clone(),
-    );
+    standards_for_bob.insert(standard.immutable.identity.uuid.clone(), standard.clone());
     wallet_b
         .process_encrypted_transaction_bundle(b_identity, &bundle_to_b, None, &standards_for_bob)
         .unwrap();
@@ -179,8 +178,10 @@ fn test_wallet_state_management_on_split() {
         .expect("Wallet A must have one voucher instance left.");
     assert_eq!(remainder_instance.status, VoucherStatus::Active);
 
-    let remainder_balance =
-        remainder_instance.voucher.spendable_balance_for_user( &a_identity.user_id, standard, None).unwrap();
+    let remainder_balance = remainder_instance
+        .voucher
+        .spendable_balance_for_user(&a_identity.user_id, standard, None)
+        .unwrap();
     assert_eq!(remainder_balance, dec!(60));
 
     // 5. Verification (Wallet B)
@@ -192,8 +193,10 @@ fn test_wallet_state_management_on_split() {
     let received_instance = wallet_b.voucher_store.vouchers.values().next().unwrap();
     assert_eq!(received_instance.status, VoucherStatus::Active);
 
-    let received_balance =
-        received_instance.voucher.spendable_balance_for_user( &b_identity.user_id, standard, None).unwrap();
+    let received_balance = received_instance
+        .voucher
+        .spendable_balance_for_user(&b_identity.user_id, standard, None)
+        .unwrap();
     assert_eq!(received_balance, dec!(40));
 }
 
@@ -216,7 +219,8 @@ fn test_collaborative_fraud_detection_with_fingerprints() {
     // Re-sign the mutated clone so it stays self-consistent at validation
     // time (AUDIT-M03-010 enforces signature validity at use time).
     let (standard_obj, standard_hash_val) = create_custom_standard(&FREETALER_STANDARD.0, |s| {
-        s.immutable.features.privacy_mode = human_money_core::models::voucher_standard_definition::PrivacyMode::Public;
+        s.immutable.features.privacy_mode =
+            human_money_core::models::voucher_standard_definition::PrivacyMode::Public;
     });
     let standard = &standard_obj;
     let standard_hash = &standard_hash_val;
@@ -225,7 +229,8 @@ fn test_collaborative_fraud_detection_with_fingerprints() {
         voucher_data,
         standard,
         standard_hash,
-        &eve_identity.signing_key)
+        &eve_identity.signing_key,
+    )
     .unwrap();
 
     let holder_key =
@@ -279,10 +284,7 @@ fn test_collaborative_fraud_detection_with_fingerprints() {
 
     // CORRECTION: The map must contain the standard being processed.
     let mut standards_map = std::collections::HashMap::new();
-    standards_map.insert(
-        standard.immutable.identity.uuid.clone(),
-        standard.clone(),
-    );
+    standards_map.insert(standard.immutable.identity.uuid.clone(), standard.clone());
 
     alice_wallet
         .process_encrypted_transaction_bundle(a_identity, &bundle_to_alice, None, &standards_map)
@@ -366,13 +368,19 @@ fn test_serialization_roundtrip_with_special_chars() {
     // Re-sign the mutated clone so it stays self-consistent at validation
     // time (AUDIT-M03-010 enforces signature validity at use time).
     let (standard_obj, standard_hash_val) = create_custom_standard(&FREETALER_STANDARD.0, |s| {
-        s.immutable.features.privacy_mode = human_money_core::models::voucher_standard_definition::PrivacyMode::Public;
+        s.immutable.features.privacy_mode =
+            human_money_core::models::voucher_standard_definition::PrivacyMode::Public;
     });
     let standard = &standard_obj;
     let standard_hash = &standard_hash_val;
 
-    let mut original_voucher =
-        human_money_core::models::voucher::Voucher::create_with_key(voucher_data, standard, standard_hash, &signing_key).unwrap();
+    let mut original_voucher = human_money_core::models::voucher::Voucher::create_with_key(
+        voucher_data,
+        standard,
+        standard_hash,
+        &signing_key,
+    )
+    .unwrap();
 
     // Make the voucher more complex
     let g1_identity = &ACTORS.guarantor1;

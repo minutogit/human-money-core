@@ -564,13 +564,9 @@ impl Wallet {
                 if crate::services::crypto::get_pubkey_from_user_id(&e.proof.offender_id).is_err() {
                     return 0; // Ephemeral / non-DID soft proof
                 }
-                let is_resolved = e.proof.resolutions.as_ref().is_some_and(|r| !r.is_empty())
-                    || e.local_override;
-                if is_resolved {
-                    1
-                } else {
-                    2
-                }
+                let is_resolved =
+                    e.proof.resolutions.as_ref().is_some_and(|r| !r.is_empty()) || e.local_override;
+                if is_resolved { 1 } else { 2 }
             };
 
             let oldest_id = self
@@ -1123,7 +1119,9 @@ impl Wallet {
                 });
                 if !is_duplicate_pair {
                     const MAX_QUARANTINE_RELAY_POOL: usize = 500;
-                    while self.active_gossip.quarantine_relay_pool.len() >= MAX_QUARANTINE_RELAY_POOL {
+                    while self.active_gossip.quarantine_relay_pool.len()
+                        >= MAX_QUARANTINE_RELAY_POOL
+                    {
                         self.active_gossip.quarantine_relay_pool.pop_front();
                     }
                     self.active_gossip

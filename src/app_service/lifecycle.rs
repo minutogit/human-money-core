@@ -5,14 +5,14 @@
 //! Also bundles profile management (public profile updates).
 
 use super::{AppFacadeError, AppService, AppState, ProfileInfo, TransactionOutcome};
+use crate::Error;
 use crate::models::profile::PublicProfile;
 use crate::models::seal::{LocalSealRecord, SyncStatus, WalletSeal};
 use crate::models::storage_integrity::StorageIntegrityRecord;
+use crate::services::crypto::{generate_mnemonic, validate_mnemonic_phrase};
+use crate::services::mnemonic::MnemonicLanguage;
 use crate::storage::{AccessMode, AuthMethod, FileStorage, SecondaryScope};
 use crate::wallet::Wallet;
-use crate::services::mnemonic::MnemonicLanguage;
-use crate::services::crypto::{generate_mnemonic, validate_mnemonic_phrase};
-use crate::Error;
 use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -28,8 +28,7 @@ impl AppService {
     /// * `base_storage_path` - The path to the base directory where all
     ///   profile subdirectories and `profiles.json` are stored.
     pub fn new(base_storage_path: &Path) -> Result<Self, Error> {
-        fs::create_dir_all(base_storage_path)
-            .map_err(Error::from)?;
+        fs::create_dir_all(base_storage_path).map_err(Error::from)?;
         Ok(AppService {
             base_storage_path: base_storage_path.to_path_buf(),
             state: AppState::Locked,
@@ -55,22 +54,19 @@ impl AppService {
             return Ok(Vec::new()); // No profiles exist, not an error.
         }
 
-        let content = fs::read_to_string(index_path)
-            .map_err(Error::from)?;
+        let content = fs::read_to_string(index_path).map_err(Error::from)?;
         if content.trim().is_empty() {
             return Ok(Vec::new());
         }
 
-        serde_json::from_str(&content)
-            .map_err(Error::from)
+        serde_json::from_str(&content).map_err(Error::from)
     }
 
     /// Generates a new BIP-39 mnemonic phrase (seed words).
     ///
     /// This method is static and can be called without a loaded wallet.
     pub fn generate_mnemonic(word_count: u32, language: MnemonicLanguage) -> Result<String, Error> {
-        generate_mnemonic(word_count as usize, language)
-            .map_err(|e| Error::Crypto(e.to_string()))
+        generate_mnemonic(word_count as usize, language).map_err(|e| Error::Crypto(e.to_string()))
     }
 
     /// Returns the word list for a specific language.
@@ -82,8 +78,7 @@ impl AppService {
     ///
     /// This method is static and can be called without a loaded wallet.
     pub fn validate_mnemonic(mnemonic: &str, language: MnemonicLanguage) -> Result<(), Error> {
-        validate_mnemonic_phrase(mnemonic, language)
-            .map_err(|e| Error::Crypto(e.to_string()))
+        validate_mnemonic_phrase(mnemonic, language).map_err(|e| Error::Crypto(e.to_string()))
     }
 
     /// Creates a completely new user profile and wallet and stores it encrypted.
@@ -126,7 +121,7 @@ impl AppService {
 
         if profile_path.exists() {
             return Err(Error::ProfileAlreadyExists(
-                "A profile with these secrets already exists (folder collision).".to_string()
+                "A profile with these secrets already exists (folder collision).".to_string(),
             ));
         }
 
@@ -141,19 +136,21 @@ impl AppService {
             retain_mnemonic,
         )?;
 
-        wallet
-            .save(&mut storage, &identity, &AuthMethod::Password(password))?;
+        wallet.save(&mut storage, &identity, &AuthMethod::Password(password))?;
 
         // --- WALLET SEAL: Create initial seal (Epoch 0) ---
-        let merkle_root = crate::models::seal::calculate_voucher_merkle_root(&wallet.voucher_store.vouchers);
-        let own_fp_hash =
-            crate::storage::seal_service::SealService::calculate_state_hash(&wallet.own_fingerprints)?;
-        let genesis_hash = crate::storage::seal_service::SealService::calculate_comprehensive_state_hash(
-            0,
-            0,
-            &merkle_root,
-            &own_fp_hash,
-        );
+        let merkle_root =
+            crate::models::seal::calculate_voucher_merkle_root(&wallet.voucher_store.vouchers);
+        let own_fp_hash = crate::storage::seal_service::SealService::calculate_state_hash(
+            &wallet.own_fingerprints,
+        )?;
+        let genesis_hash =
+            crate::storage::seal_service::SealService::calculate_comprehensive_state_hash(
+                0,
+                0,
+                &merkle_root,
+                &own_fp_hash,
+            );
         let initial_seal = WalletSeal::create_initial(
             &identity.user_id,
             &identity,
@@ -166,13 +163,11 @@ impl AppService {
             sync_status: SyncStatus::PendingUpload,
             lock_reason: None,
         };
-        storage
-            .save_seal(&AuthMethod::Password(password), &seal_record)?;
+        storage.save_seal(&AuthMethod::Password(password), &seal_record)?;
         // --- WALLET SEAL END ---
 
         // Acquire lock
-        storage
-            .lock()?;
+        storage.lock()?;
 
         // Add the new profile to the index file
         profiles.push(ProfileInfo {
@@ -219,7 +214,9 @@ impl AppService {
     ) -> Result<(), Error> {
         let profile_path = self.base_storage_path.join(folder_name);
         if !profile_path.exists() {
-            return Err(Error::ProfileNotFound("Profile directory not found.".to_string()));
+            return Err(Error::ProfileNotFound(
+                "Profile directory not found.".to_string(),
+            ));
         }
 
         // --- SECURITY GUARD: Detect bad instance_id storage ---
@@ -235,13 +232,13 @@ impl AppService {
         Self::verify_seal_on_login(&storage, password, &local_instance_id)?;
         // --- WALLET SEAL: Pre-Check END ---
 
-        let (mut wallet, identity) = Wallet::load(&storage, &AuthMethod::Password(password), local_instance_id)
-            .map_err(|e| Error::Crypto(format!("Login failed (check password): {}", e)))?;
+        let (mut wallet, identity) =
+            Wallet::load(&storage, &AuthMethod::Password(password), local_instance_id)
+                .map_err(|e| Error::Crypto(format!("Login failed (check password): {}", e)))?;
 
         // --- EVENT FLUSH ---
         if !wallet.pending_events.is_empty() {
-            wallet
-                .save(&mut storage, &identity, &AuthMethod::Password(password))?;
+            wallet.save(&mut storage, &identity, &AuthMethod::Password(password))?;
         }
 
         if cleanup_on_login {
@@ -263,25 +260,28 @@ impl AppService {
             };
 
             if is_valid {
-                let report = wallet
-                    .run_storage_cleanup(None, super::DEFAULT_ARCHIVE_GRACE_PERIOD_YEARS)?;
-                
-                if report.expired_fingerprints_removed > 0 
-                    || report.limit_based_fingerprints_removed > 0 
-                    || report.archived_items_removed > 0 
+                let report =
+                    wallet.run_storage_cleanup(None, super::DEFAULT_ARCHIVE_GRACE_PERIOD_YEARS)?;
+
+                if report.expired_fingerprints_removed > 0
+                    || report.limit_based_fingerprints_removed > 0
+                    || report.archived_items_removed > 0
                 {
-                    wallet
-                        .save(&mut storage, &identity, &auth)?;
-                    
+                    wallet.save(&mut storage, &identity, &auth)?;
+
                     let new_hashes = storage.get_all_item_hashes().unwrap_or_default();
                     let seal = storage.load_seal(&auth).unwrap_or(None).map(|s| s.seal);
                     if let Some(s) = seal
-                        && let Ok(ir) = StorageIntegrityRecord::create_record(&identity, &s, new_hashes) {
-                            let _ = storage.save_integrity(&ir);
-                        }
+                        && let Ok(ir) =
+                            StorageIntegrityRecord::create_record(&identity, &s, new_hashes)
+                    {
+                        let _ = storage.save_integrity(&ir);
+                    }
                 }
             } else {
-                eprintln!("Skipping storage cleanup during login because integrity is compromised.");
+                eprintln!(
+                    "Skipping storage cleanup during login because integrity is compromised."
+                );
             }
         }
 
@@ -290,8 +290,7 @@ impl AppService {
         // --- WALLET SEAL END ---
 
         // Acquire lock
-        storage
-            .lock()?;
+        storage.lock()?;
 
         self.state = AppState::Unlocked {
             storage,
@@ -331,7 +330,9 @@ impl AppService {
     ) -> Result<(), Error> {
         let profile_path = self.base_storage_path.join(folder_name);
         if !profile_path.exists() {
-            return Err(Error::ProfileNotFound("Profile directory not found.".to_string()));
+            return Err(Error::ProfileNotFound(
+                "Profile directory not found.".to_string(),
+            ));
         }
 
         // --- SECURITY GUARD: Detect bad instance_id storage ---
@@ -345,19 +346,19 @@ impl AppService {
 
         // 1. Load the wallet with the mnemonic phrase (opens the "second lock").
         let auth_method = AuthMethod::Mnemonic(mnemonic, passphrase, language);
-        let (mut wallet, identity) = Wallet::load(&storage, &auth_method, local_instance_id.clone()).map_err(|e| {
-            Error::Crypto(format!(
-                "Recovery failed (check mnemonic phrase and passphrase): {}",
-                e
-            ))
-        })?;
+        let (mut wallet, identity) =
+            Wallet::load(&storage, &auth_method, local_instance_id.clone()).map_err(|e| {
+                Error::Crypto(format!(
+                    "Recovery failed (check mnemonic phrase and passphrase): {}",
+                    e
+                ))
+            })?;
 
         // --- EVENT FLUSH ---
         if !wallet.pending_events.is_empty() {
-            // Note: We still use mnemonic auth here because the new password 
+            // Note: We still use mnemonic auth here because the new password
             // is only set in the next step.
-            wallet
-                .save(&mut storage, &identity, &auth_method)?;
+            wallet.save(&mut storage, &identity, &auth_method)?;
         }
 
         // 2. Reset the password by opening the mnemonic lock and rewriting the password lock.
@@ -366,21 +367,23 @@ impl AppService {
         // --- WALLET SEAL: Initiate new epoch (Recovery) ---
         {
             let auth_for_seal = AuthMethod::Password(new_password);
-            let existing_seal = storage
-                .load_seal(&auth_for_seal)
-                .ok()
-                .flatten();
+            let existing_seal = storage.load_seal(&auth_for_seal).ok().flatten();
 
-            let merkle_root = crate::models::seal::calculate_voucher_merkle_root(&wallet.voucher_store.vouchers);
-            let own_fp_hash =
-                crate::storage::seal_service::SealService::calculate_state_hash(&wallet.own_fingerprints)?;
-            let next_epoch = existing_seal.as_ref().map_or(1, |r| (r.seal.payload.epoch as u64) + 1);
-            let comp_hash = crate::storage::seal_service::SealService::calculate_comprehensive_state_hash(
-                next_epoch,
-                0,
-                &merkle_root,
-                &own_fp_hash,
-            );
+            let merkle_root =
+                crate::models::seal::calculate_voucher_merkle_root(&wallet.voucher_store.vouchers);
+            let own_fp_hash = crate::storage::seal_service::SealService::calculate_state_hash(
+                &wallet.own_fingerprints,
+            )?;
+            let next_epoch = existing_seal
+                .as_ref()
+                .map_or(1, |r| (r.seal.payload.epoch as u64) + 1);
+            let comp_hash =
+                crate::storage::seal_service::SealService::calculate_comprehensive_state_hash(
+                    next_epoch,
+                    0,
+                    &merkle_root,
+                    &own_fp_hash,
+                );
 
             let recovered_seal = WalletSeal::recover_epoch(
                 existing_seal.as_ref().map(|r| &r.seal),
@@ -395,27 +398,21 @@ impl AppService {
                 sync_status: SyncStatus::PendingUpload,
                 lock_reason: None, // Recovery lifts any fork/lock reason!
             };
-            storage
-                .save_seal(&auth_for_seal, &new_record)?;
+            storage.save_seal(&auth_for_seal, &new_record)?;
 
             // --- INTEGRITY UPDATE ---
             // After recovering the seal, we must update the Integrity Record,
             // since seal.enc has changed. Otherwise, the next login will warn of tampering.
             let item_hashes = storage.get_all_item_hashes()?;
-            let integrity_record = StorageIntegrityRecord::create_record(
-                &identity,
-                &new_record.seal,
-                item_hashes,
-            )?;
+            let integrity_record =
+                StorageIntegrityRecord::create_record(&identity, &new_record.seal, item_hashes)?;
 
-            storage
-                .save_integrity(&integrity_record)?;
+            storage.save_integrity(&integrity_record)?;
         }
         // --- WALLET SEAL END ---
 
         // Acquire lock
-        storage
-            .lock()?;
+        storage.lock()?;
 
         self.state = AppState::Unlocked {
             storage,
@@ -468,8 +465,7 @@ impl AppService {
                 // Test whether the derived key is valid by using it
                 // to decrypt the encrypted file key.
                 // This validates that the password was correct.
-                storage
-                    .test_session_key(&session_key)?;
+                storage.test_session_key(&session_key)?;
 
                 // Create the session cache
                 *session_cache = Some(super::SessionCache {
@@ -523,11 +519,15 @@ impl AppService {
             || folder_name.contains('\\')
             || folder_name.contains("..")
         {
-            return Err(Error::ProfileNotFound("Invalid profile folder name.".to_string()));
+            return Err(Error::ProfileNotFound(
+                "Invalid profile folder name.".to_string(),
+            ));
         }
         let profile_path = self.base_storage_path.join(folder_name);
         if !profile_path.exists() {
-            return Err(Error::ProfileNotFound("Profile directory not found.".to_string()));
+            return Err(Error::ProfileNotFound(
+                "Profile directory not found.".to_string(),
+            ));
         }
         Ok(FileStorage::new(profile_path).has_secondary_slot())
     }
@@ -542,9 +542,7 @@ impl AppService {
     ) -> Result<(), Error> {
         match &mut self.state {
             AppState::Unlocked {
-                storage,
-                identity,
-                ..
+                storage, identity, ..
             } => storage
                 .enable_secondary_auth(master_password, secondary_secret, scope, &identity.user_id)
                 .map_err(Error::from),
@@ -578,11 +576,15 @@ impl AppService {
             || folder_name.contains('\\')
             || folder_name.contains("..")
         {
-            return Err(Error::ProfileNotFound("Invalid profile folder name.".to_string()));
+            return Err(Error::ProfileNotFound(
+                "Invalid profile folder name.".to_string(),
+            ));
         }
         let profile_path = self.base_storage_path.join(folder_name);
         if !profile_path.exists() {
-            return Err(Error::ProfileNotFound("Profile directory not found.".to_string()));
+            return Err(Error::ProfileNotFound(
+                "Profile directory not found.".to_string(),
+            ));
         }
         let mut storage = FileStorage::new(profile_path);
         let _guard = crate::storage::WalletLockGuard::new(&storage)?;
@@ -601,7 +603,9 @@ impl AppService {
     ) -> Result<AccessMode, Error> {
         let profile_path = self.base_storage_path.join(folder_name);
         if !profile_path.exists() {
-            return Err(Error::ProfileNotFound("Profile directory not found.".to_string()));
+            return Err(Error::ProfileNotFound(
+                "Profile directory not found.".to_string(),
+            ));
         }
 
         self.check_instance_id_trap(&profile_path)?;
@@ -638,8 +642,8 @@ impl AppService {
             };
 
             if is_valid {
-                let report = wallet
-                    .run_storage_cleanup(None, super::DEFAULT_ARCHIVE_GRACE_PERIOD_YEARS)?;
+                let report =
+                    wallet.run_storage_cleanup(None, super::DEFAULT_ARCHIVE_GRACE_PERIOD_YEARS)?;
 
                 if report.expired_fingerprints_removed > 0
                     || report.limit_based_fingerprints_removed > 0
@@ -650,13 +654,16 @@ impl AppService {
                     let new_hashes = storage.get_all_item_hashes().unwrap_or_default();
                     let seal = storage.load_seal(&auth).unwrap_or(None).map(|s| s.seal);
                     if let Some(s) = seal
-                        && let Ok(ir) = StorageIntegrityRecord::create_record(&identity, &s, new_hashes)
+                        && let Ok(ir) =
+                            StorageIntegrityRecord::create_record(&identity, &s, new_hashes)
                     {
                         let _ = storage.save_integrity(&ir);
                     }
                 }
             } else {
-                eprintln!("Skipping storage cleanup during secondary login because integrity is compromised.");
+                eprintln!(
+                    "Skipping storage cleanup during secondary login because integrity is compromised."
+                );
             }
         }
 
@@ -675,7 +682,8 @@ impl AppService {
         login_guard.keep_session_lock();
         drop(login_guard);
 
-        let _ = self.save_encrypted_data("__storage_session_anchor", b"init", Some(secondary_secret));
+        let _ =
+            self.save_encrypted_data("__storage_session_anchor", b"init", Some(secondary_secret));
 
         Ok(granted_mode)
     }
@@ -751,7 +759,9 @@ impl AppService {
                     return Ok(());
                 }
             }
-            return Err(Error::SessionNotActive("No active session to refresh.".to_string()));
+            return Err(Error::SessionNotActive(
+                "No active session to refresh.".to_string(),
+            ));
         }
         Err(Error::WalletLocked)
     }
@@ -766,7 +776,9 @@ impl AppService {
     ) -> Result<(), Error> {
         let profile_path = self.base_storage_path.join(folder_name);
         if !profile_path.exists() {
-            return Err(Error::ProfileNotFound("Profile directory not found.".to_string()));
+            return Err(Error::ProfileNotFound(
+                "Profile directory not found.".to_string(),
+            ));
         }
 
         let mut storage = FileStorage::new(profile_path);
@@ -794,18 +806,14 @@ impl AppService {
 
         // --- INTEGRITY UPDATE ---
         let item_hashes = storage.get_all_item_hashes()?;
-        let integrity_record = StorageIntegrityRecord::create_record(
-            &identity,
-            &new_seal,
-            item_hashes,
-        )?;
+        let integrity_record =
+            StorageIntegrityRecord::create_record(&identity, &new_seal, item_hashes)?;
 
-        storage
-            .save_integrity(&integrity_record)?;
+        storage.save_integrity(&integrity_record)?;
 
         // 3. Perform login
         storage.lock()?;
-        
+
         self.state = AppState::Unlocked {
             storage,
             wallet,
@@ -832,7 +840,12 @@ impl AppService {
 
         for path in bad_paths {
             if path.exists() {
-                return Err(crate::Error::App(crate::error::AppError::SecurityViolation { reason: "CRITICAL SECURITY VIOLATION: instance_id stored in wallet dir".to_string() }));
+                return Err(crate::Error::App(
+                    crate::error::AppError::SecurityViolation {
+                        reason: "CRITICAL SECURITY VIOLATION: instance_id stored in wallet dir"
+                            .to_string(),
+                    },
+                ));
             }
         }
         Ok(())
@@ -843,28 +856,36 @@ impl AppService {
     pub fn delete_profile(&mut self, folder_name: &str, password: &str) -> Result<(), Error> {
         let profile_path = self.base_storage_path.join(folder_name);
         if !profile_path.exists() {
-            return Err(Error::ProfileNotFound("Profile directory not found.".to_string()));
+            return Err(Error::ProfileNotFound(
+                "Profile directory not found.".to_string(),
+            ));
         }
 
         // 1. Verify password
         // We use a temporary instance of FileStorage to check if we can load the wallet.
         let storage = FileStorage::new(profile_path.clone());
         let auth = AuthMethod::Password(password);
-        
+
         // Try to load the wallet to check the password.
         // The instance_id is of secondary importance here for the mere password check,
         // we use a placeholder to bypass DeviceMismatch checks if possible,
         // but Wallet::load() itself does not perform a seal check (only AppService::login does).
-        let _ = Wallet::load(&storage, &auth, "password_check".to_string())
-            .map_err(|e| Error::Crypto(format!("Password verification failed (check password): {}", e)))?;
+        let _ = Wallet::load(&storage, &auth, "password_check".to_string()).map_err(|e| {
+            Error::Crypto(format!(
+                "Password verification failed (check password): {}",
+                e
+            ))
+        })?;
 
         // 2. Remove profile from the index (profiles.json)
         let mut profiles = self.list_profiles()?;
         let original_len = profiles.len();
         profiles.retain(|p| p.folder_name != folder_name);
-        
+
         if profiles.len() == original_len {
-             return Err(Error::ProfileNotFound("Profile not found in index.".to_string()));
+            return Err(Error::ProfileNotFound(
+                "Profile not found in index.".to_string(),
+            ));
         }
 
         let index_path = self.base_storage_path.join(PROFILES_INDEX_FILE);
@@ -872,23 +893,28 @@ impl AppService {
         fs::write(index_path, updated_index)?;
 
         // 3. Physically delete directory
-        fs::remove_dir_all(profile_path)
-            .map_err(Error::from)?;
+        fs::remove_dir_all(profile_path).map_err(Error::from)?;
 
         Ok(())
     }
 
     /// Verifies profile password and returns the user ID (DID).
     /// Useful for security confirmations before critical actions (such as deletion).
-    pub fn get_profile_id_with_password(&self, folder_name: &str, password: &str) -> Result<String, Error> {
+    pub fn get_profile_id_with_password(
+        &self,
+        folder_name: &str,
+        password: &str,
+    ) -> Result<String, Error> {
         let profile_path = self.base_storage_path.join(folder_name);
         if !profile_path.exists() {
-            return Err(Error::ProfileNotFound("Profile directory not found.".to_string()));
+            return Err(Error::ProfileNotFound(
+                "Profile directory not found.".to_string(),
+            ));
         }
 
         let storage = FileStorage::new(profile_path);
         let auth = AuthMethod::Password(password);
-        
+
         // Try to load the wallet to get the identity.
         let (_, identity) = Wallet::load(&storage, &auth, "password_check".to_string())
             .map_err(|e| Error::Crypto(format!("Password verification failed: {}", e)))?;
@@ -994,8 +1020,9 @@ impl AppService {
 
         match (&vault.mnemonic_entropy, vault.mnemonic_language) {
             (Some(entropy), Some(lang)) => {
-                let phrase = crate::services::mnemonic::MnemonicProcessor::from_entropy(entropy, lang)
-                    .map_err(|e| Error::Crypto(e.to_string()))?;
+                let phrase =
+                    crate::services::mnemonic::MnemonicProcessor::from_entropy(entropy, lang)
+                        .map_err(|e| Error::Crypto(e.to_string()))?;
                 Ok(Some((phrase, lang, vault.has_bip39_passphrase)))
             }
             _ => Ok(None),

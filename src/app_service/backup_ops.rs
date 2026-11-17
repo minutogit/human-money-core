@@ -200,8 +200,14 @@ fn credentials_key(
             prefix,
             language,
         } => {
-            let (_, identity) =
-                Wallet::new_from_mnemonic(phrase, *passphrase, *prefix, *language, String::new(), false)?;
+            let (_, identity) = Wallet::new_from_mnemonic(
+                phrase,
+                *passphrase,
+                *prefix,
+                *language,
+                String::new(),
+                false,
+            )?;
             let recovery = derive_backup_envelope_key_from_identity(&identity);
             match header.protection_mode.as_str() {
                 "mnemonic"
@@ -249,8 +255,12 @@ impl AppService {
             return Err(Error::WalletLocked);
         };
         let _guard = WalletLockGuard::new(storage)?;
-        let auth = Self::resolve_auth_method_for_state(password, session_cache, *access_mode, storage)?;
-        let secondary_slot = if matches!(auth, AuthMethod::Secondary(_) | AuthMethod::SecondarySessionKey(_)) {
+        let auth =
+            Self::resolve_auth_method_for_state(password, session_cache, *access_mode, storage)?;
+        let secondary_slot = if matches!(
+            auth,
+            AuthMethod::Secondary(_) | AuthMethod::SecondarySessionKey(_)
+        ) {
             storage.load_secondary_slot()?
         } else {
             None
@@ -499,7 +509,10 @@ impl AppService {
                 })
                 .map(|(id, _)| id.clone())
                 .collect();
-            wallet.profile.l2_checkout_purchases.retain(|_, p| p.completed);
+            wallet
+                .profile
+                .l2_checkout_purchases
+                .retain(|_, p| p.completed);
             // Loading may expire vouchers or migrate protocol state. Persist that state
             // in staging before signing the recovery seal over it.
             wallet.save(&mut storage, &identity, &auth)?;

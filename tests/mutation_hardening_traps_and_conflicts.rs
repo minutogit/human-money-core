@@ -10,13 +10,13 @@
 
 use ed25519_dalek::SigningKey;
 use human_money_core::{
+    VoucherCoreError,
     models::conflict::{KnownFingerprints, OwnFingerprints, TransactionFingerprint},
     services::{
         conflict_manager::{check_for_double_spend, derive_proof_id},
         crypto::{create_user_id, derive_owned_ephemeral_key},
         trap_manager::verify_input_owner,
     },
-    VoucherCoreError,
 };
 
 fn sample_base_fingerprint(ds_tag: &str, t_id: &str) -> TransactionFingerprint {
@@ -48,7 +48,9 @@ fn test_identical_fingerprints_no_conflict() {
     let own = OwnFingerprints::default();
     let mut known = KnownFingerprints::default();
     known.local_history.insert(tag.to_string(), vec![fp1]);
-    known.foreign_fingerprints.insert(tag.to_string(), vec![fp2]);
+    known
+        .foreign_fingerprints
+        .insert(tag.to_string(), vec![fp2]);
 
     let res = check_for_double_spend(&own, &known);
     assert!(
@@ -73,7 +75,9 @@ fn test_retention_metadata_only_divergence_no_conflict() {
     let own = OwnFingerprints::default();
     let mut known = KnownFingerprints::default();
     known.local_history.insert(tag.to_string(), vec![fp1]);
-    known.foreign_fingerprints.insert(tag.to_string(), vec![fp2]);
+    known
+        .foreign_fingerprints
+        .insert(tag.to_string(), vec![fp2]);
 
     let res = check_for_double_spend(&own, &known);
     assert!(
@@ -92,7 +96,9 @@ fn test_same_tid_equivocation_on_trap_r() {
     let own = OwnFingerprints::default();
     let mut known = KnownFingerprints::default();
     known.local_history.insert(tag.to_string(), vec![fp1]);
-    known.foreign_fingerprints.insert(tag.to_string(), vec![fp2]);
+    known
+        .foreign_fingerprints
+        .insert(tag.to_string(), vec![fp2]);
 
     let res = check_for_double_spend(&own, &known);
     assert!(
@@ -112,7 +118,9 @@ fn test_same_tid_equivocation_on_trap_s() {
     let own = OwnFingerprints::default();
     let mut known = KnownFingerprints::default();
     known.local_history.insert(tag.to_string(), vec![fp1]);
-    known.foreign_fingerprints.insert(tag.to_string(), vec![fp2]);
+    known
+        .foreign_fingerprints
+        .insert(tag.to_string(), vec![fp2]);
 
     let res = check_for_double_spend(&own, &known);
     assert!(
@@ -132,7 +140,9 @@ fn test_same_tid_equivocation_on_encrypted_timestamp() {
     let own = OwnFingerprints::default();
     let mut known = KnownFingerprints::default();
     known.local_history.insert(tag.to_string(), vec![fp1]);
-    known.foreign_fingerprints.insert(tag.to_string(), vec![fp2]);
+    known
+        .foreign_fingerprints
+        .insert(tag.to_string(), vec![fp2]);
 
     let res = check_for_double_spend(&own, &known);
     assert!(
@@ -152,7 +162,9 @@ fn test_same_tid_equivocation_on_created_at_ms() {
     let own = OwnFingerprints::default();
     let mut known = KnownFingerprints::default();
     known.local_history.insert(tag.to_string(), vec![fp1]);
-    known.foreign_fingerprints.insert(tag.to_string(), vec![fp2]);
+    known
+        .foreign_fingerprints
+        .insert(tag.to_string(), vec![fp2]);
 
     let res = check_for_double_spend(&own, &known);
     assert!(
@@ -172,7 +184,9 @@ fn test_same_tid_equivocation_on_layer2_voucher_id() {
     let own = OwnFingerprints::default();
     let mut known = KnownFingerprints::default();
     known.local_history.insert(tag.to_string(), vec![fp1]);
-    known.foreign_fingerprints.insert(tag.to_string(), vec![fp2]);
+    known
+        .foreign_fingerprints
+        .insert(tag.to_string(), vec![fp2]);
 
     let res = check_for_double_spend(&own, &known);
     assert!(
@@ -192,7 +206,9 @@ fn test_same_tid_equivocation_on_privacy_guard_hash() {
     let own = OwnFingerprints::default();
     let mut known = KnownFingerprints::default();
     known.local_history.insert(tag.to_string(), vec![fp1]);
-    known.foreign_fingerprints.insert(tag.to_string(), vec![fp2]);
+    known
+        .foreign_fingerprints
+        .insert(tag.to_string(), vec![fp2]);
 
     let res = check_for_double_spend(&own, &known);
     assert!(
@@ -211,7 +227,9 @@ fn test_distinct_tid_double_spend() {
     let own = OwnFingerprints::default();
     let mut known = KnownFingerprints::default();
     known.local_history.insert(tag.to_string(), vec![fp1]);
-    known.foreign_fingerprints.insert(tag.to_string(), vec![fp2]);
+    known
+        .foreign_fingerprints
+        .insert(tag.to_string(), vec![fp2]);
 
     let res = check_for_double_spend(&own, &known);
     assert!(
@@ -253,11 +271,8 @@ fn test_derive_proof_id_whitespace_insensitivity() {
     let prev_hash = bs58::encode([1u8; 32]).into_string();
 
     let clean_id = derive_proof_id(&did, &prev_hash).expect("clean derivation failed");
-    let dirty_id = derive_proof_id(
-        &format!("  \n\t {} \r\n ", did),
-        &prev_hash,
-    )
-    .expect("dirty derivation failed");
+    let dirty_id = derive_proof_id(&format!("  \n\t {} \r\n ", did), &prev_hash)
+        .expect("dirty derivation failed");
 
     assert_eq!(
         clean_id, dirty_id,
@@ -273,7 +288,8 @@ fn test_derive_proof_id_user_id_prefix_with_did() {
     let bare_did = format!("did:key:z{}", base58_key);
     let prev_hash = bs58::encode([2u8; 32]).into_string();
 
-    let id_from_user = derive_proof_id(&full_user_id, &prev_hash).expect("user_id derivation failed");
+    let id_from_user =
+        derive_proof_id(&full_user_id, &prev_hash).expect("user_id derivation failed");
     let id_from_bare = derive_proof_id(&bare_did, &prev_hash).expect("bare did derivation failed");
 
     assert_eq!(

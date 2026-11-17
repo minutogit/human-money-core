@@ -1,7 +1,7 @@
-use human_money_core::storage::{AuthMethod, file_storage::FileStorage};
-use human_money_core::models::wallet_event::{WalletEvent, WalletEventType, EventBffData};
-use tempfile::tempdir;
 use chrono::{TimeZone, Utc};
+use human_money_core::models::wallet_event::{EventBffData, WalletEvent, WalletEventType};
+use human_money_core::storage::{AuthMethod, file_storage::FileStorage};
+use tempfile::tempdir;
 
 #[test]
 fn test_event_chunking() {
@@ -23,27 +23,46 @@ fn test_event_chunking() {
         mnemonic_language: None,
         has_bip39_passphrase: false,
     };
-    storage.save_wallet(&profile, &store, &identity, &auth).unwrap();
+    storage
+        .save_wallet(&profile, &store, &identity, &auth)
+        .unwrap();
 
     let bff_data = EventBffData::default();
 
     // Event from January 2026
-    let mut event_old = WalletEvent::new("l1".into(), "v1".into(), WalletEventType::VoucherCreated, bff_data.clone());
+    let mut event_old = WalletEvent::new(
+        "l1".into(),
+        "v1".into(),
+        WalletEventType::VoucherCreated,
+        bff_data.clone(),
+    );
     event_old.timestamp = Utc.with_ymd_and_hms(2026, 1, 15, 12, 0, 0).unwrap();
 
     // Event from February 2026
-    let mut event_mid = WalletEvent::new("l2".into(), "v2".into(), WalletEventType::VoucherCreated, bff_data.clone());
+    let mut event_mid = WalletEvent::new(
+        "l2".into(),
+        "v2".into(),
+        WalletEventType::VoucherCreated,
+        bff_data.clone(),
+    );
     event_mid.timestamp = Utc.with_ymd_and_hms(2026, 2, 20, 12, 0, 0).unwrap();
 
     // 1. Create events in the chunked system
-    storage.append_events(&auth, &[event_old.clone(), event_mid.clone()]).unwrap();
+    storage
+        .append_events(&auth, &[event_old.clone(), event_mid.clone()])
+        .unwrap();
 
     // Verify they are in chunks
     assert!(storage_path.join("events/2026_01.json.enc").exists());
     assert!(storage_path.join("events/2026_02.json.enc").exists());
 
     // 2. Append March event
-    let mut event_new = WalletEvent::new("l3".into(), "v3".into(), WalletEventType::VoucherCreated, bff_data.clone());
+    let mut event_new = WalletEvent::new(
+        "l3".into(),
+        "v3".into(),
+        WalletEventType::VoucherCreated,
+        bff_data.clone(),
+    );
     event_new.timestamp = Utc.with_ymd_and_hms(2026, 3, 10, 12, 0, 0).unwrap();
 
     storage.append_events(&auth, &[event_new.clone()]).unwrap();

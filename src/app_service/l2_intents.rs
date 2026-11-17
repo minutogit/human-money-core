@@ -2,7 +2,9 @@
 use super::{AppService, TransactionOutcome};
 use crate::{
     Error,
-    models::layer2_api::{LockEntry, LockPubKey, LockReceipt, LockReceiptKind, ServerEntry, SyncLockBatchRequest},
+    models::layer2_api::{
+        LockEntry, LockPubKey, LockReceipt, LockReceiptKind, ServerEntry, SyncLockBatchRequest,
+    },
     services::l2_gateway,
 };
 use humoco_proto::{EquivocationProof, derive_bucket, derive_slot};
@@ -135,10 +137,7 @@ impl AppService {
                 return TransactionOutcome::Rollback(invalid("intent disappeared"));
             };
             if intent_snapshot.terminal_resolution.is_some() {
-                return TransactionOutcome::Abort((
-                    intent_snapshot.terminal_resolution,
-                    None,
-                ));
+                return TransactionOutcome::Abort((intent_snapshot.terminal_resolution, None));
             }
             let committee = match intent_snapshot.manifest.committee() {
                 Ok(c) => c,
@@ -171,7 +170,8 @@ impl AppService {
                 }
                 if r.kind == LockReceiptKind::ConflictSeen
                     || r.child_lock != target_entry.child_lock
-                    || (r.kind == LockReceiptKind::FirstWrite && r.entry_hash != expected_entry_hash)
+                    || (r.kind == LockReceiptKind::FirstWrite
+                        && r.entry_hash != expected_entry_hash)
                 {
                     conflict_receipt = Some(r.clone());
                 }
@@ -355,7 +355,14 @@ mod tests {
     };
     use tempfile::tempdir;
 
-    fn intent_fixture(dir: &std::path::Path) -> (AppService, [SigningKey; 3], AnchorManifest, HashMap<String, String>) {
+    fn intent_fixture(
+        dir: &std::path::Path,
+    ) -> (
+        AppService,
+        [SigningKey; 3],
+        AnchorManifest,
+        HashMap<String, String>,
+    ) {
         crate::set_signature_bypass(false);
         let (standard, _) = (*FREETALER_STANDARD).clone();
         let toml = std::fs::read_to_string(format!(
@@ -458,11 +465,19 @@ mod tests {
         )
         .unwrap();
         let rms = l2_gateway::sign_root_mig_auth(&creator_mig_sk, &anchor_id, &root_slot, &gen_pub);
-        app.register_l2_root_mig_sig(&init.t_id, rms, Some("pw")).unwrap();
+        app.register_l2_root_mig_sig(&init.t_id, rms, Some("pw"))
+            .unwrap();
         (app, keys, manifest, standards)
     }
 
-    fn make_receipt(sk: &SigningKey, intent: &L2SendIntent, kind: LockReceiptKind, child: [u8; 32], eh: [u8; 32], nonce: [u8; 32]) -> LockReceipt {
+    fn make_receipt(
+        sk: &SigningKey,
+        intent: &L2SendIntent,
+        kind: LockReceiptKind,
+        child: [u8; 32],
+        eh: [u8; 32],
+        nonce: [u8; 32],
+    ) -> LockReceipt {
         let entry = intent.entries.last().unwrap();
         let lock_pub = sk.verifying_key().to_bytes();
         let mut r = LockReceipt {
@@ -518,10 +533,32 @@ mod tests {
         let nonce1 = [0xAA; 32];
 
         // 2/3 receipts only (Q=2 < N=3) -> must stay unresolved until 3rd server completes!
-        let r0 = make_receipt(&keys[0], &intent, LockReceiptKind::FirstWrite, entry.child_lock, eh, nonce1);
-        let r1 = make_receipt(&keys[1], &intent, LockReceiptKind::FirstWrite, entry.child_lock, eh, nonce1);
+        let r0 = make_receipt(
+            &keys[0],
+            &intent,
+            LockReceiptKind::FirstWrite,
+            entry.child_lock,
+            eh,
+            nonce1,
+        );
+        let r1 = make_receipt(
+            &keys[1],
+            &intent,
+            LockReceiptKind::FirstWrite,
+            entry.child_lock,
+            eh,
+            nonce1,
+        );
         let (term1, eq1) = app
-            .record_intent_server_receipts(&local_id, &nonce1, &[r0, r1], None, 0, now_ms, Some("pw"))
+            .record_intent_server_receipts(
+                &local_id,
+                &nonce1,
+                &[r0, r1],
+                None,
+                0,
+                now_ms,
+                Some("pw"),
+            )
             .unwrap();
         assert!(term1.is_none());
         assert!(eq1.is_none());
@@ -536,11 +573,29 @@ mod tests {
         assert_eq!(remaining[0].0.lock_pub, keys[2].verifying_key().to_bytes());
 
         // 3rd server completes 1..=N -> Confirmed!
-        let r2 = make_receipt(&keys[2], &intent, LockReceiptKind::FirstWrite, entry.child_lock, eh, nonce2);
+        let r2 = make_receipt(
+            &keys[2],
+            &intent,
+            LockReceiptKind::FirstWrite,
+            entry.child_lock,
+            eh,
+            nonce2,
+        );
         let (term2, eq2) = app
-            .record_intent_server_receipts(&local_id, &nonce2, &[r2], None, 0, now_ms + 1, Some("pw"))
+            .record_intent_server_receipts(
+                &local_id,
+                &nonce2,
+                &[r2],
+                None,
+                0,
+                now_ms + 1,
+                Some("pw"),
+            )
             .unwrap();
-        assert!(matches!(term2, Some(IntentTerminalResolution::Confirmed { .. })));
+        assert!(matches!(
+            term2,
+            Some(IntentTerminalResolution::Confirmed { .. })
+        ));
         assert!(eq2.is_none());
         assert!(app.unresolved_l2_send_intents().unwrap().is_empty());
     }
@@ -578,15 +633,32 @@ mod tests {
         let n1 = [0x12; 32];
         let n2 = [0x34; 32];
 
-        let r0_good = make_receipt(&keys[0], &intent, LockReceiptKind::FirstWrite, entry.child_lock, eh, n1);
+        let r0_good = make_receipt(
+            &keys[0],
+            &intent,
+            LockReceiptKind::FirstWrite,
+            entry.child_lock,
+            eh,
+            n1,
+        );
         app.record_intent_server_receipts(&local_id, &n1, &[r0_good], None, 0, 100, Some("pw"))
             .unwrap();
 
-        let r0_evil = make_receipt(&keys[0], &intent, LockReceiptKind::FirstWrite, [0xEE; 32], [0xFE; 32], n2);
+        let r0_evil = make_receipt(
+            &keys[0],
+            &intent,
+            LockReceiptKind::FirstWrite,
+            [0xEE; 32],
+            [0xFE; 32],
+            n2,
+        );
         let (term, eq) = app
             .record_intent_server_receipts(&local_id, &n2, &[r0_evil], None, 0, 200, Some("pw"))
             .unwrap();
-        assert!(matches!(term, Some(IntentTerminalResolution::Conflicted { .. })));
+        assert!(matches!(
+            term,
+            Some(IntentTerminalResolution::Conflicted { .. })
+        ));
         let proof = eq.expect("must return EquivocationProof");
         assert_eq!(proof.verify().unwrap(), keys[0].verifying_key().to_bytes());
     }

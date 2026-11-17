@@ -57,9 +57,7 @@ impl StandardRegistry {
     /// standard **once**.
     ///
     /// Duplicate `uuid` keys are naturally deduplicated by the `HashMap`.
-    pub fn from_toml_map(
-        toml_map: &HashMap<String, String>,
-    ) -> Result<Self, VoucherCoreError> {
+    pub fn from_toml_map(toml_map: &HashMap<String, String>) -> Result<Self, VoucherCoreError> {
         let mut verified = HashMap::with_capacity(toml_map.len());
         for (uuid, toml_str) in toml_map {
             let (def, _) = VoucherStandardDefinition::from_toml(toml_str)?;
@@ -218,11 +216,7 @@ impl ValidationPipeline {
                 verify_not_far_in_future(&last_tx.t_time, "Transaction", &last_tx.t_id)?;
             }
             for sig in &voucher.signatures {
-                verify_not_far_in_future(
-                    &sig.signature_time,
-                    "Signature",
-                    &sig.signature_id,
-                )?;
+                verify_not_far_in_future(&sig.signature_time, "Signature", &sig.signature_id)?;
             }
         }
 
@@ -235,34 +229,23 @@ impl ValidationPipeline {
                 // Per-voucher future check + epoch zone (no bundle_max shortcut)
                 for voucher in &bundle.vouchers {
                     if let Some(last_tx) = voucher.transactions.last() {
-                        verify_not_far_in_future(
-                            &last_tx.t_time,
-                            "Transaction",
-                            &last_tx.t_id,
-                        )?;
+                        verify_not_far_in_future(&last_tx.t_time, "Transaction", &last_tx.t_id)?;
                         let tx_dt = chrono::DateTime::parse_from_rfc3339(&last_tx.t_time)
                             .map(|dt| dt.with_timezone(&chrono::Utc))
                             .map_err(|e| {
-                                crate::Error::Wallet(
-                                    crate::error::WalletError::InvalidTimestamp {
-                                        reason: format!(
-                                            "Failed to parse transaction time: {}",
-                                            e
-                                        ),
-                                    },
-                                )
+                                crate::Error::Wallet(crate::error::WalletError::InvalidTimestamp {
+                                    reason: format!("Failed to parse transaction time: {}", e),
+                                })
                             })?;
                         let epoch_dt = chrono::DateTime::parse_from_rfc3339(epoch_start)
                             .map(|dt| dt.with_timezone(&chrono::Utc))
                             .map_err(|e| {
-                                crate::Error::Wallet(
-                                    crate::error::WalletError::InvalidTimestamp {
-                                        reason: format!(
-                                            "Malformed epoch_start_time '{}': {}",
-                                            epoch_start, e
-                                        ),
-                                    },
-                                )
+                                crate::Error::Wallet(crate::error::WalletError::InvalidTimestamp {
+                                    reason: format!(
+                                        "Malformed epoch_start_time '{}': {}",
+                                        epoch_start, e
+                                    ),
+                                })
                             })?;
                         if tx_dt < epoch_dt {
                             let delta = epoch_dt - tx_dt;
@@ -271,24 +254,17 @@ impl ValidationPipeline {
                             const ZONE_3_LIMIT_DAYS: i64 = 28;
 
                             if delta > chrono::Duration::days(ZONE_3_LIMIT_DAYS) {
-                                return Err(
-                                    crate::Error::BundlePredatesCurrentEpoch,
-                                );
-                            } else if delta
-                                > chrono::Duration::hours(ZONE_2_LIMIT_HOURS)
-                            {
+                                return Err(crate::Error::BundlePredatesCurrentEpoch);
+                            } else if delta > chrono::Duration::hours(ZONE_2_LIMIT_HOURS) {
                                 if !force_accept {
                                     return Err(
                                         crate::Error::BundleInExtendedRecoveryToleranceZone,
                                     );
                                 }
-                            } else if delta
-                                > chrono::Duration::minutes(ZONE_1_LIMIT_MINUTES)
+                            } else if delta > chrono::Duration::minutes(ZONE_1_LIMIT_MINUTES)
                                 && !force_accept
                             {
-                                return Err(
-                                    crate::Error::BundleInRecoveryToleranceZone,
-                                );
+                                return Err(crate::Error::BundleInRecoveryToleranceZone);
                             }
                         }
                     }
@@ -313,11 +289,13 @@ impl ValidationPipeline {
     ) -> Result<(), VoucherCoreError> {
         for voucher in &bundle.vouchers {
             // Privacy mode gate
-            let std = registry.get(&voucher.voucher_standard.uuid).ok_or_else(|| {
-                crate::Error::Wallet(crate::error::WalletError::StandardNotFound {
-                    uuid: voucher.voucher_standard.uuid.clone(),
-                })
-            })?;
+            let std = registry
+                .get(&voucher.voucher_standard.uuid)
+                .ok_or_else(|| {
+                    crate::Error::Wallet(crate::error::WalletError::StandardNotFound {
+                        uuid: voucher.voucher_standard.uuid.clone(),
+                    })
+                })?;
             crate::services::voucher_validation::chain::validate_privacy_mode(
                 voucher,
                 &std.immutable.features.privacy_mode,
@@ -329,9 +307,7 @@ impl ValidationPipeline {
 
             let own_user_id = &identity.user_id;
 
-            if last_tx.recipient_id != *own_user_id
-                && last_tx.recipient_id != ANONYMOUS_ID
-            {
+            if last_tx.recipient_id != *own_user_id && last_tx.recipient_id != ANONYMOUS_ID {
                 return Err(VoucherCoreError::BundleRecipientMismatch {
                     expected: own_user_id.clone(),
                     found: last_tx.recipient_id.clone(),
@@ -352,8 +328,7 @@ impl ValidationPipeline {
                 if !owns {
                     return Err(VoucherCoreError::BundleRecipientMismatch {
                         expected: own_user_id.clone(),
-                        found: "anonymous_but_payload_decryption_failed"
-                            .to_string(),
+                        found: "anonymous_but_payload_decryption_failed".to_string(),
                     });
                 }
             }
@@ -366,32 +341,25 @@ impl ValidationPipeline {
             }
 
             if let Some(guard_base64) = &last_tx.privacy_guard {
-                let decrypted_payload_bytes =
-                    decrypt_recipient_payload(
-                        guard_base64,
-                        &identity.signing_key,
-                        &identity.user_id,
-                    )
-                    .map_err(|e| {
-                        VoucherCoreError::Validation(
-                            ValidationError::PrivacyGuardDecryptionFailed(format!(
-                                "Decryption failed: {}",
-                                e
-                            )),
-                        )
-                    })?;
+                let decrypted_payload_bytes = decrypt_recipient_payload(
+                    guard_base64,
+                    &identity.signing_key,
+                    &identity.user_id,
+                )
+                .map_err(|e| {
+                    VoucherCoreError::Validation(ValidationError::PrivacyGuardDecryptionFailed(
+                        format!("Decryption failed: {}", e),
+                    ))
+                })?;
 
-                let payload = serde_json::from_slice::<
-                    crate::models::voucher::RecipientPayload,
-                >(&decrypted_payload_bytes)
-                    .map_err(|e| {
-                        VoucherCoreError::Validation(
-                            ValidationError::PrivacyGuardDecryptionFailed(format!(
-                                "JSON parsing failed: {}",
-                                e
-                            )),
-                        )
-                    })?;
+                let payload = serde_json::from_slice::<crate::models::voucher::RecipientPayload>(
+                    &decrypted_payload_bytes,
+                )
+                .map_err(|e| {
+                    VoucherCoreError::Validation(ValidationError::PrivacyGuardDecryptionFailed(
+                        format!("JSON parsing failed: {}", e),
+                    ))
+                })?;
 
                 if payload.sender_permanent_did != bundle.sender_id {
                     return Err(ValidationError::MismatchedPrivacySenderId {
@@ -407,8 +375,12 @@ impl ValidationPipeline {
                         "next_key_seed",
                     )?;
                     let mut matched = false;
-                    if let Ok((_, p_eph, _)) = crate::services::crypto::derive_stealth_secret_key(&identity.signing_key, &seed_arr) {
-                        let candidate_hash = crate::services::crypto::get_hash(p_eph.compress().as_bytes());
+                    if let Ok((_, p_eph, _)) = crate::services::crypto::derive_stealth_secret_key(
+                        &identity.signing_key,
+                        &seed_arr,
+                    ) {
+                        let candidate_hash =
+                            crate::services::crypto::get_hash(p_eph.compress().as_bytes());
                         if candidate_hash == *expected_recv_hash {
                             matched = true;
                         }
@@ -443,11 +415,13 @@ impl ValidationPipeline {
             // split separation and — via `verify_transactions` — shard pre-checks).
             // Performed here after privacy (step 3) and before the explicit
             // witness gate, matching the original validate_voucher_against_standard order.
-            let std = registry.get(&voucher.voucher_standard.uuid).ok_or_else(|| {
-                crate::Error::Wallet(crate::error::WalletError::StandardNotFound {
-                    uuid: voucher.voucher_standard.uuid.clone(),
-                })
-            })?;
+            let std = registry
+                .get(&voucher.voucher_standard.uuid)
+                .ok_or_else(|| {
+                    crate::Error::Wallet(crate::error::WalletError::StandardNotFound {
+                        uuid: voucher.voucher_standard.uuid.clone(),
+                    })
+                })?;
             crate::services::voucher_validation::chain::verify_transactions(voucher, std)?;
             // Shard structure gate for non-init transactions
             for (idx, tx) in voucher.transactions.iter().enumerate() {
@@ -457,8 +431,7 @@ impl ValidationPipeline {
                     // only for the genesis row (idx == 0 with trivial shards).
                     let is_init_row = idx == 0 && tx.t_type == "init";
                     if is_init_row {
-                        let is_trivial = (trap.trap_r.is_empty()
-                            || trap.trap_r == "none")
+                        let is_trivial = (trap.trap_r.is_empty() || trap.trap_r == "none")
                             && (trap.trap_s.is_empty() || trap.trap_s == "none")
                             && (trap.ds_tag.is_empty() || trap.ds_tag == "none");
                         if is_trivial {
@@ -492,9 +465,7 @@ impl ValidationPipeline {
 
                         let payload = serde_json::from_slice::<
                             crate::models::voucher::RecipientPayload,
-                        >(
-                            &decrypted_payload_bytes,
-                        )
+                        >(&decrypted_payload_bytes)
                         .map_err(|e| {
                             VoucherCoreError::Validation(
                                 ValidationError::PrivacyGuardDecryptionFailed(format!(
@@ -511,24 +482,19 @@ impl ValidationPipeline {
                             s_sig: payload.trap_s_sig.clone().ok_or_else(missing_witness)?,
                             m_r: payload.trap_m_r.clone().ok_or_else(missing_witness)?,
                             m_s: payload.trap_m_s.clone().ok_or_else(missing_witness)?,
-                            input_seed: payload.input_key_seed.clone().ok_or_else(missing_witness)?,
-                            k_trap: payload
-                                .trap_k_point
+                            input_seed: payload
+                                .input_key_seed
                                 .clone()
                                 .ok_or_else(missing_witness)?,
-                            dleq_c: payload
-                                .dleq_c
-                                .clone()
-                                .ok_or_else(missing_witness)?,
-                            dleq_s: payload
-                                .dleq_s
-                                .clone()
-                                .ok_or_else(missing_witness)?,
+                            k_trap: payload.trap_k_point.clone().ok_or_else(missing_witness)?,
+                            dleq_c: payload.dleq_c.clone().ok_or_else(missing_witness)?,
+                            dleq_s: payload.dleq_s.clone().ok_or_else(missing_witness)?,
                         };
                         let eph_pub_bytes = match crate::services::crypto::decode_bs58_fixed::<32>(
-                            last_tx.sender_ephemeral_pub.as_deref().ok_or_else(|| {
-                                ValidationError::MissingSenderEphemeralPubForSst
-                            })?,
+                            last_tx
+                                .sender_ephemeral_pub
+                                .as_deref()
+                                .ok_or_else(|| ValidationError::MissingSenderEphemeralPubForSst)?,
                             "sender_ephemeral_pub",
                         ) {
                             Ok(arr) => arr,
@@ -537,9 +503,13 @@ impl ValidationPipeline {
                                 if msg.contains("must be 32 bytes")
                                     || msg.contains("exceeds maximum")
                                 {
-                                    return Err(ValidationError::SenderEphemeralPubWrongLength.into());
+                                    return Err(
+                                        ValidationError::SenderEphemeralPubWrongLength.into()
+                                    );
                                 } else {
-                                    return Err(ValidationError::InvalidSenderEphemeralPubEncoding.into());
+                                    return Err(
+                                        ValidationError::InvalidSenderEphemeralPubEncoding.into()
+                                    );
                                 }
                             }
                         };
@@ -551,10 +521,14 @@ impl ValidationPipeline {
                             &trap.ds_tag,
                             &eph_pub_bytes,
                             &last_tx.t_id,
-                            &crate::services::l2_gateway::privacy_guard_commitment(last_tx.privacy_guard.as_deref()),
+                            &crate::services::l2_gateway::privacy_guard_commitment(
+                                last_tx.privacy_guard.as_deref(),
+                            ),
                         )
-                        .map_err(|e| ValidationError::SstWitnessVerificationFailed {
-                            reason: e.to_string(),
+                        .map_err(|e| {
+                            ValidationError::SstWitnessVerificationFailed {
+                                reason: e.to_string(),
+                            }
                         })?;
                     }
                 }

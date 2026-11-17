@@ -13,9 +13,7 @@ use human_money_core::services::crypto;
 use human_money_core::services::mnemonic::MnemonicLanguage;
 use human_money_core::storage::key_manager::derive_secondary_key_argon2;
 use human_money_core::wallet::MultiTransferRequest;
-use human_money_core::{
-    AccessMode, Error, NewVoucherData, SecondaryScope, StorageError,
-};
+use human_money_core::{AccessMode, Error, NewVoucherData, SecondaryScope, StorageError};
 use std::collections::HashMap;
 use tempfile::tempdir;
 
@@ -85,7 +83,11 @@ fn test_cryptographic_mnemonic_vault_isolation_and_elevate_session() {
     let profile_enc_bytes = std::fs::read(dir.path().join(&folder).join("profile.enc")).unwrap();
     let profile_json: serde_json::Value = serde_json::from_slice(&profile_enc_bytes).unwrap();
     assert!(profile_json.get("encrypted_mnemonic_vault").is_some());
-    assert!(profile_json.get("password_wrapped_vault_key_with_nonce").is_some());
+    assert!(
+        profile_json
+            .get("password_wrapped_vault_key_with_nonce")
+            .is_some()
+    );
 
     // 4. Critical `Full`-only operations are blocked in `DailyPay`
     let new_voucher_err = app.create_new_voucher(
@@ -144,14 +146,19 @@ fn test_receive_only_and_daily_pay_access_enforcement() {
     let bob_pay_pin = "bob-daily-pin";
 
     let (mut alice, _, _) = setup_creator_profile(alice_dir.path(), alice_pw, "dev-alice");
-    let alice_id = alice.with_wallet_and_identity(|_, id| id.user_id.clone()).unwrap();
+    let alice_id = alice
+        .with_wallet_and_identity(|_, id| id.user_id.clone())
+        .unwrap();
 
     let (mut bob, _, bob_folder) = setup_creator_profile(bob_dir.path(), bob_pw, "dev-bob");
-    let bob_id = bob.with_wallet_and_identity(|_, id| id.user_id.clone()).unwrap();
+    let bob_id = bob
+        .with_wallet_and_identity(|_, id| id.user_id.clone())
+        .unwrap();
 
     // Alice creates an active test voucher using freetaler_v1 (no external guarantors needed)
-    let freetaler_toml =
-        human_money_core::test_utils::generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+    let freetaler_toml = human_money_core::test_utils::generate_signed_standard_toml(
+        "voucher_standards/freetaler_v1/standard.toml",
+    );
     let voucher = alice
         .create_new_voucher(
             &freetaler_toml,
@@ -175,12 +182,10 @@ fn test_receive_only_and_daily_pay_access_enforcement() {
         .unwrap();
 
     let mut standards = HashMap::new();
-    standards.insert(
-        voucher.voucher_standard.uuid.clone(),
-        freetaler_toml,
-    );
+    standards.insert(voucher.voucher_standard.uuid.clone(), freetaler_toml);
 
-    let alice_local_id = human_money_core::Wallet::calculate_local_instance_id(&voucher, &alice_id).unwrap();
+    let alice_local_id =
+        human_money_core::Wallet::calculate_local_instance_id(&voucher, &alice_id).unwrap();
     let bundle_to_bob = alice
         .create_transfer_bundle(
             MultiTransferRequest {
@@ -317,11 +322,13 @@ fn test_wipe_secondary_auth_slot_preserves_integrity_and_backups_exclude_seconda
             },
         )
         .unwrap();
-    assert!(!inspect
-        .manifest
-        .blob_map
-        .values()
-        .any(|p| p.contains("secondary_auth")));
+    assert!(
+        !inspect
+            .manifest
+            .blob_map
+            .values()
+            .any(|p| p.contains("secondary_auth"))
+    );
 
     // Restore backup to new location -> secondary auth must be absent, mnemonic vault intact!
     let restore_dir = tempdir().unwrap();
@@ -351,9 +358,10 @@ fn test_wipe_secondary_auth_slot_preserves_integrity_and_backups_exclude_seconda
     app.logout();
     assert!(app.wipe_secondary_auth_slot(&folder).unwrap());
     assert!(!app.has_secondary_auth(&folder).unwrap());
-    assert!(app
-        .login_with_secondary(&folder, pin_secret, false, "dev-alice".into())
-        .is_err());
+    assert!(
+        app.login_with_secondary(&folder, pin_secret, false, "dev-alice".into())
+            .is_err()
+    );
 
     app.login(&folder, master_pw, false, "dev-alice".into())
         .unwrap();

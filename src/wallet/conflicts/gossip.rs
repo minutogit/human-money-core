@@ -31,7 +31,13 @@ impl Wallet {
         &mut self,
         recipient_id: &str,
         vouchers_in_bundle: &[Voucher],
-    ) -> Result<(Vec<TransactionFingerprint>, Vec<[TransactionFingerprint; 2]>), VoucherCoreError> {
+    ) -> Result<
+        (
+            Vec<TransactionFingerprint>,
+            Vec<[TransactionFingerprint; 2]>,
+        ),
+        VoucherCoreError,
+    > {
         let v_count = vouchers_in_bundle.len();
         if v_count == 0 {
             return Ok((Vec::new(), Vec::new()));

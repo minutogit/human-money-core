@@ -5,14 +5,14 @@
 //! their correct integration into vouchers, and security hardening tests.
 
 use ed25519_dalek::Signer;
-use human_money_core::models::voucher_standard_definition::VoucherStandardDefinition;
 use human_money_core::VoucherCoreError;
 use human_money_core::error::StandardDefinitionError;
+use human_money_core::models::voucher_standard_definition::VoucherStandardDefinition;
 
 use human_money_core::services::voucher_validation::validate_voucher_against_standard;
 use human_money_core::services::{crypto, utils};
 use human_money_core::test_utils::{
-    ACTORS, MINUTO_STANDARD, FREETALER_STANDARD, TEST_ISSUER, add_voucher_to_wallet,
+    ACTORS, FREETALER_STANDARD, MINUTO_STANDARD, TEST_ISSUER, add_voucher_to_wallet,
     generate_signed_standard_toml, setup_in_memory_wallet,
 };
 
@@ -97,10 +97,12 @@ mod parsing_and_verification {
         standard.signature = None;
         let hash_to_sign = crypto::get_hash(utils::to_canonical_json(&standard).unwrap());
         let sig = TEST_ISSUER.signing_key.sign(hash_to_sign.as_bytes());
-        standard.signature = Some(human_money_core::models::voucher_standard_definition::SignatureBlock {
-            issuer_id: TEST_ISSUER.user_id.clone(),
-            signature: bs58::encode(sig.to_bytes()).into_string(),
-        });
+        standard.signature = Some(
+            human_money_core::models::voucher_standard_definition::SignatureBlock {
+                issuer_id: TEST_ISSUER.user_id.clone(),
+                signature: bs58::encode(sig.to_bytes()).into_string(),
+            },
+        );
         let toml_str = toml::to_string(&standard).unwrap();
         let result = VoucherStandardDefinition::from_toml(&toml_str);
         assert!(result.is_ok());
@@ -113,10 +115,12 @@ mod parsing_and_verification {
         standard.signature = None;
         let hash_to_sign = crypto::get_hash(utils::to_canonical_json(&standard).unwrap());
         let sig = TEST_ISSUER.signing_key.sign(hash_to_sign.as_bytes());
-        standard.signature = Some(human_money_core::models::voucher_standard_definition::SignatureBlock {
-            issuer_id: TEST_ISSUER.user_id.clone(),
-            signature: bs58::encode(sig.to_bytes()).into_string(),
-        });
+        standard.signature = Some(
+            human_money_core::models::voucher_standard_definition::SignatureBlock {
+                issuer_id: TEST_ISSUER.user_id.clone(),
+                signature: bs58::encode(sig.to_bytes()).into_string(),
+            },
+        );
         let toml_str = toml::to_string(&standard).unwrap();
         let result = VoucherStandardDefinition::from_toml(&toml_str);
         assert!(matches!(
@@ -133,10 +137,12 @@ mod parsing_and_verification {
             standard.signature = None;
             let hash_to_sign = crypto::get_hash(utils::to_canonical_json(&standard).unwrap());
             let sig = TEST_ISSUER.signing_key.sign(hash_to_sign.as_bytes());
-            standard.signature = Some(human_money_core::models::voucher_standard_definition::SignatureBlock {
-                issuer_id: TEST_ISSUER.user_id.clone(),
-                signature: bs58::encode(sig.to_bytes()).into_string(),
-            });
+            standard.signature = Some(
+                human_money_core::models::voucher_standard_definition::SignatureBlock {
+                    issuer_id: TEST_ISSUER.user_id.clone(),
+                    signature: bs58::encode(sig.to_bytes()).into_string(),
+                },
+            );
             let toml_str = toml::to_string(&standard).unwrap();
             let result = VoucherStandardDefinition::from_toml(&toml_str);
             assert!(matches!(
@@ -154,10 +160,12 @@ mod parsing_and_verification {
         standard.signature = None;
         let hash_to_sign = crypto::get_hash(utils::to_canonical_json(&standard).unwrap());
         let sig = TEST_ISSUER.signing_key.sign(hash_to_sign.as_bytes());
-        standard.signature = Some(human_money_core::models::voucher_standard_definition::SignatureBlock {
-            issuer_id: TEST_ISSUER.user_id.clone(),
-            signature: bs58::encode(sig.to_bytes()).into_string(),
-        });
+        standard.signature = Some(
+            human_money_core::models::voucher_standard_definition::SignatureBlock {
+                issuer_id: TEST_ISSUER.user_id.clone(),
+                signature: bs58::encode(sig.to_bytes()).into_string(),
+            },
+        );
         let toml_str = toml::to_string(&standard).unwrap();
         let result = VoucherStandardDefinition::from_toml(&toml_str);
         assert!(matches!(
@@ -171,7 +179,10 @@ mod parsing_and_verification {
         let mut texts = std::collections::HashMap::new();
         texts.insert("de".to_string(), "Hallo".to_string());
         texts.insert("en".to_string(), "Hello".to_string());
-        assert_eq!(VoucherStandardDefinition::get_localized_text(&texts, "de"), Some("Hallo"));
+        assert_eq!(
+            VoucherStandardDefinition::get_localized_text(&texts, "de"),
+            Some("Hallo")
+        );
     }
 
     #[test]
@@ -179,7 +190,10 @@ mod parsing_and_verification {
         let mut texts = std::collections::HashMap::new();
         texts.insert("de".to_string(), "Hallo".to_string());
         texts.insert("en".to_string(), "Hello".to_string());
-        assert_eq!(VoucherStandardDefinition::get_localized_text(&texts, "fr"), Some("Hello"));
+        assert_eq!(
+            VoucherStandardDefinition::get_localized_text(&texts, "fr"),
+            Some("Hello")
+        );
     }
 
     #[test]
@@ -187,7 +201,10 @@ mod parsing_and_verification {
         let mut texts = std::collections::HashMap::new();
         texts.insert("de".to_string(), "Hallo".to_string());
         texts.insert("es".to_string(), "Hola".to_string());
-        assert_eq!(VoucherStandardDefinition::get_localized_text(&texts, "fr"), Some("Hallo"));
+        assert_eq!(
+            VoucherStandardDefinition::get_localized_text(&texts, "fr"),
+            Some("Hallo")
+        );
     }
 
     #[test]
@@ -197,10 +214,12 @@ mod parsing_and_verification {
         standard.signature = None;
         let hash_to_sign = crypto::get_hash(utils::to_canonical_json(&standard).unwrap());
         let sig = TEST_ISSUER.signing_key.sign(hash_to_sign.as_bytes());
-        standard.signature = Some(human_money_core::models::voucher_standard_definition::SignatureBlock {
-            issuer_id: TEST_ISSUER.user_id.clone(),
-            signature: bs58::encode(sig.to_bytes()).into_string(),
-        });
+        standard.signature = Some(
+            human_money_core::models::voucher_standard_definition::SignatureBlock {
+                issuer_id: TEST_ISSUER.user_id.clone(),
+                signature: bs58::encode(sig.to_bytes()).into_string(),
+            },
+        );
         let toml_str = toml::to_string(&standard).unwrap();
         let result = VoucherStandardDefinition::from_toml(&toml_str);
         assert!(matches!(
@@ -216,10 +235,12 @@ mod parsing_and_verification {
         standard.signature = None;
         let hash_to_sign = crypto::get_hash(utils::to_canonical_json(&standard).unwrap());
         let sig = TEST_ISSUER.signing_key.sign(hash_to_sign.as_bytes());
-        standard.signature = Some(human_money_core::models::voucher_standard_definition::SignatureBlock {
-            issuer_id: TEST_ISSUER.user_id.clone(),
-            signature: bs58::encode(sig.to_bytes()).into_string(),
-        });
+        standard.signature = Some(
+            human_money_core::models::voucher_standard_definition::SignatureBlock {
+                issuer_id: TEST_ISSUER.user_id.clone(),
+                signature: bs58::encode(sig.to_bytes()).into_string(),
+            },
+        );
         let toml_str = toml::to_string(&standard).unwrap();
         let result = VoucherStandardDefinition::from_toml(&toml_str);
         assert!(matches!(
@@ -321,8 +342,8 @@ mod integration_with_voucher {
 #[cfg(test)]
 mod security_hardening {
     use super::*;
-    use human_money_core::models::voucher::ValueDefinition;
     use human_money_core::NewVoucherData;
+    use human_money_core::models::voucher::ValueDefinition;
 
     #[test]
     fn test_verify_standard_when_signature_string_is_invalid_base58_then_fails() {
@@ -330,7 +351,13 @@ mod security_hardening {
             generate_signed_standard_toml("voucher_standards/minuto_v1/standard.toml");
         let original_sig_line = format!(
             "signature = \"{}\"",
-            MINUTO_STANDARD.0.signature.as_ref().unwrap().signature.clone()
+            MINUTO_STANDARD
+                .0
+                .signature
+                .as_ref()
+                .unwrap()
+                .signature
+                .clone()
         );
         let placeholder_sig_line = "signature = \"This-is-an-invalid-placeholder-signature\"";
         toml_str = toml_str.replace(&original_sig_line, placeholder_sig_line);
@@ -347,7 +374,13 @@ mod security_hardening {
             generate_signed_standard_toml("voucher_standards/minuto_v1/standard.toml");
         let original_sig_line = format!(
             "signature = \"{}\"",
-            MINUTO_STANDARD.0.signature.as_ref().unwrap().signature.clone()
+            MINUTO_STANDARD
+                .0
+                .signature
+                .as_ref()
+                .unwrap()
+                .signature
+                .clone()
         );
         toml_str = toml_str.replace(&original_sig_line, "signature = \"\"");
         let result = VoucherStandardDefinition::from_toml(&toml_str);
@@ -394,8 +427,12 @@ mod security_hardening {
             new_voucher_data,
             &incomplete_standard,
             &hash,
-            &ACTORS.alice.signing_key);
-        assert!(matches!(result.unwrap_err(), VoucherCoreError::InvalidTemplateValue(_)));
+            &ACTORS.alice.signing_key,
+        );
+        assert!(matches!(
+            result.unwrap_err(),
+            VoucherCoreError::InvalidTemplateValue(_)
+        ));
     }
 }
 
@@ -403,15 +440,16 @@ mod security_hardening {
 #[cfg(test)]
 mod specific_parameter_constraints {
     use super::*;
-    use human_money_core::models::voucher::ValueDefinition;
     use human_money_core::NewVoucherData;
-    
+    use human_money_core::models::voucher::ValueDefinition;
+
     #[test]
     fn test_validity_duration_range_enforcement() {
         // 1. Create a standard with validity_duration_range: 1 year to 3 years
         let (standard, hash) =
             human_money_core::test_utils::create_custom_standard(&FREETALER_STANDARD.0, |s| {
-                s.immutable.issuance.validity_duration_range = vec!["P1Y".to_string(), "P3Y".to_string()];
+                s.immutable.issuance.validity_duration_range =
+                    vec!["P1Y".to_string(), "P3Y".to_string()];
             });
 
         let creator = &ACTORS.alice.identity;
@@ -429,8 +467,16 @@ mod specific_parameter_constraints {
             validity_duration: Some("P4Y".to_string()),
             ..Default::default()
         };
-        let result_invalid = human_money_core::models::voucher::Voucher::create_with_key(data_invalid, &standard, &hash, &creator.signing_key);
-        assert!(result_invalid.is_err(), "Voucher with 4 years should be rejected (max 3 allowed)");
+        let result_invalid = human_money_core::models::voucher::Voucher::create_with_key(
+            data_invalid,
+            &standard,
+            &hash,
+            &creator.signing_key,
+        );
+        assert!(
+            result_invalid.is_err(),
+            "Voucher with 4 years should be rejected (max 3 allowed)"
+        );
 
         // 3. Attempt to create a voucher with 2 years (valid)
         let data_valid = NewVoucherData {
@@ -445,8 +491,16 @@ mod specific_parameter_constraints {
             validity_duration: Some("P2Y".to_string()),
             ..Default::default()
         };
-        let result_valid = human_money_core::models::voucher::Voucher::create_with_key(data_valid, &standard, &hash, &creator.signing_key);
-        assert!(result_valid.is_ok(), "Voucher with 2 years should be accepted");
+        let result_valid = human_money_core::models::voucher::Voucher::create_with_key(
+            data_valid,
+            &standard,
+            &hash,
+            &creator.signing_key,
+        );
+        assert!(
+            result_valid.is_ok(),
+            "Voucher with 2 years should be accepted"
+        );
     }
 
     #[test]
@@ -454,7 +508,8 @@ mod specific_parameter_constraints {
         // 1. Standard with validity_duration_range: 3 years to 5 years, issuance_minimum_validity_duration: 1 year
         let (standard, hash) =
             human_money_core::test_utils::create_custom_standard(&FREETALER_STANDARD.0, |s| {
-                s.immutable.issuance.validity_duration_range = vec!["P3Y".to_string(), "P5Y".to_string()];
+                s.immutable.issuance.validity_duration_range =
+                    vec!["P3Y".to_string(), "P5Y".to_string()];
                 s.immutable.issuance.issuance_minimum_validity_duration = "P1Y".to_string();
             });
 
@@ -473,8 +528,16 @@ mod specific_parameter_constraints {
             validity_duration: Some("P2Y".to_string()),
             ..Default::default()
         };
-        let result_invalid = human_money_core::models::voucher::Voucher::create_with_key(data_invalid, &standard, &hash, &creator.signing_key);
-        assert!(result_invalid.is_err(), "Voucher with 2 years should be rejected when min range is 3 years");
+        let result_invalid = human_money_core::models::voucher::Voucher::create_with_key(
+            data_invalid,
+            &standard,
+            &hash,
+            &creator.signing_key,
+        );
+        assert!(
+            result_invalid.is_err(),
+            "Voucher with 2 years should be rejected when min range is 3 years"
+        );
 
         // 3. Attempt to create a voucher with 4 years (valid)
         let data_valid = NewVoucherData {
@@ -489,8 +552,16 @@ mod specific_parameter_constraints {
             validity_duration: Some("P4Y".to_string()),
             ..Default::default()
         };
-        let result_valid = human_money_core::models::voucher::Voucher::create_with_key(data_valid, &standard, &hash, &creator.signing_key);
-        assert!(result_valid.is_ok(), "Voucher with 4 years should be accepted");
+        let result_valid = human_money_core::models::voucher::Voucher::create_with_key(
+            data_valid,
+            &standard,
+            &hash,
+            &creator.signing_key,
+        );
+        assert!(
+            result_valid.is_ok(),
+            "Voucher with 4 years should be accepted"
+        );
 
         // 4. Test direct standard validation with manipulated validity (2 years)
         let mut voucher = result_valid.unwrap();
@@ -530,8 +601,18 @@ mod specific_parameter_constraints {
         let mut wallet = setup_in_memory_wallet(identity);
         add_voucher_to_wallet(&mut wallet, identity, "100", standard, false).unwrap();
 
-        let mut voucher = wallet.voucher_store.vouchers.values().next().unwrap().voucher.clone();
-        assert_eq!(voucher.nominal_value.unit, standard.immutable.blueprint.unit);
+        let mut voucher = wallet
+            .voucher_store
+            .vouchers
+            .values()
+            .next()
+            .unwrap()
+            .voucher
+            .clone();
+        assert_eq!(
+            voucher.nominal_value.unit,
+            standard.immutable.blueprint.unit
+        );
 
         // Manipulate voucher unit
         voucher.nominal_value.unit = "Gramm Gold".to_string();
@@ -546,7 +627,10 @@ mod specific_parameter_constraints {
         );
 
         let result = validate_voucher_against_standard(&voucher, standard);
-        assert!(result.is_err(), "Voucher with tampered nominal unit must be rejected");
+        assert!(
+            result.is_err(),
+            "Voucher with tampered nominal unit must be rejected"
+        );
         match result {
             Err(human_money_core::error::VoucherCoreError::Validation(
                 human_money_core::error::ValidationError::NominalUnitMismatch { expected, found },
@@ -563,14 +647,22 @@ mod specific_parameter_constraints {
         // 1. Create a standard that only allows the "Official Approver" role
         let (standard, _hash) =
             human_money_core::test_utils::create_custom_standard(&FREETALER_STANDARD.0, |s| {
-                s.immutable.issuance.allowed_signature_roles = vec!["Official Approver".to_string()];
+                s.immutable.issuance.allowed_signature_roles =
+                    vec!["Official Approver".to_string()];
             });
 
         let identity = &ACTORS.alice;
         let mut wallet = setup_in_memory_wallet(identity);
         add_voucher_to_wallet(&mut wallet, identity, "100", &standard, false).unwrap();
-        
-        let mut voucher = wallet.voucher_store.vouchers.values().next().unwrap().voucher.clone();
+
+        let mut voucher = wallet
+            .voucher_store
+            .vouchers
+            .values()
+            .next()
+            .unwrap()
+            .voucher
+            .clone();
 
         // 2. Add a signature with role "Hacker"
         use human_money_core::models::voucher::VoucherSignature;
@@ -582,8 +674,16 @@ mod specific_parameter_constraints {
 
         // 3. Validation against standard must fail
         let result = validate_voucher_against_standard(&voucher, &standard);
-        assert!(result.is_err(), "Signature with role 'Hacker' should be rejected");
-        assert!(result.unwrap_err().to_string().contains("is not an allowed signature role"));
+        assert!(
+            result.is_err(),
+            "Signature with role 'Hacker' should be rejected"
+        );
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("is not an allowed signature role")
+        );
     }
 
     #[test]
@@ -592,28 +692,44 @@ mod specific_parameter_constraints {
         let invalid_toml_1 = FREETALER_STANDARD.0.clone();
         let mut toml_str_1 = toml::to_string(&invalid_toml_1).unwrap();
         // Search for the exact variant name (snake_case)
-        toml_str_1 = toml_str_1.replace("primary_redemption_type = \"goods_or_services\"", "primary_redemption_type = \"magic\"");
-        
+        toml_str_1 = toml_str_1.replace(
+            "primary_redemption_type = \"goods_or_services\"",
+            "primary_redemption_type = \"magic\"",
+        );
+
         let result_1 = VoucherStandardDefinition::from_toml(&toml_str_1);
-        assert!(result_1.is_err(), "Invalid primary_redemption_type 'magic' should fail parsing");
+        assert!(
+            result_1.is_err(),
+            "Invalid primary_redemption_type 'magic' should fail parsing"
+        );
 
         // 2. Test invalid collateral_type
         let invalid_toml_2 = FREETALER_STANDARD.0.clone();
         let mut toml_str_2 = toml::to_string(&invalid_toml_2).unwrap();
-        toml_str_2 = toml_str_2.replace("collateral_type = \"personal_guarantee\"", "collateral_type = \"gold_bars\"");
-        
+        toml_str_2 = toml_str_2.replace(
+            "collateral_type = \"personal_guarantee\"",
+            "collateral_type = \"gold_bars\"",
+        );
+
         let result_2 = VoucherStandardDefinition::from_toml(&toml_str_2);
-        assert!(result_2.is_err(), "Invalid collateral_type 'gold_bars' should fail parsing");
+        assert!(
+            result_2.is_err(),
+            "Invalid collateral_type 'gold_bars' should fail parsing"
+        );
 
         // 3. Test invalid privacy_mode
         let invalid_toml_3 = FREETALER_STANDARD.0.clone();
         let mut toml_str_3 = toml::to_string(&invalid_toml_3).unwrap();
         // FREETALER_STANDARD uses "flexible" privacy mode
-        toml_str_3 = toml_str_3.replace("privacy_mode = \"flexible\"", "privacy_mode = \"super_secret\"");
-        
+        toml_str_3 = toml_str_3.replace(
+            "privacy_mode = \"flexible\"",
+            "privacy_mode = \"super_secret\"",
+        );
+
         let result_3 = VoucherStandardDefinition::from_toml(&toml_str_3);
-        assert!(result_3.is_err(), "Invalid privacy_mode 'super_secret' should fail parsing");
+        assert!(
+            result_3.is_err(),
+            "Invalid privacy_mode 'super_secret' should fail parsing"
+        );
     }
 }
-
-

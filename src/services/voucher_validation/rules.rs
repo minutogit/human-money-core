@@ -26,7 +26,10 @@ pub fn get_failing_custom_rules(
     let mut failing = Vec::new();
     if !standard.immutable.custom_rules.is_empty() {
         let voucher_json = serde_json::to_value(voucher)?;
-        let tx_json = voucher.transactions.last().map(|tx| serde_json::to_value(tx).unwrap());
+        let tx_json = voucher
+            .transactions
+            .last()
+            .map(|tx| serde_json::to_value(tx).unwrap());
 
         for (rule_name, rule) in &standard.immutable.custom_rules {
             match crate::services::dynamic_policy_engine::DynamicPolicyEngine::evaluate_rule(

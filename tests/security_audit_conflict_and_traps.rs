@@ -31,21 +31,23 @@
 
 use curve25519_dalek::scalar::Scalar;
 
+use human_money_core::NewVoucherData;
 use human_money_core::models::conflict::{ProofOfDoubleSpend, TransactionFingerprint};
 use human_money_core::models::profile::PublicProfile;
 use human_money_core::models::voucher::ValueDefinition;
-use human_money_core::models::voucher_standard_definition::{PrivacyMode, VoucherStandardDefinition};
+use human_money_core::models::voucher_standard_definition::{
+    PrivacyMode, VoucherStandardDefinition,
+};
+use human_money_core::services::conflict_manager::{
+    check_for_double_spend, create_fingerprint_for_transaction,
+};
 use human_money_core::services::crypto::ed25519_pk_to_curve_point;
 use human_money_core::services::trap_manager::{
     extract_sst_identity, generate_sst_trap, verify_stored_trap_shards_against_identity,
 };
-use human_money_core::NewVoucherData;
 use human_money_core::services::voucher_validation::validate_voucher_against_standard;
-use human_money_core::services::conflict_manager::{
-    check_for_double_spend, create_fingerprint_for_transaction,
-};
 use human_money_core::test_utils::{
-    add_voucher_to_wallet, create_custom_standard, derive_holder_key, ACTORS, FREETALER_STANDARD,
+    ACTORS, FREETALER_STANDARD, add_voucher_to_wallet, create_custom_standard, derive_holder_key,
 };
 use human_money_core::{Transaction, UserIdentity, Voucher, VoucherStatus};
 
@@ -65,7 +67,13 @@ fn fresh_voucher(standard: &VoucherStandardDefinition, standard_hash: &str) -> V
         validity_duration: Some("P4Y".to_string()),
         ..Default::default()
     };
-    human_money_core::models::voucher::Voucher::create_with_key(data, standard, standard_hash, &ACTORS.alice.identity.signing_key).unwrap()
+    human_money_core::models::voucher::Voucher::create_with_key(
+        data,
+        standard,
+        standard_hash,
+        &ACTORS.alice.identity.signing_key,
+    )
+    .unwrap()
 }
 
 /// Spends the FULL remaining balance from the genesis holder key to `recipient`.
@@ -121,22 +129,26 @@ fn audit_1_stealth_framing_is_rejected_by_proof_verification_gate() {
     // Two branches spending the SAME input state (same prev_hash + same
     // revealed ephemeral pubkey => same ds_tag).
     let mut branch_a = spend_full(&base, &standard, &holder_key, &ACTORS.bob.identity, None);
-    let mut branch_b = spend_full(&base, &standard, &holder_key, &ACTORS.charlie.identity, None);
+    let mut branch_b = spend_full(
+        &base,
+        &standard,
+        &holder_key,
+        &ACTORS.charlie.identity,
+        None,
+    );
 
     // --- Attack: replace the trap shards in BOTH branches ------------------
     // The attacker (holder of the voucher, NOT david) fabricates replacement
     // shards under her own key for both forks and re-derives t_id +
     // layer2_signature so chain validation stays green.
-    let framed_point =
-        ed25519_pk_to_curve_point(&ACTORS.david.identity.public_key).unwrap();
-    let fabricator_point =
-        ed25519_pk_to_curve_point(&ACTORS.hacker.identity.public_key).unwrap();
+    let framed_point = ed25519_pk_to_curve_point(&ACTORS.david.identity.public_key).unwrap();
+    let fabricator_point = ed25519_pk_to_curve_point(&ACTORS.hacker.identity.public_key).unwrap();
 
     // V3 Protocol (audit_02_11): the re-signed spend must bind the REAL hex
     // layer2_voucher_id of the voucher it belongs to, otherwise chain
     // validation rejects the manipulated branches for the wrong reason.
-    let base_l2_vid = human_money_core::services::l2_gateway::extract_layer2_voucher_id(&base)
-        .unwrap();
+    let base_l2_vid =
+        human_money_core::services::l2_gateway::extract_layer2_voucher_id(&base).unwrap();
 
     for branch in [&mut branch_a, &mut branch_b] {
         let mut tx = branch.transactions.last().unwrap().clone();
@@ -153,7 +165,9 @@ fn audit_1_stealth_framing_is_rejected_by_proof_verification_gate() {
             &old_trap.ds_tag,
             &human_money_core::test_utils::bound_test_point(&ACTORS.hacker.identity.signing_key),
             &tx.t_id,
-         "", &[0u8; 32],)
+            "",
+            &[0u8; 32],
+        )
         .unwrap();
         tx.trap_data = Some(forged_trap);
         // NOTE: the attacker re-signs so the HMC_TX_AUTH_V3 digest covers the
@@ -184,8 +198,10 @@ fn audit_1_stealth_framing_is_rejected_by_proof_verification_gate() {
         .unwrap()
         .try_into()
         .unwrap();
-    assert!(extract_sst_identity(&fp_a.ds_tag, &eph_bytes, &fp_a, &fp_b).is_err(),
-        "traps for another input must fail self-verifying mask reconstruction");
+    assert!(
+        extract_sst_identity(&fp_a.ds_tag, &eph_bytes, &fp_a, &fp_b).is_err(),
+        "traps for another input must fail self-verifying mask reconstruction"
+    );
     let txs = [last_tx(&branch_a).clone(), last_tx(&branch_b).clone()];
     assert!(verify_stored_trap_shards_against_identity(&txs, &framed_point).is_err());
     assert!(verify_stored_trap_shards_against_identity(&txs, &fabricator_point).is_err());
@@ -196,9 +212,7 @@ fn audit_1_stealth_framing_is_rejected_by_proof_verification_gate() {
     let alice_point = ed25519_pk_to_curve_point(&ACTORS.alice.identity.public_key).unwrap();
     let honest_txs = [last_tx(&honest_a).clone()];
     // Single transaction is not enough (>= 2 required):
-    assert!(
-        verify_stored_trap_shards_against_identity(&honest_txs, &alice_point).is_err()
-    );
+    assert!(verify_stored_trap_shards_against_identity(&honest_txs, &alice_point).is_err());
 
     std::thread::sleep(std::time::Duration::from_millis(5));
     let honest_b = spend_full(&base, &standard, &holder_key, &ACTORS.bob.identity, None);
@@ -225,7 +239,13 @@ fn audit_2_public_mode_rejects_tampered_trap_shards_control() {
 
     let base = fresh_voucher(&standard, &standard_hash);
     let holder_key = derive_holder_key(&base, &ACTORS.alice.identity.signing_key);
-    let mut branch = spend_full(&base, &standard, &holder_key, &ACTORS.bob.identity, Some(false));
+    let mut branch = spend_full(
+        &base,
+        &standard,
+        &holder_key,
+        &ACTORS.bob.identity,
+        Some(false),
+    );
     assert!(validate_voucher_against_standard(&branch, &standard).is_ok());
 
     // Same class of tampering as in audit_1, but WITHOUT re-signing: flip a
@@ -273,9 +293,21 @@ fn audit_3_time_shifted_double_spends_are_now_fully_attributable() {
 
     // Two genuine spends of the same input state, executed milliseconds apart
     // (=> distinct t_time => distinct t_id => distinct tau => distinct shards).
-    let branch_a = spend_full(&base, &standard, &holder_key, &ACTORS.bob.identity, Some(false));
+    let branch_a = spend_full(
+        &base,
+        &standard,
+        &holder_key,
+        &ACTORS.bob.identity,
+        Some(false),
+    );
     std::thread::sleep(std::time::Duration::from_millis(5));
-    let branch_b = spend_full(&base, &standard, &holder_key, &ACTORS.bob.identity, Some(false));
+    let branch_b = spend_full(
+        &base,
+        &standard,
+        &holder_key,
+        &ACTORS.bob.identity,
+        Some(false),
+    );
 
     // BOTH branches are fully compliant (incl. trap authentication).
     assert!(validate_voucher_against_standard(&branch_a, &standard).is_ok());
@@ -293,11 +325,15 @@ fn audit_3_time_shifted_double_spends_are_now_fully_attributable() {
 
     // The conflict is classified as verifiable...
     let own = human_money_core::models::conflict::OwnFingerprints {
-        history: [(fp_a.ds_tag.clone(), vec![fp_a.clone()])].into_iter().collect(),
+        history: [(fp_a.ds_tag.clone(), vec![fp_a.clone()])]
+            .into_iter()
+            .collect(),
         ..Default::default()
     };
     let known = human_money_core::models::conflict::KnownFingerprints {
-        local_history: [(fp_b.ds_tag.clone(), vec![fp_b.clone()])].into_iter().collect(),
+        local_history: [(fp_b.ds_tag.clone(), vec![fp_b.clone()])]
+            .into_iter()
+            .collect(),
         ..Default::default()
     };
     let result = check_for_double_spend(&own, &known);
@@ -311,8 +347,7 @@ fn audit_3_time_shifted_double_spends_are_now_fully_attributable() {
         .unwrap();
     let recovered = extract_sst_identity(&fp_a.ds_tag, &eph_bytes, &fp_a, &fp_b)
         .expect("distinct t_ids guarantee successful extraction");
-    let alice_point =
-        ed25519_pk_to_curve_point(&ACTORS.alice.identity.public_key).unwrap();
+    let alice_point = ed25519_pk_to_curve_point(&ACTORS.alice.identity.public_key).unwrap();
     assert_eq!(
         recovered.compress().to_bytes(),
         alice_point.compress().to_bytes(),
@@ -332,9 +367,9 @@ fn audit_3_time_shifted_double_spends_are_now_fully_attributable() {
 fn audit_4_non_canonical_scalar_is_rejected_instead_of_misattributing() {
     // Group order l, little-endian.
     const L_LE: [u8; 32] = [
-        0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9,
-        0xde, 0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x00, 0x00, 0x10,
+        0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde,
+        0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x10,
     ];
 
     // y = 1 + l  =>  from_bytes_mod_order(y) == 1
@@ -362,15 +397,14 @@ fn audit_4_non_canonical_scalar_is_rejected_instead_of_misattributing() {
     let (t1, _) = generate_sst_trap(sk, &ds_tag, &eph, "fork_one", "", &[0u8; 32]).unwrap();
     let (t2, _) = generate_sst_trap(sk, &ds_tag, &eph, "fork_two", "", &[0u8; 32]).unwrap();
 
-    let fp = |t_id: &str, trap: &human_money_core::models::voucher::TrapData| {
-        TransactionFingerprint {
+    let fp =
+        |t_id: &str, trap: &human_money_core::models::voucher::TrapData| TransactionFingerprint {
             ds_tag: ds_tag.clone(),
             t_id: t_id.to_string(),
             trap_r: trap.trap_r.clone(),
             trap_s: trap.trap_s.clone(),
             ..Default::default()
-        }
-    };
+        };
 
     // Attacker re-encodes the response scalar of the second fork
     // NON-CANONICALLY (same reduced scalar, different bytes).
@@ -424,7 +458,10 @@ fn audit_4_non_canonical_scalar_is_rejected_instead_of_misattributing() {
     let (t3, _) = generate_sst_trap(sk, &ds_tag, &eph, "fork_three", "", &[0u8; 32]).unwrap();
     let recovered = extract_sst_identity(&ds_tag, &eph, &fp_one, &fp("fork_three", &t3))
         .expect("honest pair must extract");
-    assert_eq!(recovered.compress().to_bytes(), id_point.compress().to_bytes());
+    assert_eq!(
+        recovered.compress().to_bytes(),
+        id_point.compress().to_bytes()
+    );
 }
 
 // =============================================================================
@@ -525,9 +562,21 @@ fn audit_6_genuine_signed_proof_still_quarantines_the_loser() {
     let holder_key = derive_holder_key(&base, &ACTORS.alice.identity.signing_key);
 
     // Real double spend: two compliant forks sharing prev_hash + ephemeral key.
-    let branch_first = spend_full(&base, &standard, &holder_key, &ACTORS.bob.identity, Some(false));
+    let branch_first = spend_full(
+        &base,
+        &standard,
+        &holder_key,
+        &ACTORS.bob.identity,
+        Some(false),
+    );
     std::thread::sleep(std::time::Duration::from_millis(5));
-    let branch_second = spend_full(&base, &standard, &holder_key, &ACTORS.charlie.identity, Some(false));
+    let branch_second = spend_full(
+        &base,
+        &standard,
+        &holder_key,
+        &ACTORS.charlie.identity,
+        Some(false),
+    );
 
     let fork_prev = last_tx(&branch_first).prev_hash.clone();
     assert_eq!(fork_prev, last_tx(&branch_second).prev_hash);
@@ -542,24 +591,39 @@ fn audit_6_genuine_signed_proof_still_quarantines_the_loser() {
         voucher: branch_second.clone(),
         ..Default::default()
     };
-    wallet.voucher_store.vouchers.insert("ctrl-1".to_string(), instance);
+    wallet
+        .voucher_store
+        .vouchers
+        .insert("ctrl-1".to_string(), instance);
 
     // Bob (an honest third party) reports the conflict with a proper proof.
-    let mut genuine_proof = human_money_core::services::conflict_manager::create_proof_of_double_spend(
-        ACTORS.alice.user_id.clone(),
-        fork_prev,
-        vec![last_tx(&branch_first).clone(), last_tx(&branch_second).clone()],
-        "2099-01-01T00:00:00Z".to_string(),
-        &ACTORS.bob.identity,
-        false,
-    )
-    .unwrap();
+    let mut genuine_proof =
+        human_money_core::services::conflict_manager::create_proof_of_double_spend(
+            ACTORS.alice.user_id.clone(),
+            fork_prev,
+            vec![
+                last_tx(&branch_first).clone(),
+                last_tx(&branch_second).clone(),
+            ],
+            "2099-01-01T00:00:00Z".to_string(),
+            &ACTORS.bob.identity,
+            false,
+        )
+        .unwrap();
 
     genuine_proof.fingerprints = vec![
         create_fingerprint_for_transaction(last_tx(&branch_first), &branch_first).unwrap(),
-        create_fingerprint_for_transaction(last_tx(&branch_second), &branch_second).unwrap()];
-    human_money_core::test_utils::disclose_proof_receipt(&mut genuine_proof, &ACTORS.alice.identity, &holder_key.input_seed().unwrap(), 0);
-    wallet.import_proof(genuine_proof).expect("genuine proof must be accepted");
+        create_fingerprint_for_transaction(last_tx(&branch_second), &branch_second).unwrap(),
+    ];
+    human_money_core::test_utils::disclose_proof_receipt(
+        &mut genuine_proof,
+        &ACTORS.alice.identity,
+        &holder_key.input_seed().unwrap(),
+        0,
+    );
+    wallet
+        .import_proof(genuine_proof)
+        .expect("genuine proof must be accepted");
 
     // The loser held locally is quarantined by the authentic evidence.
     let status = wallet.voucher_store.vouchers["ctrl-1"].status.clone();

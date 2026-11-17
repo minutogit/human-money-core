@@ -1,7 +1,7 @@
+use super::{ACTORS, TEST_ISSUER};
 use crate::models::voucher_standard_definition::{SignatureBlock, VoucherStandardDefinition};
 use crate::services::crypto::{get_hash, sign_ed25519};
 use crate::services::utils::to_canonical_json;
-use super::{ACTORS, TEST_ISSUER};
 use ed25519_dalek::Signer;
 use lazy_static::lazy_static;
 use std::path::PathBuf;
@@ -143,10 +143,7 @@ pub fn create_custom_standard(
     let canonical_json = to_canonical_json(&standard).unwrap();
     let hash = get_hash(canonical_json.as_bytes());
 
-    let signature = TEST_ISSUER
-        .identity
-        .signing_key
-        .sign(hash.as_bytes());
+    let signature = TEST_ISSUER.identity.signing_key.sign(hash.as_bytes());
 
     standard.signature = Some(SignatureBlock {
         issuer_id: TEST_ISSUER.identity.user_id.clone(),

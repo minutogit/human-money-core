@@ -25,7 +25,10 @@ use base64::{Engine as _, engine::general_purpose};
 use ed25519_dalek::SigningKey;
 use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
-use std::{fs, path::{Path, PathBuf}};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 use zeroize::{Zeroize, Zeroizing};
 
 // Re-export key-manager helpers for internal crate use (keeps import paths stable)
@@ -229,9 +232,15 @@ impl FileStorage {
     }
 
     /// Fetches the master file key using any `AuthMethod`.
-    pub(crate) fn get_master_key_from_auth(&self, auth: &AuthMethod) -> Result<[u8; KEY_SIZE], StorageError> {
+    pub(crate) fn get_master_key_from_auth(
+        &self,
+        auth: &AuthMethod,
+    ) -> Result<[u8; KEY_SIZE], StorageError> {
         let profile_container = self.load_profile_container()?;
-        let secondary_slot = if matches!(auth, AuthMethod::Secondary(_) | AuthMethod::SecondarySessionKey(_)) {
+        let secondary_slot = if matches!(
+            auth,
+            AuthMethod::Secondary(_) | AuthMethod::SecondarySessionKey(_)
+        ) {
             self.load_secondary_slot()?
         } else {
             None
@@ -282,10 +291,7 @@ impl FileStorage {
         {
             use std::fs::OpenOptions;
             use std::io::Write;
-            let mut tmp_file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&tmp)?;
+            let mut tmp_file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
             tmp_file.write_all(data)?;
             tmp_file.sync_all()?;
         }
@@ -295,13 +301,13 @@ impl FileStorage {
             // Use create_new semantics if available, otherwise fallback to write.
             use std::fs::OpenOptions;
             use std::io::Write;
-            let mut tmp_file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&tmp)?;
+            let mut tmp_file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
             tmp_file.write_all(data)?;
         }
-        crate::storage::wallet_transaction::checkpoint(&format!("staged:{}", relative_path.as_ref().display()));
+        crate::storage::wallet_transaction::checkpoint(&format!(
+            "staged:{}",
+            relative_path.as_ref().display()
+        ));
         fs::rename(&tmp, &dest)?;
         if let Some(parent) = dest.parent() {
             self.sync_directory(parent)?;
@@ -402,8 +408,10 @@ impl FileStorage {
             return Err(StorageError::EmptyPassword);
         }
         let profile_container = self.load_profile_container()?;
-        let password_key =
-            Zeroizing::new(derive_key_from_password(password, &profile_container.password_kdf_salt)?);
+        let password_key = Zeroizing::new(derive_key_from_password(
+            password,
+            &profile_container.password_kdf_salt,
+        )?);
         let vault_key_bytes = Zeroizing::new(
             crypto::decrypt_data(
                 &password_key,
@@ -425,9 +433,8 @@ impl FileStorage {
         if master_password.is_empty() || secondary_secret.is_empty() {
             return Err(StorageError::EmptyPassword);
         }
-        let file_key = Zeroizing::new(
-            self.get_master_key_from_auth(&AuthMethod::Password(master_password))?,
-        );
+        let file_key =
+            Zeroizing::new(self.get_master_key_from_auth(&AuthMethod::Password(master_password))?);
         let mut sec_salt = [0u8; SALT_SIZE];
         OsRng.fill_bytes(&mut sec_salt);
         let sec_key = Zeroizing::new(derive_secondary_key(
@@ -448,9 +455,11 @@ impl FileStorage {
         };
         let scope_bytes =
             serde_json::to_vec(&binding).map_err(|e| StorageError::InvalidFormat(e.to_string()))?;
-        let encrypted_scope_payload = crypto::encrypt_data(&scope_key, &scope_bytes)
-            .map_err(|e| StorageError::EncryptionFailed {
-                reason: e.to_string(),
+        let encrypted_scope_payload =
+            crypto::encrypt_data(&scope_key, &scope_bytes).map_err(|e| {
+                StorageError::EncryptionFailed {
+                    reason: e.to_string(),
+                }
             })?;
         let slot = SecondaryKeySlot {
             kdf_salt: sec_salt,
@@ -495,8 +504,8 @@ impl FileStorage {
         let scope_key = Zeroizing::new(derive_scope_auth_key(&file_key));
         let plain = crypto::decrypt_data(&scope_key, &slot.encrypted_scope_payload)
             .map_err(|_| StorageError::AuthenticationFailed)?;
-        let binding: SecondaryScopeBinding =
-            serde_json::from_slice(&plain).map_err(|e| StorageError::InvalidFormat(e.to_string()))?;
+        let binding: SecondaryScopeBinding = serde_json::from_slice(&plain)
+            .map_err(|e| StorageError::InvalidFormat(e.to_string()))?;
         if binding.user_id != expected_user_id {
             return Err(StorageError::AuthenticationFailed);
         }
@@ -559,7 +568,10 @@ impl FileStorage {
                 .map_err(|e| StorageError::InvalidFormat(e.to_string()))?;
 
         // Decrypt the master file key based on the authentication method.
-        let secondary_slot = if matches!(auth, AuthMethod::Secondary(_) | AuthMethod::SecondarySessionKey(_)) {
+        let secondary_slot = if matches!(
+            auth,
+            AuthMethod::Secondary(_) | AuthMethod::SecondarySessionKey(_)
+        ) {
             self.load_secondary_slot()?
         } else {
             None
@@ -572,10 +584,11 @@ impl FileStorage {
 
         // Decrypt the payload containing the profile and private key.
         let payload_bytes =
-            crypto::decrypt_data(&file_key, &profile_container.encrypted_profile_payload)
-                .map_err(|e| {
+            crypto::decrypt_data(&file_key, &profile_container.encrypted_profile_payload).map_err(
+                |e| {
                     StorageError::InvalidFormat(format!("Failed to decrypt profile payload: {}", e))
-                })?;
+                },
+            )?;
         let payload: ProfilePayload = serde_json::from_slice(&payload_bytes)
             .map_err(|e| StorageError::InvalidFormat(e.to_string()))?;
 
@@ -645,14 +658,17 @@ impl FileStorage {
         let store = if store_path.exists() {
             let store_container_bytes = fs::read(store_path)?;
 
-            let expected_hash = profile_container.store_binding_hash.as_ref().ok_or_else(|| {
-                StorageError::StateConflict(
-                    "profile.enc does not carry an authenticated store_binding_hash \
+            let expected_hash = profile_container
+                .store_binding_hash
+                .as_ref()
+                .ok_or_else(|| {
+                    StorageError::StateConflict(
+                        "profile.enc does not carry an authenticated store_binding_hash \
                      (field stripped or pre-hardening container); refusing to load \
                      possibly rolled-back wallet state"
-                        .to_string(),
-                )
-            })?;
+                            .to_string(),
+                    )
+                })?;
             let actual_hash = derive_store_binding_hash(&file_key, &store_container_bytes);
             if actual_hash != *expected_hash {
                 return Err(StorageError::StateConflict(
@@ -667,10 +683,9 @@ impl FileStorage {
                 serde_json::from_slice(&store_container_bytes)
                     .map_err(|e| StorageError::InvalidFormat(e.to_string()))?;
             let store_bytes =
-                crypto::decrypt_data(&file_key, &store_container.encrypted_store_payload)
-                    .map_err(|e| {
-                        StorageError::InvalidFormat(format!("Failed to decrypt store: {}", e))
-                    })?;
+                crypto::decrypt_data(&file_key, &store_container.encrypted_store_payload).map_err(
+                    |e| StorageError::InvalidFormat(format!("Failed to decrypt store: {}", e)),
+                )?;
 
             serde_json::from_slice(&store_bytes)
                 .map_err(|e| StorageError::InvalidFormat(e.to_string()))?
@@ -745,14 +760,20 @@ impl FileStorage {
                     });
                 }
             };
-            let pw_wrapped_key = crypto::encrypt_data(&password_key, &file_key)
-                .map_err(|e| StorageError::EncryptionFailed { reason: e.to_string() })?;
+            let pw_wrapped_key = crypto::encrypt_data(&password_key, &file_key).map_err(|e| {
+                StorageError::EncryptionFailed {
+                    reason: e.to_string(),
+                }
+            })?;
 
             let mut mn_salt = [0u8; SALT_SIZE];
             OsRng.fill_bytes(&mut mn_salt);
             let mnemonic_key = derive_key_from_signing_key(&identity.signing_key, &mn_salt)?;
-            let mn_wrapped_key = crypto::encrypt_data(&mnemonic_key, &file_key)
-                .map_err(|e| StorageError::EncryptionFailed { reason: e.to_string() })?;
+            let mn_wrapped_key = crypto::encrypt_data(&mnemonic_key, &file_key).map_err(|e| {
+                StorageError::EncryptionFailed {
+                    reason: e.to_string(),
+                }
+            })?;
 
             // Cryptographically isolated mnemonic vault (inaccessible to Secondary credentials)
             let mut vault_key = [0u8; KEY_SIZE];
@@ -766,16 +787,26 @@ impl FileStorage {
                 serde_json::to_vec(&vault_payload)
                     .map_err(|e| StorageError::InvalidFormat(e.to_string()))?,
             );
-            let encrypted_mnemonic_vault = crypto::encrypt_data(&vault_key, &vault_plain)
-                .map_err(|e| StorageError::EncryptionFailed { reason: e.to_string() })?;
+            let encrypted_mnemonic_vault =
+                crypto::encrypt_data(&vault_key, &vault_plain).map_err(|e| {
+                    StorageError::EncryptionFailed {
+                        reason: e.to_string(),
+                    }
+                })?;
             let password_wrapped_vault_key_with_nonce =
-                crypto::encrypt_data(&password_key, &vault_key)
-                    .map_err(|e| StorageError::EncryptionFailed { reason: e.to_string() })?;
+                crypto::encrypt_data(&password_key, &vault_key).map_err(|e| {
+                    StorageError::EncryptionFailed {
+                        reason: e.to_string(),
+                    }
+                })?;
             let entropy_wrapped_vault_key_with_nonce =
                 if let Some(ref entropy) = identity.mnemonic_entropy {
                     let ent_key = Zeroizing::new(derive_key_from_entropy(entropy, &mn_salt));
-                    crypto::encrypt_data(&ent_key, &vault_key)
-                        .map_err(|e| StorageError::EncryptionFailed { reason: e.to_string() })?
+                    crypto::encrypt_data(&ent_key, &vault_key).map_err(|e| {
+                        StorageError::EncryptionFailed {
+                            reason: e.to_string(),
+                        }
+                    })?
                 } else {
                     // Fixed-length random noise (12-byte nonce + 32-byte key + 16-byte tag = 60 bytes)
                     let mut noise = vec![0u8; 60];
@@ -784,10 +815,14 @@ impl FileStorage {
                 };
             vault_key.zeroize();
 
-            let profile_payload =
-                crypto::encrypt_data(&file_key, &serde_json::to_vec(&payload)
-                    .map_err(|e| StorageError::InvalidFormat(e.to_string()))?)
-                    .map_err(|e| StorageError::EncryptionFailed { reason: e.to_string() })?;
+            let profile_payload = crypto::encrypt_data(
+                &file_key,
+                &serde_json::to_vec(&payload)
+                    .map_err(|e| StorageError::InvalidFormat(e.to_string()))?,
+            )
+            .map_err(|e| StorageError::EncryptionFailed {
+                reason: e.to_string(),
+            })?;
 
             profile_container = ProfileStorageContainer {
                 password_kdf_salt: pw_salt,
@@ -809,7 +844,10 @@ impl FileStorage {
                 serde_json::from_slice(&existing_container_bytes)
                     .map_err(|e| StorageError::InvalidFormat(e.to_string()))?;
 
-            let secondary_slot = if matches!(auth, AuthMethod::Secondary(_) | AuthMethod::SecondarySessionKey(_)) {
+            let secondary_slot = if matches!(
+                auth,
+                AuthMethod::Secondary(_) | AuthMethod::SecondarySessionKey(_)
+            ) {
                 self.load_secondary_slot()?
             } else {
                 None
@@ -821,18 +859,25 @@ impl FileStorage {
                 .try_into()
                 .map_err(|_| StorageError::InvalidFormat("Invalid file key".to_string()))?;
 
-            existing_container.encrypted_profile_payload =
-                crypto::encrypt_data(&file_key, &serde_json::to_vec(&payload)
-                    .map_err(|e| StorageError::InvalidFormat(e.to_string()))?)
-                    .map_err(|e| StorageError::EncryptionFailed { reason: e.to_string() })?;
+            existing_container.encrypted_profile_payload = crypto::encrypt_data(
+                &file_key,
+                &serde_json::to_vec(&payload)
+                    .map_err(|e| StorageError::InvalidFormat(e.to_string()))?,
+            )
+            .map_err(|e| StorageError::EncryptionFailed {
+                reason: e.to_string(),
+            })?;
             profile_container = existing_container;
         }
 
         // Save the VoucherStore.
-        let store_payload =
-            crypto::encrypt_data(&file_key, &serde_json::to_vec(store)
-                .map_err(|e| StorageError::InvalidFormat(e.to_string()))?)
-                .map_err(|e| StorageError::EncryptionFailed { reason: e.to_string() })?;
+        let store_payload = crypto::encrypt_data(
+            &file_key,
+            &serde_json::to_vec(store).map_err(|e| StorageError::InvalidFormat(e.to_string()))?,
+        )
+        .map_err(|e| StorageError::EncryptionFailed {
+            reason: e.to_string(),
+        })?;
         let store_container = VoucherStorageContainer {
             encrypted_store_payload: store_payload,
         };
@@ -898,16 +943,28 @@ impl FileStorage {
         let mut new_pw_salt = [0u8; SALT_SIZE];
         OsRng.fill_bytes(&mut new_pw_salt);
         let new_password_key = derive_key_from_password(new_password, &new_pw_salt)?;
-        let new_pw_wrapped_key = crypto::encrypt_data(&new_password_key, &file_key)
-            .map_err(|e| StorageError::EncryptionFailed { reason: e.to_string() })?;
+        let new_pw_wrapped_key =
+            crypto::encrypt_data(&new_password_key, &file_key).map_err(|e| {
+                StorageError::EncryptionFailed {
+                    reason: e.to_string(),
+                }
+            })?;
 
         // Re-wrap the isolated mnemonic vault under the new master password.
         if let Some(ref entropy) = identity.mnemonic_entropy {
-            let ent_key = Zeroizing::new(derive_key_from_entropy(entropy, &container.mnemonic_kdf_salt));
-            if let Ok(vault_key) = crypto::decrypt_data(&ent_key, &container.entropy_wrapped_vault_key_with_nonce) {
+            let ent_key = Zeroizing::new(derive_key_from_entropy(
+                entropy,
+                &container.mnemonic_kdf_salt,
+            ));
+            if let Ok(vault_key) =
+                crypto::decrypt_data(&ent_key, &container.entropy_wrapped_vault_key_with_nonce)
+            {
                 container.password_wrapped_vault_key_with_nonce =
-                    crypto::encrypt_data(&new_password_key, &vault_key)
-                        .map_err(|e| StorageError::EncryptionFailed { reason: e.to_string() })?;
+                    crypto::encrypt_data(&new_password_key, &vault_key).map_err(|e| {
+                        StorageError::EncryptionFailed {
+                            reason: e.to_string(),
+                        }
+                    })?;
             } else {
                 let mut fresh_vault_key = [0u8; KEY_SIZE];
                 OsRng.fill_bytes(&mut fresh_vault_key);
@@ -920,14 +977,24 @@ impl FileStorage {
                     serde_json::to_vec(&vault_payload)
                         .map_err(|e| StorageError::InvalidFormat(e.to_string()))?,
                 );
-                container.encrypted_mnemonic_vault = crypto::encrypt_data(&fresh_vault_key, &vault_plain)
-                    .map_err(|e| StorageError::EncryptionFailed { reason: e.to_string() })?;
+                container.encrypted_mnemonic_vault =
+                    crypto::encrypt_data(&fresh_vault_key, &vault_plain).map_err(|e| {
+                        StorageError::EncryptionFailed {
+                            reason: e.to_string(),
+                        }
+                    })?;
                 container.password_wrapped_vault_key_with_nonce =
-                    crypto::encrypt_data(&new_password_key, &fresh_vault_key)
-                        .map_err(|e| StorageError::EncryptionFailed { reason: e.to_string() })?;
+                    crypto::encrypt_data(&new_password_key, &fresh_vault_key).map_err(|e| {
+                        StorageError::EncryptionFailed {
+                            reason: e.to_string(),
+                        }
+                    })?;
                 container.entropy_wrapped_vault_key_with_nonce =
-                    crypto::encrypt_data(&ent_key, &fresh_vault_key)
-                        .map_err(|e| StorageError::EncryptionFailed { reason: e.to_string() })?;
+                    crypto::encrypt_data(&ent_key, &fresh_vault_key).map_err(|e| {
+                        StorageError::EncryptionFailed {
+                            reason: e.to_string(),
+                        }
+                    })?;
                 fresh_vault_key.zeroize();
             }
         } else {
@@ -935,11 +1002,18 @@ impl FileStorage {
             OsRng.fill_bytes(&mut fresh_vault_key);
             let empty_vault = serde_json::to_vec(&MnemonicVaultPayload::default())
                 .map_err(|e| StorageError::InvalidFormat(e.to_string()))?;
-            container.encrypted_mnemonic_vault = crypto::encrypt_data(&fresh_vault_key, &empty_vault)
-                .map_err(|e| StorageError::EncryptionFailed { reason: e.to_string() })?;
+            container.encrypted_mnemonic_vault =
+                crypto::encrypt_data(&fresh_vault_key, &empty_vault).map_err(|e| {
+                    StorageError::EncryptionFailed {
+                        reason: e.to_string(),
+                    }
+                })?;
             container.password_wrapped_vault_key_with_nonce =
-                crypto::encrypt_data(&new_password_key, &fresh_vault_key)
-                    .map_err(|e| StorageError::EncryptionFailed { reason: e.to_string() })?;
+                crypto::encrypt_data(&new_password_key, &fresh_vault_key).map_err(|e| {
+                    StorageError::EncryptionFailed {
+                        reason: e.to_string(),
+                    }
+                })?;
             let mut noise = vec![0u8; 60];
             OsRng.fill_bytes(&mut noise);
             container.entropy_wrapped_vault_key_with_nonce = noise;
@@ -1045,15 +1119,9 @@ impl FileStorage {
         self.save_encrypted_payload(PROOF_STORE_FILE_NAME, auth, proof_store)
     }
 
-    pub fn load_active_gossip(
-        &self,
-        auth: &AuthMethod,
-    ) -> Result<ActiveGossipState, StorageError> {
+    pub fn load_active_gossip(&self, auth: &AuthMethod) -> Result<ActiveGossipState, StorageError> {
         Ok(self
-            .load_encrypted_payload::<ActiveGossipState>(
-                ACTIVE_GOSSIP_FILE_NAME,
-                auth,
-            )?
+            .load_encrypted_payload::<ActiveGossipState>(ACTIVE_GOSSIP_FILE_NAME, auth)?
             .unwrap_or_default())
     }
 
@@ -1073,13 +1141,18 @@ impl FileStorage {
         data: &[u8],
     ) -> Result<(), StorageError> {
         if name.contains('/') || name.contains('\\') || name.contains("..") {
-            return Err(StorageError::InvalidDataBlockName { name: name.to_string() });
+            return Err(StorageError::InvalidDataBlockName {
+                name: name.to_string(),
+            });
         }
 
         let master_key = self.get_master_key_from_auth(auth)?;
 
-        let ciphertext = crypto::encrypt_data(&master_key, data)
-            .map_err(|e| StorageError::EncryptionFailed { reason: e.to_string() })?;
+        let ciphertext = crypto::encrypt_data(&master_key, data).map_err(|e| {
+            StorageError::EncryptionFailed {
+                reason: e.to_string(),
+            }
+        })?;
         self.write_atomic(format!("generic_{}.enc", name), &ciphertext)?;
 
         Ok(())
@@ -1092,14 +1165,14 @@ impl FileStorage {
         name: &str,
     ) -> Result<Vec<u8>, StorageError> {
         if name.contains('/') || name.contains('\\') || name.contains("..") {
-            return Err(StorageError::InvalidDataBlockName { name: name.to_string() });
+            return Err(StorageError::InvalidDataBlockName {
+                name: name.to_string(),
+            });
         }
 
         let master_key = self.get_master_key_from_auth(auth)?;
 
-        let path = self
-            .user_storage_path
-            .join(format!("generic_{}.enc", name));
+        let path = self.user_storage_path.join(format!("generic_{}.enc", name));
 
         if !path.exists() {
             return Err(StorageError::NotFound);
@@ -1203,16 +1276,20 @@ impl FileStorage {
         // --- 2. Staging: write all remaining containers atomically via tmp+rename ---
 
         // Helper to stage an encrypted store with the same file_key
-        let stage_store = |this: &Self, rel: &str, plain_bytes: Vec<u8>| -> Result<(), StorageError> {
-            let enc = crypto::encrypt_data(&file_key, &plain_bytes)
-                .map_err(|e| StorageError::EncryptionFailed { reason: e.to_string() })?;
-            let container = EncryptedStorageContainer {
-                encrypted_store_payload: enc,
+        let stage_store =
+            |this: &Self, rel: &str, plain_bytes: Vec<u8>| -> Result<(), StorageError> {
+                let enc = crypto::encrypt_data(&file_key, &plain_bytes).map_err(|e| {
+                    StorageError::EncryptionFailed {
+                        reason: e.to_string(),
+                    }
+                })?;
+                let container = EncryptedStorageContainer {
+                    encrypted_store_payload: enc,
+                };
+                let data = serde_json::to_vec(&container)
+                    .map_err(|e| StorageError::InvalidFormat(e.to_string()))?;
+                this.write_atomic(rel, &data)
             };
-            let data = serde_json::to_vec(&container)
-                .map_err(|e| StorageError::InvalidFormat(e.to_string()))?;
-            this.write_atomic(rel, &data)
-        };
 
         // Bundle metadata
         stage_store(
@@ -1319,7 +1396,9 @@ impl FileStorage {
         Ok(Some(record))
     }
 
-    pub fn get_all_item_hashes(&self) -> Result<std::collections::HashMap<String, String>, StorageError> {
+    pub fn get_all_item_hashes(
+        &self,
+    ) -> Result<std::collections::HashMap<String, String>, StorageError> {
         crate::storage::integrity::get_all_item_hashes(self)
     }
 

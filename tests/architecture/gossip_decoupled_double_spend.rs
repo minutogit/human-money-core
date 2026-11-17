@@ -15,8 +15,8 @@
 //!
 //! This is a critical test for the system's "immune system." It demonstrates that double-spending
 //! can be detected rapidly even without direct ownership of the affected vouchers. By propagating
-//! transaction fingerprints via unrelated payment bundles, the network can expose fraud 
-//! much faster than traditional decoupled systems, acting as a decentralized, 
+//! transaction fingerprints via unrelated payment bundles, the network can expose fraud
+//! much faster than traditional decoupled systems, acting as a decentralized,
 //! proactive defense mechanism.
 //!
 //! ## Tested Behavior
@@ -30,11 +30,11 @@
 
 #[cfg(test)]
 mod tests {
+    use human_money_core::NewVoucherData;
     use human_money_core::app_service::AppService;
     use human_money_core::models::profile::PublicProfile;
     use human_money_core::models::voucher::ValueDefinition;
-    use human_money_core::NewVoucherData;
-    use human_money_core::test_utils::{self, actors, ACTORS, FREETALER_STANDARD};
+    use human_money_core::test_utils::{self, ACTORS, FREETALER_STANDARD, actors};
     use human_money_core::wallet::{MultiTransferRequest, SourceTransfer};
     use std::collections::HashMap;
     use tempfile::tempdir;
@@ -125,37 +125,70 @@ mod tests {
         let (mut user3, profile3) = make_user(base, &ACTORS.david, "User3-ForkRecv", PASSWORD);
 
         // User 4: fresh account, no predefined actor
-        let actor4 = actors::user_from_mnemonic_fast(
-            &actors::generate_valid_mnemonic(),
-            Some("u4"),
-        );
+        let actor4 =
+            actors::user_from_mnemonic_fast(&actors::generate_valid_mnemonic(), Some("u4"));
         let (mut user4, profile4) = make_user(base, &actor4, "User4-Observer", PASSWORD);
 
         let standards = standards_map();
 
         // Login once to save IDs
         clear_lock(base, &profile0.folder_name);
-        user0.login(&profile0.folder_name, PASSWORD, false, "test-id".to_string()).unwrap();
+        user0
+            .login(
+                &profile0.folder_name,
+                PASSWORD,
+                false,
+                "test-id".to_string(),
+            )
+            .unwrap();
         let user0_id = user0.with_wallet(|w| w.get_user_id().to_string()).unwrap();
         user0.logout();
 
         clear_lock(base, &profile1.folder_name);
-        user1.login(&profile1.folder_name, PASSWORD, false, "test-id".to_string()).unwrap();
+        user1
+            .login(
+                &profile1.folder_name,
+                PASSWORD,
+                false,
+                "test-id".to_string(),
+            )
+            .unwrap();
         let user1_id = user1.with_wallet(|w| w.get_user_id().to_string()).unwrap();
         user1.logout();
 
         clear_lock(base, &profile2.folder_name);
-        user2.login(&profile2.folder_name, PASSWORD, false, "test-id".to_string()).unwrap();
+        user2
+            .login(
+                &profile2.folder_name,
+                PASSWORD,
+                false,
+                "test-id".to_string(),
+            )
+            .unwrap();
         let user2_id = user2.with_wallet(|w| w.get_user_id().to_string()).unwrap();
         user2.logout();
 
         clear_lock(base, &profile3.folder_name);
-        user3.login(&profile3.folder_name, PASSWORD, false, "test-id".to_string()).unwrap();
+        user3
+            .login(
+                &profile3.folder_name,
+                PASSWORD,
+                false,
+                "test-id".to_string(),
+            )
+            .unwrap();
         let user3_id = user3.with_wallet(|w| w.get_user_id().to_string()).unwrap();
         user3.logout();
 
         clear_lock(base, &profile4.folder_name);
-        user4.login(&profile4.folder_name, PASSWORD, false, "test-id".to_string()).unwrap();
+        user4
+            .login(
+                &profile4.folder_name,
+                PASSWORD,
+                false,
+                "test-id".to_string(),
+            )
+            .unwrap();
         let user4_id = user4.with_wallet(|w| w.get_user_id().to_string()).unwrap();
         user4.logout();
 
@@ -163,7 +196,14 @@ mod tests {
         // STEP 1: Genesis — User 0 creates Voucher A, sends to User 1
         // =======================================================================
         clear_lock(base, &profile0.folder_name);
-        user0.login(&profile0.folder_name, PASSWORD, false, "test-id".to_string()).unwrap();
+        user0
+            .login(
+                &profile0.folder_name,
+                PASSWORD,
+                false,
+                "test-id".to_string(),
+            )
+            .unwrap();
 
         create_voucher_for_user(&mut user0, &user0_id, PASSWORD);
         let voucher_a_local_id = user0
@@ -197,8 +237,17 @@ mod tests {
         user0.logout();
 
         clear_lock(base, &profile1.folder_name);
-        user1.login(&profile1.folder_name, PASSWORD, false, "test-id".to_string()).unwrap();
-        user1.receive_bundle(&bundle_a0, &standards, None, Some(PASSWORD), false).unwrap();
+        user1
+            .login(
+                &profile1.folder_name,
+                PASSWORD,
+                false,
+                "test-id".to_string(),
+            )
+            .unwrap();
+        user1
+            .receive_bundle(&bundle_a0, &standards, None, Some(PASSWORD), false)
+            .unwrap();
         let voucher_a_at_user1 = user1
             .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
             .unwrap()[0]
@@ -219,7 +268,14 @@ mod tests {
         // STEP 2: Legitimate Transfer — User 1 → User 2
         // =======================================================================
         clear_lock(base, &profile1.folder_name);
-        user1.login(&profile1.folder_name, PASSWORD, false, "test-id".to_string()).unwrap();
+        user1
+            .login(
+                &profile1.folder_name,
+                PASSWORD,
+                false,
+                "test-id".to_string(),
+            )
+            .unwrap();
 
         println!("[Test] Step 2: user1 → user2 (Voucher A, legitimate)");
         let bundle_a_legit = user1
@@ -245,8 +301,17 @@ mod tests {
         user1.logout();
 
         clear_lock(base, &profile2.folder_name);
-        user2.login(&profile2.folder_name, PASSWORD, false, "test-id".to_string()).unwrap();
-        user2.receive_bundle(&bundle_a_legit, &standards, None, Some(PASSWORD), false).unwrap();
+        user2
+            .login(
+                &profile2.folder_name,
+                PASSWORD,
+                false,
+                "test-id".to_string(),
+            )
+            .unwrap();
+        user2
+            .receive_bundle(&bundle_a_legit, &standards, None, Some(PASSWORD), false)
+            .unwrap();
         println!("[Test] user2 received Voucher A (legitimate chain)");
         user2.logout();
 
@@ -259,7 +324,14 @@ mod tests {
         println!("[Test] Step 3: Rollback of user1 to state before Step 2");
 
         clear_lock(base, &profile1.folder_name);
-        user1.login(&profile1.folder_name, PASSWORD, false, "test-id".to_string()).unwrap();
+        user1
+            .login(
+                &profile1.folder_name,
+                PASSWORD,
+                false,
+                "test-id".to_string(),
+            )
+            .unwrap();
 
         // After rollback: user1 has Voucher A as Active again
         let voucher_a_after_rollback = user1
@@ -292,8 +364,17 @@ mod tests {
         user1.logout();
 
         clear_lock(base, &profile3.folder_name);
-        user3.login(&profile3.folder_name, PASSWORD, false, "test-id".to_string()).unwrap();
-        user3.receive_bundle(&bundle_a_fork, &standards, None, Some(PASSWORD), false).unwrap();
+        user3
+            .login(
+                &profile3.folder_name,
+                PASSWORD,
+                false,
+                "test-id".to_string(),
+            )
+            .unwrap();
+        user3
+            .receive_bundle(&bundle_a_fork, &standards, None, Some(PASSWORD), false)
+            .unwrap();
         println!("[Test] user3 received the forked Voucher A");
 
         // Neither user2 nor user3 pass Voucher A along — dormant balance.
@@ -305,7 +386,14 @@ mod tests {
         //         → Bundle contains fingerprints of the legitimate A-history as gossip
         // =======================================================================
         clear_lock(base, &profile2.folder_name);
-        user2.login(&profile2.folder_name, PASSWORD, false, "test-id".to_string()).unwrap();
+        user2
+            .login(
+                &profile2.folder_name,
+                PASSWORD,
+                false,
+                "test-id".to_string(),
+            )
+            .unwrap();
 
         // user2 creates a completely independent Voucher B
         create_voucher_for_user(&mut user2, &user2_id, PASSWORD);
@@ -317,7 +405,9 @@ mod tests {
         let voucher_b_summary = summaries
             .iter()
             .find(|s| {
-                let details = user2.with_wallet(|w| w.get_voucher_details(&s.local_instance_id).unwrap()).unwrap();
+                let details = user2
+                    .with_wallet(|w| w.get_voucher_details(&s.local_instance_id).unwrap())
+                    .unwrap();
                 details
                     .voucher
                     .transactions
@@ -353,8 +443,17 @@ mod tests {
         user2.logout();
 
         clear_lock(base, &profile4.folder_name);
-        user4.login(&profile4.folder_name, PASSWORD, false, "test-id".to_string()).unwrap();
-        user4.receive_bundle(&bundle_b, &standards, None, Some(PASSWORD), false).unwrap();
+        user4
+            .login(
+                &profile4.folder_name,
+                PASSWORD,
+                false,
+                "test-id".to_string(),
+            )
+            .unwrap();
+        user4
+            .receive_bundle(&bundle_b, &standards, None, Some(PASSWORD), false)
+            .unwrap();
         println!("[Test] user4 received Voucher B (including gossip of legitimate A-chain)");
 
         // =======================================================================
@@ -370,7 +469,9 @@ mod tests {
         let voucher_c_local_id = summaries3
             .iter()
             .find(|s| {
-                let details = user3.with_wallet(|w| w.get_voucher_details(&s.local_instance_id).unwrap()).unwrap();
+                let details = user3
+                    .with_wallet(|w| w.get_voucher_details(&s.local_instance_id).unwrap())
+                    .unwrap();
                 details
                     .voucher
                     .transactions
@@ -406,7 +507,9 @@ mod tests {
             .bundle_bytes;
         user3.logout();
 
-        user4.receive_bundle(&bundle_c, &standards, None, Some(PASSWORD), false).unwrap();
+        user4
+            .receive_bundle(&bundle_c, &standards, None, Some(PASSWORD), false)
+            .unwrap();
         println!("[Test] user4 received Voucher C (including gossip of forked A-chain)");
 
         // =======================================================================
@@ -461,8 +564,7 @@ mod tests {
 
             println!(
                 "[Test] Assert 1: Fingerprint collision found: {} (ds_tag='{}')",
-                found_collision,
-                ds_tag_with_collision
+                found_collision, ds_tag_with_collision
             );
 
             // Debug output of known fingerprints
@@ -479,7 +581,9 @@ mod tests {
                     "[Test]   local ds_tag='{}' → {} t_ids: {:?}",
                     &tag[..tag.len().min(16)],
                     fps.len(),
-                    fps.iter().map(|fp| &fp.t_id[..fp.t_id.len().min(12)]).collect::<Vec<_>>()
+                    fps.iter()
+                        .map(|fp| &fp.t_id[..fp.t_id.len().min(12)])
+                        .collect::<Vec<_>>()
                 );
             }
             for (tag, fps) in &wallet4.known_fingerprints.foreign_fingerprints {
@@ -487,7 +591,9 @@ mod tests {
                     "[Test]   foreign ds_tag='{}' → {} t_ids: {:?}",
                     &tag[..tag.len().min(16)],
                     fps.len(),
-                    fps.iter().map(|fp| &fp.t_id[..fp.t_id.len().min(12)]).collect::<Vec<_>>()
+                    fps.iter()
+                        .map(|fp| &fp.t_id[..fp.t_id.len().min(12)])
+                        .collect::<Vec<_>>()
                 );
             }
 
@@ -501,8 +607,8 @@ mod tests {
 
         // --- Assert 2: list_conflicts() shows the double-spend ---
         //
-        // This verifies that check_for_double_spend() correctly classified the collision as 
-        // `verifiable_conflict`, even though user4 never directly owned Voucher A. 
+        // This verifies that check_for_double_spend() correctly classified the collision as
+        // `verifiable_conflict`, even though user4 never directly owned Voucher A.
         // The resulting ProofOfDoubleSpend (Gossip Soft Proof) was stored in the proof_store.
         let conflicts = user4.list_conflicts().unwrap();
 
@@ -548,10 +654,7 @@ mod tests {
                 "[Test] Assert 3: offender_id in proof = '{}'",
                 offender_in_proof
             );
-            println!(
-                "[Test] Assert 3: user1_id (attacker)   = '{}'",
-                user1_id
-            );
+            println!("[Test] Assert 3: user1_id (attacker)   = '{}'", user1_id);
 
             // The authoritative offender_id must NOT be an unverified did:key.
             assert_ne!(

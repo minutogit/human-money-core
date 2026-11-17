@@ -7,11 +7,11 @@
 
 #[cfg(test)]
 mod tests {
-    use human_money_core::app_service::AppService;
     use human_money_core::NewVoucherData;
-    use human_money_core::test_utils;
-    use human_money_core::test_utils::{ACTORS, generate_signed_standard_toml, TestUser};
+    use human_money_core::app_service::AppService;
     use human_money_core::models::secure_container::{ContainerConfig, PrivacyMode};
+    use human_money_core::test_utils;
+    use human_money_core::test_utils::{ACTORS, TestUser, generate_signed_standard_toml};
     use human_money_core::wallet::instance::VoucherStatus;
     use tempfile::tempdir;
 
@@ -24,16 +24,16 @@ mod tests {
         profile_name: &str,
     ) -> (AppService, tempfile::TempDir) {
         let dir = tempdir().unwrap();
-        let (mut service, _) = test_utils::setup_service_with_profile(
-            dir.path(),
-            actor,
-            profile_name,
-            password,
-        );
+        let (mut service, _) =
+            test_utils::setup_service_with_profile(dir.path(), actor, profile_name, password);
 
         let voucher_data = NewVoucherData {
             creator_profile: human_money_core::models::profile::PublicProfile {
-                id: Some(service.with_wallet(|w| w.get_user_id().to_string()).unwrap()),
+                id: Some(
+                    service
+                        .with_wallet(|w| w.get_user_id().to_string())
+                        .unwrap(),
+                ),
                 ..Default::default()
             },
             nominal_value: human_money_core::models::voucher::ValueDefinition {
@@ -75,22 +75,24 @@ mod tests {
 
         // User B creates a wallet (without vouchers)
         let dir_b = tempdir().unwrap();
-        let (mut service_b, _) = test_utils::setup_service_with_profile(
-            dir_b.path(),
-            &ACTORS.bob,
-            "Bob",
-            PASSWORD,
-        );
+        let (mut service_b, _) =
+            test_utils::setup_service_with_profile(dir_b.path(), &ACTORS.bob, "Bob", PASSWORD);
 
         // Bob should have no balance
         let balance_b_before = service_b
             .with_wallet_and_identity(|w, id| w.get_total_balance_by_currency(Some(id)))
             .unwrap();
-        assert!(balance_b_before.is_empty(), "Bob should have no balance initially");
+        assert!(
+            balance_b_before.is_empty(),
+            "Bob should have no balance initially"
+        );
 
         // Bob retrieves the voucher directly from Alice (simulating reception outside signature workflow)
         let voucher_details = service_a
-            .with_wallet(|w| w.get_voucher_details(&voucher_summary.local_instance_id).unwrap())
+            .with_wallet(|w| {
+                w.get_voucher_details(&voucher_summary.local_instance_id)
+                    .unwrap()
+            })
             .unwrap();
         let voucher_to_sign = voucher_details.voucher;
 
@@ -102,7 +104,10 @@ mod tests {
                 &voucher_to_sign,
                 "guarantor",
                 true,
-                ContainerConfig::TargetDid(ACTORS.alice.user_id.clone(), PrivacyMode::TrialDecryption),
+                ContainerConfig::TargetDid(
+                    ACTORS.alice.user_id.clone(),
+                    PrivacyMode::TrialDecryption,
+                ),
                 Some(PASSWORD),
             )
             .expect("Signature creation should succeed");
@@ -156,16 +161,15 @@ mod tests {
 
         // User B creates a wallet
         let dir_b = tempdir().unwrap();
-        let (mut service_b, _) = test_utils::setup_service_with_profile(
-            dir_b.path(),
-            &ACTORS.bob,
-            "Bob",
-            PASSWORD,
-        );
+        let (mut service_b, _) =
+            test_utils::setup_service_with_profile(dir_b.path(), &ACTORS.bob, "Bob", PASSWORD);
 
         // Bob signs Alice's voucher
         let voucher_details = service_a
-            .with_wallet(|w| w.get_voucher_details(&voucher_summary.local_instance_id).unwrap())
+            .with_wallet(|w| {
+                w.get_voucher_details(&voucher_summary.local_instance_id)
+                    .unwrap()
+            })
             .unwrap();
         let voucher_to_sign = voucher_details.voucher;
 
@@ -174,7 +178,10 @@ mod tests {
                 &voucher_to_sign,
                 "guarantor",
                 true,
-                ContainerConfig::TargetDid(ACTORS.alice.user_id.clone(), PrivacyMode::TrialDecryption),
+                ContainerConfig::TargetDid(
+                    ACTORS.alice.user_id.clone(),
+                    PrivacyMode::TrialDecryption,
+                ),
                 Some(PASSWORD),
             )
             .expect("Signature creation should succeed");
@@ -203,16 +210,15 @@ mod tests {
             .expect("Alice should have a voucher");
 
         // User B creates a wallet
-        let (mut service_b, profile_b) = test_utils::setup_service_with_profile(
-            dir.path(),
-            &ACTORS.bob,
-            "Bob",
-            PASSWORD,
-        );
+        let (mut service_b, profile_b) =
+            test_utils::setup_service_with_profile(dir.path(), &ACTORS.bob, "Bob", PASSWORD);
 
         // Bob retrieves the voucher directly from Alice (simulating reception outside signature workflow)
         let voucher_details = service_a
-            .with_wallet(|w| w.get_voucher_details(&voucher_summary.local_instance_id).unwrap())
+            .with_wallet(|w| {
+                w.get_voucher_details(&voucher_summary.local_instance_id)
+                    .unwrap()
+            })
             .unwrap();
         let voucher_to_sign = voucher_details.voucher;
 
@@ -222,7 +228,10 @@ mod tests {
                 &voucher_to_sign,
                 "guarantor",
                 true,
-                ContainerConfig::TargetDid(ACTORS.alice.user_id.clone(), PrivacyMode::TrialDecryption),
+                ContainerConfig::TargetDid(
+                    ACTORS.alice.user_id.clone(),
+                    PrivacyMode::TrialDecryption,
+                ),
                 Some(PASSWORD),
             )
             .expect("Signature creation should succeed");
@@ -245,7 +254,12 @@ mod tests {
 
         // Login again
         service_b
-            .login(&profile_b.folder_name, PASSWORD, false, "test-id".to_string())
+            .login(
+                &profile_b.folder_name,
+                PASSWORD,
+                false,
+                "test-id".to_string(),
+            )
             .expect("Login should succeed");
 
         // Verify that the endorsed voucher is still present

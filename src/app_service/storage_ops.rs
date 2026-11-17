@@ -7,6 +7,7 @@
 //! and `data_encryption.rs`.
 
 use super::{AppService, AppState, TransactionOutcome};
+use crate::Error;
 use crate::app_service::orchestrator::TransactionOrchestrator;
 use crate::models::profile::UserIdentity;
 use crate::models::seal::{LocalSealRecord, SealSyncState, SyncStatus, WalletSeal};
@@ -14,7 +15,6 @@ use crate::models::secure_container::{ContainerConfig, PayloadType, SecureContai
 use crate::models::storage_integrity::StorageIntegrityRecord;
 use crate::models::voucher_standard_definition::VoucherStandardDefinition;
 use crate::storage::{AccessMode, AuthMethod, FileStorage, WalletLockGuard};
-use crate::Error;
 use std::fs;
 use std::path::Path;
 
@@ -45,18 +45,16 @@ impl AppService {
                 )?;
 
                 let integrity_record = storage.load_integrity()?;
-                let seal_record = storage
-                    .load_seal(&auth)?;
+                let seal_record = storage.load_seal(&auth)?;
 
                 match (integrity_record, seal_record) {
                     (Some(ir), Some(s)) => {
                         let actual_hashes = storage.get_all_item_hashes()?;
-                        ir.verify(
-                            &s.seal,
-                            actual_hashes,
-                            &identity.user_id,
-                        )}
-                    (None, Some(_)) => Ok(crate::models::storage_integrity::IntegrityReport::MissingIntegrityRecord),
+                        ir.verify(&s.seal, actual_hashes, &identity.user_id)
+                    }
+                    (None, Some(_)) => Ok(
+                        crate::models::storage_integrity::IntegrityReport::MissingIntegrityRecord,
+                    ),
                     (Some(_), None) => Ok(crate::models::storage_integrity::IntegrityReport::Valid), // Should not happen
                     (None, None) => Ok(crate::models::storage_integrity::IntegrityReport::Valid), // Migration
                 }
@@ -92,23 +90,19 @@ impl AppService {
                 )?;
 
                 // 1. Load current seal (base point for the integrity record)
-                let record = storage
-                    .load_seal(&auth)?
-                    .ok_or_else(|| Error::App(crate::error::AppError::MissingSealForIntegrityRepair))?;
+                let record = storage.load_seal(&auth)?.ok_or_else(|| {
+                    Error::App(crate::error::AppError::MissingSealForIntegrityRepair)
+                })?;
 
                 // 2. Read current hashes from disk
                 let hashes = storage.get_all_item_hashes()?;
 
                 // 3. Create a new integrity record
-                let integrity_record = StorageIntegrityRecord::create_record(
-                    identity,
-                    &record.seal,
-                    hashes,
-                )?;
+                let integrity_record =
+                    StorageIntegrityRecord::create_record(identity, &record.seal, hashes)?;
 
                 // 4. Save
-                storage
-                    .save_integrity(&integrity_record)?;
+                storage.save_integrity(&integrity_record)?;
 
                 Ok(())
             }
@@ -129,8 +123,7 @@ impl AppService {
                 ..
             } => {
                 let auth = self.get_read_auth(session_cache)?;
-                let record = storage
-                    .load_seal(&auth)?;
+                let record = storage.load_seal(&auth)?;
 
                 match record {
                     Some(r) => Ok(r.sync_status),
@@ -152,8 +145,7 @@ impl AppService {
                 ..
             } => {
                 let auth = self.get_read_auth(session_cache)?;
-                let record = storage
-                    .load_seal(&auth)?;
+                let record = storage.load_seal(&auth)?;
 
                 match record {
                     Some(r) => match r.sync_status {
@@ -182,21 +174,25 @@ impl AppService {
         password: Option<&str>,
     ) -> Result<(), Error> {
         let uploaded = uploaded_seal_hash.to_string();
-        TransactionOrchestrator::execute_seal_only(self, password, |storage, auth, _wallet, _identity| {
-            let record_opt = storage.load_seal(auth)?;
-            match record_opt {
-                Some(mut record) => {
-                    let current_hash = record.seal.compute_hash()?;
-                    if current_hash != uploaded {
-                        return Err(Error::SealSyncRaceCondition);
+        TransactionOrchestrator::execute_seal_only(
+            self,
+            password,
+            |storage, auth, _wallet, _identity| {
+                let record_opt = storage.load_seal(auth)?;
+                match record_opt {
+                    Some(mut record) => {
+                        let current_hash = record.seal.compute_hash()?;
+                        if current_hash != uploaded {
+                            return Err(Error::SealSyncRaceCondition);
+                        }
+                        record.sync_status = SyncStatus::Synced;
+                        storage.save_seal(auth, &record)?;
+                        Ok(())
                     }
-                    record.sync_status = SyncStatus::Synced;
-                    storage.save_seal(auth, &record)?;
-                    Ok(())
+                    None => Err(Error::RequiresSealRecovery),
                 }
-                None => Err(Error::RequiresSealRecovery),
-            }
-        })
+            },
+        )
     }
 
     // --- C) Remote Sync Check & Hard Lock ---
@@ -212,45 +208,48 @@ impl AppService {
         password: Option<&str>,
     ) -> Result<SealSyncState, Error> {
         let remote_bytes = remote_seal_bytes.to_vec();
-        TransactionOrchestrator::execute_seal_only(self, password, |storage, auth, wallet, identity| {
-            let remote_seal: WalletSeal = serde_json::from_slice(&remote_bytes)?;
+        TransactionOrchestrator::execute_seal_only(
+            self,
+            password,
+            |storage, auth, wallet, identity| {
+                let remote_seal: WalletSeal = serde_json::from_slice(&remote_bytes)?;
 
-            match remote_seal.verify_integrity(
-                &identity.user_id,
-                &identity.user_id,
-                &wallet.local_instance_id,
-            ) {
-                Ok(crate::models::seal::SealValidationResult::Valid) => {},
-                Ok(crate::models::seal::SealValidationResult::DeviceMismatch { .. }) => {
-                    // Remote seal from other device is OK for comparison (indicator for fork check)
-                },
-                Ok(other) => {
-                    return Err(Error::App(
-                        crate::error::AppError::RemoteSealIntegrityFailed {
-                            details: format!("{:?}", other),
-                        },
-                    ));
+                match remote_seal.verify_integrity(
+                    &identity.user_id,
+                    &identity.user_id,
+                    &wallet.local_instance_id,
+                ) {
+                    Ok(crate::models::seal::SealValidationResult::Valid) => {}
+                    Ok(crate::models::seal::SealValidationResult::DeviceMismatch { .. }) => {
+                        // Remote seal from other device is OK for comparison (indicator for fork check)
+                    }
+                    Ok(other) => {
+                        return Err(Error::App(
+                            crate::error::AppError::RemoteSealIntegrityFailed {
+                                details: format!("{:?}", other),
+                            },
+                        ));
+                    }
+                    Err(e) => return Err(e),
                 }
-                Err(e) => return Err(e),
-            }
 
-            let record = match storage.load_seal(auth)? {
-                Some(r) => r,
-                None => {
-                    return Err(Error::App(crate::error::AppError::MissingLocalSeal))
+                let record = match storage.load_seal(auth)? {
+                    Some(r) => r,
+                    None => return Err(Error::App(crate::error::AppError::MissingLocalSeal)),
+                };
+
+                let sync_state = record.seal.compare_with(&remote_seal);
+
+                if sync_state == SealSyncState::ForkDetected {
+                    let mut locked_record = record;
+                    locked_record.lock_reason =
+                        Some(crate::models::seal::SealLockReason::ForkDetected);
+                    storage.save_seal(auth, &locked_record)?;
                 }
-            };
 
-            let sync_state = record.seal.compare_with(&remote_seal);
-
-            if sync_state == SealSyncState::ForkDetected {
-                let mut locked_record = record;
-                locked_record.lock_reason = Some(crate::models::seal::SealLockReason::ForkDetected);
-                storage.save_seal(auth, &locked_record)?;
-            }
-
-            Ok(sync_state)
-        })
+                Ok(sync_state)
+            },
+        )
     }
 
     /// Persists an explicit lock reason into the local seal record on disk.
@@ -259,14 +258,18 @@ impl AppService {
         reason: crate::models::seal::SealLockReason,
         password: Option<&str>,
     ) -> Result<bool, Error> {
-        TransactionOrchestrator::execute_seal_only(self, password, |storage, auth, _wallet, _identity| {
-            if let Some(mut record) = storage.load_seal(auth)? {
-                record.lock_reason = Some(reason);
-                storage.save_seal(auth, &record)?;
-                return Ok(true);
-            }
-            Ok(false)
-        })
+        TransactionOrchestrator::execute_seal_only(
+            self,
+            password,
+            |storage, auth, _wallet, _identity| {
+                if let Some(mut record) = storage.load_seal(auth)? {
+                    record.lock_reason = Some(reason);
+                    storage.save_seal(auth, &record)?;
+                    return Ok(true);
+                }
+                Ok(false)
+            },
+        )
     }
 
     /// Reads the active seal lock reason from storage, if any.
@@ -307,17 +310,15 @@ impl AppService {
         self.require_access_mode(AccessMode::DailyPay, password)?;
         let local_id = local_instance_id.to_string();
         self.with_transactional_mut(password, |temp_wallet, _, _, _| {
-            temp_wallet.update_voucher_status(&local_id, crate::wallet::instance::VoucherStatus::Archived);
+            temp_wallet
+                .update_voucher_status(&local_id, crate::wallet::instance::VoucherStatus::Archived);
             TransactionOutcome::Commit(())
         })
     }
 
     /// Explicitly triggers a transaction rollback for testing failure paths and state merge.
     #[doc(hidden)]
-    pub fn rollback_transaction_for_test(
-        &mut self,
-        password: Option<&str>,
-    ) -> Result<(), Error> {
+    pub fn rollback_transaction_for_test(&mut self, password: Option<&str>) -> Result<(), Error> {
         self.with_transactional_mut(password, |_temp_wallet, _, _, _| {
             TransactionOutcome::Rollback(Error::App(crate::error::AppError::ReloadFailed {
                 reason: "Simulated test rollback".to_string(),
@@ -329,7 +330,9 @@ impl AppService {
     ///
     /// Scans vouchers, quarantines/archives already-spent vouchers on L2, retains unspent
     /// vouchers, advances local nonce to match L2 reality, and consolidates the state hash.
-    pub fn reconcile_rollback(&mut self) -> Result<crate::models::seal::RollbackReconciliationReport, Error> {
+    pub fn reconcile_rollback(
+        &mut self,
+    ) -> Result<crate::models::seal::RollbackReconciliationReport, Error> {
         self.reconcile_rollback_with_diagnostics(&[], None, None)
     }
 
@@ -341,99 +344,112 @@ impl AppService {
         password: Option<&str>,
     ) -> Result<crate::models::seal::RollbackReconciliationReport, Error> {
         let spent_ids = spent_voucher_ids.to_vec();
-        TransactionOrchestrator::execute_reconciliation(self, password, move |temp_wallet, identity, storage, auth| {
-            let mut archived = Vec::new();
-            let mut retained = Vec::new();
-            let mut quarantined = Vec::new();
+        TransactionOrchestrator::execute_reconciliation(
+            self,
+            password,
+            move |temp_wallet, identity, storage, auth| {
+                let mut archived = Vec::new();
+                let mut retained = Vec::new();
+                let mut quarantined = Vec::new();
 
-            for (id, instance) in &mut temp_wallet.voucher_store.vouchers {
-                if matches!(instance.status, crate::wallet::instance::VoucherStatus::Quarantined { .. }) {
-                    quarantined.push(id.clone());
-                } else if spent_ids.contains(id)
-                    || spent_ids.contains(&instance.voucher.voucher_id)
-                {
-                    instance.status = crate::wallet::instance::VoucherStatus::Archived;
-                    archived.push(id.clone());
-                } else if matches!(instance.status, crate::wallet::instance::VoucherStatus::Active) {
-                    retained.push(id.clone());
+                for (id, instance) in &mut temp_wallet.voucher_store.vouchers {
+                    if matches!(
+                        instance.status,
+                        crate::wallet::instance::VoucherStatus::Quarantined { .. }
+                    ) {
+                        quarantined.push(id.clone());
+                    } else if spent_ids.contains(id)
+                        || spent_ids.contains(&instance.voucher.voucher_id)
+                    {
+                        instance.status = crate::wallet::instance::VoucherStatus::Archived;
+                        archived.push(id.clone());
+                    } else if matches!(
+                        instance.status,
+                        crate::wallet::instance::VoucherStatus::Active
+                    ) {
+                        retained.push(id.clone());
+                    }
                 }
-            }
 
-            // Load existing seal to advance nonce and chain
-            let record_opt = storage.load_seal(auth)?;
-            let (epoch, next_nonce, prev_hash) = match record_opt {
-                Some(r) => {
-                    let ep = r.seal.payload.epoch as u64;
-                    let target_nonce = remote_nonce.unwrap_or(r.seal.payload.tx_nonce + 1);
-                    let h = r.seal.compute_hash().unwrap_or_else(|_| "".to_string());
-                    (ep, target_nonce, h)
-                }
-                None => (0, remote_nonce.unwrap_or(1), "".to_string()),
-            };
+                // Load existing seal to advance nonce and chain
+                let record_opt = storage.load_seal(auth)?;
+                let (epoch, next_nonce, prev_hash) = match record_opt {
+                    Some(r) => {
+                        let ep = r.seal.payload.epoch as u64;
+                        let target_nonce = remote_nonce.unwrap_or(r.seal.payload.tx_nonce + 1);
+                        let h = r.seal.compute_hash().unwrap_or_else(|_| "".to_string());
+                        (ep, target_nonce, h)
+                    }
+                    None => (0, remote_nonce.unwrap_or(1), "".to_string()),
+                };
 
-            let merkle_root = crate::models::seal::calculate_voucher_merkle_root(&temp_wallet.voucher_store.vouchers);
-            let of_hash = crate::storage::seal_service::SealService::calculate_state_hash(&temp_wallet.own_fingerprints)?;
-            let consolidated_hash = crate::storage::seal_service::SealService::calculate_comprehensive_state_hash(
-                epoch,
-                next_nonce,
-                &merkle_root,
-                &of_hash,
-            );
+                let merkle_root = crate::models::seal::calculate_voucher_merkle_root(
+                    &temp_wallet.voucher_store.vouchers,
+                );
+                let of_hash = crate::storage::seal_service::SealService::calculate_state_hash(
+                    &temp_wallet.own_fingerprints,
+                )?;
+                let consolidated_hash =
+                    crate::storage::seal_service::SealService::calculate_comprehensive_state_hash(
+                        epoch,
+                        next_nonce,
+                        &merkle_root,
+                        &of_hash,
+                    );
 
-            // Create updated seal matching L2 reality
-            let updated_seal = match storage.load_seal(auth)? {
-                Some(record) => {
-                    let mut s = record.seal.clone();
-                    s.payload.tx_nonce = next_nonce;
-                    s.payload.state_hash = consolidated_hash.clone();
-                    s.payload.timestamp = crate::services::utils::get_current_timestamp();
-                    s.payload.prev_seal_hash = prev_hash;
-                    // Re-sign with updated payload
-                    let canonical = crate::services::utils::to_canonical_json(&s.payload)?;
-                    let hash = crate::services::crypto::get_hash(canonical.as_bytes());
-                    let sig = crate::services::crypto::sign_ed25519(&identity.signing_key, hash.as_bytes());
-                    s.signature = bs58::encode(sig.to_bytes()).into_string();
-                    s
-                }
-                None => {
-                    crate::models::seal::WalletSeal::create_initial(
+                // Create updated seal matching L2 reality
+                let updated_seal = match storage.load_seal(auth)? {
+                    Some(record) => {
+                        let mut s = record.seal.clone();
+                        s.payload.tx_nonce = next_nonce;
+                        s.payload.state_hash = consolidated_hash.clone();
+                        s.payload.timestamp = crate::services::utils::get_current_timestamp();
+                        s.payload.prev_seal_hash = prev_hash;
+                        // Re-sign with updated payload
+                        let canonical = crate::services::utils::to_canonical_json(&s.payload)?;
+                        let hash = crate::services::crypto::get_hash(canonical.as_bytes());
+                        let sig = crate::services::crypto::sign_ed25519(
+                            &identity.signing_key,
+                            hash.as_bytes(),
+                        );
+                        s.signature = bs58::encode(sig.to_bytes()).into_string();
+                        s
+                    }
+                    None => crate::models::seal::WalletSeal::create_initial(
                         &identity.user_id,
                         identity,
                         &consolidated_hash,
                         &temp_wallet.local_instance_id,
-                    )?
-                }
-            };
+                    )?,
+                };
 
-            let new_record = crate::models::seal::LocalSealRecord {
-                seal: updated_seal.clone(),
-                sync_status: SyncStatus::Synced,
-                lock_reason: None,
-            };
-            storage.save_seal(auth, &new_record)?;
+                let new_record = crate::models::seal::LocalSealRecord {
+                    seal: updated_seal.clone(),
+                    sync_status: SyncStatus::Synced,
+                    lock_reason: None,
+                };
+                storage.save_seal(auth, &new_record)?;
 
-            let item_hashes = storage.get_all_item_hashes()?;
-            let integrity_record = StorageIntegrityRecord::create_record(
-                identity,
-                &updated_seal,
-                item_hashes,
-            )?;
-            storage.save_integrity(&integrity_record)?;
+                let item_hashes = storage.get_all_item_hashes()?;
+                let integrity_record =
+                    StorageIntegrityRecord::create_record(identity, &updated_seal, item_hashes)?;
+                storage.save_integrity(&integrity_record)?;
 
-            let report = crate::models::seal::RollbackReconciliationReport {
-                quarantined_voucher_ids: quarantined,
-                archived_voucher_ids: archived.clone(),
-                retained_voucher_ids: retained,
-                new_tx_nonce: next_nonce,
-                consolidated_state_hash: consolidated_hash,
-                message: format!(
-                    "Backup successfully reconciled with network: {} spent voucher(s) archived, remaining balance secured.",
-                    archived.len()
-                ),
-            };
+                let report = crate::models::seal::RollbackReconciliationReport {
+                    quarantined_voucher_ids: quarantined,
+                    archived_voucher_ids: archived.clone(),
+                    retained_voucher_ids: retained,
+                    new_tx_nonce: next_nonce,
+                    consolidated_state_hash: consolidated_hash,
+                    message: format!(
+                        "Backup successfully reconciled with network: {} spent voucher(s) archived, remaining balance secured.",
+                        archived.len()
+                    ),
+                };
 
-            Ok(report)
-        })
+                Ok(report)
+            },
+        )
     }
 
     // --- Internal helper methods (Seal) ---
@@ -445,14 +461,18 @@ impl AppService {
         match session_cache {
             Some(cache) => {
                 if cache.last_activity.elapsed() > cache.session_duration {
-                    Err(Error::SessionExpired("Session timed out. Please provide password.".to_string()))
+                    Err(Error::SessionExpired(
+                        "Session timed out. Please provide password.".to_string(),
+                    ))
                 } else if cache.is_secondary {
                     Ok(AuthMethod::SecondarySessionKey(cache.session_key))
                 } else {
                     Ok(AuthMethod::SessionKey(cache.session_key))
                 }
             }
-            None => Err(Error::SessionNotActive("Password required. Please use 'unlock_session'.".to_string())),
+            None => Err(Error::SessionNotActive(
+                "Password required. Please use 'unlock_session'.".to_string(),
+            )),
         }
     }
 
@@ -477,7 +497,10 @@ impl AppService {
             if record.is_locked() {
                 if let Some(reason) = &record.lock_reason {
                     match reason {
-                        crate::models::seal::SealLockReason::SupersededByHandover { target_epoch, .. } => {
+                        crate::models::seal::SealLockReason::SupersededByHandover {
+                            target_epoch,
+                            ..
+                        } => {
                             return Err(Error::WalletSupersededByHandover {
                                 target_epoch: *target_epoch,
                                 is_seed_recovery: false,
@@ -528,17 +551,20 @@ impl AppService {
             // Load the RAW own_fingerprints store directly from storage
             let raw_own_fingerprints = storage.load_own_fingerprints(auth)?;
 
-            let own_fp_hash =
-                crate::storage::seal_service::SealService::calculate_state_hash(&raw_own_fingerprints)?;
+            let own_fp_hash = crate::storage::seal_service::SealService::calculate_state_hash(
+                &raw_own_fingerprints,
+            )?;
 
             let (_, voucher_store, _) = storage.load_wallet(auth)?;
-            let merkle_root = crate::models::seal::calculate_voucher_merkle_root(&voucher_store.vouchers);
-            let comp_hash = crate::storage::seal_service::SealService::calculate_comprehensive_state_hash(
-                record.seal.payload.epoch as u64,
-                record.seal.payload.tx_nonce,
-                &merkle_root,
-                &own_fp_hash,
-            );
+            let merkle_root =
+                crate::models::seal::calculate_voucher_merkle_root(&voucher_store.vouchers);
+            let comp_hash =
+                crate::storage::seal_service::SealService::calculate_comprehensive_state_hash(
+                    record.seal.payload.epoch as u64,
+                    record.seal.payload.tx_nonce,
+                    &merkle_root,
+                    &own_fp_hash,
+                );
 
             if record.seal.payload.state_hash != comp_hash {
                 return Err(Error::StateRollbackDetected);
@@ -563,20 +589,22 @@ impl AppService {
         identity: &crate::models::profile::UserIdentity,
         auth: &AuthMethod<'_>,
     ) -> Result<(), Error> {
-        let seal_record = storage
-            .load_seal(auth)?;
+        let seal_record = storage.load_seal(auth)?;
 
         if seal_record.is_none() {
-            let merkle_root = crate::models::seal::calculate_voucher_merkle_root(&wallet.voucher_store.vouchers);
-            let own_fp_hash =
-                crate::storage::seal_service::SealService::calculate_state_hash(&wallet.own_fingerprints)?;
+            let merkle_root =
+                crate::models::seal::calculate_voucher_merkle_root(&wallet.voucher_store.vouchers);
+            let own_fp_hash = crate::storage::seal_service::SealService::calculate_state_hash(
+                &wallet.own_fingerprints,
+            )?;
 
-            let genesis_hash = crate::storage::seal_service::SealService::calculate_comprehensive_state_hash(
-                0,
-                0,
-                &merkle_root,
-                &own_fp_hash,
-            );
+            let genesis_hash =
+                crate::storage::seal_service::SealService::calculate_comprehensive_state_hash(
+                    0,
+                    0,
+                    &merkle_root,
+                    &own_fp_hash,
+                );
             // Completely new seal (Genesis)
             let new_seal = WalletSeal::create_initial(
                 &identity.user_id,
@@ -590,16 +618,11 @@ impl AppService {
                 sync_status: SyncStatus::PendingUpload,
                 lock_reason: None,
             };
-            storage
-                .save_seal(auth, &new_record)?;
+            storage.save_seal(auth, &new_record)?;
 
             // Initialize integrity for the new seal
             let hashes = storage.get_all_item_hashes().unwrap_or_default();
-            if let Ok(ir) = StorageIntegrityRecord::create_record(
-                identity,
-                &new_seal,
-                hashes,
-            ) {
+            if let Ok(ir) = StorageIntegrityRecord::create_record(identity, &new_seal, hashes) {
                 let _ = storage.save_integrity(&ir);
             }
         }
@@ -625,8 +648,7 @@ impl AppService {
                     *access_mode,
                     storage,
                 )?;
-                let record = storage
-                    .load_seal(&auth)?;
+                let record = storage.load_seal(&auth)?;
 
                 match record {
                     Some(r) => Ok(Some((
@@ -640,10 +662,7 @@ impl AppService {
         }
     }
 
-    pub fn update_seal_after_state_change(
-        &mut self,
-        password: Option<&str>,
-    ) -> Result<(), Error> {
+    pub fn update_seal_after_state_change(&mut self, password: Option<&str>) -> Result<(), Error> {
         match &mut self.state {
             AppState::Unlocked {
                 storage,
@@ -732,13 +751,11 @@ impl AppService {
                     })
                 })?
             }
-            Err(_) => {
-                String::from_utf8(container_bytes.to_vec()).map_err(|e| {
-                    Error::App(crate::error::AppError::InvalidUtf8InStandardFile {
-                        reason: e.to_string(),
-                    })
-                })?
-            }
+            Err(_) => String::from_utf8(container_bytes.to_vec()).map_err(|e| {
+                Error::App(crate::error::AppError::InvalidUtf8InStandardFile {
+                    reason: e.to_string(),
+                })
+            })?,
         };
 
         let (verified_standard, _) = VoucherStandardDefinition::from_toml(&toml_str)?;
@@ -756,10 +773,15 @@ impl AppService {
             self.require_access_mode(AccessMode::Full, password)?;
         }
         // SECURITY (AUDIT-00-WILDCARD-39): Validate target_dir does not contain relative path traversal
-        if target_dir.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
-            return Err(Error::Validation(crate::error::ValidationError::InvalidTransaction(
-                "target_dir contains relative path traversal (..)".to_string(),
-            )));
+        if target_dir
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err(Error::Validation(
+                crate::error::ValidationError::InvalidTransaction(
+                    "target_dir contains relative path traversal (..)".to_string(),
+                ),
+            ));
         }
         let toml_str = match serde_json::from_slice::<SecureContainer>(container_bytes) {
             Ok(container) => {
@@ -783,13 +805,11 @@ impl AppService {
                     })
                 })?
             }
-            Err(_) => {
-                String::from_utf8(container_bytes.to_vec()).map_err(|e| {
-                    Error::App(crate::error::AppError::InvalidUtf8InStandardFile {
-                        reason: e.to_string(),
-                    })
-                })?
-            }
+            Err(_) => String::from_utf8(container_bytes.to_vec()).map_err(|e| {
+                Error::App(crate::error::AppError::InvalidUtf8InStandardFile {
+                    reason: e.to_string(),
+                })
+            })?,
         };
 
         let (verified_standard, _) = VoucherStandardDefinition::from_toml(&toml_str)?;
@@ -806,8 +826,7 @@ impl AppService {
         }
 
         let standard_folder = target_dir.join(&standard_uuid);
-        fs::create_dir_all(&standard_folder)
-            .map_err(Error::from)?;
+        fs::create_dir_all(&standard_folder).map_err(Error::from)?;
 
         let file_path = standard_folder.join("standard.toml");
 
@@ -819,18 +838,18 @@ impl AppService {
                 ))
             })?;
             if existing_content != toml_str {
-                return Err(Error::App(crate::error::AppError::StandardAlreadyInstalled {
-                    uuid: standard_uuid.clone(),
-                }));
+                return Err(Error::App(
+                    crate::error::AppError::StandardAlreadyInstalled {
+                        uuid: standard_uuid.clone(),
+                    },
+                ));
             }
             return Ok(standard_uuid);
         }
 
         let temp_path = standard_folder.join("standard.toml.tmp");
-        fs::write(&temp_path, &toml_str)
-            .map_err(Error::from)?;
-        fs::rename(&temp_path, &file_path)
-            .map_err(Error::from)?;
+        fs::write(&temp_path, &toml_str).map_err(Error::from)?;
+        fs::rename(&temp_path, &file_path).map_err(Error::from)?;
 
         Ok(standard_uuid)
     }
@@ -843,10 +862,15 @@ impl AppService {
     ) -> Result<(), Error> {
         self.require_access_mode(AccessMode::Full, None)?;
         // SECURITY (AUDIT-00-WILDCARD-39): Validate target_dir does not contain relative path traversal
-        if target_dir.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
-            return Err(Error::Validation(crate::error::ValidationError::InvalidTransaction(
-                "target_dir contains relative path traversal (..)".to_string(),
-            )));
+        if target_dir
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err(Error::Validation(
+                crate::error::ValidationError::InvalidTransaction(
+                    "target_dir contains relative path traversal (..)".to_string(),
+                ),
+            ));
         }
 
         // 1. Path-traversal validation
@@ -874,20 +898,17 @@ impl AppService {
         let toml_file = standard_folder.join("standard.toml");
         if toml_file.exists()
             && let Ok(toml_str) = fs::read_to_string(&toml_file)
-                && let Ok((def, _)) = VoucherStandardDefinition::from_toml(&toml_str) {
-                    let parsed_uuid = def.immutable.identity.uuid;
-                    if parsed_uuid != standard_id {
-                        uuid_to_check.push(parsed_uuid);
-                    }
-                }
+            && let Ok((def, _)) = VoucherStandardDefinition::from_toml(&toml_str)
+        {
+            let parsed_uuid = def.immutable.identity.uuid;
+            if parsed_uuid != standard_id {
+                uuid_to_check.push(parsed_uuid);
+            }
+        }
 
         // 4. Query wallet vouchers matching resolved UUIDs
-        let matching_vouchers = wallet.list_vouchers(
-            Some(identity),
-            Some(&uuid_to_check),
-            None,
-            None,
-        );
+        let matching_vouchers =
+            wallet.list_vouchers(Some(identity), Some(&uuid_to_check), None, None);
 
         if !matching_vouchers.is_empty() {
             return Err(Error::App(crate::error::AppError::StandardInUse {
@@ -896,8 +917,7 @@ impl AppService {
         }
 
         // 5. Delete directory
-        fs::remove_dir_all(&standard_folder)
-            .map_err(Error::from)?;
+        fs::remove_dir_all(&standard_folder).map_err(Error::from)?;
 
         Ok(())
     }
@@ -993,12 +1013,8 @@ impl AppService {
         }
 
         let identity = self.get_identity()?;
-        let container = SecureContainer::seal(
-            identity,
-            &config,
-            payload,
-            PayloadType::TrustAssertion,
-        )?;
+        let container =
+            SecureContainer::seal(identity, &config, payload, PayloadType::TrustAssertion)?;
 
         serde_json::to_vec(&container).map_err(Error::from)
     }
@@ -1166,7 +1182,8 @@ signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevgg
             .export_voucher_standard(SAMPLE_TOML, ContainerConfig::Password(password.to_string()))
             .expect("Export password standard failed");
 
-        let wrong_inspect = app.inspect_voucher_standard_container(&container_bytes, Some("WrongPassword"));
+        let wrong_inspect =
+            app.inspect_voucher_standard_container(&container_bytes, Some("WrongPassword"));
         assert!(wrong_inspect.is_err());
 
         let def = app
@@ -1288,7 +1305,8 @@ signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevgg
             id: Some(identity.user_id.clone()),
             ..Default::default()
         };
-        let voucher_data = crate::test_utils::voucher_setup::create_minuto_voucher_data(creator_profile);
+        let voucher_data =
+            crate::test_utils::voucher_setup::create_minuto_voucher_data(creator_profile);
         let voucher = crate::test_utils::voucher_setup::create_voucher_for_manipulation(
             voucher_data,
             &def,
@@ -1298,7 +1316,11 @@ signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevgg
 
         {
             let (wallet, _) = app.get_unlocked_mut_for_test();
-            wallet.add_voucher_instance("test_inst_1".to_string(), voucher, crate::wallet::instance::VoucherStatus::Active);
+            wallet.add_voucher_instance(
+                "test_inst_1".to_string(),
+                voucher,
+                crate::wallet::instance::VoucherStatus::Active,
+            );
         }
 
         let result = app.delete_voucher_standard(&uuid, &target_standards_dir);
@@ -1334,7 +1356,8 @@ signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevgg
             id: Some(identity.user_id.clone()),
             ..Default::default()
         };
-        let voucher_data = crate::test_utils::voucher_setup::create_minuto_voucher_data(creator_profile);
+        let voucher_data =
+            crate::test_utils::voucher_setup::create_minuto_voucher_data(creator_profile);
         let voucher = crate::test_utils::voucher_setup::create_voucher_for_manipulation(
             voucher_data,
             &def,
@@ -1344,7 +1367,11 @@ signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevgg
 
         {
             let (wallet, _) = app.get_unlocked_mut_for_test();
-            wallet.add_voucher_instance("test_inst_2".to_string(), voucher, crate::wallet::instance::VoucherStatus::Active);
+            wallet.add_voucher_instance(
+                "test_inst_2".to_string(),
+                voucher,
+                crate::wallet::instance::VoucherStatus::Active,
+            );
         }
 
         let result = app.delete_voucher_standard("minuto_v1", &target_standards_dir);
@@ -1415,7 +1442,8 @@ signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevgg
         }
         let _ = fs::create_dir_all(&dir_bob);
         let mut bob = AppService::new(&dir_bob).unwrap();
-        let bob_mnemonic = "legal winner thank year wave sausage worth useful legal winner thank yellow";
+        let bob_mnemonic =
+            "legal winner thank year wave sausage worth useful legal winner thank yellow";
         bob.create_profile(
             "Bob Profile",
             bob_mnemonic,
@@ -1436,7 +1464,10 @@ signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevgg
         let container_bytes = alice
             .seal_trust_container(
                 payload,
-                ContainerConfig::TargetDid(bob_id.clone(), crate::models::secure_container::PrivacyMode::TrialDecryption),
+                ContainerConfig::TargetDid(
+                    bob_id.clone(),
+                    crate::models::secure_container::PrivacyMode::TrialDecryption,
+                ),
             )
             .expect("Alice seal trust container must succeed");
 
@@ -1456,7 +1487,8 @@ signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevgg
         }
         let _ = fs::create_dir_all(&dir_bob);
         let mut bob = AppService::new(&dir_bob).unwrap();
-        let bob_mnemonic = "legal winner thank year wave sausage worth useful legal winner thank yellow";
+        let bob_mnemonic =
+            "legal winner thank year wave sausage worth useful legal winner thank yellow";
         bob.create_profile(
             "Bob Profile",
             bob_mnemonic,
@@ -1478,7 +1510,9 @@ signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevgg
             .expect("Alice seal trust container with password must succeed");
 
         // Wrong password fails
-        let wrong_open = bob.open_trust_container(&container_bytes, Some("WrongPassword"), |_| Ok(alice_id.clone()));
+        let wrong_open = bob.open_trust_container(&container_bytes, Some("WrongPassword"), |_| {
+            Ok(alice_id.clone())
+        });
         assert!(wrong_open.is_err());
 
         // Correct password succeeds
@@ -1498,7 +1532,8 @@ signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevgg
         }
         let _ = fs::create_dir_all(&dir_bob);
         let mut bob = AppService::new(&dir_bob).unwrap();
-        let bob_mnemonic = "legal winner thank year wave sausage worth useful legal winner thank yellow";
+        let bob_mnemonic =
+            "legal winner thank year wave sausage worth useful legal winner thank yellow";
         bob.create_profile(
             "Bob Profile",
             bob_mnemonic,
@@ -1522,11 +1557,18 @@ signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevgg
 
         // Bob opens container, but extract_sender_id claims the sender was Bob!
         // Signature verification MUST fail because container was signed by Alice!
-        let result = bob.open_trust_container(&container_bytes, Some(password), |_| Ok(bob_id.clone()));
-        assert!(result.is_err(), "Spoofed sender DID must fail signature verification");
+        let result =
+            bob.open_trust_container(&container_bytes, Some(password), |_| Ok(bob_id.clone()));
+        assert!(
+            result.is_err(),
+            "Spoofed sender DID must fail signature verification"
+        );
         let err = result.unwrap_err();
         assert!(
-            matches!(err, Error::Validation(crate::error::ValidationError::InvalidContainerSignature)),
+            matches!(
+                err,
+                Error::Validation(crate::error::ValidationError::InvalidContainerSignature)
+            ),
             "Expected InvalidContainerSignature, got: {:?}",
             err
         );

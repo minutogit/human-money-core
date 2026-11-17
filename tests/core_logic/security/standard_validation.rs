@@ -5,11 +5,11 @@
 
 use self::test_utils::{ACTORS, MINUTO_STANDARD, create_voucher_for_manipulation};
 use super::test_utils;
+use human_money_core::NewVoucherData;
 use human_money_core::error::ValidationError;
 use human_money_core::models::voucher::{ValueDefinition, Voucher, VoucherSignature};
 use human_money_core::services::crypto::{get_hash, get_hash_from_slices, sign_ed25519};
 use human_money_core::services::utils::get_current_timestamp;
-use human_money_core::NewVoucherData;
 use human_money_core::{VoucherCoreError, to_canonical_json, validate_voucher_against_standard};
 
 #[cfg(test)]
@@ -57,7 +57,8 @@ mod required_signatures_validation {
             voucher_data,
             standard,
             standard_hash,
-            &creator_identity.signing_key)
+            &creator_identity.signing_key,
+        )
     }
 
     fn create_valid_approval_signature(voucher: &Voucher) -> VoucherSignature {
@@ -215,7 +216,8 @@ mod required_signatures_validation {
             voucher_data,
             standard,
             standard_hash,
-            &creator_identity.signing_key);
+            &creator_identity.signing_key,
+        );
 
         // Attack: The creator (Alice) attempts to act as guarantor for herself.
         let self_guarantor_sig = create_guarantor_signature_with_time(
@@ -246,7 +248,7 @@ mod required_signatures_validation {
         // --- End DEBUG output ---
 
         // NOTE: With the implementation of the "Anti-Signature-Reuse-Firewall"
-        // in `voucher_validation.rs` we now check the cryptographic 
+        // in `voucher_validation.rs` we now check the cryptographic
         // key, which triggers the `DuplicateIdentityDetected` error.
         assert!(matches!(
             validation_result.unwrap_err(),

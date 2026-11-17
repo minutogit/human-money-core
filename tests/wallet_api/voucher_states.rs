@@ -5,8 +5,10 @@
 //! especially restrictions for Quarantine.
 
 use human_money_core::models::secure_container::{ContainerConfig, PrivacyMode};
-use human_money_core::test_utils::{ACTORS, MINUTO_STANDARD, setup_in_memory_wallet, add_voucher_to_wallet};
-use human_money_core::{VoucherStatus, VoucherCoreError};
+use human_money_core::test_utils::{
+    ACTORS, MINUTO_STANDARD, add_voucher_to_wallet, setup_in_memory_wallet,
+};
+use human_money_core::{VoucherCoreError, VoucherStatus};
 
 #[test]
 fn test_quarantined_voucher_behavior() {
@@ -36,21 +38,33 @@ fn test_quarantined_voucher_behavior() {
     };
     let mut standards_map = std::collections::HashMap::new();
     standards_map.insert(standard.immutable.identity.uuid.clone(), standard.clone());
-    let transfer_result = wallet.execute_multi_transfer_and_bundle(alice, &standards_map, request, None);
+    let transfer_result =
+        wallet.execute_multi_transfer_and_bundle(alice, &standards_map, request, None);
     assert!(
         matches!(
             transfer_result,
-            Err(VoucherCoreError::VoucherNotActive(VoucherStatus::Quarantined { .. }))
+            Err(VoucherCoreError::VoucherNotActive(
+                VoucherStatus::Quarantined { .. }
+            ))
         ),
         "create_transfer should fail for a quarantined voucher"
     );
 
     // 2. Test create_signing_request
-    let signing_request_result = wallet.create_signing_request(alice, &local_id, ContainerConfig::TargetDid(ACTORS.guarantor1.user_id.clone(), PrivacyMode::TrialDecryption));
+    let signing_request_result = wallet.create_signing_request(
+        alice,
+        &local_id,
+        ContainerConfig::TargetDid(
+            ACTORS.guarantor1.user_id.clone(),
+            PrivacyMode::TrialDecryption,
+        ),
+    );
     assert!(
         matches!(
             signing_request_result,
-            Err(VoucherCoreError::VoucherNotActive(VoucherStatus::Quarantined { .. }))
+            Err(VoucherCoreError::VoucherNotActive(
+                VoucherStatus::Quarantined { .. }
+            ))
         ),
         "create_signing_request should fail for a quarantined voucher"
     );
@@ -91,7 +105,10 @@ fn test_delete_incomplete_voucher() {
 
     // 5. Creator can delete incomplete voucher
     let success_del = wallet.delete_incomplete_voucher(&incomplete_id, &alice.user_id);
-    assert!(success_del.is_ok(), "Creator must be able to delete incomplete voucher");
+    assert!(
+        success_del.is_ok(),
+        "Creator must be able to delete incomplete voucher"
+    );
     assert!(
         !wallet.voucher_store.vouchers.contains_key(&incomplete_id),
         "Deleted voucher must be removed from store"
@@ -137,8 +154,13 @@ fn test_detached_signature_reception_in_process_bundle() {
     standards_map.insert(standard.immutable.identity.uuid.clone(), standard.clone());
 
     // Process first signature via process_encrypted_transaction_bundle
-    let res1 = wallet.process_encrypted_transaction_bundle(alice, &sig1_container, None, &standards_map);
-    assert!(res1.is_ok(), "Processing first detached signature must succeed: {:?}", res1.err());
+    let res1 =
+        wallet.process_encrypted_transaction_bundle(alice, &sig1_container, None, &standards_map);
+    assert!(
+        res1.is_ok(),
+        "Processing first detached signature must succeed: {:?}",
+        res1.err()
+    );
     // Still needs second guarantor -> Incomplete
     assert!(matches!(
         wallet.voucher_store.vouchers[&local_id].status,
@@ -165,8 +187,13 @@ fn test_detached_signature_reception_in_process_bundle() {
         .unwrap();
 
     // Process second signature via process_encrypted_transaction_bundle
-    let res2 = wallet.process_encrypted_transaction_bundle(alice, &sig2_container, None, &standards_map);
-    assert!(res2.is_ok(), "Processing second detached signature must succeed: {:?}", res2.err());
+    let res2 =
+        wallet.process_encrypted_transaction_bundle(alice, &sig2_container, None, &standards_map);
+    assert!(
+        res2.is_ok(),
+        "Processing second detached signature must succeed: {:?}",
+        res2.err()
+    );
     // All signatures present -> Active!
     assert!(matches!(
         wallet.voucher_store.vouchers[&local_id].status,

@@ -6,12 +6,8 @@
 //! `tests/wallet_api/` directory. Only tests for internal or
 //! path-dependent logic (pub(super)) remain here.
 
+use crate::test_utils::{ACTORS, setup_in_memory_wallet};
 use bs58;
-use crate::{
-    test_utils::{
-        ACTORS, setup_in_memory_wallet,
-    },
-};
 
 /// Bundles internal logic tests (e.g. for private or pub(super) methods).
 mod internal_logic {
@@ -22,36 +18,44 @@ mod internal_logic {
     fn test_rederive_secret_seed_logic() {
         let identity = &ACTORS.alice;
         let wallet = setup_in_memory_wallet(identity);
-        
+
         let mut dummy_voucher = crate::models::voucher::Voucher::default();
-        dummy_voucher.voucher_nonce = bs58::encode(vec![0u8; 32]).into_string(); 
-        
+        dummy_voucher.voucher_nonce = bs58::encode(vec![0u8; 32]).into_string();
+
         let mut tx = crate::models::voucher::Transaction::default();
         tx.t_type = "transfer".to_string(); // Important: NOT "init"
         tx.sender_id = Some(identity.user_id.clone()); // Important: == identity.user_id
         tx.sender_remaining_amount = None; // So the split branch is ignored
-        
+
         dummy_voucher.transactions.push(tx);
-        
+
         // rederive_secret_seed is pub(super)
         let result = wallet.rederive_secret_seed(&dummy_voucher, identity);
-        
+
         // Must fail since neither init nor split.
-        assert!(result.is_err(), "rederive_secret_seed should fail for a non-init, non-split transfer if logic is &&");
-        assert!(result.unwrap_err().to_string().contains("No valid ownership strategy found"));
+        assert!(
+            result.is_err(),
+            "rederive_secret_seed should fail for a non-init, non-split transfer if logic is &&"
+        );
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("No valid ownership strategy found")
+        );
     }
 
     /// **Test: resolve_conflict_offline (Earliest Wins - pub(super))**
     #[test]
     fn test_resolve_conflict_offline_earliest_wins() {
         use crate::models::conflict::TransactionFingerprint;
-        use crate::models::voucher::{Transaction, Voucher};
-        use crate::wallet::instance::{VoucherInstance, VoucherStatus};
         use crate::models::profile::VoucherStore;
+        use crate::models::voucher::{Transaction, Voucher};
         use crate::services::conflict_manager::encrypt_transaction_timestamp;
-        
+        use crate::wallet::instance::{VoucherInstance, VoucherStatus};
+
         let mut store = VoucherStore::default();
-        
+
         let t_id_early = crate::services::crypto::get_hash("early");
         let t_id_late = crate::services::crypto::get_hash("latee");
 
@@ -62,7 +66,7 @@ mod internal_logic {
             ..Default::default()
         };
         let enc_early = encrypt_transaction_timestamp(&tx_early).unwrap();
-        
+
         let tx_late = Transaction {
             t_id: t_id_late.clone(),
             prev_hash: crate::services::crypto::get_hash("prev"),
@@ -70,13 +74,35 @@ mod internal_logic {
             ..Default::default()
         };
         let enc_late = encrypt_transaction_timestamp(&tx_late).unwrap();
-        
-        let voucher_early = Voucher { voucher_id: "v_early".to_string(), transactions: vec![tx_early.clone()], ..Default::default() };
-        let voucher_late = Voucher { voucher_id: "v_late".to_string(), transactions: vec![tx_late.clone()], ..Default::default() };
-        
-        store.vouchers.insert("local_early".to_string(), VoucherInstance { voucher: voucher_early, status: VoucherStatus::Active, local_instance_id: "local_early".to_string() });
-        store.vouchers.insert("local_late".to_string(), VoucherInstance { voucher: voucher_late, status: VoucherStatus::Active, local_instance_id: "local_late".to_string() });
-        
+
+        let voucher_early = Voucher {
+            voucher_id: "v_early".to_string(),
+            transactions: vec![tx_early.clone()],
+            ..Default::default()
+        };
+        let voucher_late = Voucher {
+            voucher_id: "v_late".to_string(),
+            transactions: vec![tx_late.clone()],
+            ..Default::default()
+        };
+
+        store.vouchers.insert(
+            "local_early".to_string(),
+            VoucherInstance {
+                voucher: voucher_early,
+                status: VoucherStatus::Active,
+                local_instance_id: "local_early".to_string(),
+            },
+        );
+        store.vouchers.insert(
+            "local_late".to_string(),
+            VoucherInstance {
+                voucher: voucher_late,
+                status: VoucherStatus::Active,
+                local_instance_id: "local_late".to_string(),
+            },
+        );
+
         let fp_early = TransactionFingerprint {
             t_id: t_id_early,
             encrypted_timestamp: enc_early,
@@ -103,12 +129,21 @@ mod internal_logic {
             layer2_voucher_id: String::new(),
             privacy_guard_hash: String::new(),
         };
-        
+
         // resolve_conflict_offline is pub(crate), hence directly testable here.
         crate::wallet::conflicts::resolve_conflict_offline(&mut store, &[fp_early, fp_late]);
-        
-        assert!(matches!(store.vouchers["local_early"].status, VoucherStatus::Active), "early must win");
-        assert!(matches!(store.vouchers["local_late"].status, VoucherStatus::Quarantined { .. }), "late must lose");
+
+        assert!(
+            matches!(store.vouchers["local_early"].status, VoucherStatus::Active),
+            "early must win"
+        );
+        assert!(
+            matches!(
+                store.vouchers["local_late"].status,
+                VoucherStatus::Quarantined { .. }
+            ),
+            "late must lose"
+        );
     }
 
     /// **AUDIT-01-F15 (WH3-01-105): the write phase of the offline race must
@@ -123,10 +158,10 @@ mod internal_logic {
     #[test]
     fn test_resolve_conflict_offline_must_not_overwrite_adjudicated_statuses() {
         use crate::models::conflict::TransactionFingerprint;
-        use crate::models::voucher::{Transaction, Voucher};
-        use crate::wallet::instance::{VoucherInstance, VoucherStatus};
         use crate::models::profile::VoucherStore;
+        use crate::models::voucher::{Transaction, Voucher};
         use crate::services::conflict_manager::encrypt_transaction_timestamp;
+        use crate::wallet::instance::{VoucherInstance, VoucherStatus};
 
         fn make_tx(t_id_bytes: &[u8], hour: u32) -> Transaction {
             Transaction {
@@ -167,7 +202,9 @@ mod internal_logic {
                         ..Default::default()
                     },
                     // Adjudicated escrow state (guarantor endorsement).
-                    status: VoucherStatus::Endorsed { role: "guarantor".to_string() },
+                    status: VoucherStatus::Endorsed {
+                        role: "guarantor".to_string(),
+                    },
                     local_instance_id: "local_endorsed".to_string(),
                 },
             );
@@ -294,12 +331,32 @@ mod internal_logic {
             let eph = bs58::decode(&eph_b58).into_vec().unwrap();
             crate::services::crypto::get_hash_from_slices(&[&prev, &eph])
         };
-        let eph_bytes: [u8; 32] = bs58::decode(&eph_b58).into_vec().unwrap().try_into().unwrap();
+        let eph_bytes: [u8; 32] = bs58::decode(&eph_b58)
+            .into_vec()
+            .unwrap()
+            .try_into()
+            .unwrap();
 
         let t_a = random_b58_32();
         let t_b = random_b58_32();
-        let (trap_a, _) = trap_manager::generate_sst_trap(&offender_sk, &ds_tag, &eph_bytes, &t_a, "", &[0u8; 32]).unwrap();
-        let (trap_b, _) = trap_manager::generate_sst_trap(&offender_sk, &ds_tag, &eph_bytes, &t_b, "", &[0u8; 32]).unwrap();
+        let (trap_a, _) = trap_manager::generate_sst_trap(
+            &offender_sk,
+            &ds_tag,
+            &eph_bytes,
+            &t_a,
+            "",
+            &[0u8; 32],
+        )
+        .unwrap();
+        let (trap_b, _) = trap_manager::generate_sst_trap(
+            &offender_sk,
+            &ds_tag,
+            &eph_bytes,
+            &t_b,
+            "",
+            &[0u8; 32],
+        )
+        .unwrap();
 
         let mut junk_r = [0u8; 32];
         rand::thread_rng().fill_bytes(&mut junk_r);
@@ -321,13 +378,18 @@ mod internal_logic {
             deletable_at: "2099-01-01T00:00:00Z".to_string(),
             ..Default::default()
         };
-        let mut fps = [mk_fp(t_a, &trap_a), mk_fp(t_b, &trap_b), mk_fp(t_c, &junk_trap)];
+        let mut fps = [
+            mk_fp(t_a, &trap_a),
+            mk_fp(t_b, &trap_b),
+            mk_fp(t_c, &junk_trap),
+        ];
         let input = crate::test_utils::bound_test_key(&offender_sk);
         for fp in &mut fps {
             fp.layer2_voucher_id = "none".into();
             let id = crate::services::crypto::decode_bs58_fixed::<32>(&fp.t_id, "t_id").unwrap();
-            let digest = crate::services::l2_gateway::calculate_l2_payload_hash_raw("none", &fp.ds_tag, &id,
-                &eph_bytes, &fp.trap_r, &fp.trap_s, 0, 0, None, "");
+            let digest = crate::services::l2_gateway::calculate_l2_payload_hash_raw(
+                "none", &fp.ds_tag, &id, &eph_bytes, &fp.trap_r, &fp.trap_s, 0, 0, None, "",
+            );
             fp.layer2_signature = bs58::encode(input.sign(&digest).to_bytes()).into_string();
         }
 
@@ -352,10 +414,7 @@ mod internal_logic {
         // (different SipHash seeds per call) must yield ONE stable outcome.
         let mut observed: Vec<String> = Vec::new();
         for _ in 0..40 {
-            let result = conflict_manager::check_for_double_spend(
-                &wallet.own_fingerprints,
-                &known,
-            );
+            let result = conflict_manager::check_for_double_spend(&wallet.own_fingerprints, &known);
             let bucket = result
                 .verifiable_conflicts
                 .get(&ds_tag)
@@ -364,7 +423,10 @@ mod internal_logic {
                 .verify_and_create_proof(&identity.identity, bucket, None)
                 .expect("attribution must not error")
                 .expect("soft proof must be created");
-            assert_eq!(proof.suspected_identity.as_deref(), Some(expected_did.as_str()));
+            assert_eq!(
+                proof.suspected_identity.as_deref(),
+                Some(expected_did.as_str())
+            );
             observed.push(proof.offender_id);
         }
         observed.dedup();
@@ -375,7 +437,8 @@ mod internal_logic {
              function of the evidence set, got variants: {observed:?}"
         );
         assert_eq!(
-            observed[0], format!("ephemeral:{}", eph_b58),
+            observed[0],
+            format!("ephemeral:{}", eph_b58),
             "the deterministic outcome must be the genuine SST attribution"
         );
     }
@@ -383,10 +446,10 @@ mod internal_logic {
     #[test]
     fn test_resolve_conflict_offline_tie_breaker_determinism() {
         use crate::models::conflict::TransactionFingerprint;
-        use crate::models::voucher::{Transaction, Voucher};
-        use crate::wallet::instance::{VoucherInstance, VoucherStatus};
         use crate::models::profile::VoucherStore;
+        use crate::models::voucher::{Transaction, Voucher};
         use crate::services::conflict_manager::encrypt_transaction_timestamp;
+        use crate::wallet::instance::{VoucherInstance, VoucherStatus};
 
         let mut t_id_a = crate::services::crypto::get_hash("aaa");
         let mut t_id_b = crate::services::crypto::get_hash("bbb");
@@ -439,21 +502,80 @@ mod internal_logic {
 
         // Test with order [A, B]
         let mut store1 = VoucherStore::default();
-        store1.vouchers.insert("v_a".to_string(), VoucherInstance { voucher: Voucher { voucher_id: "v_a".to_string(), transactions: vec![tx_a.clone()], ..Default::default() }, status: VoucherStatus::Active, local_instance_id: "v_a".to_string() });
-        store1.vouchers.insert("v_b".to_string(), VoucherInstance { voucher: Voucher { voucher_id: "v_b".to_string(), transactions: vec![tx_b.clone()], ..Default::default() }, status: VoucherStatus::Active, local_instance_id: "v_b".to_string() });
+        store1.vouchers.insert(
+            "v_a".to_string(),
+            VoucherInstance {
+                voucher: Voucher {
+                    voucher_id: "v_a".to_string(),
+                    transactions: vec![tx_a.clone()],
+                    ..Default::default()
+                },
+                status: VoucherStatus::Active,
+                local_instance_id: "v_a".to_string(),
+            },
+        );
+        store1.vouchers.insert(
+            "v_b".to_string(),
+            VoucherInstance {
+                voucher: Voucher {
+                    voucher_id: "v_b".to_string(),
+                    transactions: vec![tx_b.clone()],
+                    ..Default::default()
+                },
+                status: VoucherStatus::Active,
+                local_instance_id: "v_b".to_string(),
+            },
+        );
 
-        crate::wallet::conflicts::resolve_conflict_offline(&mut store1, &[fp_a.clone(), fp_b.clone()]);
-        assert!(matches!(store1.vouchers["v_a"].status, VoucherStatus::Active));
-        assert!(matches!(store1.vouchers["v_b"].status, VoucherStatus::Quarantined { .. }));
+        crate::wallet::conflicts::resolve_conflict_offline(
+            &mut store1,
+            &[fp_a.clone(), fp_b.clone()],
+        );
+        assert!(matches!(
+            store1.vouchers["v_a"].status,
+            VoucherStatus::Active
+        ));
+        assert!(matches!(
+            store1.vouchers["v_b"].status,
+            VoucherStatus::Quarantined { .. }
+        ));
 
         // Test with reversed order [B, A] -> A MUST still win deterministically via tie-breaker (t_id_a < t_id_b)
         let mut store2 = VoucherStore::default();
-        store2.vouchers.insert("v_a".to_string(), VoucherInstance { voucher: Voucher { voucher_id: "v_a".to_string(), transactions: vec![tx_a.clone()], ..Default::default() }, status: VoucherStatus::Active, local_instance_id: "v_a".to_string() });
-        store2.vouchers.insert("v_b".to_string(), VoucherInstance { voucher: Voucher { voucher_id: "v_b".to_string(), transactions: vec![tx_b.clone()], ..Default::default() }, status: VoucherStatus::Active, local_instance_id: "v_b".to_string() });
+        store2.vouchers.insert(
+            "v_a".to_string(),
+            VoucherInstance {
+                voucher: Voucher {
+                    voucher_id: "v_a".to_string(),
+                    transactions: vec![tx_a.clone()],
+                    ..Default::default()
+                },
+                status: VoucherStatus::Active,
+                local_instance_id: "v_a".to_string(),
+            },
+        );
+        store2.vouchers.insert(
+            "v_b".to_string(),
+            VoucherInstance {
+                voucher: Voucher {
+                    voucher_id: "v_b".to_string(),
+                    transactions: vec![tx_b.clone()],
+                    ..Default::default()
+                },
+                status: VoucherStatus::Active,
+                local_instance_id: "v_b".to_string(),
+            },
+        );
 
         crate::wallet::conflicts::resolve_conflict_offline(&mut store2, &[fp_b, fp_a]);
-        assert!(matches!(store2.vouchers["v_a"].status, VoucherStatus::Active), "A must win even when slice starts with B");
-        assert!(matches!(store2.vouchers["v_b"].status, VoucherStatus::Quarantined { .. }));
+        assert!(
+            matches!(store2.vouchers["v_a"].status, VoucherStatus::Active),
+            "A must win even when slice starts with B"
+        );
+        assert!(matches!(
+            store2.vouchers["v_b"].status,
+            VoucherStatus::Quarantined { .. }
+        ));
     }
 
     #[test]
@@ -472,7 +594,10 @@ mod internal_logic {
             });
         }
         let expected_kept_first_tid = fps[2].t_id.clone();
-        wallet.known_fingerprints.local_history.insert("single_bucket".to_string(), fps);
+        wallet
+            .known_fingerprints
+            .local_history
+            .insert("single_bucket".to_string(), fps);
 
         // Limit = 10 fingerprints. Total count is 12 (in 1 bucket).
         // Trimming 10% ceil = 2 oldest fingerprints.
@@ -488,8 +613,8 @@ mod internal_logic {
 
 #[test]
 fn sst_guard_equivocation_with_same_id_survives_proof_creation_and_import() {
-    use crate::services::{crypto, trap_manager, conflict_manager};
     use crate::models::voucher::Transaction;
+    use crate::services::{conflict_manager, crypto, trap_manager};
     let owner = &ACTORS.bob.identity;
     let reporter = &ACTORS.alice.identity;
     let seed = [13; 32];
@@ -497,25 +622,52 @@ fn sst_guard_equivocation_with_same_id_survives_proof_creation_and_import() {
     let eph = input.verifying_key().to_bytes();
     let id = crypto::get_hash(b"same transaction ID");
     let tag = crypto::get_hash(b"collision");
-    let mut txs: Vec<Transaction> = ["guard A", "guard B"].into_iter().map(|guard| {
-        let guard_hash = crate::services::l2_gateway::privacy_guard_commitment(Some(guard));
-        let (trap, _) = trap_manager::generate_sst_trap(&owner.signing_key, &tag, &eph, &id, &guard_hash, &seed).unwrap();
-        Transaction { t_id: id.clone(), prev_hash: tag.clone(), t_type: "gossip_soft_placeholder".into(),
-            sender_ephemeral_pub: Some(bs58::encode(eph).into_string()), trap_data: Some(trap),
-            privacy_guard: Some(guard.into()), ..Default::default() }
-    }).collect();
+    let mut txs: Vec<Transaction> = ["guard A", "guard B"]
+        .into_iter()
+        .map(|guard| {
+            let guard_hash = crate::services::l2_gateway::privacy_guard_commitment(Some(guard));
+            let (trap, _) = trap_manager::generate_sst_trap(
+                &owner.signing_key,
+                &tag,
+                &eph,
+                &id,
+                &guard_hash,
+                &seed,
+            )
+            .unwrap();
+            Transaction {
+                t_id: id.clone(),
+                prev_hash: tag.clone(),
+                t_type: "gossip_soft_placeholder".into(),
+                sender_ephemeral_pub: Some(bs58::encode(eph).into_string()),
+                trap_data: Some(trap),
+                privacy_guard: Some(guard.into()),
+                ..Default::default()
+            }
+        })
+        .collect();
     let fps = crate::test_utils::sign_proof_fingerprints(&mut txs, &input);
     let source = setup_in_memory_wallet(reporter);
-    let mut proof = source.verify_and_create_proof(reporter, &fps, None).unwrap().unwrap();
+    let mut proof = source
+        .verify_and_create_proof(reporter, &fps, None)
+        .unwrap()
+        .unwrap();
     assert_eq!(proof.conflicting_transactions.len(), 2);
     assert_eq!(proof.fingerprints, fps);
     conflict_manager::verify_proof_structure(&proof).unwrap();
-    assert_eq!(proof.offender_id, format!("ephemeral:{}", bs58::encode(eph).into_string()));
+    assert_eq!(
+        proof.offender_id,
+        format!("ephemeral:{}", bs58::encode(eph).into_string())
+    );
     crate::test_utils::disclose_proof_receipt(&mut proof, owner, &seed, 0);
     proof.offender_id = owner.user_id.clone();
     proof.suspected_identity = Some(owner.user_id.clone());
-    proof.proof_id = conflict_manager::derive_proof_id(&proof.offender_id, &proof.fork_point_prev_hash).unwrap();
-    proof.reporter_signature = bs58::encode(crypto::sign_ed25519(&reporter.signing_key, proof.proof_id.as_bytes()).to_bytes()).into_string();
+    proof.proof_id =
+        conflict_manager::derive_proof_id(&proof.offender_id, &proof.fork_point_prev_hash).unwrap();
+    proof.reporter_signature = bs58::encode(
+        crypto::sign_ed25519(&reporter.signing_key, proof.proof_id.as_bytes()).to_bytes(),
+    )
+    .into_string();
     let pk = crypto::get_pubkey_from_user_id(&proof.offender_id).unwrap();
     assert_eq!(pk, owner.public_key);
     let mut destination = setup_in_memory_wallet(&ACTORS.charlie.identity);

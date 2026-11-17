@@ -9,13 +9,12 @@ use human_money_core::crypto::get_hash;
 use human_money_core::error::ValidationError;
 use human_money_core::test_utils;
 use human_money_core::{
-    NewVoucherData, Transaction, ValueDefinition, VoucherCoreError,
-    crypto, models::profile::PublicProfile, to_canonical_json,
-    validate_voucher_against_standard,
+    NewVoucherData, Transaction, ValueDefinition, VoucherCoreError, crypto,
+    models::profile::PublicProfile, to_canonical_json, validate_voucher_against_standard,
 };
 
 use human_money_core::test_utils::{
-    ACTORS, MINUTO_STANDARD, FREETALER_STANDARD, create_female_guarantor_signature,
+    ACTORS, FREETALER_STANDARD, MINUTO_STANDARD, create_female_guarantor_signature,
     create_male_guarantor_signature, create_voucher_for_manipulation, derive_holder_key,
     derive_recipient_holder_key,
 };
@@ -48,7 +47,8 @@ mod structural_integrity {
             voucher_data,
             minuto_standard,
             minuto_hash,
-            &creator_identity.signing_key);
+            &creator_identity.signing_key,
+        );
         voucher
             .signatures
             .push(create_male_guarantor_signature(&voucher));
@@ -85,7 +85,8 @@ mod structural_integrity {
             voucher_data,
             standard,
             standard_hash,
-            &creator_identity.signing_key);
+            &creator_identity.signing_key,
+        );
         voucher
             .signatures
             .push(create_male_guarantor_signature(&voucher));
@@ -106,10 +107,8 @@ mod structural_integrity {
         voucher.voucher_id = get_hash(to_canonical_json(&voucher_to_hash).unwrap());
 
         if !voucher.transactions.is_empty() {
-            voucher.transactions[0].prev_hash = crypto::get_hash(format!(
-                "{}{}",
-                &voucher.voucher_id, &voucher.voucher_nonce
-            ));
+            voucher.transactions[0].prev_hash =
+                crypto::get_hash(format!("{}{}", &voucher.voucher_id, &voucher.voucher_nonce));
         }
 
         human_money_core::set_signature_bypass(true);
@@ -147,7 +146,8 @@ mod structural_integrity {
             voucher_data,
             standard,
             standard_hash,
-            &creator_identity.signing_key)
+            &creator_identity.signing_key,
+        )
         .unwrap();
         voucher.transactions[0].amount = "not-a-number".to_string();
 
@@ -157,10 +157,7 @@ mod structural_integrity {
         let err = validation_result.unwrap_err();
         println!("malformed amount err: {:?}", err);
         assert!(
-            matches!(
-                err,
-                VoucherCoreError::AmountConversion(_)
-            ),
+            matches!(err, VoucherCoreError::AmountConversion(_)),
             "Validation should fail with a DecimalConversionError."
         );
     }
@@ -186,7 +183,8 @@ mod structural_integrity {
             voucher_data,
             standard,
             standard_hash,
-            &sender.signing_key);
+            &sender.signing_key,
+        );
         let (mut voucher_after_split, _) = human_money_core::models::voucher::Transaction::create(
             &initial_voucher,
             standard,
@@ -211,7 +209,6 @@ mod structural_integrity {
         assert!(matches!(err, VoucherCoreError::Validation(_)));
     }
 }
-
 
 /// Checks behavior-based business rules from the standard.
 #[cfg(test)]
@@ -255,7 +252,8 @@ mod behavioral_rules {
             voucher_data,
             &standard,
             &standard_hash,
-            &creator_identity.signing_key);
+            &creator_identity.signing_key,
+        );
         let creation_dt = chrono::DateTime::parse_from_rfc3339(&voucher.creation_date).unwrap();
         let long_validity_dt = creation_dt + chrono::Duration::days(365 * 6);
         voucher.valid_until = long_validity_dt.to_rfc3339();
@@ -305,7 +303,8 @@ mod behavioral_rules {
             voucher_data,
             &standard,
             &standard_hash,
-            &creator_identity.signing_key);
+            &creator_identity.signing_key,
+        );
         let result1 = validate_voucher_against_standard(&voucher_bad_nominal, &standard);
         assert!(matches!(
             result1.unwrap_err(),
@@ -327,7 +326,8 @@ mod behavioral_rules {
             },
             &standard,
             &standard_hash,
-            &creator_identity.signing_key)
+            &creator_identity.signing_key,
+        )
         .unwrap();
         voucher.transactions[0].amount = "100.123".to_string();
 
@@ -347,7 +347,8 @@ mod behavioral_rules {
             test_utils::setup_voucher_with_one_tx();
 
         // 1. Prepare P2PKH keys
-        let sender_ephem_key = derive_recipient_holder_key(recipient, &recipient_secrets.recipient_seed);
+        let sender_ephem_key =
+            derive_recipient_holder_key(recipient, &recipient_secrets.recipient_seed);
         let sender_ephem_pub_str =
             bs58::encode(sender_ephem_key.verifying_key().to_bytes()).into_string();
 
@@ -426,7 +427,8 @@ mod behavioral_rules {
             },
             &non_allow_partial_transfers_standard,
             &hash,
-            &identity.signing_key)
+            &identity.signing_key,
+        )
         .unwrap();
 
         let result = human_money_core::models::voucher::Transaction::create(
@@ -451,11 +453,10 @@ mod behavioral_rules {
             test_utils::create_custom_standard(&MINUTO_STANDARD.0, |s| {
                 // CORRECTION: Use `get_or_insert_with` instead of `unwrap()` to be robust
                 // against `None` values in standard definition.
-                
 
                 // 1. Set the rule we want to test (only 'init' allowed)
                 s.immutable.features.allowed_t_types = vec!["init".to_string()];
-                
+
                 s.immutable.features.allow_partial_transfers = false;
                 // 3. (FIX) Disable issuance firewall so the test doesn't fail on it.
                 s.immutable.issuance.issuance_minimum_validity_duration = "".to_string();
@@ -487,7 +488,8 @@ mod behavioral_rules {
             },
             &restricted_standard,
             &hash,
-            &identity.signing_key);
+            &identity.signing_key,
+        );
 
         // Add the two guarantors required by the standard so the setup is valid.
         voucher
@@ -548,13 +550,15 @@ mod behavioral_rules {
             // Standard A: With 1-year firewall
             let (standard_a, hash_a) = create_custom_standard(&FREETALER_STANDARD.0, |s| {
                 s.immutable.issuance.issuance_minimum_validity_duration = "P1Y".to_string();
-                s.immutable.issuance.validity_duration_range = vec!["P1Y".to_string(), "P2Y".to_string()];
+                s.immutable.issuance.validity_duration_range =
+                    vec!["P1Y".to_string(), "P2Y".to_string()];
             });
 
             // Standard B: Without firewall / with P0M min range
             let (standard_b, hash_b) = create_custom_standard(&FREETALER_STANDARD.0, |s| {
                 s.immutable.issuance.issuance_minimum_validity_duration = "".to_string();
-                s.immutable.issuance.validity_duration_range = vec!["P0M".to_string(), "P10Y".to_string()];
+                s.immutable.issuance.validity_duration_range =
+                    vec!["P0M".to_string(), "P10Y".to_string()];
             });
 
             TestSetup {
@@ -614,9 +618,8 @@ mod behavioral_rules {
                         );
                         voucher.transactions[i].prev_hash = prev_hash;
                     }
-                    voucher.transactions[i].t_id = crypto::get_hash(
-                        to_canonical_json(&voucher.transactions[i]).unwrap(),
-                    );
+                    voucher.transactions[i].t_id =
+                        crypto::get_hash(to_canonical_json(&voucher.transactions[i]).unwrap());
                 }
             }
 
@@ -636,7 +639,8 @@ mod behavioral_rules {
                 voucher_data,
                 standard_a,
                 hash_a,
-                &setup.creator_pc.signing_key);
+                &setup.creator_pc.signing_key,
+            );
 
             // Expectation: Creation (gatekeeper) fails.
             assert!(matches!(
@@ -657,14 +661,14 @@ mod behavioral_rules {
                 voucher_data,
                 standard_a,
                 hash_a,
-                &setup.creator_pc.signing_key)
+                &setup.creator_pc.signing_key,
+            )
             .unwrap();
 
             // 2. Simulate passage of time: Manipulate valid_until to 6 months in the future
             let now = chrono::Utc::now();
             let six_months_from_now =
-                human_money_core::services::utils::add_iso8601_duration(now, "P6M")
-                    .unwrap();
+                human_money_core::services::utils::add_iso8601_duration(now, "P6M").unwrap();
             let eighteen_months_ago = now - chrono::Duration::days(540); // ~1.5 years
             voucher.creation_date =
                 eighteen_months_ago.to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
@@ -704,14 +708,14 @@ mod behavioral_rules {
                 voucher_data,
                 standard_a,
                 hash_a,
-                &setup.creator_pc.signing_key)
+                &setup.creator_pc.signing_key,
+            )
             .unwrap();
 
             // Simulate passage of time
             let now = chrono::Utc::now();
             let six_months_from_now =
-                human_money_core::services::utils::add_iso8601_duration(now, "P6M")
-                    .unwrap();
+                human_money_core::services::utils::add_iso8601_duration(now, "P6M").unwrap();
             let eighteen_months_ago = now - chrono::Duration::days(540); // ~1.5 years
             voucher.creation_date =
                 eighteen_months_ago.to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
@@ -745,7 +749,8 @@ mod behavioral_rules {
                 voucher_data,
                 standard_a,
                 hash_a,
-                &setup.creator_pc.signing_key)
+                &setup.creator_pc.signing_key,
+            )
             .unwrap();
 
             // Send to User_B (successful)
@@ -765,14 +770,14 @@ mod behavioral_rules {
             // Voucher valid: 24 months. Remaining: 6 months (< 1 year limit).
             let now = chrono::Utc::now();
             let future_time =
-                human_money_core::services::utils::add_iso8601_duration(now, "P18M")
-                    .unwrap();
+                human_money_core::services::utils::add_iso8601_duration(now, "P18M").unwrap();
             let future_time_str = future_time.to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
 
             human_money_core::services::utils::set_mock_time(Some(future_time_str));
 
             // Action: User_B (non-creator) sends to User_C
-            let user_b_ephemeral_key = derive_recipient_holder_key(setup.user_b, &secrets_b.recipient_seed);
+            let user_b_ephemeral_key =
+                derive_recipient_holder_key(setup.user_b, &secrets_b.recipient_seed);
 
             // Action: User_B (non-creator) sends to User_C
             let result = human_money_core::models::voucher::Transaction::create(
@@ -802,7 +807,8 @@ mod behavioral_rules {
                 voucher_data,
                 standard_a,
                 hash_a,
-                &setup.creator_pc.signing_key)
+                &setup.creator_pc.signing_key,
+            )
             .unwrap();
 
             let result = human_money_core::models::voucher::Transaction::create(
@@ -830,7 +836,8 @@ mod behavioral_rules {
                 voucher_data,
                 standard_b,
                 hash_b,
-                &setup.creator_pc.signing_key)
+                &setup.creator_pc.signing_key,
+            )
             .unwrap();
 
             // Action: Send to User_B
@@ -876,7 +883,8 @@ mod behavioral_rules {
                 voucher_data,
                 standard,
                 standard_hash,
-                &creator.signing_key)
+                &creator.signing_key,
+            )
             .expect("Voucher creation should succeed");
 
             let init_tx = &voucher.transactions[0];
@@ -950,4 +958,3 @@ mod behavioral_rules {
         }
     }
 }
-

@@ -5,10 +5,10 @@ use human_money_core::error::{ValidationError, VoucherCoreError};
 use human_money_core::models::voucher::{Transaction, Voucher};
 use human_money_core::services::crypto::get_hash;
 use human_money_core::services::utils::get_current_timestamp;
-use human_money_core::{self};
 use human_money_core::services::voucher_validation;
 use human_money_core::test_utils::{self, ACTORS, FREETALER_STANDARD};
 use human_money_core::to_canonical_json;
+use human_money_core::{self};
 
 // --- Helper: Create voucher with specific privacy mode ---
 fn create_privacy_test_voucher(
@@ -47,7 +47,8 @@ fn create_privacy_test_voucher(
         data,
         &standard,
         &new_std_hash,
-        &ACTORS.issuer.signing_key)
+        &ACTORS.issuer.signing_key,
+    )
     .unwrap();
 
     (voucher, standard)

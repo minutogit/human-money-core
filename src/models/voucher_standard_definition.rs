@@ -283,7 +283,11 @@ impl VoucherStandardDefinition {
             }
         }
 
-        Ok(verify_ed25519(&public_key, signature_hash.as_bytes(), &signature))
+        Ok(verify_ed25519(
+            &public_key,
+            signature_hash.as_bytes(),
+            &signature,
+        ))
     }
 
     /// Parses and verifies a TOML string into `(VoucherStandardDefinition, logic_hash)`.
@@ -398,10 +402,6 @@ impl VoucherStandardDefinition {
 
         let mut keys: Vec<&String> = texts.keys().collect();
         keys.sort();
-        keys.first()
-            .and_then(|k| texts.get(*k))
-            .map(|t| t.as_str())
+        keys.first().and_then(|k| texts.get(*k)).map(|t| t.as_str())
     }
 }
-
-

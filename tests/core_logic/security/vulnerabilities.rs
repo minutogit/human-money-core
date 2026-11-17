@@ -390,7 +390,10 @@ fn generate_valid_trap_for_test(
         .0
 }
 
-fn add_p2pkh_layer(tx: &mut Transaction, holder_secret: impl Into<human_money_core::services::crypto::EphemeralKey>) {
+fn add_p2pkh_layer(
+    tx: &mut Transaction,
+    holder_secret: impl Into<human_money_core::services::crypto::EphemeralKey>,
+) {
     let holder_secret = holder_secret.into();
     let holder_pub = holder_secret.verifying_key();
     let holder_pub_str = bs58::encode(holder_pub.to_bytes()).into_string();
@@ -1389,7 +1392,10 @@ fn test_attack_fuzzing_random_mutations() {
     .unwrap();
     master_voucher = mv;
     let alice_seed = secrets_1.recipient_seed;
-    let alice_key = human_money_core::test_utils::derive_recipient_holder_key(&ACTORS.alice.identity, &alice_seed);
+    let alice_key = human_money_core::test_utils::derive_recipient_holder_key(
+        &ACTORS.alice.identity,
+        &alice_seed,
+    );
     let (mv, _) = human_money_core::models::voucher::Transaction::create(
         &master_voucher,
         standard,

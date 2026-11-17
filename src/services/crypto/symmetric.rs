@@ -2,16 +2,16 @@
 //!
 //! Contains symmetric encryption/decryption logic (ChaCha20-Poly1305 and PBKDF2).
 
-use rand_core::{OsRng, RngCore};
+use crate::error::Error;
 use chacha20poly1305::{
     ChaCha20Poly1305, Nonce,
     aead::{Aead, AeadCore, KeyInit},
 };
-use sha2::Sha512;
 use hmac::Hmac;
 use pbkdf2::pbkdf2;
+use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
-use crate::error::Error;
+use sha2::Sha512;
 
 /// Custom error type for symmetric encryption/decryption functions.
 #[derive(Debug, Clone, thiserror::Error, Serialize, Deserialize, PartialEq, Eq)]
@@ -228,17 +228,11 @@ pub fn encrypt_symmetric_password(
     const PBKDF2_ROUNDS: u32 = 1;
 
     let mut key = [0u8; 32];
-    pbkdf2::<Hmac<Sha512>>(
-        password.as_bytes(),
-        &salt,
-        PBKDF2_ROUNDS,
-        &mut key,
-    )
-    .map_err(|e| Error::Crypto(format!("PBKDF2 key derivation failed: {}", e)))?;
+    pbkdf2::<Hmac<Sha512>>(password.as_bytes(), &salt, PBKDF2_ROUNDS, &mut key)
+        .map_err(|e| Error::Crypto(format!("PBKDF2 key derivation failed: {}", e)))?;
 
     // 3. Encrypt the data with the derived key
-    let ciphertext = encrypt_data(&key, payload)
-        .map_err(Error::SymmetricEncryption)?;
+    let ciphertext = encrypt_data(&key, payload).map_err(Error::SymmetricEncryption)?;
 
     Ok((ciphertext, salt))
 }
@@ -266,17 +260,11 @@ pub fn decrypt_symmetric_password(
     const PBKDF2_ROUNDS: u32 = 1;
 
     let mut key = [0u8; 32];
-    pbkdf2::<Hmac<Sha512>>(
-        password.as_bytes(),
-        salt,
-        PBKDF2_ROUNDS,
-        &mut key,
-    )
-    .map_err(|e| Error::Crypto(format!("PBKDF2 key derivation failed: {}", e)))?;
+    pbkdf2::<Hmac<Sha512>>(password.as_bytes(), salt, PBKDF2_ROUNDS, &mut key)
+        .map_err(|e| Error::Crypto(format!("PBKDF2 key derivation failed: {}", e)))?;
 
     // 2. Decrypt the data
-    decrypt_data(&key, encrypted_payload)
-        .map_err(Error::SymmetricEncryption)
+    decrypt_data(&key, encrypted_payload).map_err(Error::SymmetricEncryption)
 }
 
 #[cfg(test)]

@@ -13,11 +13,11 @@
 //! - Infinite signature loops, since only the pure `WalletSeal` is signed and
 //!   synchronized.
 
-use serde::{Deserialize, Serialize};
 use crate::error::VoucherCoreError;
 use crate::models::profile::UserIdentity;
 use crate::services::crypto::{get_hash, get_pubkey_from_user_id, sign_ed25519, verify_ed25519};
 use crate::services::utils::{get_current_timestamp, to_canonical_json};
+use serde::{Deserialize, Serialize};
 
 /// Cryptographically signed envelope of the seal (wire format for uploads).
 ///
@@ -153,10 +153,14 @@ impl WalletSeal {
     ) -> Result<SealValidationResult, VoucherCoreError> {
         // 1. Check version
         if self.payload.version != 1 {
-            return Err(crate::Error::Wallet(crate::error::WalletError::InvariantViolation { message: format!(
-                "Unsupported seal version: {}. Expected: 1",
-                self.payload.version
-            ) }));
+            return Err(crate::Error::Wallet(
+                crate::error::WalletError::InvariantViolation {
+                    message: format!(
+                        "Unsupported seal version: {}. Expected: 1",
+                        self.payload.version
+                    ),
+                },
+            ));
         }
 
         // 2. Check user ID
@@ -178,11 +182,11 @@ impl WalletSeal {
         let payload_canonical = to_canonical_json(&self.payload)?;
         let payload_hash = get_hash(payload_canonical.as_bytes());
 
-        let signature_bytes = crate::services::crypto::decode_bs58_fixed::<64>(
-            &self.signature,
-            "seal signature",
-        )
-        .map_err(|e| VoucherCoreError::Bs58Decode(format!("Failed to decode seal signature: {}", e)))?;
+        let signature_bytes =
+            crate::services::crypto::decode_bs58_fixed::<64>(&self.signature, "seal signature")
+                .map_err(|e| {
+                    VoucherCoreError::Bs58Decode(format!("Failed to decode seal signature: {}", e))
+                })?;
 
         let signature = ed25519_dalek::Signature::from_bytes(&signature_bytes);
 
@@ -506,7 +510,10 @@ pub fn calculate_voucher_merkle_root(
 ) -> String {
     let mut leaf_hashes: Vec<[u8; 32]> = Vec::new();
     for instance in vouchers.values() {
-        if matches!(instance.status, crate::wallet::instance::VoucherStatus::Archived) {
+        if matches!(
+            instance.status,
+            crate::wallet::instance::VoucherStatus::Archived
+        ) {
             continue;
         }
         let voucher_id = &instance.voucher.voucher_id;
@@ -550,7 +557,7 @@ pub struct RollbackReconciliationReport {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::crypto::{generate_ed25519_keypair_for_tests, create_user_id};
+    use crate::services::crypto::{create_user_id, generate_ed25519_keypair_for_tests};
 
     fn test_identity() -> UserIdentity {
         let (public_key, signing_key) = generate_ed25519_keypair_for_tests(Some("seal_test_seed"));
@@ -571,12 +578,9 @@ mod tests {
         let state_hash = get_hash("initial_state");
         let instance_id = "device_a";
 
-        let seal = WalletSeal::create_initial(
-            &identity.user_id,
-            &identity,
-            &state_hash,
-            instance_id,
-        ).unwrap();
+        let seal =
+            WalletSeal::create_initial(&identity.user_id, &identity, &state_hash, instance_id)
+                .unwrap();
 
         assert_eq!(seal.payload.version, 1);
         assert_eq!(seal.payload.user_id, identity.user_id);
@@ -588,7 +592,8 @@ mod tests {
         assert!(!seal.signature.is_empty());
 
         // Signature must be verifiable
-        let result = seal.verify_integrity(&identity.user_id, &identity.user_id, instance_id)
+        let result = seal
+            .verify_integrity(&identity.user_id, &identity.user_id, instance_id)
             .expect("Verification call should succeed");
         assert_eq!(result, SealValidationResult::Valid);
     }
@@ -600,14 +605,13 @@ mod tests {
         let state_hash_2 = get_hash("state_2");
         let instance_id = "device_a";
 
-        let seal_1 = WalletSeal::create_initial(
-            &identity.user_id,
-            &identity,
-            &state_hash_1,
-            instance_id,
-        ).unwrap();
+        let seal_1 =
+            WalletSeal::create_initial(&identity.user_id, &identity, &state_hash_1, instance_id)
+                .unwrap();
 
-        let seal_2 = seal_1.update(&identity, &state_hash_2, instance_id).unwrap();
+        let seal_2 = seal_1
+            .update(&identity, &state_hash_2, instance_id)
+            .unwrap();
 
         assert_eq!(seal_2.payload.tx_nonce, 1);
         assert_eq!(seal_2.payload.epoch, 0); // Epoch remains
@@ -619,7 +623,8 @@ mod tests {
         assert_eq!(seal_2.payload.prev_seal_hash, seal_1_hash);
 
         // Signature valid
-        let result = seal_2.verify_integrity(&identity.user_id, &identity.user_id, instance_id)
+        let result = seal_2
+            .verify_integrity(&identity.user_id, &identity.user_id, instance_id)
             .expect("Verification call should succeed");
         assert_eq!(result, SealValidationResult::Valid);
     }
@@ -630,17 +635,16 @@ mod tests {
         let state_hash = get_hash("state");
         let instance_id = "device_a";
 
-        let mut seal = WalletSeal::create_initial(
-            &identity.user_id,
-            &identity,
-            &state_hash,
-            instance_id,
-        ).unwrap();
+        let mut seal =
+            WalletSeal::create_initial(&identity.user_id, &identity, &state_hash, instance_id)
+                .unwrap();
 
         // Manipulate tx_nonce
         seal.payload.tx_nonce = 999;
 
-        let result = seal.verify_integrity(&identity.user_id, &identity.user_id, instance_id).unwrap();
+        let result = seal
+            .verify_integrity(&identity.user_id, &identity.user_id, instance_id)
+            .unwrap();
         assert_eq!(result, SealValidationResult::InvalidSignature);
     }
 
@@ -651,20 +655,24 @@ mod tests {
         let instance_a = "device_a";
         let instance_b = "device_b";
 
-        let seal = WalletSeal::create_initial(
-            &identity.user_id,
-            &identity,
-            &state_hash,
-            instance_a,
-        ).unwrap();
+        let seal =
+            WalletSeal::create_initial(&identity.user_id, &identity, &state_hash, instance_a)
+                .unwrap();
 
         // Verification on device A succeeds
-        let result_a = seal.verify_integrity(&identity.user_id, &identity.user_id, instance_a).unwrap();
+        let result_a = seal
+            .verify_integrity(&identity.user_id, &identity.user_id, instance_a)
+            .unwrap();
         assert_eq!(result_a, SealValidationResult::Valid);
 
         // Verification on device B fails with DeviceMismatch
-        let result_b = seal.verify_integrity(&identity.user_id, &identity.user_id, instance_b).unwrap();
-        assert!(matches!(result_b, SealValidationResult::DeviceMismatch { .. }));
+        let result_b = seal
+            .verify_integrity(&identity.user_id, &identity.user_id, instance_b)
+            .unwrap();
+        assert!(matches!(
+            result_b,
+            SealValidationResult::DeviceMismatch { .. }
+        ));
     }
 
     #[test]
@@ -675,12 +683,9 @@ mod tests {
         let instance_a = "device_a";
         let instance_b = "device_b"; // New device after recovery
 
-        let seal_1 = WalletSeal::create_initial(
-            &identity.user_id,
-            &identity,
-            &state_hash_1,
-            instance_a,
-        ).unwrap();
+        let seal_1 =
+            WalletSeal::create_initial(&identity.user_id, &identity, &state_hash_1, instance_a)
+                .unwrap();
 
         let recovered_seal = WalletSeal::recover_epoch(
             Some(&seal_1),
@@ -688,14 +693,16 @@ mod tests {
             &identity,
             &state_hash_2,
             instance_b,
-        ).unwrap();
+        )
+        .unwrap();
 
         assert_eq!(recovered_seal.payload.epoch, 1);
         assert_eq!(recovered_seal.payload.tx_nonce, 0);
         assert_eq!(recovered_seal.payload.state_hash, state_hash_2);
         assert_eq!(recovered_seal.payload.instance_id, instance_b);
 
-        let result = recovered_seal.verify_integrity(&identity.user_id, &identity.user_id, instance_b)
+        let result = recovered_seal
+            .verify_integrity(&identity.user_id, &identity.user_id, instance_b)
             .expect("Verification call should succeed");
         assert_eq!(result, SealValidationResult::Valid);
     }
@@ -709,16 +716,14 @@ mod tests {
             &identity,
             &get_hash("state"),
             instance_id,
-        ).unwrap();
+        )
+        .unwrap();
 
         assert_eq!(
             WalletSeal::compare_seals(&seal, &seal),
             SealSyncState::Synchronized
         );
-        assert_eq!(
-            seal.compare_with(&seal),
-            SealSyncState::Synchronized
-        );
+        assert_eq!(seal.compare_with(&seal), SealSyncState::Synchronized);
     }
 
     #[test]
@@ -730,9 +735,12 @@ mod tests {
             &identity,
             &get_hash("state_1"),
             instance_id,
-        ).unwrap();
+        )
+        .unwrap();
 
-        let seal_2 = seal_1.update(&identity, &get_hash("state_2"), instance_id).unwrap();
+        let seal_2 = seal_1
+            .update(&identity, &get_hash("state_2"), instance_id)
+            .unwrap();
 
         assert_eq!(
             WalletSeal::compare_seals(&seal_2, &seal_1),
@@ -749,9 +757,12 @@ mod tests {
             &identity,
             &get_hash("state_1"),
             instance_id,
-        ).unwrap();
+        )
+        .unwrap();
 
-        let seal_2 = seal_1.update(&identity, &get_hash("state_2"), instance_id).unwrap();
+        let seal_2 = seal_1
+            .update(&identity, &get_hash("state_2"), instance_id)
+            .unwrap();
 
         assert_eq!(
             WalletSeal::compare_seals(&seal_1, &seal_2),
@@ -768,11 +779,16 @@ mod tests {
             &identity,
             &get_hash("state_base"),
             instance_id,
-        ).unwrap();
+        )
+        .unwrap();
 
         // Two independent updates on the same base seal -> Fork
-        let seal_branch_a = seal_base.update(&identity, &get_hash("state_a"), instance_id).unwrap();
-        let seal_branch_b = seal_base.update(&identity, &get_hash("state_b"), instance_id).unwrap();
+        let seal_branch_a = seal_base
+            .update(&identity, &get_hash("state_a"), instance_id)
+            .unwrap();
+        let seal_branch_b = seal_base
+            .update(&identity, &get_hash("state_b"), instance_id)
+            .unwrap();
 
         // Both have nonce 1, but different payloads -> Fork
         assert_eq!(
@@ -787,13 +803,35 @@ mod tests {
         let state_hash = get_hash("initial_state");
 
         assert!(WalletSeal::create_initial(&identity.user_id, &identity, &state_hash, "").is_err());
-        assert!(WalletSeal::create_initial(&identity.user_id, &identity, &state_hash, "   ").is_err());
+        assert!(
+            WalletSeal::create_initial(&identity.user_id, &identity, &state_hash, "   ").is_err()
+        );
 
-        let seal = WalletSeal::create_initial(&identity.user_id, &identity, &state_hash, "valid_device").unwrap();
+        let seal =
+            WalletSeal::create_initial(&identity.user_id, &identity, &state_hash, "valid_device")
+                .unwrap();
         assert!(seal.update(&identity, &get_hash("state2"), "").is_err());
         assert!(seal.update(&identity, &get_hash("state2"), "   ").is_err());
 
-        assert!(WalletSeal::recover_epoch(Some(&seal), &identity.user_id, &identity, &get_hash("state2"), "").is_err());
-        assert!(WalletSeal::recover_epoch(Some(&seal), &identity.user_id, &identity, &get_hash("state2"), "   ").is_err());
+        assert!(
+            WalletSeal::recover_epoch(
+                Some(&seal),
+                &identity.user_id,
+                &identity,
+                &get_hash("state2"),
+                ""
+            )
+            .is_err()
+        );
+        assert!(
+            WalletSeal::recover_epoch(
+                Some(&seal),
+                &identity.user_id,
+                &identity,
+                &get_hash("state2"),
+                "   "
+            )
+            .is_err()
+        );
     }
 }

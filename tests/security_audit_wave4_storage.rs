@@ -133,8 +133,7 @@ fn wh4_05_001_record_substitution_within_directory_must_be_detected() {
 
     // --- ATTACK ARCHIVE -----------------------------------------------------
     let dir_attack = tempdir().expect("tempdir creation failed");
-    let archive =
-        FileVoucherArchive::with_key(dir_attack.path(), AUDIT_KEY);
+    let archive = FileVoucherArchive::with_key(dir_attack.path(), AUDIT_KEY);
     archive
         .archive_voucher(&state1, &alice.user_id, standard)
         .expect("archiving t1 must succeed");
@@ -181,7 +180,11 @@ fn wh4_05_001_record_substitution_within_directory_must_be_detected() {
          (CWE-354/CWE-345).",
         t2_id,
         t3_id,
-        after.as_ref().ok().map(|v| v.transactions.len()).unwrap_or(0),
+        after
+            .as_ref()
+            .ok()
+            .map(|v| v.transactions.len())
+            .unwrap_or(0),
         state3.transactions.len()
     );
 
@@ -294,10 +297,8 @@ fn wh4_05_002a_manifest_sync_must_refuse_diverged_disk_state() {
     // 2. ATTACK: delete the newest record AND inject a junk `.json` file.
     //    On-disk set {t1, junk} vs manifest {t1, t2}: equal size, not a subset
     //    — the shrinkage-only guard does not fire.
-    fs::remove_file(record_path(dir.path(), &vid, &t2_id))
-        .expect("attacker deletion must succeed");
-    fs::write(voucher_dir.join("wh4-junk.json"), b"{}")
-        .expect("attacker injection must succeed");
+    fs::remove_file(record_path(dir.path(), &vid, &t2_id)).expect("attacker deletion must succeed");
+    fs::write(voucher_dir.join("wh4-junk.json"), b"{}").expect("attacker injection must succeed");
 
     // 3. LEGITIMATE WRITE: the victim archives the next genuine state.
     let write_result = archive.archive_voucher(&state3, &alice.user_id, standard);
@@ -499,8 +500,7 @@ fn wh4_05_003_file_storage_must_reject_empty_passwords_at_save_and_reset() {
     use human_money_core::storage::AuthMethod;
     use human_money_core::{FileStorage, StorageError};
 
-    let (_standard, _standard_hash, alice, _bob, _voucher, _secrets) =
-        setup_voucher_with_one_tx();
+    let (_standard, _standard_hash, alice, _bob, _voucher, _secrets) = setup_voucher_with_one_tx();
     let profile = UserProfile {
         user_id: alice.user_id.clone(),
         ..Default::default()
@@ -514,7 +514,10 @@ fn wh4_05_003_file_storage_must_reject_empty_passwords_at_save_and_reset() {
     let save_result =
         storage_a.save_wallet(&profile, &empty_store, alice, &AuthMethod::Password(""));
     assert!(
-        matches!(save_result, Err(StorageError::EmptyPassword) | Err(StorageError::InvariantViolation { .. })),
+        matches!(
+            save_result,
+            Err(StorageError::EmptyPassword) | Err(StorageError::InvariantViolation { .. })
+        ),
         "AUDIT-W4-STO-604 VIOLATION (a): FileStorage::save_wallet accepted an \
          EMPTY password for the initial wallet save and wrapped the master \
          file key under KDF(\"\", salt) — a deterministic credential anyone \
@@ -543,7 +546,10 @@ fn wh4_05_003_file_storage_must_reject_empty_passwords_at_save_and_reset() {
 
     let reset_result = storage_b.reset_password(alice, "");
     assert!(
-        matches!(reset_result, Err(StorageError::EmptyPassword) | Err(StorageError::InvariantViolation { .. })),
+        matches!(
+            reset_result,
+            Err(StorageError::EmptyPassword) | Err(StorageError::InvariantViolation { .. })
+        ),
         "AUDIT-W4-STO-604 VIOLATION (b): FileStorage::reset_password accepted \
          an EMPTY new password and rewrapped the master file key under \
          KDF(\"\", new_salt), downgrading an existing protected wallet to a \

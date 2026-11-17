@@ -52,14 +52,16 @@ fn try_ymd_hms_with_nanos(
 ///
 /// SECURITY (AUDIT-00-WILDCARD-14): Fails closed with `InvalidValidityDuration` on year/chrono
 /// overflow instead of falling back to `Utc::now` which would distort validity/firewall checks.
-fn try_add_years_clamped(dt: DateTime<Utc>, years: i32) -> Result<DateTime<Utc>, crate::error::VoucherCoreError> {
+fn try_add_years_clamped(
+    dt: DateTime<Utc>,
+    years: i32,
+) -> Result<DateTime<Utc>, crate::error::VoucherCoreError> {
     if years == 0 {
         return Ok(dt);
     }
-    let new_year = dt
-        .year()
-        .checked_add(years)
-        .ok_or_else(|| crate::error::VoucherCoreError::InvalidValidityDuration("Year overflow".to_string()))?;
+    let new_year = dt.year().checked_add(years).ok_or_else(|| {
+        crate::error::VoucherCoreError::InvalidValidityDuration("Year overflow".to_string())
+    })?;
     let nanos = dt.nanosecond();
 
     if let Some(candidate) = try_ymd_hms_with_nanos(
@@ -85,7 +87,9 @@ fn try_add_years_clamped(dt: DateTime<Utc>, years: i32) -> Result<DateTime<Utc>,
         dt.second(),
         nanos,
     )
-    .ok_or_else(|| crate::error::VoucherCoreError::InvalidValidityDuration("Date out of range".to_string()))
+    .ok_or_else(|| {
+        crate::error::VoucherCoreError::InvalidValidityDuration("Date out of range".to_string())
+    })
 }
 
 /// Returns the last nanosecond before `year/month/1 00:00:00`.
@@ -110,7 +114,11 @@ fn next_month(year: i32, month: u32) -> (i32, u32) {
 fn parse_rfc3339_utc(s: &str) -> Result<DateTime<Utc>, crate::error::VoucherCoreError> {
     DateTime::parse_from_rfc3339(s)
         .map(|dt| dt.with_timezone(&Utc))
-        .map_err(|e| crate::Error::Wallet(crate::error::WalletError::InvalidTimestamp { reason: format!("Failed to parse timestamp: {}", e) }))
+        .map_err(|e| {
+            crate::Error::Wallet(crate::error::WalletError::InvalidTimestamp {
+                reason: format!("Failed to parse timestamp: {}", e),
+            })
+        })
 }
 
 /// Formats a duration in seconds as `"Xh Ym Zs"`.
@@ -237,9 +245,11 @@ pub fn parse_timestamp_ms(t_time: &str) -> Result<u64, crate::error::VoucherCore
     let dt = parse_rfc3339_utc(t_time)?;
     let ms = dt.timestamp_millis();
     if ms < 0 {
-        return Err(crate::Error::Wallet(crate::error::WalletError::InvalidTimestamp {
-            reason: format!("Timestamp cannot be before UNIX epoch: {}", t_time),
-        }));
+        return Err(crate::Error::Wallet(
+            crate::error::WalletError::InvalidTimestamp {
+                reason: format!("Timestamp cannot be before UNIX epoch: {}", t_time),
+            },
+        ));
     }
     Ok(ms as u64)
 }
@@ -297,8 +307,11 @@ pub fn verify_not_far_in_future(
     use crate::error::ValidationError;
 
     let now_str = get_current_timestamp();
-    let now = parse_rfc3339_utc(&now_str)
-        .map_err(|e| crate::Error::Wallet(crate::error::WalletError::InvalidTimestamp { reason: format!("Failed to parse now: {}", e) }))?;
+    let now = parse_rfc3339_utc(&now_str).map_err(|e| {
+        crate::Error::Wallet(crate::error::WalletError::InvalidTimestamp {
+            reason: format!("Failed to parse now: {}", e),
+        })
+    })?;
 
     let ts = parse_rfc3339_utc(timestamp_iso)?;
 
@@ -341,32 +354,36 @@ pub fn add_iso8601_duration(
     use crate::error::VoucherCoreError;
 
     if !duration_str.starts_with('P') || duration_str.len() < 3 {
-        return Err(crate::Error::Wallet(crate::error::WalletError::InvalidDuration { reason: format!(
-            "Invalid ISO 8601 duration format: {}",
-            duration_str
-        ) }));
+        return Err(crate::Error::Wallet(
+            crate::error::WalletError::InvalidDuration {
+                reason: format!("Invalid ISO 8601 duration format: {}", duration_str),
+            },
+        ));
     }
     let (value_str, unit) = duration_str.split_at(duration_str.len() - 1);
     let value: u32 = value_str[1..].parse().map_err(|_| {
-        crate::Error::Wallet(crate::error::WalletError::InvalidDuration { reason: format!("Invalid number in duration: {}", duration_str) })
+        crate::Error::Wallet(crate::error::WalletError::InvalidDuration {
+            reason: format!("Invalid number in duration: {}", duration_str),
+        })
     })?;
     match unit {
         "Y" => {
             let years_i32 = i32::try_from(value).map_err(|_| {
-                VoucherCoreError::InvalidValidityDuration(format!("Year value too large: {}", value))
+                VoucherCoreError::InvalidValidityDuration(format!(
+                    "Year value too large: {}",
+                    value
+                ))
             })?;
             try_add_years_clamped(start_date, years_i32)
         }
         "M" => {
             let current_month0 = start_date.month0();
-            let total_months0 = current_month0
-                .checked_add(value)
-                .ok_or_else(|| {
-                    VoucherCoreError::InvalidValidityDuration(format!(
-                        "Month overflow in duration: {}",
-                        duration_str
-                    ))
-                })?;
+            let total_months0 = current_month0.checked_add(value).ok_or_else(|| {
+                VoucherCoreError::InvalidValidityDuration(format!(
+                    "Month overflow in duration: {}",
+                    duration_str
+                ))
+            })?;
             let new_year = start_date
                 .year()
                 .checked_add((total_months0 / 12) as i32)
@@ -391,12 +408,13 @@ pub fn add_iso8601_duration(
                 } else {
                     (new_year, new_month + 1)
                 };
-                let first_of_next = NaiveDate::from_ymd_opt(next_y, next_m, 1).ok_or_else(|| {
-                    VoucherCoreError::InvalidValidityDuration(format!(
-                        "Date out of range for duration: {}",
-                        duration_str
-                    ))
-                })?;
+                let first_of_next =
+                    NaiveDate::from_ymd_opt(next_y, next_m, 1).ok_or_else(|| {
+                        VoucherCoreError::InvalidValidityDuration(format!(
+                            "Date out of range for duration: {}",
+                            duration_str
+                        ))
+                    })?;
                 let last = first_of_next.pred_opt().ok_or_else(|| {
                     VoucherCoreError::InvalidValidityDuration(format!(
                         "Date out of range for duration: {}",
@@ -432,10 +450,11 @@ pub fn add_iso8601_duration(
             Ok(with_nanos)
         }
         "D" => Ok(start_date + chrono::Duration::days(i64::from(value))),
-        _ => Err(crate::Error::Wallet(crate::error::WalletError::InvalidDuration { reason: format!(
-            "Unsupported duration unit in: {}",
-            duration_str
-        ) })),
+        _ => Err(crate::Error::Wallet(
+            crate::error::WalletError::InvalidDuration {
+                reason: format!("Unsupported duration unit in: {}", duration_str),
+            },
+        )),
     }
 }
 
@@ -476,10 +495,14 @@ pub fn round_up_date(
             Ok(last_ns_before(y, m))
         }
         "P1Y" => Ok(last_ns_before(date.year() + 1, 1)),
-        _ => Err(crate::Error::Wallet(crate::error::WalletError::InvariantViolation { message: format!(
-            "Unsupported rounding unit: {}. Supported units are: P1D, P1M, P3M, P6M, P1Y",
-            rounding_str
-        ) })),
+        _ => Err(crate::Error::Wallet(
+            crate::error::WalletError::InvariantViolation {
+                message: format!(
+                    "Unsupported rounding unit: {}. Supported units are: P1D, P1M, P3M, P6M, P1Y",
+                    rounding_str
+                ),
+            },
+        )),
     }
 }
 

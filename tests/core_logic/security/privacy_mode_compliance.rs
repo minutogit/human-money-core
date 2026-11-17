@@ -1,9 +1,12 @@
 #[cfg(test)]
 mod tests {
-    use human_money_core::models::voucher_standard_definition::PrivacyMode;
-    use human_money_core::test_utils::{setup_in_memory_wallet, add_voucher_to_wallet, ACTORS, MINUTO_STANDARD, create_custom_standard};
-    use human_money_core::wallet::types::{MultiTransferRequest, SourceTransfer};
     use human_money_core::models::voucher::ANONYMOUS_ID;
+    use human_money_core::models::voucher_standard_definition::PrivacyMode;
+    use human_money_core::test_utils::{
+        ACTORS, MINUTO_STANDARD, add_voucher_to_wallet, create_custom_standard,
+        setup_in_memory_wallet,
+    };
+    use human_money_core::wallet::types::{MultiTransferRequest, SourceTransfer};
     use std::collections::HashMap;
 
     #[test]
@@ -12,7 +15,7 @@ mod tests {
         let bob = &ACTORS.bob;
         let mut alice_wallet = setup_in_memory_wallet(&alice.identity);
         let mut bob_wallet = setup_in_memory_wallet(&bob.identity);
-        
+
         // Re-sign the mutated clone so it stays self-consistent at validation
         // time (AUDIT-M03-010 enforces signature validity at use time).
         let (public_std, _) = create_custom_standard(&MINUTO_STANDARD.0, |s| {
@@ -21,10 +24,15 @@ mod tests {
         });
 
         let mut standards = HashMap::new();
-        standards.insert(public_std.immutable.identity.uuid.clone(), public_std.clone());
+        standards.insert(
+            public_std.immutable.identity.uuid.clone(),
+            public_std.clone(),
+        );
 
         // 1. Create Public Voucher
-        let alice_local_id = add_voucher_to_wallet(&mut alice_wallet, &alice.identity, "100", &public_std, true).unwrap();
+        let alice_local_id =
+            add_voucher_to_wallet(&mut alice_wallet, &alice.identity, "100", &public_std, true)
+                .unwrap();
 
         // 2. Transfer: Must have DIDs
         let request = MultiTransferRequest {
@@ -39,14 +47,23 @@ mod tests {
             wot_sync_json: None,
             contact_card_json: None,
         };
-        let bundle = alice_wallet.execute_multi_transfer_and_bundle(&alice.identity, &standards, request, None).unwrap();
-        
+        let bundle = alice_wallet
+            .execute_multi_transfer_and_bundle(&alice.identity, &standards, request, None)
+            .unwrap();
+
         // 3. Receive and Check
-        let receive_result = bob_wallet.process_encrypted_transaction_bundle(&bob.identity, &bundle.bundle_bytes, None, &standards).unwrap();
+        let receive_result = bob_wallet
+            .process_encrypted_transaction_bundle(
+                &bob.identity,
+                &bundle.bundle_bytes,
+                None,
+                &standards,
+            )
+            .unwrap();
         let bob_local_id = &receive_result.involved_vouchers[0];
         let instance = bob_wallet.voucher_store.vouchers.get(bob_local_id).unwrap();
         let last_tx = instance.voucher.transactions.last().unwrap();
-        
+
         // Assert: DIDs are visible
         assert_eq!(last_tx.sender_id, Some(alice.identity.user_id.clone()));
         assert_eq!(last_tx.recipient_id, bob.identity.user_id);
@@ -65,9 +82,19 @@ mod tests {
             wot_sync_json: None,
             contact_card_json: None,
         };
-        let result = bob_wallet.execute_multi_transfer_and_bundle(&bob.identity, &standards, request_private, None);
+        let result = bob_wallet.execute_multi_transfer_and_bundle(
+            &bob.identity,
+            &standards,
+            request_private,
+            None,
+        );
         assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("Cannot use privacy mode on a public standard"));
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("Cannot use privacy mode on a public standard")
+        );
     }
 
     #[test]
@@ -76,7 +103,7 @@ mod tests {
         let bob = &ACTORS.bob;
         let mut alice_wallet = setup_in_memory_wallet(&alice.identity);
         let mut bob_wallet = setup_in_memory_wallet(&bob.identity);
-        
+
         // Re-signed mutated clone (see AUDIT-M03-010 note above).
         let (flexible_std, _) = create_custom_standard(&MINUTO_STANDARD.0, |s| {
             s.immutable.features.privacy_mode = PrivacyMode::Flexible;
@@ -84,9 +111,19 @@ mod tests {
         });
 
         let mut standards = HashMap::new();
-        standards.insert(flexible_std.immutable.identity.uuid.clone(), flexible_std.clone());
+        standards.insert(
+            flexible_std.immutable.identity.uuid.clone(),
+            flexible_std.clone(),
+        );
 
-        let alice_local_id = add_voucher_to_wallet(&mut alice_wallet, &alice.identity, "100", &flexible_std, true).unwrap();
+        let alice_local_id = add_voucher_to_wallet(
+            &mut alice_wallet,
+            &alice.identity,
+            "100",
+            &flexible_std,
+            true,
+        )
+        .unwrap();
 
         // Case A: Flexible + Privacy OFF
         let request_pub = MultiTransferRequest {
@@ -101,11 +138,28 @@ mod tests {
             wot_sync_json: None,
             contact_card_json: None,
         };
-        let bundle_pub = alice_wallet.execute_multi_transfer_and_bundle(&alice.identity, &standards, request_pub, None).unwrap();
-        let receive_pub = bob_wallet.process_encrypted_transaction_bundle(&bob.identity, &bundle_pub.bundle_bytes, None, &standards).unwrap();
+        let bundle_pub = alice_wallet
+            .execute_multi_transfer_and_bundle(&alice.identity, &standards, request_pub, None)
+            .unwrap();
+        let receive_pub = bob_wallet
+            .process_encrypted_transaction_bundle(
+                &bob.identity,
+                &bundle_pub.bundle_bytes,
+                None,
+                &standards,
+            )
+            .unwrap();
         let bob_local_id_pub = &receive_pub.involved_vouchers[0];
-        let tx_pub = bob_wallet.voucher_store.vouchers.get(bob_local_id_pub).unwrap().voucher.transactions.last().unwrap();
-        
+        let tx_pub = bob_wallet
+            .voucher_store
+            .vouchers
+            .get(bob_local_id_pub)
+            .unwrap()
+            .voucher
+            .transactions
+            .last()
+            .unwrap();
+
         // Assert: Sender visible, Recipient ANONYMOUS
         assert_eq!(tx_pub.sender_id, Some(alice.identity.user_id.clone()));
         assert_eq!(tx_pub.recipient_id, ANONYMOUS_ID);
@@ -114,7 +168,12 @@ mod tests {
         // Case B: Flexible + Privacy ON
         // Find remaining amount from Alice
         let alice_vouchers = alice_wallet.list_vouchers(Some(&alice.identity), None, None, None);
-        let alice_local_id_rem = alice_vouchers.iter().find(|v| v.current_amount == "60").unwrap().local_instance_id.clone();
+        let alice_local_id_rem = alice_vouchers
+            .iter()
+            .find(|v| v.current_amount == "60")
+            .unwrap()
+            .local_instance_id
+            .clone();
 
         let request_priv = MultiTransferRequest {
             recipient_id: bob.identity.user_id.clone(),
@@ -128,11 +187,28 @@ mod tests {
             wot_sync_json: None,
             contact_card_json: None,
         };
-        let bundle_priv = alice_wallet.execute_multi_transfer_and_bundle(&alice.identity, &standards, request_priv, None).unwrap();
-        let receive_priv = bob_wallet.process_encrypted_transaction_bundle(&bob.identity, &bundle_priv.bundle_bytes, None, &standards).unwrap();
+        let bundle_priv = alice_wallet
+            .execute_multi_transfer_and_bundle(&alice.identity, &standards, request_priv, None)
+            .unwrap();
+        let receive_priv = bob_wallet
+            .process_encrypted_transaction_bundle(
+                &bob.identity,
+                &bundle_priv.bundle_bytes,
+                None,
+                &standards,
+            )
+            .unwrap();
         let bob_local_id_priv = &receive_priv.involved_vouchers[0];
-        let tx_priv = bob_wallet.voucher_store.vouchers.get(bob_local_id_priv).unwrap().voucher.transactions.last().unwrap();
-        
+        let tx_priv = bob_wallet
+            .voucher_store
+            .vouchers
+            .get(bob_local_id_priv)
+            .unwrap()
+            .voucher
+            .transactions
+            .last()
+            .unwrap();
+
         // Assert: Sender ANONYMOUS, Recipient ANONYMOUS
         assert!(tx_priv.sender_id.is_none());
         assert_eq!(tx_priv.recipient_id, ANONYMOUS_ID);
@@ -145,7 +221,7 @@ mod tests {
         let bob = &ACTORS.bob;
         let mut alice_wallet = setup_in_memory_wallet(&alice.identity);
         let mut bob_wallet = setup_in_memory_wallet(&bob.identity);
-        
+
         // Re-signed mutated clone (see AUDIT-M03-010 note above).
         let (stealth_std, _) = create_custom_standard(&MINUTO_STANDARD.0, |s| {
             s.immutable.features.privacy_mode = PrivacyMode::Stealth;
@@ -153,9 +229,19 @@ mod tests {
         });
 
         let mut standards = HashMap::new();
-        standards.insert(stealth_std.immutable.identity.uuid.clone(), stealth_std.clone());
+        standards.insert(
+            stealth_std.immutable.identity.uuid.clone(),
+            stealth_std.clone(),
+        );
 
-        let alice_local_id = add_voucher_to_wallet(&mut alice_wallet, &alice.identity, "100", &stealth_std, true).unwrap();
+        let alice_local_id = add_voucher_to_wallet(
+            &mut alice_wallet,
+            &alice.identity,
+            "100",
+            &stealth_std,
+            true,
+        )
+        .unwrap();
 
         // Transfer: privacy mode is implicit here, but let's be explicit too
         let request = MultiTransferRequest {
@@ -170,11 +256,28 @@ mod tests {
             wot_sync_json: None,
             contact_card_json: None,
         };
-        let bundle = alice_wallet.execute_multi_transfer_and_bundle(&alice.identity, &standards, request, None).unwrap();
-        let receive_result = bob_wallet.process_encrypted_transaction_bundle(&bob.identity, &bundle.bundle_bytes, None, &standards).unwrap();
+        let bundle = alice_wallet
+            .execute_multi_transfer_and_bundle(&alice.identity, &standards, request, None)
+            .unwrap();
+        let receive_result = bob_wallet
+            .process_encrypted_transaction_bundle(
+                &bob.identity,
+                &bundle.bundle_bytes,
+                None,
+                &standards,
+            )
+            .unwrap();
         let bob_local_id = &receive_result.involved_vouchers[0];
-        let tx = bob_wallet.voucher_store.vouchers.get(bob_local_id).unwrap().voucher.transactions.last().unwrap();
-        
+        let tx = bob_wallet
+            .voucher_store
+            .vouchers
+            .get(bob_local_id)
+            .unwrap()
+            .voucher
+            .transactions
+            .last()
+            .unwrap();
+
         // Assert: Both ANONYMOUS
         assert!(tx.sender_id.is_none());
         assert_eq!(tx.recipient_id, ANONYMOUS_ID);

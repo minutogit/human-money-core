@@ -8,9 +8,9 @@
 #[cfg(test)]
 mod tests {
 
-    use human_money_core::app_service::{AppService, ProfileInfo};
     use human_money_core::MnemonicLanguage;
     use human_money_core::NewVoucherData;
+    use human_money_core::app_service::{AppService, ProfileInfo};
     use human_money_core::test_utils;
     use human_money_core::test_utils::{ACTORS, generate_signed_standard_toml};
     use tempfile::tempdir;
@@ -39,9 +39,9 @@ mod tests {
             }],
             notes: None,
             sender_profile_name: None,
-        use_privacy_mode: None,
-        wot_sync_json: None,
-        contact_card_json: None,
+            use_privacy_mode: None,
+            wot_sync_json: None,
+            contact_card_json: None,
         }
     }
 
@@ -61,7 +61,11 @@ mod tests {
 
         let voucher_data = NewVoucherData {
             creator_profile: human_money_core::models::profile::PublicProfile {
-                id: Some(service.with_wallet(|w| w.get_user_id().to_string()).unwrap()),
+                id: Some(
+                    service
+                        .with_wallet(|w| w.get_user_id().to_string())
+                        .unwrap(),
+                ),
                 ..Default::default()
             },
             nominal_value: human_money_core::models::voucher::ValueDefinition {
@@ -146,13 +150,33 @@ mod tests {
 
         // 4. Assert: All calls must fail
         assert!(save_result.is_err());
-        assert!(save_result.unwrap_err().to_string().contains("Wallet is locked"));
+        assert!(
+            save_result
+                .unwrap_err()
+                .to_string()
+                .contains("Wallet is locked")
+        );
         assert!(load_result.is_err());
-        assert!(load_result.unwrap_err().to_string().contains("Wallet is locked"));
+        assert!(
+            load_result
+                .unwrap_err()
+                .to_string()
+                .contains("Wallet is locked")
+        );
         assert!(save_result_pw.is_err());
-        assert!(save_result_pw.unwrap_err().to_string().contains("Wallet is locked"));
+        assert!(
+            save_result_pw
+                .unwrap_err()
+                .to_string()
+                .contains("Wallet is locked")
+        );
         assert!(load_result_pw.is_err());
-        assert!(load_result_pw.unwrap_err().to_string().contains("Wallet is locked"));
+        assert!(
+            load_result_pw
+                .unwrap_err()
+                .to_string()
+                .contains("Wallet is locked")
+        );
     }
 
     /// **Test 3: test_data_encryption_fails_with_wrong_password()** (Adapted for Mode A)
@@ -210,7 +234,11 @@ mod tests {
         );
         assert!(result.is_err());
         assert!(result.unwrap_err().to_string().contains("mnemonic"));
-        assert!(service.with_wallet(|w| w.get_user_id().to_string()).is_err());
+        assert!(
+            service
+                .with_wallet(|w| w.get_user_id().to_string())
+                .is_err()
+        );
     }
 
     /// **Test 4.2: Passphrase affects key derivation** (Plan C)
@@ -218,11 +246,30 @@ mod tests {
     fn test_passphrase_affects_keypair() {
         use human_money_core::Wallet;
         let mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-        
-        let (_, id1) = Wallet::new_from_mnemonic(mnemonic, None, Some("test"), MnemonicLanguage::English, "test-id".to_string(), true).unwrap();
-        let (_, id2) = Wallet::new_from_mnemonic(mnemonic, Some("secret-passphrase"), Some("test"), MnemonicLanguage::English, "test-id".to_string(), true).unwrap();
-        
-        assert_ne!(id1.user_id, id2.user_id, "Different passphrases must result in different UserIDs");
+
+        let (_, id1) = Wallet::new_from_mnemonic(
+            mnemonic,
+            None,
+            Some("test"),
+            MnemonicLanguage::English,
+            "test-id".to_string(),
+            true,
+        )
+        .unwrap();
+        let (_, id2) = Wallet::new_from_mnemonic(
+            mnemonic,
+            Some("secret-passphrase"),
+            Some("test"),
+            MnemonicLanguage::English,
+            "test-id".to_string(),
+            true,
+        )
+        .unwrap();
+
+        assert_ne!(
+            id1.user_id, id2.user_id,
+            "Different passphrases must result in different UserIDs"
+        );
     }
 
     /// **Test 5: test_login_fails_with_wrong_password()**
@@ -237,7 +284,12 @@ mod tests {
             PASSWORD,
         );
         service.logout();
-        let result = service.login(&profile_info.folder_name, WRONG_PASSWORD, false, "test-id".to_string());
+        let result = service.login(
+            &profile_info.folder_name,
+            WRONG_PASSWORD,
+            false,
+            "test-id".to_string(),
+        );
         assert!(result.is_err());
         assert!(
             result
@@ -246,7 +298,9 @@ mod tests {
                 .contains("Login failed (check password)")
         );
         assert!(
-            service.with_wallet(|w| w.get_user_id().to_string()).is_err(),
+            service
+                .with_wallet(|w| w.get_user_id().to_string())
+                .is_err(),
             "Should not be able to get user ID while locked."
         );
     }
@@ -267,7 +321,9 @@ mod tests {
         );
 
         // 2. Create a test voucher (requires Mode B)
-        let user_id = service.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+        let user_id = service
+            .with_wallet(|w| w.get_user_id().to_string())
+            .unwrap();
 
         let voucher_data = NewVoucherData {
             creator_profile: human_money_core::models::profile::PublicProfile {
@@ -313,13 +369,21 @@ mod tests {
             .expect("Recovery should succeed");
 
         // 6. Assert: Voucher must still be present after recovery
-        let details_after = service.with_wallet(|w| w.get_voucher_details(&local_id).unwrap()).unwrap();
+        let details_after = service
+            .with_wallet(|w| w.get_voucher_details(&local_id).unwrap())
+            .unwrap();
         assert_eq!(details_after.local_instance_id, local_id);
         assert_eq!(details_after.voucher.voucher_id, created_voucher.voucher_id);
 
         // 7. Assert: Storage Integrity is Valid after recovery (prevents "ManipulatedItems" bug on next login)
-        let integrity_report = service.check_integrity(Some("new_password")).expect("Integrity check should not error");
-        assert_eq!(integrity_report, human_money_core::models::storage_integrity::IntegrityReport::Valid, "Integrity must be Valid after recovery");
+        let integrity_report = service
+            .check_integrity(Some("new_password"))
+            .expect("Integrity check should not error");
+        assert_eq!(
+            integrity_report,
+            human_money_core::models::storage_integrity::IntegrityReport::Valid,
+            "Integrity must be Valid after recovery"
+        );
     }
 
     /* * START: New test section (from Test Plan 5)
@@ -352,7 +416,12 @@ mod tests {
             test_utils::setup_service_with_profile(dir.path(), &ACTORS.test_user, "Test", PASSWORD);
         let result = service.unlock_session(WRONG_PASSWORD, 60);
         assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("Authentication failed"));
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("Authentication failed")
+        );
     }
 
     /// --- 5.2 Mode A: "Always ask" (Argument `Some(password)`) ---
@@ -368,7 +437,10 @@ mod tests {
         let signed_standard =
             generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
         let mut standard_definitions = HashMap::new();
-        standard_definitions.insert("a1b2c3d4-e5f6-4789-8012-3456789abcde".to_string(), signed_standard);
+        standard_definitions.insert(
+            "a1b2c3d4-e5f6-4789-8012-3456789abcde".to_string(),
+            signed_standard,
+        );
 
         let result =
             service.create_transfer_bundle(request, &standard_definitions, None, Some(PASSWORD));
@@ -384,7 +456,10 @@ mod tests {
         let signed_standard =
             generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
         let mut standard_definitions = HashMap::new();
-        standard_definitions.insert("a1b2c3d4-e5f6-4789-8012-3456789abcde".to_string(), signed_standard);
+        standard_definitions.insert(
+            "a1b2c3d4-e5f6-4789-8012-3456789abcde".to_string(),
+            signed_standard,
+        );
 
         let result = service.create_transfer_bundle(
             request,
@@ -394,7 +469,12 @@ mod tests {
         );
         assert!(result.is_err());
         // Error comes from derive_key_for_session -> get_file_key -> AuthenticationFailed
-        assert!(result.unwrap_err().to_string().contains("Authentication failed"));
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("Authentication failed")
+        );
     }
 
     /// --- 5.3 Mode B: "Remember password" (Argument `None` + Active Session) ---
@@ -410,11 +490,19 @@ mod tests {
         let signed_standard =
             generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
         let mut standard_definitions = HashMap::new();
-        standard_definitions.insert("a1b2c3d4-e5f6-4789-8012-3456789abcde".to_string(), signed_standard);
+        standard_definitions.insert(
+            "a1b2c3d4-e5f6-4789-8012-3456789abcde".to_string(),
+            signed_standard,
+        );
 
         let result = service.create_transfer_bundle(request, &standard_definitions, None, None);
         assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("Password required.")); // FIX: Error message is shorter.
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("Password required.")
+        ); // FIX: Error message is shorter.
     }
 
     #[test]
@@ -428,7 +516,10 @@ mod tests {
         let signed_standard =
             generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
         let mut standard_definitions = HashMap::new();
-        standard_definitions.insert("a1b2c3d4-e5f6-4789-8012-3456789abcde".to_string(), signed_standard);
+        standard_definitions.insert(
+            "a1b2c3d4-e5f6-4789-8012-3456789abcde".to_string(),
+            signed_standard,
+        );
 
         let result = service.create_transfer_bundle(request, &standard_definitions, None, None);
         assert!(result.is_ok());
@@ -446,11 +537,19 @@ mod tests {
         let signed_standard =
             generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
         let mut standard_definitions = HashMap::new();
-        standard_definitions.insert("a1b2c3d4-e5f6-4789-8012-3456789abcde".to_string(), signed_standard);
+        standard_definitions.insert(
+            "a1b2c3d4-e5f6-4789-8012-3456789abcde".to_string(),
+            signed_standard,
+        );
 
         let result = service.create_transfer_bundle(request, &standard_definitions, None, None);
         assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("Session timed out."));
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("Session timed out.")
+        );
     }
 
     #[test]
@@ -469,7 +568,10 @@ mod tests {
         let signed_standard =
             generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
         let mut standard_definitions = HashMap::new();
-        standard_definitions.insert("a1b2c3d4-e5f6-4789-8012-3456789abcde".to_string(), signed_standard);
+        standard_definitions.insert(
+            "a1b2c3d4-e5f6-4789-8012-3456789abcde".to_string(),
+            signed_standard,
+        );
 
         let result = service.create_transfer_bundle(request, &standard_definitions, None, None);
         assert!(
@@ -502,7 +604,10 @@ mod tests {
         let load_result = service.load_encrypted_data("test_data", None);
         assert!(load_result.is_err());
         assert!(
-            load_result.unwrap_err().to_string().contains("Password required"),
+            load_result
+                .unwrap_err()
+                .to_string()
+                .contains("Password required"),
             "Session cache should have been cleared"
         );
     }
@@ -558,11 +663,19 @@ mod tests {
         let signed_standard =
             generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
         let mut standard_definitions = HashMap::new();
-        standard_definitions.insert("a1b2c3d4-e5f6-4789-8012-3456789abcde".to_string(), signed_standard);
+        standard_definitions.insert(
+            "a1b2c3d4-e5f6-4789-8012-3456789abcde".to_string(),
+            signed_standard,
+        );
 
         let result = service.create_transfer_bundle(request, &standard_definitions, None, None);
         assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("Password required."));
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("Password required.")
+        );
     }
 
     /// --- 5.4 Edge Cases: Overriding the Session ---
@@ -578,7 +691,10 @@ mod tests {
         let signed_standard =
             generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
         let mut standard_definitions = HashMap::new();
-        standard_definitions.insert("a1b2c3d4-e5f6-4789-8012-3456789abcde".to_string(), signed_standard);
+        standard_definitions.insert(
+            "a1b2c3d4-e5f6-4789-8012-3456789abcde".to_string(),
+            signed_standard,
+        );
 
         let result =
             service.create_transfer_bundle(request, &standard_definitions, None, Some(PASSWORD));
@@ -599,7 +715,10 @@ mod tests {
         let signed_standard =
             generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
         let mut standard_definitions = HashMap::new();
-        standard_definitions.insert("a1b2c3d4-e5f6-4789-8012-3456789abcde".to_string(), signed_standard);
+        standard_definitions.insert(
+            "a1b2c3d4-e5f6-4789-8012-3456789abcde".to_string(),
+            signed_standard,
+        );
 
         let result = service.create_transfer_bundle(
             request,
@@ -608,7 +727,12 @@ mod tests {
             Some(WRONG_PASSWORD),
         );
         assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("Authentication failed"));
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("Authentication failed")
+        );
     }
 
     /* END: New test section */

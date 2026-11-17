@@ -10,9 +10,11 @@ use tempfile::tempdir;
 
 use human_money_core::models::conflict::TransactionFingerprint;
 use human_money_core::services::crypto::{get_hash_from_slices, sign_ed25519};
-use human_money_core::services::l2_gateway::{calculate_l2_payload_hash_raw, TRAP_NONE_PLACEHOLDER};
+use human_money_core::services::l2_gateway::{
+    TRAP_NONE_PLACEHOLDER, calculate_l2_payload_hash_raw,
+};
 use human_money_core::services::trap_manager;
-use human_money_core::test_utils::{setup_service_with_profile, ACTORS};
+use human_money_core::test_utils::{ACTORS, setup_service_with_profile};
 
 // =============================================================================
 // Helpers
@@ -74,7 +76,8 @@ fn audit_00_wildcard_19_unbounded_foreign_ingress_must_be_bounded() {
                 .unwrap(),
         );
         // generate a valid SST shard pair so the fingerprint passes ingress
-        let (trap, _) = trap_manager::generate_sst_trap(&sk, &ds_tag, &eph, &t_id, "", &[0u8; 32]).unwrap();
+        let (trap, _) =
+            trap_manager::generate_sst_trap(&sk, &ds_tag, &eph, &t_id, "", &[0u8; 32]).unwrap();
         let payload_hash = calculate_l2_payload_hash_raw(
             TRAP_NONE_PLACEHOLDER,
             &ds_tag,
@@ -87,7 +90,10 @@ fn audit_00_wildcard_19_unbounded_foreign_ingress_must_be_bounded() {
             None,
             "",
         );
-        let sig = sign_ed25519(&human_money_core::test_utils::bound_test_key(&sk), &payload_hash);
+        let sig = sign_ed25519(
+            &human_money_core::test_utils::bound_test_key(&sk),
+            &payload_hash,
+        );
         let fp = TransactionFingerprint {
             ds_tag: ds_tag.clone(),
             t_id: t_id.clone(),
@@ -117,7 +123,10 @@ fn audit_00_wildcard_19_unbounded_foreign_ingress_must_be_bounded() {
     for chunk in fps_vec.chunks(1000) {
         let mut chunk_blob: HashMap<String, Vec<TransactionFingerprint>> = HashMap::new();
         for (ds_tag, fp) in chunk {
-            chunk_blob.entry(ds_tag.clone()).or_default().push(fp.clone());
+            chunk_blob
+                .entry(ds_tag.clone())
+                .or_default()
+                .push(fp.clone());
         }
         let bytes = serde_json::to_vec(&chunk_blob).unwrap();
         // Each chunk is <1 MiB and must not hit the pre-cap
@@ -188,7 +197,11 @@ fn audit_00_wildcard_20_torn_binding_write_order_must_be_crash_safe() {
     );
     let data = human_money_core::NewVoucherData {
         creator_profile: human_money_core::models::profile::PublicProfile {
-            id: Some(service.with_wallet(|w| w.get_user_id().to_string()).unwrap()),
+            id: Some(
+                service
+                    .with_wallet(|w| w.get_user_id().to_string())
+                    .unwrap(),
+            ),
             ..Default::default()
         },
         nominal_value: human_money_core::models::voucher::ValueDefinition {
@@ -219,7 +232,8 @@ fn audit_00_wildcard_20_torn_binding_write_order_must_be_crash_safe() {
     assert!(
         vouchers_mtime <= profile_mtime,
         "AUDIT-00-WILDCARD-20 VIOLATION: torn store-binding write order — profile.enc (mtime {:?}) was written BEFORE vouchers.enc (mtime {:?}). Crash between them leaves StateConflict brick (profile expects new vouchers but old vouchers on disk). Remediation: write vouchers.enc FIRST, then profile.enc, so crash after profile yields consistent new/new generation.",
-        profile_mtime, vouchers_mtime
+        profile_mtime,
+        vouchers_mtime
     );
 }
 
@@ -248,29 +262,41 @@ fn audit_00_wildcard_20_torn_binding_write_order_must_be_crash_safe() {
 // =============================================================================
 #[test]
 fn audit_00_wildcard_21_detached_signature_must_not_attach_to_arbitrary_instance() {
-    use human_money_core::models::voucher::VoucherSignature;
-    use human_money_core::models::secure_container::{ContainerConfig, PayloadType, PrivacyMode, SecureContainer};
-    use human_money_core::models::signature::DetachedSignature;
-    use human_money_core::services::crypto::{create_user_id, generate_ed25519_keypair_for_tests};
-    use human_money_core::test_utils::{create_voucher_for_manipulation, FREETALER_STANDARD};
-    use human_money_core::models::profile::PublicProfile;
     use human_money_core::NewVoucherData;
+    use human_money_core::models::profile::PublicProfile;
+    use human_money_core::models::secure_container::{
+        ContainerConfig, PayloadType, PrivacyMode, SecureContainer,
+    };
+    use human_money_core::models::signature::DetachedSignature;
+    use human_money_core::models::voucher::VoucherSignature;
+    use human_money_core::services::crypto::{create_user_id, generate_ed25519_keypair_for_tests};
     use human_money_core::services::utils::to_canonical_json;
+    use human_money_core::test_utils::{FREETALER_STANDARD, create_voucher_for_manipulation};
 
     let dir = tempdir().expect("tempdir");
     let (mut service, _profile) =
         setup_service_with_profile(dir.path(), &ACTORS.bob, "W21-Victim", "pw-w21-12345");
-    let victim_did = service.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let victim_did = service
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
 
     // Create a base voucher as Incomplete (needs guarantor)
     let base = create_voucher_for_manipulation(
         NewVoucherData {
-            creator_profile: PublicProfile { id: Some(ACTORS.bob.identity.user_id.clone()), ..Default::default() },
-            nominal_value: human_money_core::models::voucher::ValueDefinition { amount: "100.00".to_string(), ..Default::default() },
+            creator_profile: PublicProfile {
+                id: Some(ACTORS.bob.identity.user_id.clone()),
+                ..Default::default()
+            },
+            nominal_value: human_money_core::models::voucher::ValueDefinition {
+                amount: "100.00".to_string(),
+                ..Default::default()
+            },
             validity_duration: Some("P1Y".to_string()),
             ..Default::default()
         },
-        &FREETALER_STANDARD.0, &FREETALER_STANDARD.1, &ACTORS.bob.identity.signing_key,
+        &FREETALER_STANDARD.0,
+        &FREETALER_STANDARD.1,
+        &ACTORS.bob.identity.signing_key,
     );
     // Directly insert two instances sharing same voucher_id: one Incomplete, one Archived
     let voucher_id = base.voucher_id.clone();
@@ -312,24 +338,76 @@ fn audit_00_wildcard_21_detached_signature_must_not_attach_to_arbitrary_instance
         role: "guarantor".to_string(),
         ..Default::default()
     });
-    let signed = sig_data.complete_and_sign(&human_money_core::models::profile::UserIdentity { user_id: alice_did.clone(), signing_key: alice_sk.clone(), public_key: alice_pub, mnemonic_entropy: None, mnemonic_language: None, has_bip39_passphrase: false }, None, &voucher_id, &init_t_id).unwrap();
+    let signed = sig_data
+        .complete_and_sign(
+            &human_money_core::models::profile::UserIdentity {
+                user_id: alice_did.clone(),
+                signing_key: alice_sk.clone(),
+                public_key: alice_pub,
+                mnemonic_entropy: None,
+                mnemonic_language: None,
+                has_bip39_passphrase: false,
+            },
+            None,
+            &voucher_id,
+            &init_t_id,
+        )
+        .unwrap();
     let payload = to_canonical_json(&signed).unwrap();
-    let attacker = human_money_core::models::profile::UserIdentity { user_id: alice_did, signing_key: alice_sk, public_key: alice_pub, mnemonic_entropy: None, mnemonic_language: None, has_bip39_passphrase: false };
-    let container = SecureContainer::seal(&attacker, &ContainerConfig::TargetDid(victim_did.clone(), PrivacyMode::TrialDecryption), payload.as_bytes(), PayloadType::DetachedSignature).unwrap();
+    let attacker = human_money_core::models::profile::UserIdentity {
+        user_id: alice_did,
+        signing_key: alice_sk,
+        public_key: alice_pub,
+        mnemonic_entropy: None,
+        mnemonic_language: None,
+        has_bip39_passphrase: false,
+    };
+    let container = SecureContainer::seal(
+        &attacker,
+        &ContainerConfig::TargetDid(victim_did.clone(), PrivacyMode::TrialDecryption),
+        payload.as_bytes(),
+        PayloadType::DetachedSignature,
+    )
+    .unwrap();
     let bytes = serde_json::to_vec(&container).unwrap();
 
     // Victim attaches — secure invariant: must land on Incomplete, not Archived
-    let attached_local = service.process_and_attach_signature(&bytes, &human_money_core::test_utils::generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml"), None, Some("pw-w21-12345")).expect("attach must succeed");
+    let attached_local = service
+        .process_and_attach_signature(
+            &bytes,
+            &human_money_core::test_utils::generate_signed_standard_toml(
+                "voucher_standards/freetaler_v1/standard.toml",
+            ),
+            None,
+            Some("pw-w21-12345"),
+        )
+        .expect("attach must succeed");
     assert_eq!(
         attached_local, "incomplete-local-id-aaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "AUDIT-00-WILDCARD-21 VIOLATION: DetachedSignature attached to arbitrary instance '{attached_local}' instead of the Incomplete copy. Wallet held two instances sharing voucher_id (Archived+Incomplete); process_and_attach_signature matched by voucher_id only with HashMap random order, so the wrong branch received the guarantor signature (funds stranded / auth bypass)."
     );
     // Also verify Archived was not mutated (still only creator sig, not new guarantor)
     let wallet = service.get_wallet_for_test().unwrap();
-    let archived = wallet.voucher_store.vouchers.get("archived-local-id-bbbbbbbbbbbbbbbbbbbbbbbbbbbb").unwrap();
-    assert_eq!(archived.voucher.signatures.len(), 1, "Archived copy must not have received the new guarantor signature (still only creator)");
-    let incomplete = wallet.voucher_store.vouchers.get("incomplete-local-id-aaaaaaaaaaaaaaaaaaaaaaaaaaaa").unwrap();
-    assert_eq!(incomplete.voucher.signatures.len(), 2, "Incomplete copy must have received the guarantor signature");
+    let archived = wallet
+        .voucher_store
+        .vouchers
+        .get("archived-local-id-bbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+        .unwrap();
+    assert_eq!(
+        archived.voucher.signatures.len(),
+        1,
+        "Archived copy must not have received the new guarantor signature (still only creator)"
+    );
+    let incomplete = wallet
+        .voucher_store
+        .vouchers
+        .get("incomplete-local-id-aaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        .unwrap();
+    assert_eq!(
+        incomplete.voucher.signatures.len(),
+        2,
+        "Incomplete copy must have received the guarantor signature"
+    );
 }
 
 // =============================================================================
@@ -350,18 +428,40 @@ fn audit_00_wildcard_21_detached_signature_must_not_attach_to_arbitrary_instance
 // =============================================================================
 #[test]
 fn audit_00_wildcard_22_trial_decryption_recipient_loop_must_be_bounded() {
-    use human_money_core::models::secure_container::{ContainerConfig, PayloadType, PrivacyMode, SecureContainer};
+    use human_money_core::models::secure_container::{
+        ContainerConfig, PayloadType, PrivacyMode, SecureContainer,
+    };
     use human_money_core::services::crypto::{create_user_id, generate_ed25519_keypair_for_tests};
 
     let (victim_pub, _victim_sk) = generate_ed25519_keypair_for_tests(Some("w22-victim"));
     let victim_did = create_user_id(&victim_pub, Some("victim")).unwrap();
-    let victim_identity = human_money_core::models::profile::UserIdentity { user_id: victim_did.clone(), signing_key: _victim_sk, public_key: victim_pub, mnemonic_entropy: None, mnemonic_language: None, has_bip39_passphrase: false };
+    let victim_identity = human_money_core::models::profile::UserIdentity {
+        user_id: victim_did.clone(),
+        signing_key: _victim_sk,
+        public_key: victim_pub,
+        mnemonic_entropy: None,
+        mnemonic_language: None,
+        has_bip39_passphrase: false,
+    };
 
     // Honest container with one recipient
     let (sender_pub, sender_sk) = generate_ed25519_keypair_for_tests(Some("w22-sender"));
     let sender_did = create_user_id(&sender_pub, Some("sender")).unwrap();
-    let sender = human_money_core::models::profile::UserIdentity { user_id: sender_did, signing_key: sender_sk, public_key: sender_pub, mnemonic_entropy: None, mnemonic_language: None, has_bip39_passphrase: false };
-    let mut container = SecureContainer::seal(&sender, &ContainerConfig::TargetDid(victim_did.clone(), PrivacyMode::TrialDecryption), b"hello world", PayloadType::TransactionBundle).unwrap();
+    let sender = human_money_core::models::profile::UserIdentity {
+        user_id: sender_did,
+        signing_key: sender_sk,
+        public_key: sender_pub,
+        mnemonic_entropy: None,
+        mnemonic_language: None,
+        has_bip39_passphrase: false,
+    };
+    let mut container = SecureContainer::seal(
+        &sender,
+        &ContainerConfig::TargetDid(victim_did.clone(), PrivacyMode::TrialDecryption),
+        b"hello world",
+        PayloadType::TransactionBundle,
+    )
+    .unwrap();
     // Inflate recipients with 500 fake entries (attacker-crafted JSON would look like this)
     let fake_recipient = container.recipients[0].clone();
     for _ in 0..500 {
@@ -404,8 +504,10 @@ fn audit_00_wildcard_22_trial_decryption_recipient_loop_must_be_bounded() {
 // =============================================================================
 #[test]
 fn audit_00_wildcard_23_plausibility_window_must_reject_epoch_sibling_regardless_of_wall_clock() {
-    use human_money_core::services::conflict_manager::{decrypt_transaction_timestamp, encrypt_transaction_timestamp};
     use human_money_core::models::voucher::Transaction;
+    use human_money_core::services::conflict_manager::{
+        decrypt_transaction_timestamp, encrypt_transaction_timestamp,
+    };
     // Demonstrate that a sibling dated at Unix epoch (nanos=0) decrypts to 0
     // and would win against any honest sibling if window had no floor.
     let mut tx_attacker = Transaction {
@@ -415,7 +517,9 @@ fn audit_00_wildcard_23_plausibility_window_must_reject_epoch_sibling_regardless
         ..Default::default()
     };
     tx_attacker.t_id = human_money_core::services::crypto::get_hash(
-        human_money_core::services::utils::to_canonical_json(&tx_attacker).unwrap().as_bytes(),
+        human_money_core::services::utils::to_canonical_json(&tx_attacker)
+            .unwrap()
+            .as_bytes(),
     );
     let enc = encrypt_transaction_timestamp(&tx_attacker).expect("encrypt");
     let dec = decrypt_transaction_timestamp(&tx_attacker, enc).expect("decrypt");
@@ -458,31 +562,49 @@ fn audit_00_wildcard_23_plausibility_window_must_reject_epoch_sibling_regardless
 // =============================================================================
 #[test]
 fn audit_00_wildcard_24_future_locked_tip_must_not_grief_recipient() {
-    use human_money_core::test_utils::{create_test_wallet, add_voucher_to_wallet, MINUTO_STANDARD};
+    use human_money_core::test_utils::{
+        MINUTO_STANDARD, add_voucher_to_wallet, create_test_wallet,
+    };
     use human_money_core::wallet::{MultiTransferRequest, SourceTransfer};
     use std::collections::HashMap;
 
-    let (mut sender_wallet, sender_id) = create_test_wallet("w24-sender-seed", "w24-sender-instance".to_string()).expect("sender wallet");
-    let (mut recipient_wallet, recipient_id) = create_test_wallet("w24-recipient-seed", "w24-recipient-instance".to_string()).expect("recipient wallet");
+    let (mut sender_wallet, sender_id) =
+        create_test_wallet("w24-sender-seed", "w24-sender-instance".to_string())
+            .expect("sender wallet");
+    let (mut recipient_wallet, recipient_id) =
+        create_test_wallet("w24-recipient-seed", "w24-recipient-instance".to_string())
+            .expect("recipient wallet");
     let (standard, _) = &*MINUTO_STANDARD;
-    let local_id = add_voucher_to_wallet(&mut sender_wallet, &sender_id, "100", standard, true).expect("voucher");
+    let local_id = add_voucher_to_wallet(&mut sender_wallet, &sender_id, "100", standard, true)
+        .expect("voucher");
 
     // Manually set last t_time to now+1h (within 2h grace) via direct mutation
     // (simulates attacker-crafted chain that passes pipeline).
     {
-        let inst = sender_wallet.voucher_store.vouchers.get_mut(&local_id).unwrap();
-        let future = (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
+        let inst = sender_wallet
+            .voucher_store
+            .vouchers
+            .get_mut(&local_id)
+            .unwrap();
+        let future = (chrono::Utc::now() + chrono::Duration::hours(1))
+            .to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
         inst.voucher.transactions.last_mut().unwrap().t_time = future;
         // Re-sign would be required for validity; we bypass via test-utils
         human_money_core::set_signature_bypass(true);
     }
     let mut defs = HashMap::new();
-    defs.insert(standard.immutable.identity.uuid.clone(), (*standard).clone());
+    defs.insert(
+        standard.immutable.identity.uuid.clone(),
+        (*standard).clone(),
+    );
 
     // Create bundle (bypass will allow future t_time through)
     let req = MultiTransferRequest {
         recipient_id: recipient_id.user_id.clone(),
-        sources: vec![SourceTransfer { local_instance_id: local_id.clone(), amount_to_send: "10.00".to_string() }],
+        sources: vec![SourceTransfer {
+            local_instance_id: local_id.clone(),
+            amount_to_send: "10.00".to_string(),
+        }],
         notes: None,
         sender_profile_name: None,
         use_privacy_mode: None,
@@ -499,20 +621,37 @@ fn audit_00_wildcard_24_future_locked_tip_must_not_grief_recipient() {
     match bundle {
         Err(e) => {
             // Secure: future tip rejected at creation/validation
-            assert!(format!("{e:?}").contains("FutureTimestamp") || format!("{e:?}").contains("VoucherLockedUntil") || format!("{e:?}").contains("future"),
-                "future-locked voucher should be rejected, got {e:?}");
+            assert!(
+                format!("{e:?}").contains("FutureTimestamp")
+                    || format!("{e:?}").contains("VoucherLockedUntil")
+                    || format!("{e:?}").contains("future"),
+                "future-locked voucher should be rejected, got {e:?}"
+            );
         }
         Ok(res) => {
             // Bundle accepted -> try to receive and immediately spend (should not be locked 1h)
             human_money_core::set_signature_bypass(true);
-            let _ = recipient_wallet.process_encrypted_transaction_bundle(&recipient_id, &res.bundle_bytes, None, &defs);
+            let _ = recipient_wallet.process_encrypted_transaction_bundle(
+                &recipient_id,
+                &res.bundle_bytes,
+                None,
+                &defs,
+            );
             human_money_core::set_signature_bypass(false);
             // Find received voucher
-            let recv_local = recipient_wallet.voucher_store.vouchers.keys().next().cloned();
+            let recv_local = recipient_wallet
+                .voucher_store
+                .vouchers
+                .keys()
+                .next()
+                .cloned();
             if let Some(rid) = recv_local {
                 let spend_req = MultiTransferRequest {
                     recipient_id: sender_id.user_id.clone(),
-                    sources: vec![SourceTransfer { local_instance_id: rid, amount_to_send: "1.00".to_string() }],
+                    sources: vec![SourceTransfer {
+                        local_instance_id: rid,
+                        amount_to_send: "1.00".to_string(),
+                    }],
                     notes: None,
                     sender_profile_name: None,
                     use_privacy_mode: None,
@@ -520,7 +659,12 @@ fn audit_00_wildcard_24_future_locked_tip_must_not_grief_recipient() {
                     contact_card_json: None,
                 };
                 human_money_core::set_signature_bypass(true);
-                let spend = recipient_wallet.execute_multi_transfer_and_bundle(&recipient_id, &defs, spend_req, None);
+                let spend = recipient_wallet.execute_multi_transfer_and_bundle(
+                    &recipient_id,
+                    &defs,
+                    spend_req,
+                    None,
+                );
                 human_money_core::set_signature_bypass(false);
                 assert!(
                     spend.is_ok(),

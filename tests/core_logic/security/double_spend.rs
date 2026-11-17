@@ -19,9 +19,9 @@ use std::path::Path;
 use super::test_utils::{ACTORS, FREETALER_STANDARD, setup_in_memory_wallet};
 use human_money_core::models::conflict::TransactionFingerprint;
 use human_money_core::models::voucher::{Address, Collateral, ValueDefinition};
-use human_money_core::{self, NewVoucherData};
 use human_money_core::wallet::Wallet;
-use human_money_core::{UserIdentity, VoucherStatus, services::crypto, MnemonicLanguage};
+use human_money_core::{self, NewVoucherData};
+use human_money_core::{MnemonicLanguage, UserIdentity, VoucherStatus, services::crypto};
 
 // ===================================================================================
 // HELPER FUNCTIONS
@@ -45,9 +45,9 @@ fn new_dummy_fingerprint(t_id: &str) -> TransactionFingerprint {
         layer2_signature: "".to_string(),
         deletable_at: "2099-12-31T23:59:59.999999Z".to_string(),
         sender_ephemeral_pub: String::new(),
-            layer2_voucher_id: String::new(),
-            privacy_guard_hash: String::new(),
-}
+        layer2_voucher_id: String::new(),
+        privacy_guard_hash: String::new(),
+    }
 }
 
 /// Creates empty `NewVoucherData` for testing purposes.
@@ -100,7 +100,8 @@ fn test_fingerprint_generation() {
         voucher_data,
         standard,
         standard_hash,
-        &identity.signing_key)
+        &identity.signing_key,
+    )
     .unwrap();
     let holder_key =
         human_money_core::test_utils::derive_holder_key(&voucher, &identity.signing_key);
@@ -328,8 +329,11 @@ fn test_cleanup_expired_fingerprints() {
     let mut expired_fp_foreign = new_dummy_fingerprint("t_foreign_expired");
     expired_fp_foreign.deletable_at = "2020-01-01T00:00:00Z".to_string();
     // V2: valid foreign fingerprints must be self-authenticating to survive cleanup.
-    let valid_fp_foreign =
-        human_money_core::test_utils::make_signed_fingerprint("foreign_valid", "t_foreign_valid", 0);
+    let valid_fp_foreign = human_money_core::test_utils::make_signed_fingerprint(
+        "foreign_valid",
+        "t_foreign_valid",
+        0,
+    );
 
     // Add fingerprints to both stores
     wallet
@@ -428,10 +432,17 @@ fn test_proactive_double_spend_prevention_and_self_healing_in_appservice() {
 
     let mut standards_map = HashMap::new();
     // CORRECTION: The map must contain UUID -> TOML content (for later transfer calls).
-    standards_map.insert(standard.immutable.identity.uuid.clone(), freetaler_toml_str.to_string());
+    standards_map.insert(
+        standard.immutable.identity.uuid.clone(),
+        freetaler_toml_str.to_string(),
+    );
 
     // 2. Sender receives an initial voucher.
-    let voucher_data = new_test_voucher_data(app_service.with_wallet(|w| w.get_user_id().to_string()).unwrap());
+    let voucher_data = new_test_voucher_data(
+        app_service
+            .with_wallet(|w| w.get_user_id().to_string())
+            .unwrap(),
+    );
     let initial_voucher = app_service
         .create_new_voucher(
             freetaler_toml_str, // CORRECTION (Panic-Fix): Pass TOML content, not the hash
@@ -544,11 +555,21 @@ fn test_proactive_double_spend_prevention_and_self_healing_in_appservice() {
     let mut app_service = AppService::new(storage_path).unwrap();
     // CORRECTION (Panic-Fix): Use 'sender_folder_name' instead of "sender".
     app_service
-        .login(&sender_folder_name, "password123", false, "test-id".to_string())
+        .login(
+            &sender_folder_name,
+            "password123",
+            false,
+            "test-id".to_string(),
+        )
         .unwrap();
     assert_eq!(
         app_service
-            .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, Some(&[VoucherStatus::Active]), None))
+            .with_wallet_and_identity(|w, id| w.list_vouchers(
+                Some(id),
+                None,
+                Some(&[VoucherStatus::Active]),
+                None
+            ))
             .unwrap()
             .len(),
         1,
@@ -636,7 +657,8 @@ fn test_local_double_spend_detection_lifecycle() {
         voucher_data,
         standard,
         standard_hash,
-        &alice_identity.signing_key)
+        &alice_identity.signing_key,
+    )
     .unwrap();
     let local_id =
         Wallet::calculate_local_instance_id(&initial_voucher, &alice_identity.user_id).unwrap();

@@ -14,10 +14,7 @@ use human_money_core::{
     NewVoucherData, VoucherCoreError,
     error::ValidationError,
     services::{
-        crypto,
-        utils::to_canonical_json,
-        
-        voucher_validation::validate_voucher_against_standard,
+        crypto, utils::to_canonical_json, voucher_validation::validate_voucher_against_standard,
     },
 };
 
@@ -53,8 +50,9 @@ fn test_iso8601_duration_date_math_correctness() {
             .with_timezone(&Utc);
 
         // Assumption: `add_iso8601_duration` is callable for testing.
-        let result_date = human_money_core::services::utils::add_iso8601_duration(start_date, duration_str)
-            .expect("Date calculation should not fail");
+        let result_date =
+            human_money_core::services::utils::add_iso8601_duration(start_date, duration_str)
+                .expect("Date calculation should not fail");
 
         // We only compare the date and time components up to the second
         // to ignore possible minimal differences in nanoseconds.
@@ -118,8 +116,9 @@ fn test_round_up_date_logic() {
             .with_timezone(&Utc);
 
         // Assumption: `round_up_date` is callable for testing.
-        let result_date = human_money_core::services::utils::round_up_date(start_date, rounding_str)
-            .expect("Rounding calculation should not fail");
+        let result_date =
+            human_money_core::services::utils::round_up_date(start_date, rounding_str)
+                .expect("Rounding calculation should not fail");
 
         assert_eq!(
             result_date, expected_date,
@@ -153,7 +152,8 @@ fn test_chronological_validation_with_timezones() {
         voucher_data,
         standard,
         standard_hash,
-        &test_user.signing_key)
+        &test_user.signing_key,
+    )
     .unwrap();
 
     // 2. Manipulate the timestamp of the `init` transaction so that it lies BEFORE the creation date of the voucher.
@@ -346,7 +346,8 @@ fn test_issuance_firewall_blocks_creator_when_validity_below_minimum() {
         voucher_data_allowed,
         &standard_with_p1y,
         &standard_hash,
-        &creator.signing_key)
+        &creator.signing_key,
+    )
     .expect("create_voucher with P2Y should succeed");
 
     let holder_key_allowed =
@@ -374,7 +375,8 @@ fn test_issuance_firewall_blocks_creator_when_validity_below_minimum() {
     let (standard_no_min, hash_no_min) =
         human_money_core::test_utils::create_custom_standard(base_standard, |s| {
             s.immutable.issuance.issuance_minimum_validity_duration = "P0Y".to_string();
-            s.immutable.issuance.validity_duration_range = vec!["P0D".to_string(), "P10Y".to_string()];
+            s.immutable.issuance.validity_duration_range =
+                vec!["P0D".to_string(), "P10Y".to_string()];
         });
 
     let voucher_data_short = NewVoucherData {
@@ -394,7 +396,8 @@ fn test_issuance_firewall_blocks_creator_when_validity_below_minimum() {
         voucher_data_short,
         &standard_no_min,
         &hash_no_min,
-        &creator.signing_key)
+        &creator.signing_key,
+    )
     .expect("create_voucher with P1D on no-min standard should succeed");
 
     let holder_key_short =
@@ -728,4 +731,3 @@ fn test_local_id_changes_on_round_trip() {
     );
     assert_eq!(final_alice_id, get_hash(expected_final_string));
 }
-

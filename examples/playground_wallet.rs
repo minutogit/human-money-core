@@ -73,11 +73,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
         layer2_anchor: None,
     };
-    let initial_voucher = Voucher::create(
-        &alice_identity,
-        &standard,
-        &standard_hash,
-        voucher_data)?;
+    let initial_voucher =
+        Voucher::create(&alice_identity, &standard, &standard_hash, voucher_data)?;
     let local_id = Wallet::calculate_local_instance_id(&initial_voucher, &alice_identity.user_id)?;
     alice_wallet.add_voucher_instance(local_id, initial_voucher, VoucherStatus::Active);
     println!("✅ Initialen Gutschein erstellt und zu Alices Wallet hinzugefügt.");

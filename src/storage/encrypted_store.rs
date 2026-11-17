@@ -40,13 +40,14 @@ where
     let container_bytes = fs::read(&abs_path)?;
     let container: EncryptedStorageContainer = serde_json::from_slice(&container_bytes)
         .map_err(|e| StorageError::InvalidFormat(e.to_string()))?;
-    let plain = crypto::decrypt_data(&file_key, &container.encrypted_store_payload).map_err(|e| {
-        StorageError::InvalidFormat(format!(
-            "Failed to decrypt {}: {}",
-            relative_path.as_ref().display(),
-            e
-        ))
-    })?;
+    let plain =
+        crypto::decrypt_data(&file_key, &container.encrypted_store_payload).map_err(|e| {
+            StorageError::InvalidFormat(format!(
+                "Failed to decrypt {}: {}",
+                relative_path.as_ref().display(),
+                e
+            ))
+        })?;
     let value =
         serde_json::from_slice(&plain).map_err(|e| StorageError::InvalidFormat(e.to_string()))?;
     Ok(Some(value))
@@ -68,7 +69,9 @@ where
     let plain =
         serde_json::to_vec(value).map_err(|e| StorageError::InvalidFormat(e.to_string()))?;
     let encrypted =
-        crypto::encrypt_data(&file_key, &plain).map_err(|e| StorageError::EncryptionFailed { reason: e.to_string() })?;
+        crypto::encrypt_data(&file_key, &plain).map_err(|e| StorageError::EncryptionFailed {
+            reason: e.to_string(),
+        })?;
     let container = EncryptedStorageContainer {
         encrypted_store_payload: encrypted,
     };

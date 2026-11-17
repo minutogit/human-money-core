@@ -1,5 +1,5 @@
 use human_money_core::services::voucher_validation::validate_voucher_against_standard;
-use human_money_core::test_utils::{setup_voucher_with_one_tx, ACTORS};
+use human_money_core::test_utils::{ACTORS, setup_voucher_with_one_tx};
 
 #[test]
 fn test_privacy_guard_tampering() {

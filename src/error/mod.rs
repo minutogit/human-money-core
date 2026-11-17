@@ -29,7 +29,6 @@ use thiserror::Error;
 #[serde(tag = "type", content = "payload", rename_all = "camelCase")]
 pub enum Error {
     // --- Validation & Verification Errors (bound via #[from]) ---
-
     /// Error wrapper for schema and logic validation errors.
     #[error("Validation Error: {0}")]
     Validation(#[from] ValidationError),
@@ -57,7 +56,6 @@ pub enum Error {
     // --- Flat legacy variants kept for wire compatibility ---
     // (Generic / VoucherManagerGeneric are retained for deserialization of
     //  historical payloads but are no longer constructed in `src/`.)
-
     /// General validation failure wrapper.
     #[error("Validation failed: {0}")]
     ValidationFailed(String),
@@ -71,7 +69,6 @@ pub enum Error {
     InvalidHashFormat(String),
 
     // --- Transaction & Bundle Lifecycle Errors ---
-
     /// The transaction bundle has already been processed and rejected previously.
     #[error("Bundle has already been processed and was rejected. Bundle ID: {bundle_id}")]
     BundleAlreadyProcessed { bundle_id: String },
@@ -107,13 +104,14 @@ pub enum Error {
     DeserializationError(String),
 
     // --- Voucher Lifecycle Errors ---
-
     /// The voucher is quarantined and cannot be transferred or used due to conflicts.
     #[error("Action aborted: The voucher is quarantined due to a detected double-spend conflict.")]
     VoucherInQuarantine,
 
     /// The requested voucher instance is not present in local storage.
-    #[error("Voucher with local instance ID '{0}' not found in wallet. It may have been fully spent, deleted, or transferred.")]
+    #[error(
+        "Voucher with local instance ID '{0}' not found in wallet. It may have been fully spent, deleted, or transferred."
+    )]
     VoucherNotFound(String),
 
     /// The operation requires an active voucher, but the voucher status is not active.
@@ -129,7 +127,9 @@ pub enum Error {
     NotTheCreator,
 
     /// Signatures cannot be removed because the voucher has already been spent or circulated.
-    #[error("Cannot remove signatures from a voucher that is already in circulation (has more than one transaction).")]
+    #[error(
+        "Cannot remove signatures from a voucher that is already in circulation (has more than one transaction)."
+    )]
     VoucherAlreadyInCirculation,
 
     /// The creator's signature is mandatory and cannot be removed.
@@ -137,11 +137,15 @@ pub enum Error {
     CannotRemoveCreatorSignature,
 
     /// Signatures can only be removed while the voucher is in draft/incomplete status.
-    #[error("Signatures can only be removed while the voucher is in status 'Incomplete'. Current status: {0:?}")]
+    #[error(
+        "Signatures can only be removed while the voucher is in status 'Incomplete'. Current status: {0:?}"
+    )]
     SignatureRemovalRequiresIncomplete(VoucherStatus),
 
     /// The voucher is locked until the specified timestamp.
-    #[error("Voucher is locked until '{until}'. Current time: '{now}'. Remaining wait: {wait_duration}.")]
+    #[error(
+        "Voucher is locked until '{until}'. Current time: '{now}'. Remaining wait: {wait_duration}."
+    )]
     VoucherLockedUntil {
         until: String,
         now: String,
@@ -149,61 +153,79 @@ pub enum Error {
     },
 
     // --- Security Seal & Rollback Guard Errors ---
-
     /// The local security seal (seal.json) is missing. Normal startup and transactions
     /// are not allowed. The user must start the recovery flow.
-    #[error("Security Alert: No local security seal found. Recovery is required to re-anchor the wallet.")]
+    #[error(
+        "Security Alert: No local security seal found. Recovery is required to re-anchor the wallet."
+    )]
     RequiresSealRecovery,
 
     /// The state_hash in the seal does not match the loaded OwnFingerprints store.
     /// Local storage was tampered with, corrupted, or reset via an old backup.
-    #[error("Critical Error: Wallet state manipulation or outdated backup detected. The local transaction data does not match the security seal.")]
+    #[error(
+        "Critical Error: Wallet state manipulation or outdated backup detected. The local transaction data does not match the security seal."
+    )]
     StateRollbackDetected,
 
     /// The hash chain of the remote seal does not match the local seal,
     /// indicating a serious multi-device conflict.
-    #[error("Sync Conflict: The hash chain of the remote seal does not align with the local seal, indicating a multi-device fork.")]
+    #[error(
+        "Sync Conflict: The hash chain of the remote seal does not align with the local seal, indicating a multi-device fork."
+    )]
     SealForkDetected,
 
     /// A fork was detected and the wallet is now persistently locked.
     /// No transactions can be received or sent.
     /// Only `recover_wallet_and_set_new_password` can lift this lock.
-    #[error("Security Lockdown: Wallet is locked due to a detected fork in the transaction history. Recovery required.")]
+    #[error(
+        "Security Lockdown: Wallet is locked due to a detected fork in the transaction history. Recovery required."
+    )]
     WalletLockedDueToFork,
 
     /// The wallet has been superseded by a handover or seed recovery on another device.
-    #[error("Security Notice: This wallet profile was transferred to another device (target epoch #{target_epoch}, is_seed_recovery: {is_seed_recovery}). Deactivated on this device.")]
+    #[error(
+        "Security Notice: This wallet profile was transferred to another device (target epoch #{target_epoch}, is_seed_recovery: {is_seed_recovery}). Deactivated on this device."
+    )]
     WalletSupersededByHandover {
         target_epoch: u32,
         is_seed_recovery: bool,
     },
 
     /// Concurrent active usage with the same seed and user prefix detected on another device without handover.
-    #[error("Security Lockdown: Concurrent clone detected! Another device has performed transactions with the exact same prefix without a handover.")]
+    #[error(
+        "Security Lockdown: Concurrent clone detected! Another device has performed transactions with the exact same prefix without a handover."
+    )]
     WalletConcurrentCloneDetected,
 
     /// Zone 2: Bundle timestamp is 5 minutes to 24 hours before the epoch_start_time.
     /// Potential double-spend trap. Requires explicit user confirmation.
-    #[error("Warning: This transaction occurred shortly before the recent wallet recovery. Confirm with force_accept_tolerance_bundle.")]
+    #[error(
+        "Warning: This transaction occurred shortly before the recent wallet recovery. Confirm with force_accept_tolerance_bundle."
+    )]
     BundleInRecoveryToleranceZone,
 
     /// Zone 3: Bundle timestamp is 24 hours to 28 days before the epoch_start_time.
     /// High risk of serious double-spending. Requires critical user confirmation.
-    #[error("CRITICAL WARNING: This transaction is up to 4 weeks old relative to the last recovery. High double-spend risk.")]
+    #[error(
+        "CRITICAL WARNING: This transaction is up to 4 weeks old relative to the last recovery. High double-spend risk."
+    )]
     BundleInExtendedRecoveryToleranceZone,
 
     /// Zone 4: Bundle timestamp is older than 28 days before the epoch_start_time.
     /// Hard rejection. No bypass possible.
-    #[error("Transaction Rejected: This transaction is too old relative to the last wallet recovery date. Permanently rejected.")]
+    #[error(
+        "Transaction Rejected: This transaction is too old relative to the last wallet recovery date. Permanently rejected."
+    )]
     BundlePredatesCurrentEpoch,
 
     /// Race condition protection: The acknowledge_seal_sync was called with a hash
     /// that no longer matches the latest local seal (new transaction during upload).
-    #[error("Seal sync race condition: A new transaction occurred during the upload. The acknowledgement is outdated.")]
+    #[error(
+        "Seal sync race condition: A new transaction occurred during the upload. The acknowledgement is outdated."
+    )]
     SealSyncRaceCondition,
 
     // --- Cryptographic & Key Errors ---
-
     /// Failed to retrieve or parse a public key from a user identity.
     #[error("User ID or Key Error: {0}")]
     KeyOrId(String),
@@ -229,7 +251,6 @@ pub enum Error {
     Ed25519(String),
 
     // --- Secure Container Errors ---
-
     /// The current user is not in the list of recipients for this container.
     #[error("The current user is not in the list of recipients for this container.")]
     NotAnIntendedRecipient,
@@ -239,7 +260,9 @@ pub enum Error {
     KeyDerivationError(String),
 
     /// Security violation: Plaintext encryption is not allowed for financial payloads.
-    #[error("Security violation: Plaintext encryption is not allowed for financial payloads (TransactionBundle).")]
+    #[error(
+        "Security violation: Plaintext encryption is not allowed for financial payloads (TransactionBundle)."
+    )]
     PlaintextNotAllowedForFinancialPayload,
 
     /// Password required for symmetric encryption.
@@ -251,7 +274,6 @@ pub enum Error {
     InvalidEncryptionConfig,
 
     // --- Voucher Manager / Business Logic Errors (flattened) ---
-
     /// Insufficient funds for the transaction.
     #[error("Insufficient funds: Available: {available}, Needed: {needed}")]
     InsufficientFunds { available: Decimal, needed: Decimal },
@@ -285,7 +307,6 @@ pub enum Error {
     VoucherManagerGeneric(String),
 
     // --- Session & Profile Errors (flattened from AppService layer) ---
-
     /// The requested profile folder or metadata could not be found.
     #[error("Profile not found: {0}")]
     ProfileNotFound(String),
@@ -303,7 +324,6 @@ pub enum Error {
     SessionNotActive(String),
 
     // --- System Errors ---
-
     /// JSON serialization/deserialization error.
     #[error("JSON Processing Error: {0}")]
     Json(String),
@@ -341,7 +361,6 @@ pub enum Error {
     NotImplemented(String),
 
     // --- Fingerprint & Proof specific typed errors (reduce Generic usage) ---
-
     /// Fingerprint creation or verification failed.
     #[error("Fingerprint error: {0}")]
     Fingerprint(String),
@@ -357,7 +376,9 @@ pub enum Error {
     /// A transaction committed and installed into local wallet state, but directory durability
     /// could not be confirmed (directory fsync failed after commit-marker rename).
     /// The outcome is uncertain; the new state is retained and replacement spend is prohibited.
-    #[error("Transaction outcome uncertain (transaction_id: {transaction_id}, generation: {recovered_generation}): {reason}")]
+    #[error(
+        "Transaction outcome uncertain (transaction_id: {transaction_id}, generation: {recovered_generation}): {reason}"
+    )]
     UncertainOutcome {
         reason: String,
         transaction_id: String,

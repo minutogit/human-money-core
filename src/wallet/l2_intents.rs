@@ -62,8 +62,7 @@ impl Wallet {
             .map(|v| v.as_slice())
             .unwrap_or(&[]);
 
-        let first_unconfirmed =
-            l2_gateway::first_unconfirmed_hop_index(voucher, &manifest, qcs)?;
+        let first_unconfirmed = l2_gateway::first_unconfirmed_hop_index(voucher, &manifest, qcs)?;
         let entries = l2_gateway::build_voucher_lock_batch(
             voucher,
             first_unconfirmed,
@@ -77,8 +76,7 @@ impl Wallet {
         }
 
         let created_at_ms = crate::services::utils::parse_timestamp_ms(&transaction.t_time)?;
-        let root_valid_until_ms =
-            crate::services::utils::parse_timestamp_ms(&voucher.valid_until)?;
+        let root_valid_until_ms = crate::services::utils::parse_timestamp_ms(&voucher.valid_until)?;
         let mut created_change_local_id = None;
         if transaction.sender_remaining_amount.is_some()
             && let Some((cid, _)) = self.voucher_store.vouchers.iter().find(|(k, v)| {

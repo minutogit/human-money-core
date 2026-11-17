@@ -19,15 +19,15 @@
 use human_money_core::test_utils;
 
 // Declare the test files as modules.
+pub mod concurrent_access_vulnerability;
 mod double_spend;
 mod double_spend_identification;
+pub mod forced_double_spend_stealth_vulnerability;
+mod identity_trap_audit;
 mod privacy_evasion;
+pub mod privacy_mode_compliance;
 mod root_account;
 mod standard_validation;
 mod state_and_collaboration;
 mod trap_verification;
 mod vulnerabilities;
-mod identity_trap_audit;
-pub mod forced_double_spend_stealth_vulnerability;
-pub mod privacy_mode_compliance;
-pub mod concurrent_access_vulnerability;

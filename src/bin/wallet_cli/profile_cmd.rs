@@ -304,8 +304,9 @@ pub fn handle_mnemonic(ctx: &CliContext, cmd: MnemonicCommand) -> Result<()> {
     match cmd {
         MnemonicCommand::Generate { words, lang } => {
             let lang_enum = parse_lang(&lang)?;
-            let mnemonic = AppService::generate_mnemonic(words, lang_enum)
-                .with_context(|| format!("Failed to generate {words}-word mnemonic in language '{lang}'"))?;
+            let mnemonic = AppService::generate_mnemonic(words, lang_enum).with_context(|| {
+                format!("Failed to generate {words}-word mnemonic in language '{lang}'")
+            })?;
 
             let data = MnemonicGenerated {
                 mnemonic: mnemonic.clone(),
@@ -427,7 +428,12 @@ pub fn handle_profile(ctx: &CliContext, cmd: ProfileCommand) -> Result<()> {
             profile_pos,
             offset,
             limit,
-        } => handle_events(ctx, resolve_profile_arg(profile, profile_pos)?, offset, limit),
+        } => handle_events(
+            ctx,
+            resolve_profile_arg(profile, profile_pos)?,
+            offset,
+            limit,
+        ),
     }
 }
 
@@ -783,7 +789,10 @@ fn handle_delete(ctx: &CliContext, profile_name: String) -> Result<()> {
     };
 
     ctx.output(&out, |d| {
-        println!("Profile '{}' ({}) was successfully deleted.", d.profile_name, d.folder_name);
+        println!(
+            "Profile '{}' ({}) was successfully deleted.",
+            d.profile_name, d.folder_name
+        );
     })
 }
 
@@ -822,23 +831,33 @@ fn handle_events(
 }
 
 fn resolve_profile_arg(profile: Option<String>, profile_pos: Option<String>) -> Result<String> {
-    profile
-        .or(profile_pos)
-        .ok_or_else(|| anyhow!("Profile name is required. Specify via `--profile <NAME>` or as positional argument."))
+    profile.or(profile_pos).ok_or_else(|| {
+        anyhow!(
+            "Profile name is required. Specify via `--profile <NAME>` or as positional argument."
+        )
+    })
 }
 
 fn resolve_name_arg(name: Option<String>, name_pos: Option<String>) -> Result<String> {
-    name
-        .or(name_pos)
-        .ok_or_else(|| anyhow!("Profile name is required. Specify via `--name <NAME>` or as positional argument."))
+    name.or(name_pos).ok_or_else(|| {
+        anyhow!("Profile name is required. Specify via `--name <NAME>` or as positional argument.")
+    })
 }
 
 fn format_address(addr: &Address) -> String {
-    let street_line = format!("{} {}", addr.street, addr.house_number).trim().to_string();
-    let city_line = format!("{} {}", addr.zip_code, addr.city).trim().to_string();
-    let parts: Vec<&str> = [street_line.as_str(), city_line.as_str(), addr.country.as_str()]
-        .into_iter()
-        .filter(|s| !s.is_empty())
-        .collect();
+    let street_line = format!("{} {}", addr.street, addr.house_number)
+        .trim()
+        .to_string();
+    let city_line = format!("{} {}", addr.zip_code, addr.city)
+        .trim()
+        .to_string();
+    let parts: Vec<&str> = [
+        street_line.as_str(),
+        city_line.as_str(),
+        addr.country.as_str(),
+    ]
+    .into_iter()
+    .filter(|s| !s.is_empty())
+    .collect();
     parts.join(", ")
 }

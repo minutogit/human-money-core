@@ -40,7 +40,6 @@ pub enum StorageError {
     StaleLock(String),
 
     // --- Typed replacements for former Generic(String) ---
-
     /// Item name contains traversal or is otherwise invalid.
     #[error("Invalid item name '{name}': {reason}")]
     InvalidItemName { name: String, reason: String },

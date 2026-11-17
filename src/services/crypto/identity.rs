@@ -2,13 +2,13 @@
 //!
 //! Contains User Identity (DID Key) parsing, validation, and prefix extraction.
 
-use std::convert::TryInto;
+use super::utils::get_hash;
+use crate::error::ValidationError;
 use curve25519_dalek::edwards::CompressedEdwardsY;
 use curve25519_dalek::traits::IsIdentity;
-use ed25519_dalek::{VerifyingKey as EdPublicKey, SignatureError};
+use ed25519_dalek::{SignatureError, VerifyingKey as EdPublicKey};
+use std::convert::TryInto;
 use thiserror::Error;
-use crate::error::ValidationError;
-use super::utils::get_hash;
 
 /// Sanitizes a user ID string by removing all whitespace characters.
 /// DID keys never contain spaces, tabs, or newlines, so this is always safe.
@@ -25,10 +25,18 @@ pub fn get_prefix_from_user_id(user_id: &str) -> Option<&str> {
         // Extract only the prefix part before the checksum (e.g., "prefix" from "prefix:checksum")
         if let Some(colon_pos) = prefix_part.rfind(':') {
             let prefix = &prefix_part[..colon_pos];
-            if prefix.is_empty() { None } else { Some(prefix) }
+            if prefix.is_empty() {
+                None
+            } else {
+                Some(prefix)
+            }
         } else {
             // No checksum format, just return the whole prefix part
-            if prefix_part.is_empty() { None } else { Some(prefix_part) }
+            if prefix_part.is_empty() {
+                None
+            } else {
+                Some(prefix_part)
+            }
         }
     } else {
         None // Root-Account (pure did:key)
@@ -155,9 +163,9 @@ pub fn validate_user_id(user_id: &str) -> bool {
             || prefix.starts_with('-')
             || prefix.ends_with('-')
             || prefix.contains("--"))
-        {
-            return false;
-        }
+    {
+        return false;
+    }
 
     let checksum_input = format!("{}{}", prefix, did_key_part);
     let expected_hash = get_hash(checksum_input.as_bytes());
@@ -191,7 +199,9 @@ pub enum GetPubkeyError {
     /// torsion-carrying). DH exchanges against such keys collapse to
     /// attacker-computable constants, so they must never enter key
     /// derivation (HMC-SEC-02-10 / SA02-01 invariant).
-    #[error("Identity key is not a prime-order group element (small-order or torsion-carrying point rejected)")]
+    #[error(
+        "Identity key is not a prime-order group element (small-order or torsion-carrying point rejected)"
+    )]
     NonPrimeOrderKey,
 }
 
@@ -267,8 +277,8 @@ pub fn get_pubkey_from_user_id(user_id: &str) -> Result<EdPublicKey, GetPubkeyEr
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::keys::generate_ed25519_keypair_for_tests;
+    use super::*;
 
     #[test]
     fn test_validate_user_id() {

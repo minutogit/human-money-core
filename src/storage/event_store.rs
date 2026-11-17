@@ -13,9 +13,7 @@ use std::fs;
 use super::{AuthMethod, StorageError};
 use crate::models::wallet_event::WalletEvent;
 use crate::services::crypto;
-use crate::storage::file_storage::{
-    EncryptedStorageContainer, FileStorage, EVENTS_DIR_NAME,
-};
+use crate::storage::file_storage::{EVENTS_DIR_NAME, EncryptedStorageContainer, FileStorage};
 
 type EventsStorageContainer = EncryptedStorageContainer;
 
@@ -44,14 +42,15 @@ fn merge_and_write_chunk(
     events_to_add: Vec<WalletEvent>,
 ) -> Result<(), StorageError> {
     let events_dir = storage.user_storage_path.join(EVENTS_DIR_NAME);
-    
+
     // Find all existing chunks for this month
     let mut matching_chunks = Vec::new();
     if events_dir.exists() && events_dir.is_dir() {
         if let Ok(entries) = fs::read_dir(&events_dir) {
             for entry in entries.flatten() {
                 let name = entry.file_name().to_string_lossy().into_owned();
-                if (name.starts_with(&format!("{}_", month)) || name == format!("{}.json.enc", month))
+                if (name.starts_with(&format!("{}_", month))
+                    || name == format!("{}.json.enc", month))
                     && name.ends_with(".json.enc")
                     && !name.ends_with(".tmp")
                 {
@@ -62,25 +61,30 @@ fn merge_and_write_chunk(
     }
     matching_chunks.sort();
 
-    let (chunk_file_name, mut all_events, _rotate_needed) = if let Some(last_chunk_name) = matching_chunks.last() {
-        let chunk_path = events_dir.join(last_chunk_name);
-        let c_bytes = fs::read(&chunk_path)?;
-        let c_container: EventsStorageContainer = serde_json::from_slice(&c_bytes)
-            .map_err(|e| StorageError::InvalidFormat(e.to_string()))?;
-        let c_decrypted = crypto::decrypt_data(file_key, &c_container.encrypted_store_payload)
-            .map_err(|e| StorageError::InvalidFormat(e.to_string()))?;
-        let events: Vec<WalletEvent> = serde_json::from_slice(&c_decrypted)
-            .map_err(|e| StorageError::InvalidFormat(e.to_string()))?;
+    let (chunk_file_name, mut all_events, _rotate_needed) =
+        if let Some(last_chunk_name) = matching_chunks.last() {
+            let chunk_path = events_dir.join(last_chunk_name);
+            let c_bytes = fs::read(&chunk_path)?;
+            let c_container: EventsStorageContainer = serde_json::from_slice(&c_bytes)
+                .map_err(|e| StorageError::InvalidFormat(e.to_string()))?;
+            let c_decrypted = crypto::decrypt_data(file_key, &c_container.encrypted_store_payload)
+                .map_err(|e| StorageError::InvalidFormat(e.to_string()))?;
+            let events: Vec<WalletEvent> = serde_json::from_slice(&c_decrypted)
+                .map_err(|e| StorageError::InvalidFormat(e.to_string()))?;
 
-        if events.len() >= MAX_CHUNK_EVENTS || c_bytes.len() >= MAX_CHUNK_BYTES {
-            let next_idx = matching_chunks.len() + 1;
-            (format!("{}_{:02}.json.enc", month, next_idx), Vec::new(), true)
+            if events.len() >= MAX_CHUNK_EVENTS || c_bytes.len() >= MAX_CHUNK_BYTES {
+                let next_idx = matching_chunks.len() + 1;
+                (
+                    format!("{}_{:02}.json.enc", month, next_idx),
+                    Vec::new(),
+                    true,
+                )
+            } else {
+                (last_chunk_name.clone(), events, false)
+            }
         } else {
-            (last_chunk_name.clone(), events, false)
-        }
-    } else {
-        (format!("{}.json.enc", month), Vec::new(), false)
-    };
+            (format!("{}.json.enc", month), Vec::new(), false)
+        };
 
     let existing_ids: HashSet<String> = all_events.iter().map(|e| e.event_id.clone()).collect();
     let new_unique = events_to_add
@@ -88,17 +92,17 @@ fn merge_and_write_chunk(
         .filter(|e| !existing_ids.contains(&e.event_id));
     all_events.extend(new_unique);
 
-    let e_bytes = serde_json::to_vec(&all_events)
-        .map_err(|e| StorageError::InvalidFormat(e.to_string()))?;
-    let e_payload = crypto::encrypt_data(file_key, &e_bytes)
-        .map_err(|e| StorageError::EncryptionFailed {
+    let e_bytes =
+        serde_json::to_vec(&all_events).map_err(|e| StorageError::InvalidFormat(e.to_string()))?;
+    let e_payload =
+        crypto::encrypt_data(file_key, &e_bytes).map_err(|e| StorageError::EncryptionFailed {
             reason: e.to_string(),
         })?;
     let e_container = EventsStorageContainer {
         encrypted_store_payload: e_payload,
     };
-    let e_container_bytes = serde_json::to_vec(&e_container)
-        .map_err(|e| StorageError::InvalidFormat(e.to_string()))?;
+    let e_container_bytes =
+        serde_json::to_vec(&e_container).map_err(|e| StorageError::InvalidFormat(e.to_string()))?;
 
     storage.write_atomic(
         format!("{}/{}", EVENTS_DIR_NAME, chunk_file_name),
@@ -190,7 +194,11 @@ pub(crate) fn load_events(
         }
 
         let to_take = std::cmp::min(remaining_limit, len - current_offset);
-        let page: Vec<_> = m_events.into_iter().skip(current_offset).take(to_take).collect();
+        let page: Vec<_> = m_events
+            .into_iter()
+            .skip(current_offset)
+            .take(to_take)
+            .collect();
 
         result.extend(page);
         remaining_limit -= to_take;

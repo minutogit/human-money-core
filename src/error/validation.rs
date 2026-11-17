@@ -31,7 +31,9 @@ pub enum StandardDefinitionError {
     /// signed, but its issuer identity does not match the caller's pinned
     /// issuer for this standard uuid (trust-on-first-use violation — the
     /// file was re-signed under a foreign key after installation).
-    #[error("The standard definition was re-signed by a different issuer than the pinned one (issuer pin violation).")]
+    #[error(
+        "The standard definition was re-signed by a different issuer than the pinned one (issuer pin violation)."
+    )]
     IssuerPinViolation,
     /// min_transfer_amount is invalid (non-positive, unparseable, or scale exceeds amount_decimal_places).
     #[error("Invalid min_transfer_amount in standard definition: {0}")]
@@ -173,7 +175,9 @@ pub enum ValidationError {
     TrapDataInvalid { t_id: String },
 
     /// The sender declared in the privacy_guard does not match the bundle sender.
-    #[error("Privacy Guard Integrity: Declared sender '{declared}' does not match bundle signer '{actual}'.")]
+    #[error(
+        "Privacy Guard Integrity: Declared sender '{declared}' does not match bundle signer '{actual}'."
+    )]
     MismatchedPrivacySenderId { declared: String, actual: String },
 
     /// The privacy_guard could not be decrypted or parsed.
@@ -215,7 +219,9 @@ pub enum ValidationError {
     InvalidContainerSignature,
 
     /// Mixed privacy modes in transaction bundle are forbidden.
-    #[error("Mixed privacy modes in transaction bundle are forbidden: a bundle cannot mix anonymous/stealth and public transaction chains.")]
+    #[error(
+        "Mixed privacy modes in transaction bundle are forbidden: a bundle cannot mix anonymous/stealth and public transaction chains."
+    )]
     MixedPrivacyModesInBundleForbidden,
 
     /// Error during signature decoding (e.g. Base58).
@@ -243,11 +249,15 @@ pub enum ValidationError {
     },
 
     /// A signer attempted to sign multiple times for the same role.
-    #[error("Duplicate signature found for signer: {signer_id}. A signer can only sign once per role.")]
+    #[error(
+        "Duplicate signature found for signer: {signer_id}. A signer can only sign once per role."
+    )]
     DuplicateSignature { signer_id: String },
 
     /// An identity (public key) was used multiple times as creator or signer, even if the ID differs.
-    #[error("Duplicate identity detected for signer: {signer_id}. The underlying cryptographic key is already in use for this voucher.")]
+    #[error(
+        "Duplicate identity detected for signer: {signer_id}. The underlying cryptographic key is already in use for this voucher."
+    )]
     DuplicateIdentityDetected { signer_id: String },
 
     /// A timestamp in the chain is not chronologically correct.
@@ -337,7 +347,9 @@ pub enum ValidationError {
     Json(String),
 
     /// A timestamp is too far in the future.
-    #[error("Rejection: {entity} '{id}' has a timestamp '{timestamp}' that is too far in the future (Limit: {limit}). Please wait {wait_duration} before importing.")]
+    #[error(
+        "Rejection: {entity} '{id}' has a timestamp '{timestamp}' that is too far in the future (Limit: {limit}). Please wait {wait_duration} before importing."
+    )]
     FutureTimestampRejected {
         entity: String,
         id: String,
@@ -347,7 +359,9 @@ pub enum ValidationError {
     },
 
     /// The voucher uses a name (currency or standard) that simulates test money, even though it is declared as real money.
-    #[error("Anti-Spoofing: Genuine voucher uses deceptive 'TEST' prefix in currency or standard name: {reason}")]
+    #[error(
+        "Anti-Spoofing: Genuine voucher uses deceptive 'TEST' prefix in currency or standard name: {reason}"
+    )]
     DeceptiveNaming { reason: String },
 
     // --- User ID & Identity validation errors ---
@@ -356,7 +370,9 @@ pub enum ValidationError {
     PrefixTooLong(usize),
 
     /// The prefix contains invalid characters.
-    #[error("Prefix contains invalid characters. Only lowercase letters (a-z), numbers (0-9), and hyphens (-) are allowed.")]
+    #[error(
+        "Prefix contains invalid characters. Only lowercase letters (a-z), numbers (0-9), and hyphens (-) are allowed."
+    )]
     InvalidPrefixChars,
 
     /// The prefix must not start or end with a hyphen.
@@ -368,13 +384,14 @@ pub enum ValidationError {
     PrefixHasConsecutiveSeparators,
 
     // --- Phase 4: Typed transaction / chain errors (replacing InvalidTransaction(String) ad-hoc) ---
-
     /// Init transaction must always have a sender_id (creator).
     #[error("Init transaction must always have a sender_id (creator).")]
     MissingInitSenderId,
 
     /// Transaction has recipient_id with leading/trailing whitespace (obfuscation attempt).
-    #[error("Transaction {t_id} has recipient_id with leading/trailing whitespace (obfuscation attempt).")]
+    #[error(
+        "Transaction {t_id} has recipient_id with leading/trailing whitespace (obfuscation attempt)."
+    )]
     RecipientWhitespace { t_id: String },
 
     /// Transaction has non-DID recipient in public mode.
@@ -414,7 +431,9 @@ pub enum ValidationError {
     TransferWithRemainingAmount,
 
     /// Split transaction must commit DISTINCT anchors for the receiver and change outputs.
-    #[error("Split transaction must commit DISTINCT anchors for the receiver and change outputs (anchor overlap detected).")]
+    #[error(
+        "Split transaction must commit DISTINCT anchors for the receiver and change outputs (anchor overlap detected)."
+    )]
     SplitAnchorOverlap,
 
     /// Split transaction must have a sender_remaining_amount.
@@ -422,11 +441,15 @@ pub enum ValidationError {
     SplitMissingRemainingAmount,
 
     /// Impossible split: sent amount plus remaining amount overflows max representable value.
-    #[error("Impossible split: sent amount ({sent}) plus remaining amount ({remaining}) overflows the maximum representable value.")]
+    #[error(
+        "Impossible split: sent amount ({sent}) plus remaining amount ({remaining}) overflows the maximum representable value."
+    )]
     SplitAmountOverflow { sent: String, remaining: String },
 
     /// Invalid split balance: previous balance does not equal sent + remaining.
-    #[error("Invalid split balance: previous balance ({previous}) does not equal sent amount ({sent}) + remaining amount ({remaining}).")]
+    #[error(
+        "Invalid split balance: previous balance ({previous}) does not equal sent amount ({sent}) + remaining amount ({remaining})."
+    )]
     InvalidSplitBalance {
         previous: String,
         sent: String,
@@ -494,11 +517,15 @@ pub enum ValidationError {
     VoucherMustHaveInitTransaction,
 
     /// Payment rejected: transaction carries an SST trap shard but no privacy guard (R5).
-    #[error("Payment rejected: transaction carries an SST trap shard but no privacy guard with the private witness (R5 fail-closed handover enforcement).")]
+    #[error(
+        "Payment rejected: transaction carries an SST trap shard but no privacy guard with the private witness (R5 fail-closed handover enforcement)."
+    )]
     TrapWithoutPrivacyGuard,
 
     /// Payment rejected: transaction carries a trap shard but private SST witness is incomplete.
-    #[error("Payment rejected: transaction carries a trap shard but the private SST witness or input ownership opening is incomplete.")]
+    #[error(
+        "Payment rejected: transaction carries a trap shard but the private SST witness or input ownership opening is incomplete."
+    )]
     IncompleteSstWitness,
 
     /// Payment rejected: missing sender_ephemeral_pub for SST witness check.
@@ -518,7 +545,6 @@ pub enum ValidationError {
     SstWitnessVerificationFailed { reason: String },
 
     // --- Phase 4: Typed L2 gateway errors (replacing Error::ValidationFailed ad-hoc) ---
-
     /// Invalid server public key.
     #[error("Invalid server public key")]
     InvalidServerPublicKey,
@@ -528,7 +554,9 @@ pub enum ValidationError {
     ServerSignatureInvalid,
 
     /// Voucher ID mix-up: L2 server reports proof for a different voucher.
-    #[error("Voucher ID Mix-up erkannt: L2-Server meldet Beweis für einen anderen Gutschein ({found} != {expected})")]
+    #[error(
+        "Voucher ID Mix-up erkannt: L2-Server meldet Beweis für einen anderen Gutschein ({found} != {expected})"
+    )]
     VoucherIdMixup { found: String, expected: String },
 
     /// Invalid ephemeral key in lock entry.
@@ -540,7 +568,9 @@ pub enum ValidationError {
     InvalidL2Proof,
 
     /// Foreign key proof: L2 server reports double-spend with foreign key.
-    #[error("Gefälschter Beweis erkannt: L2-Server meldet Double-Spend mit einem fremden Key ({actual} != {expected})")]
+    #[error(
+        "Gefälschter Beweis erkannt: L2-Server meldet Double-Spend mit einem fremden Key ({actual} != {expected})"
+    )]
     ForeignKeyProof { actual: String, expected: String },
 
     /// L2 server rejected request.
@@ -550,26 +580,44 @@ pub enum ValidationError {
     #[error("Hop limit exceeded: depth {depth} exceeds maximum path depth {max}.")]
     HopLimitExceeded { depth: usize, max: usize },
 
-    #[error("Split forbidden in consolidation zone: depth {depth} exceeds max split depth {max_split_depth}.")]
-    SplitForbiddenInConsolidationZone { depth: usize, max_split_depth: usize },
+    #[error(
+        "Split forbidden in consolidation zone: depth {depth} exceeds max split depth {max_split_depth}."
+    )]
+    SplitForbiddenInConsolidationZone {
+        depth: usize,
+        max_split_depth: usize,
+    },
 
-    #[error("Issuer recirculation forbidden: issuer re-entry at depth {depth} exceeds threshold {threshold}.")]
+    #[error(
+        "Issuer recirculation forbidden: issuer re-entry at depth {depth} exceeds threshold {threshold}."
+    )]
     IssuerRecirculationForbidden { depth: usize, threshold: usize },
 
-    #[error("Minimum transfer amount violated: amount {amount} is less than minimum allowed {min_allowed}.")]
+    #[error(
+        "Minimum transfer amount violated: amount {amount} is less than minimum allowed {min_allowed}."
+    )]
     MinTransferAmountViolated { amount: String, min_allowed: String },
 
-    #[error("Terminal state: Transaction at depth {depth} is forbidden because voucher was already redeemed at depth {redeem_depth}.")]
+    #[error(
+        "Terminal state: Transaction at depth {depth} is forbidden because voucher was already redeemed at depth {redeem_depth}."
+    )]
     TransactionAfterRedeemForbidden { depth: usize, redeem_depth: usize },
 
     #[error("Invalid redeem recipient: expected creator '{creator}', found '{recipient}'.")]
     InvalidRedeemRecipient { recipient: String, creator: String },
 
-    #[error("Consolidation zone: Transaction at depth {depth} (threshold: {threshold}) to creator must be of type 'redeem'.")]
+    #[error(
+        "Consolidation zone: Transaction at depth {depth} (threshold: {threshold}) to creator must be of type 'redeem'."
+    )]
     RedeemRequiredInConsolidationZone { depth: usize, threshold: usize },
 
-    #[error("Expired issuance: Transfer to creator with valid_until '{valid_until}' (min required: '{min_required}') must be of type 'redeem'.")]
-    RedeemRequiredForExpiredIssuance { valid_until: String, min_required: String },
+    #[error(
+        "Expired issuance: Transfer to creator with valid_until '{valid_until}' (min required: '{min_required}') must be of type 'redeem'."
+    )]
+    RedeemRequiredForExpiredIssuance {
+        valid_until: String,
+        min_required: String,
+    },
 }
 
 impl From<GetPubkeyError> for ValidationError {

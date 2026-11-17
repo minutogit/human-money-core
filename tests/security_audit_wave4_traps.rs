@@ -108,9 +108,8 @@
 //!   proof of the missing cap.
 
 use ed25519_dalek::SigningKey;
-use human_money_core::models::conflict::{
-    ProofOfDoubleSpend, TransactionFingerprint, TrustStatus,
-};
+use human_money_core::NewVoucherData;
+use human_money_core::models::conflict::{ProofOfDoubleSpend, TransactionFingerprint, TrustStatus};
 use human_money_core::models::profile::PublicProfile;
 use human_money_core::models::voucher::{TrapData, ValueDefinition};
 use human_money_core::services::conflict_manager::{
@@ -121,9 +120,8 @@ use human_money_core::services::crypto::identity::get_prefix_from_user_id;
 use human_money_core::services::crypto::keys::derive_ephemeral_key_pair;
 use human_money_core::services::crypto::sign_ed25519;
 use human_money_core::services::trap_manager::generate_sst_trap;
-use human_money_core::NewVoucherData;
 use human_money_core::services::voucher_validation::validate_voucher_against_standard;
-use human_money_core::test_utils::{create_test_wallet, ACTORS};
+use human_money_core::test_utils::{ACTORS, create_test_wallet};
 use rand::RngCore;
 
 /// Proposed inbound admission bound, symmetric to the existing outbound cap
@@ -152,8 +150,7 @@ fn random_b58_32() -> String {
 #[test]
 fn wh4_01_201_import_rejects_unverified_ephemeral_offender_claims() {
     let (mut wallet, _identity) =
-        create_test_wallet("wave4-201", "w4-201".to_string())
-            .expect("fresh witness wallet");
+        create_test_wallet("wave4-201", "w4-201".to_string()).expect("fresh witness wallet");
 
     // Victim ephemeral key: public data present in every spend fingerprint.
     let victim_eph = fresh_key();
@@ -172,10 +169,7 @@ fn wh4_01_201_import_rejects_unverified_ephemeral_offender_claims() {
         rand::thread_rng().fill_bytes(&mut r);
         let mut s = [0u8; 32];
         rand::thread_rng().fill_bytes(&mut s);
-        (
-            bs58::encode(r).into_string(),
-            bs58::encode(s).into_string(),
-        )
+        (bs58::encode(r).into_string(), bs58::encode(s).into_string())
     };
     let make_tx = |t_id: String| {
         let (trap_r, trap_s) = forge_shard();
@@ -225,8 +219,7 @@ fn wh4_01_201_import_rejects_unverified_ephemeral_offender_claims() {
     // at minimum — the record persists WITHOUT any offender linkage intact so
     // no reputational weight can attach to the claimed key.
     assert!(
-        import_result.is_err()
-            || !matches!(reputation, TrustStatus::KnownOffender(_)),
+        import_result.is_err() || !matches!(reputation, TrustStatus::KnownOffender(_)),
         "AUDIT-W4-TRAP-201: fabricated `ephemeral:` soft-proof claim without \
          ANY cryptographic evidence gained persistent offender linkage \
          (import_result={:?}, reputation={:?}, persisted_conflicts={}). \
@@ -249,8 +242,7 @@ fn wh4_01_201_import_rejects_unverified_ephemeral_offender_claims() {
 
 #[test]
 fn wh4_01_202_trap_bearing_init_must_not_classify_as_spend_claim() {
-    let (standard_def, standard_hash) =
-        &*human_money_core::test_utils::FREETALER_STANDARD;
+    let (standard_def, standard_hash) = &*human_money_core::test_utils::FREETALER_STANDARD;
 
     // Minimal honest voucher (init-only), authored by the attacker.
     let mut voucher = human_money_core::models::voucher::Voucher::create_with_key(
@@ -294,9 +286,15 @@ fn wh4_01_202_trap_bearing_init_must_not_classify_as_spend_claim() {
     let throwaway = fresh_key();
     let eph_bytes = human_money_core::test_utils::bound_test_point(&throwaway);
     let init_t_id = voucher.transactions[0].t_id.clone();
-    let (trap, _) =
-        generate_sst_trap(&throwaway, &attacker_ds_tag, &eph_bytes, &init_t_id, "", &[0u8; 32])
-            .expect("genuine shard pair");
+    let (trap, _) = generate_sst_trap(
+        &throwaway,
+        &attacker_ds_tag,
+        &eph_bytes,
+        &init_t_id,
+        "",
+        &[0u8; 32],
+    )
+    .expect("genuine shard pair");
     voucher.transactions[0].trap_data = Some(trap);
 
     let resigned = human_money_core::test_utils::resign_transaction_ext(
@@ -313,9 +311,8 @@ fn wh4_01_202_trap_bearing_init_must_not_classify_as_spend_claim() {
 
     // Actual pipeline behavior on the crafted voucher.
     let validation_result = validate_voucher_against_standard(&voucher, standard_def);
-    let fingerprint =
-        create_fingerprint_for_transaction(&voucher.transactions[0], &voucher)
-            .expect("fingerprint creation for init tx");
+    let fingerprint = create_fingerprint_for_transaction(&voucher.transactions[0], &voucher)
+        .expect("fingerprint creation for init tx");
     let spend_typed = !is_init_fingerprint(&fingerprint);
     // Masquerade quality probe: does this fingerprint carry a verifiable V3
     // authorship signature under its own claimed tag? (Diagnostic only;
@@ -349,8 +346,7 @@ fn wh4_01_203_foreign_ingress_admission_must_be_capacity_bounded() {
     const N: usize = 2000;
 
     let (mut wallet, _identity) =
-        create_test_wallet("wave4-203", "w4-203".to_string())
-            .expect("fresh receiving wallet");
+        create_test_wallet("wave4-203", "w4-203".to_string()).expect("fresh receiving wallet");
 
     // Attacker hand-signs N well-formed fingerprints sharing ONE
     // attacker-chosen ds_tag with distinct t_ids and valid-format-but-
@@ -398,15 +394,11 @@ fn wh4_01_203_foreign_ingress_admission_must_be_capacity_bounded() {
     );
 
     // Gossip-style transport blob keyed by the attacker-chosen bucket.
-    let blob = serde_json::to_vec(&std::collections::HashMap::from([(
-        ds_tag.clone(),
-        fps,
-    )]))
-    .expect("serialize export blob");
+    let blob = serde_json::to_vec(&std::collections::HashMap::from([(ds_tag.clone(), fps)]))
+        .expect("serialize export blob");
 
-    let accepted =
-        import_foreign_fingerprints(&mut wallet.known_fingerprints, &blob)
-            .expect("import must not error");
+    let accepted = import_foreign_fingerprints(&mut wallet.known_fingerprints, &blob)
+        .expect("import must not error");
     let bucket_len = wallet
         .known_fingerprints
         .foreign_fingerprints

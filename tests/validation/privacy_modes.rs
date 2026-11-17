@@ -1,9 +1,8 @@
-
 use human_money_core::services::crypto::get_hash;
 use human_money_core::services::utils::get_current_timestamp;
 use human_money_core::services::voucher_validation::validate_voucher_against_standard;
 use human_money_core::test_utils::setup_voucher_with_one_tx;
-use human_money_core::{to_canonical_json, Transaction};
+use human_money_core::{Transaction, to_canonical_json};
 
 #[test]
 fn test_public_mode_enforcement() {
@@ -11,9 +10,13 @@ fn test_public_mode_enforcement() {
         setup_voucher_with_one_tx();
     let mut standard = standard_ref.clone();
 
-    standard.immutable.features.privacy_mode = human_money_core::models::voucher_standard_definition::PrivacyMode::Public;
+    standard.immutable.features.privacy_mode =
+        human_money_core::models::voucher_standard_definition::PrivacyMode::Public;
     // Set matching validity in standard to satisfy validation checks
-    standard.immutable.issuance.issuance_minimum_validity_duration = "P3Y".to_string();
+    standard
+        .immutable
+        .issuance
+        .issuance_minimum_validity_duration = "P3Y".to_string();
     // Re-hash standard
     let mut std_no_sig = standard.clone();
     std_no_sig.signature = None;
@@ -46,10 +49,7 @@ fn test_public_mode_enforcement() {
     let genesis_prev_hash = {
         let v_id_bytes = bs58::decode(&new_voucher_id).into_vec().unwrap();
         let v_nonce_bytes = bs58::decode(&voucher.voucher_nonce).into_vec().unwrap();
-        human_money_core::services::crypto::get_hash_from_slices(&[
-            &v_id_bytes,
-            &v_nonce_bytes,
-        ])
+        human_money_core::services::crypto::get_hash_from_slices(&[&v_id_bytes, &v_nonce_bytes])
     };
     voucher.transactions[0].prev_hash = genesis_prev_hash;
     let genesis_hash = get_hash(to_canonical_json(&voucher.transactions[0]).unwrap());
@@ -94,7 +94,8 @@ fn test_private_mode_enforcement() {
         setup_voucher_with_one_tx();
     let mut standard = standard_ref.clone();
 
-    standard.immutable.features.privacy_mode = human_money_core::models::voucher_standard_definition::PrivacyMode::Stealth;
+    standard.immutable.features.privacy_mode =
+        human_money_core::models::voucher_standard_definition::PrivacyMode::Stealth;
 
     let mut std_no_sig = standard.clone();
     std_no_sig.signature = None;
@@ -122,10 +123,7 @@ fn test_private_mode_enforcement() {
     let genesis_prev_hash = {
         let v_id_bytes = bs58::decode(&new_voucher_id).into_vec().unwrap();
         let v_nonce_bytes = bs58::decode(&voucher.voucher_nonce).into_vec().unwrap();
-        human_money_core::services::crypto::get_hash_from_slices(&[
-            &v_id_bytes,
-            &v_nonce_bytes,
-        ])
+        human_money_core::services::crypto::get_hash_from_slices(&[&v_id_bytes, &v_nonce_bytes])
     };
     voucher.transactions[0].prev_hash = genesis_prev_hash;
 
@@ -138,7 +136,7 @@ fn test_private_mode_enforcement() {
         prev_hash: genesis_hash,
         t_time: get_current_timestamp(),
         t_type: "transfer".to_string(),
-        amount, // Must match exactly
+        amount,          // Must match exactly
         sender_id: None, // Correct for Private
         recipient_id: human_money_core::models::voucher::ANONYMOUS_ID.to_string(), // Correct for Private
         sender_ephemeral_pub: Some(secret_key.to_string()), // Reveals key -> Links to Init
@@ -179,7 +177,8 @@ fn test_flexible_mode_hybrid_behavior() {
         setup_voucher_with_one_tx();
     let mut standard = standard_ref.clone();
 
-    standard.immutable.features.privacy_mode = human_money_core::models::voucher_standard_definition::PrivacyMode::Flexible;
+    standard.immutable.features.privacy_mode =
+        human_money_core::models::voucher_standard_definition::PrivacyMode::Flexible;
     let mut std_no_sig = standard.clone();
     std_no_sig.signature = None;
     let new_hash = get_hash(to_canonical_json(&std_no_sig.immutable).unwrap());
@@ -204,10 +203,7 @@ fn test_flexible_mode_hybrid_behavior() {
     let genesis_prev_hash = {
         let v_id_bytes = bs58::decode(&new_voucher_id).into_vec().unwrap();
         let v_nonce_bytes = bs58::decode(&voucher.voucher_nonce).into_vec().unwrap();
-        human_money_core::services::crypto::get_hash_from_slices(&[
-            &v_id_bytes,
-            &v_nonce_bytes,
-        ])
+        human_money_core::services::crypto::get_hash_from_slices(&[&v_id_bytes, &v_nonce_bytes])
     };
     voucher.transactions[0].prev_hash = genesis_prev_hash;
     let genesis_hash = get_hash(to_canonical_json(&voucher.transactions[0]).unwrap());

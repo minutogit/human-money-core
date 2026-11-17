@@ -5,14 +5,14 @@
 //! handling of conflicts such as double-spending.
 
 use human_money_core::{
-    VoucherStatus,
+    NewVoucherData, VoucherStatus,
     app_service::AppService,
     models::{
         conflict::{ProofOfDoubleSpend, ResolutionEndorsement},
         profile::PublicProfile,
         voucher::ValueDefinition,
     },
-    services::crypto, NewVoucherData,
+    services::crypto,
     test_utils::{ACTORS, FREETALER_STANDARD, create_test_bundle, generate_signed_standard_toml},
 };
 
@@ -35,7 +35,10 @@ fn create_mock_proof_of_double_spend(
         proof_id: crypto::get_hash(offender_id), // Dummy ID for test
         offender_id: offender_id.to_string(),
         suspected_identity: None,
-        conflicting_transactions: vec![human_money_core::models::voucher::Transaction::default(), human_money_core::models::voucher::Transaction::default()],
+        conflicting_transactions: vec![
+            human_money_core::models::voucher::Transaction::default(),
+            human_money_core::models::voucher::Transaction::default(),
+        ],
         reporter_id: victim_id.to_string(),
         resolutions,
         fork_point_prev_hash: "dummy_hash".to_string(),
@@ -64,7 +67,9 @@ fn api_app_service_full_conflict_resolution_workflow() {
     let (mut service_victim, _) =
         test_utils::setup_service_with_profile(dir_victim.path(), victim, "Victim", password);
     service_victim.unlock_session(password, 60).unwrap();
-    let id_victim = service_victim.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let id_victim = service_victim
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
 
     // --- 2. Create proof in Reporter wallet ---
     let proof = create_mock_proof_of_double_spend("offender-xyz", &id_victim, None);
@@ -72,13 +77,16 @@ fn api_app_service_full_conflict_resolution_workflow() {
 
     // Internal test helper function to place the proof directly into the store.
     let (wallet, _identity) = service_reporter.get_unlocked_mut_for_test();
-    use human_money_core::models::conflict::{ProofStoreEntry, ConflictRole};
-    wallet
-        .proof_store
-        .proofs
-        .insert(proof.proof_id.clone(), ProofStoreEntry { 
-            proof: proof.clone(), local_override: false, local_note: None, conflict_role: ConflictRole::Witness 
-        });
+    use human_money_core::models::conflict::{ConflictRole, ProofStoreEntry};
+    wallet.proof_store.proofs.insert(
+        proof.proof_id.clone(),
+        ProofStoreEntry {
+            proof: proof.clone(),
+            local_override: false,
+            local_note: None,
+            conflict_role: ConflictRole::Witness,
+        },
+    );
 
     // --- 3. Action 1 (Reporter): List conflict as unresolved ---
     let conflicts_before = service_reporter.list_conflicts().unwrap();
@@ -87,14 +95,16 @@ fn api_app_service_full_conflict_resolution_workflow() {
 
     // --- 4. Action 2 (Victim): Create resolution endorsement ---
     let (wallet_victim, _identity_victim) = service_victim.get_unlocked_mut_for_test();
-    let proof_for_victim =
-        create_mock_proof_of_double_spend("offender-xyz", &id_victim, None);
-    wallet_victim
-        .proof_store
-        .proofs
-        .insert(proof_for_victim.proof_id.clone(), ProofStoreEntry { 
-            proof: proof_for_victim, local_override: false, local_note: None, conflict_role: ConflictRole::Witness 
-        });
+    let proof_for_victim = create_mock_proof_of_double_spend("offender-xyz", &id_victim, None);
+    wallet_victim.proof_store.proofs.insert(
+        proof_for_victim.proof_id.clone(),
+        ProofStoreEntry {
+            proof: proof_for_victim,
+            local_override: false,
+            local_note: None,
+            conflict_role: ConflictRole::Witness,
+        },
+    );
 
     let endorsement = service_victim
         .create_resolution_endorsement(&proof_id, Some("We settled this.".to_string()))
@@ -108,7 +118,12 @@ fn api_app_service_full_conflict_resolution_workflow() {
     // --- 6. Action 4 (Final check): Verify persistence ---
     let mut service_checker = AppService::new(dir_reporter.path()).unwrap();
     service_checker
-        .login(&profile_reporter.folder_name, password, false, "test-id".to_string())
+        .login(
+            &profile_reporter.folder_name,
+            password,
+            false,
+            "test-id".to_string(),
+        )
         .unwrap();
     let conflicts_after = service_checker.list_conflicts().unwrap();
     assert_eq!(conflicts_after.len(), 1);
@@ -130,15 +145,30 @@ fn api_app_service_conflict_api_fails_when_locked() {
 
     let res_list = service.list_conflicts();
     assert!(res_list.is_err());
-    assert!(res_list.unwrap_err().to_string().contains("Wallet is locked"));
+    assert!(
+        res_list
+            .unwrap_err()
+            .to_string()
+            .contains("Wallet is locked")
+    );
 
     let res_get = service.get_proof_of_double_spend(fake_proof_id);
     assert!(res_get.is_err());
-    assert!(res_get.unwrap_err().to_string().contains("Wallet is locked"));
+    assert!(
+        res_get
+            .unwrap_err()
+            .to_string()
+            .contains("Wallet is locked")
+    );
 
     let res_create = service.create_resolution_endorsement(fake_proof_id, None);
     assert!(res_create.is_err());
-    assert!(res_create.unwrap_err().to_string().contains("Wallet is locked"));
+    assert!(
+        res_create
+            .unwrap_err()
+            .to_string()
+            .contains("Wallet is locked")
+    );
 
     let dummy_endorsement = ResolutionEndorsement {
         endorsement_id: "".to_string(),
@@ -150,7 +180,12 @@ fn api_app_service_conflict_api_fails_when_locked() {
     };
     let res_import = service.import_resolution_endorsement(dummy_endorsement, Some(password));
     assert!(res_import.is_err());
-    assert!(res_import.unwrap_err().to_string().contains("Wallet is locked"));
+    assert!(
+        res_import
+            .unwrap_err()
+            .to_string()
+            .contains("Wallet is locked")
+    );
 }
 
 /// Test 1.1: Tests reactive double-spend detection via "Earliest Wins" heuristic.
@@ -167,14 +202,21 @@ fn api_wallet_reactive_double_spend_earliest_wins() {
     let (mut service_david, _) =
         test_utils::setup_service_with_profile(dir_david.path(), david, "David", "pwd");
     service_david.unlock_session("pwd", 60).unwrap();
-    let id_alice = service_alice.with_wallet(|w| w.get_user_id().to_string()).unwrap();
-    let id_david = service_david.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let id_alice = service_alice
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
+    let id_david = service_david
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
     let identity_alice = alice.identity.clone();
     let freetaler_standard_toml =
         generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
     let (standard, _) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
     let mut standards_map = HashMap::new();
-    standards_map.insert(standard.immutable.identity.uuid.clone(), freetaler_standard_toml.clone());
+    standards_map.insert(
+        standard.immutable.identity.uuid.clone(),
+        freetaler_standard_toml.clone(),
+    );
 
     // --- 2. Alice creates a voucher (V1) ---
     let voucher_v1 = service_alice
@@ -233,7 +275,9 @@ fn api_wallet_reactive_double_spend_earliest_wins() {
     );
     let mut voucher_bob = voucher_v1.clone();
     voucher_bob.transactions.push(tx_bob);
-    let bundle_bob = test_utils::create_test_bundle(&identity_alice, vec![voucher_bob], &id_david, None).unwrap();
+    let bundle_bob =
+        test_utils::create_test_bundle(&identity_alice, vec![voucher_bob], &id_david, None)
+            .unwrap();
 
     // Bundle Charlie (later timestamp)
     let tx_charlie_raw = Transaction {
@@ -256,7 +300,8 @@ fn api_wallet_reactive_double_spend_earliest_wins() {
     let mut voucher_charlie = voucher_v1.clone();
     voucher_charlie.transactions.push(tx_charlie);
     let bundle_charlie =
-        test_utils::create_test_bundle(&identity_alice, vec![voucher_charlie], &id_david, None).unwrap();
+        test_utils::create_test_bundle(&identity_alice, vec![voucher_charlie], &id_david, None)
+            .unwrap();
 
     // --- 4. David receives the later bundle first (Charlie) ---
     human_money_core::set_signature_bypass(true);
@@ -328,14 +373,21 @@ fn api_wallet_reactive_double_spend_identical_timestamps() {
     let (mut service_david, _) =
         test_utils::setup_service_with_profile(dir_david.path(), david, "David", "pwd");
     service_david.unlock_session("pwd", 60).unwrap();
-    let id_alice = service_alice.with_wallet(|w| w.get_user_id().to_string()).unwrap();
-    let id_david = service_david.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let id_alice = service_alice
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
+    let id_david = service_david
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
     let identity_alice = alice.identity.clone();
     let freetaler_standard_toml =
         generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
     let (standard, _) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
     let mut standards_map = HashMap::new();
-    standards_map.insert(standard.immutable.identity.uuid.clone(), freetaler_standard_toml.clone());
+    standards_map.insert(
+        standard.immutable.identity.uuid.clone(),
+        freetaler_standard_toml.clone(),
+    );
 
     let voucher_v1 = service_alice
         .create_new_voucher(
@@ -378,7 +430,10 @@ fn api_wallet_reactive_double_spend_identical_timestamps() {
         sender_ephemeral_pub: Some(alice_holder_pub.clone()),
         ..Default::default()
     };
-    let v_id = human_money_core::services::l2_gateway::calculate_layer2_voucher_id(&voucher_v1.transactions[0]).unwrap();
+    let v_id = human_money_core::services::l2_gateway::calculate_layer2_voucher_id(
+        &voucher_v1.transactions[0],
+    )
+    .unwrap();
     let tx_a = test_utils::resign_transaction_with_privacy(
         tx_a_raw,
         &identity_alice.signing_key,
@@ -464,17 +519,23 @@ fn api_wallet_save_and_load_fidelity() {
     let dir = tempdir().unwrap();
     let test_user = &ACTORS.test_user;
     let password = "a-very-secure-password";
-    let freetaler_toml = generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+    let freetaler_toml =
+        generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
     let (freetaler_standard, _) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
     let mut standards_map = HashMap::new();
-    standards_map.insert(freetaler_standard.immutable.identity.uuid.clone(), freetaler_toml.clone());
+    standards_map.insert(
+        freetaler_standard.immutable.identity.uuid.clone(),
+        freetaler_toml.clone(),
+    );
 
     // --- 2. Put Wallet A into a complex state ---
     {
         let (mut service_a, _) =
             test_utils::setup_service_with_profile(dir.path(), test_user, "Test User A", password);
         service_a.unlock_session(password, 60).unwrap();
-        let id_a = service_a.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+        let id_a = service_a
+            .with_wallet(|w| w.get_user_id().to_string())
+            .unwrap();
         service_a
             .create_new_voucher(
                 &freetaler_toml,
@@ -514,12 +575,15 @@ fn api_wallet_save_and_load_fidelity() {
             }],
             notes: None,
             sender_profile_name: None,
-        use_privacy_mode: None,
-        wot_sync_json: None,
-        contact_card_json: None,
+            use_privacy_mode: None,
+            wot_sync_json: None,
+            contact_card_json: None,
         };
         let mut standards_toml = std::collections::HashMap::new();
-        standards_toml.insert(freetaler_standard.immutable.identity.uuid.clone(), freetaler_toml.clone());
+        standards_toml.insert(
+            freetaler_standard.immutable.identity.uuid.clone(),
+            freetaler_toml.clone(),
+        );
         service_a
             .create_transfer_bundle(request, &standards_toml, None, Some(password))
             .unwrap();
@@ -531,7 +595,9 @@ fn api_wallet_save_and_load_fidelity() {
             let (mut service_bob, _) =
                 test_utils::setup_service_with_profile(dir_bob.path(), bob, "Bob", "pwd");
             service_bob.unlock_session("pwd", 60).unwrap();
-            let id_bob = service_bob.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+            let id_bob = service_bob
+                .with_wallet(|w| w.get_user_id().to_string())
+                .unwrap();
             service_bob
                 .create_new_voucher(
                     &freetaler_toml,
@@ -563,13 +629,16 @@ fn api_wallet_save_and_load_fidelity() {
                 }],
                 notes: None,
                 sender_profile_name: None,
-        use_privacy_mode: None,
-        wot_sync_json: None,
-        contact_card_json: None,
+                use_privacy_mode: None,
+                wot_sync_json: None,
+                contact_card_json: None,
             };
 
             let mut standards_toml = std::collections::HashMap::new();
-            standards_toml.insert(freetaler_standard.immutable.identity.uuid.clone(), freetaler_toml.clone());
+            standards_toml.insert(
+                freetaler_standard.immutable.identity.uuid.clone(),
+                freetaler_toml.clone(),
+            );
 
             let human_money_core::wallet::CreateBundleResult { bundle_bytes, .. } = service_bob
                 .create_transfer_bundle(request, &standards_toml, None, Some("pwd"))
@@ -577,7 +646,13 @@ fn api_wallet_save_and_load_fidelity() {
             bundle_bytes
         };
         service_a
-            .receive_bundle(&transfer_back_bundle, &standards_map, None, Some(password), false)
+            .receive_bundle(
+                &transfer_back_bundle,
+                &standards_map,
+                None,
+                Some(password),
+                false,
+            )
             .unwrap();
 
         // --- Step B: Full transfer ---
@@ -598,12 +673,15 @@ fn api_wallet_save_and_load_fidelity() {
             }],
             notes: None,
             sender_profile_name: None,
-        use_privacy_mode: None,
-        wot_sync_json: None,
-        contact_card_json: None,
+            use_privacy_mode: None,
+            wot_sync_json: None,
+            contact_card_json: None,
         };
         let mut standards_toml = std::collections::HashMap::new();
-        standards_toml.insert(freetaler_standard.immutable.identity.uuid.clone(), freetaler_toml.clone());
+        standards_toml.insert(
+            freetaler_standard.immutable.identity.uuid.clone(),
+            freetaler_toml.clone(),
+        );
         service_a
             .create_transfer_bundle(request, &standards_toml, None, Some(password))
             .unwrap();
@@ -613,7 +691,12 @@ fn api_wallet_save_and_load_fidelity() {
     let mut service_b = AppService::new(dir.path()).unwrap();
     let profile_b = service_b.list_profiles().unwrap().pop().unwrap();
     service_b
-        .login(&profile_b.folder_name, password, false, "test-id".to_string())
+        .login(
+            &profile_b.folder_name,
+            password,
+            false,
+            "test-id".to_string(),
+        )
         .expect("Login for service_b should succeed");
 
     // --- 4. Assertions ---
@@ -667,7 +750,9 @@ fn test_create_voucher_adds_exactly_one_instance() {
     let (mut app_service, _) =
         test_utils::setup_service_with_profile(dir.path(), test_user, "Test User", password);
     app_service.unlock_session(password, 60).unwrap();
-    let user_id = app_service.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let user_id = app_service
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
 
     let initial_summaries = app_service
         .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
@@ -678,7 +763,8 @@ fn test_create_voucher_adds_exactly_one_instance() {
         "Wallet should be empty at the beginning"
     );
 
-    let standard_toml = generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+    let standard_toml =
+        generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
 
     let voucher_data = NewVoucherData {
         creator_profile: PublicProfile {
@@ -728,9 +814,12 @@ fn test_create_voucher_is_transactional_on_save_failure() {
         correct_password,
     );
     app_service.unlock_session(correct_password, 60).unwrap();
-    let user_id = app_service.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let user_id = app_service
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
 
-    let standard_toml = generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+    let standard_toml =
+        generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
     let voucher_data = NewVoucherData {
         creator_profile: PublicProfile {
             id: Some(user_id),
@@ -758,7 +847,14 @@ fn test_create_voucher_is_transactional_on_save_failure() {
     );
     assert!(app_service.with_wallet(|_| ()).is_err());
     let profile = app_service.list_profiles().unwrap().remove(0);
-    app_service.login(&profile.folder_name, correct_password, false, "test-id".into()).unwrap();
+    app_service
+        .login(
+            &profile.folder_name,
+            correct_password,
+            false,
+            "test-id".into(),
+        )
+        .unwrap();
     let summaries_after_fail = app_service
         .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
         .unwrap();
@@ -770,11 +866,7 @@ fn test_create_voucher_is_transactional_on_save_failure() {
 
     // 4. ACT 2: Create a voucher with the correct password
     app_service
-        .create_new_voucher(
-            &standard_toml,
-            voucher_data.clone(),
-            Some(correct_password),
-        )
+        .create_new_voucher(&standard_toml, voucher_data.clone(), Some(correct_password))
         .expect("Voucher creation with correct password should succeed");
 
     // 5. ASSERT 2
@@ -805,14 +897,20 @@ fn test_concurrent_app_service_causes_stale_state_double_spend() {
     let dir = tempdir().unwrap();
     let alice = &ACTORS.alice;
     let password = "super-secret-password";
-    let freetaler_toml = generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+    let freetaler_toml =
+        generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
     let (freetaler_standard, _) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
     let mut standards_map = HashMap::new();
-    standards_map.insert(freetaler_standard.immutable.identity.uuid.clone(), freetaler_toml.clone());
+    standards_map.insert(
+        freetaler_standard.immutable.identity.uuid.clone(),
+        freetaler_toml.clone(),
+    );
 
     let (mut service_initial, profile_info) =
         test_utils::setup_service_with_profile(dir.path(), alice, "Alice Concurrent", password);
-    let id_alice = service_initial.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let id_alice = service_initial
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
 
     // Create the voucher
     service_initial
@@ -846,13 +944,23 @@ fn test_concurrent_app_service_causes_stale_state_double_spend() {
     // Instance 1 (Stale)
     let mut app_stale = AppService::new(dir.path()).unwrap();
     app_stale
-        .login(&profile_info.folder_name, password, false, "test-id".to_string())
+        .login(
+            &profile_info.folder_name,
+            password,
+            false,
+            "test-id".to_string(),
+        )
         .unwrap();
 
     // Instance 2 (Actor)
     let mut app_actor = AppService::new(dir.path()).unwrap();
     app_actor
-        .login(&profile_info.folder_name, password, false, "test-id".to_string())
+        .login(
+            &profile_info.folder_name,
+            password,
+            false,
+            "test-id".to_string(),
+        )
         .unwrap();
 
     // --- 3. Race Condition: Actor acts first ---

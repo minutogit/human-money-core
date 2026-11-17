@@ -1,4 +1,4 @@
-use human_money_core::app_service::{AppService, AppFacadeError};
+use human_money_core::app_service::{AppFacadeError, AppService};
 use human_money_core::models::profile::PublicProfile;
 use std::path::PathBuf;
 

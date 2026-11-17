@@ -16,11 +16,11 @@
 //! 4. Creator sends 99.0000 to Bob (Transaction 2) - using the SAME input voucher!
 //! 5. We compare the DS-Tags of Transaction 1 and Transaction 2.
 
+use human_money_core::MnemonicLanguage;
+use human_money_core::NewVoucherData;
 use human_money_core::app_service::AppService;
 use human_money_core::models::profile::PublicProfile;
 use human_money_core::models::voucher::ValueDefinition;
-use human_money_core::NewVoucherData;
-use human_money_core::MnemonicLanguage;
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
@@ -102,9 +102,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let standard_toml = std::fs::read_to_string("voucher_standards/freetaler_v1/standard.toml")?;
     let mut standards_map = HashMap::new();
     // We need to parse to get UUID
-    let (std_def, _) =
-        human_money_core::VoucherStandardDefinition::from_toml(&standard_toml)?;
-    standards_map.insert(std_def.immutable.identity.uuid.clone(), standard_toml.clone());
+    let (std_def, _) = human_money_core::VoucherStandardDefinition::from_toml(&standard_toml)?;
+    standards_map.insert(
+        std_def.immutable.identity.uuid.clone(),
+        standard_toml.clone(),
+    );
 
     let voucher_id;
     let local_instance_id;
@@ -119,7 +121,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .iter()
             .find(|p| p.profile_name == "Creator")
             .expect("Creator profile missing");
-        service_creator.login(&profile.folder_name, password, false, "example-id".to_string())?;
+        service_creator.login(
+            &profile.folder_name,
+            password,
+            false,
+            "example-id".to_string(),
+        )?;
         service_creator.unlock_session(password, 60)?; // Safe now
 
         let creator_id = service_creator.with_wallet(|w| w.get_user_id().to_string())?;
@@ -140,11 +147,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ..Default::default()
         };
 
-        let voucher =
-            service_creator.create_new_voucher(&standard_toml, voucher_data, None)?;
+        let voucher = service_creator.create_new_voucher(&standard_toml, voucher_data, None)?;
         voucher_id = voucher.voucher_id.clone();
 
-        let summaries = service_creator.with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))?;
+        let summaries = service_creator
+            .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))?;
         let summary = summaries.first().expect("Creator should have voucher");
         local_instance_id = summary.local_instance_id.clone();
 
@@ -167,7 +174,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .iter()
             .find(|p| p.profile_name == "Creator")
             .expect("Creator profile missing");
-        service_creator.login(&profile.folder_name, password, false, "example-id".to_string())?;
+        service_creator.login(
+            &profile.folder_name,
+            password,
+            false,
+            "example-id".to_string(),
+        )?;
         service_creator.unlock_session(password, 60)?;
 
         let request = human_money_core::wallet::MultiTransferRequest {
@@ -201,9 +213,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )?;
 
         // Get the voucher from Alice to see the transaction
-        let alice_summaries = service_alice.with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))?;
+        let alice_summaries = service_alice
+            .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))?;
         let alice_summary = alice_summaries.first().unwrap();
-        let alice_details = service_alice.with_wallet(|w| w.get_voucher_details(&alice_summary.local_instance_id))??;
+        let alice_details = service_alice
+            .with_wallet(|w| w.get_voucher_details(&alice_summary.local_instance_id))??;
         let tx = alice_details.voucher.transactions.last().unwrap();
         tx1_json = serde_json::to_string_pretty(tx)?;
         println!("✅ Transaction 1 successful.");
@@ -226,11 +240,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .iter()
             .find(|p| p.profile_name == "Creator")
             .expect("Creator profile missing");
-        service_creator.login(&profile.folder_name, password, false, "example-id".to_string())?;
+        service_creator.login(
+            &profile.folder_name,
+            password,
+            false,
+            "example-id".to_string(),
+        )?;
         service_creator.unlock_session(password, 60)?;
 
         // Check if voucher is "back"
-        let summaries = service_creator.with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))?;
+        let summaries = service_creator
+            .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))?;
         println!(
             "   Creator wallet has {} vouchers (should be 1).",
             summaries.len()
@@ -266,9 +286,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             false,
         )?;
 
-        let bob_summaries = service_bob.with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))?;
+        let bob_summaries = service_bob
+            .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))?;
         let bob_summary = bob_summaries.first().unwrap();
-        let bob_details = service_bob.with_wallet(|w| w.get_voucher_details(&bob_summary.local_instance_id))??;
+        let bob_details = service_bob
+            .with_wallet(|w| w.get_voucher_details(&bob_summary.local_instance_id))??;
         let tx = bob_details.voucher.transactions.last().unwrap();
         tx2_json = serde_json::to_string_pretty(tx)?;
         println!("✅ Transaction 2 successful (locally).");

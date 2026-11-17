@@ -2,8 +2,8 @@
 //!
 //! Storage maintenance, cleanup and helper utilities for fingerprint management.
 
-use super::super::types::CleanupReport;
 use super::super::Wallet;
+use super::super::types::CleanupReport;
 use crate::error::VoucherCoreError;
 use crate::models::conflict::{KnownFingerprints, OwnFingerprints, TransactionFingerprint};
 use crate::services::conflict_manager;
@@ -150,7 +150,8 @@ impl Wallet {
         let mut archived_removed = 0;
 
         // 1. Clean up volatile stores via ConflictManager (uses internal grace period)
-        archived_removed += conflict_manager::cleanup_known_fingerprints(&mut self.known_fingerprints);
+        archived_removed +=
+            conflict_manager::cleanup_known_fingerprints(&mut self.known_fingerprints);
         archived_removed += conflict_manager::cleanup_expired_histories(
             &mut self.own_fingerprints,
             &mut self.known_fingerprints,
@@ -182,7 +183,7 @@ impl Wallet {
             true
         });
         archived_removed += before_proofs - self.proof_store.proofs.len();
-        
+
         report.archived_items_removed = archived_removed;
 
         Ok(report)
@@ -193,7 +194,8 @@ impl Wallet {
     /// Ensures that the state of own and known local fingerprints is consistent
     /// with the stored vouchers.
     pub fn rebuild_derived_stores(&mut self) -> Result<(), VoucherCoreError> {
-        let preserved_foreign_fingerprints = std::mem::take(&mut self.known_fingerprints.foreign_fingerprints);
+        let preserved_foreign_fingerprints =
+            std::mem::take(&mut self.known_fingerprints.foreign_fingerprints);
 
         self.own_fingerprints = OwnFingerprints::default();
         self.known_fingerprints = KnownFingerprints::default();
@@ -286,12 +288,9 @@ impl Wallet {
         F: FnMut(&String) -> bool,
     {
         self.own_fingerprints.history.retain(|k, _| keep(k));
-        self.known_fingerprints
-            .local_history
-            .retain(|k, _| keep(k));
+        self.known_fingerprints.local_history.retain(|k, _| keep(k));
         self.known_fingerprints
             .foreign_fingerprints
             .retain(|k, _| keep(k));
     }
 }
-

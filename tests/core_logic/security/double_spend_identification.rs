@@ -16,7 +16,8 @@ fn setup_trap_data(prev_hash: &str, sender: &TestUser, t_id: &str) -> (TrapData,
     // 2. Generate the SST shard pair for this fork. The shards are bound to
     //    tau(t_id), so distinct forks of the same input yield distinct shards
     //    on one shared-signature line.
-    let (trap, _) = generate_sst_trap(&sender.signing_key, &ds_tag, &eph32, t_id, "", &[0u8; 32]).unwrap();
+    let (trap, _) =
+        generate_sst_trap(&sender.signing_key, &ds_tag, &eph32, t_id, "", &[0u8; 32]).unwrap();
     (trap, eph32)
 }
 
@@ -33,7 +34,10 @@ fn test_sst_identity_recovery_from_conflicting_fingerprints() {
 
     // Verify Double Spend Condition
     assert_eq!(trap_a.ds_tag, trap_b.ds_tag, "DS Tags must match");
-    assert_ne!(trap_a.trap_r, trap_b.trap_r, "Shards must differ across forks");
+    assert_ne!(
+        trap_a.trap_r, trap_b.trap_r,
+        "Shards must differ across forks"
+    );
 
     // --- IDENTITY RECOVERY LOGIC ---
     // The goal: Recover Alice's Public Key (ID) from just the two gossip

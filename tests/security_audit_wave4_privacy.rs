@@ -63,8 +63,8 @@ use human_money_core::models::voucher_standard_definition::{
     PrivacyMode, VoucherStandardDefinition,
 };
 use human_money_core::test_utils::{self, ACTORS, FREETALER_STANDARD};
-use human_money_core::wallet::types::{MultiTransferRequest, SourceTransfer};
 use human_money_core::wallet::Wallet;
+use human_money_core::wallet::types::{MultiTransferRequest, SourceTransfer};
 use std::collections::HashMap;
 
 /// SOLL bound for remotely supplied notes persisted into the local metadata
@@ -146,10 +146,9 @@ fn wh4_06_701_received_notes_must_be_sanitized_and_bounded_in_bundle_history() {
 
     // Attacker Mallory sends a legitimately signed bundle whose ONLY payload
     // of interest is a poisoned free-text notes field.
-    let mallory_kp =
-        human_money_core::services::crypto::keys::generate_ed25519_keypair_for_tests(Some(
-            "wh4_701_mallory",
-        ));
+    let mallory_kp = human_money_core::services::crypto::keys::generate_ed25519_keypair_for_tests(
+        Some("wh4_701_mallory"),
+    );
     let mallory = human_money_core::models::profile::UserIdentity {
         user_id: human_money_core::services::crypto::identity::create_user_id(
             &mallory_kp.0,
@@ -224,8 +223,7 @@ fn wh4_06_701_received_notes_must_be_sanitized_and_bounded_in_bundle_history() {
 
     // Precondition sanity: this really is the received entry from Mallory.
     assert_eq!(
-        stored_header.sender_id,
-        mallory.user_id,
+        stored_header.sender_id, mallory.user_id,
         "Precondition broken: history entry does not belong to the attack bundle"
     );
 
@@ -245,9 +243,9 @@ fn wh4_06_701_received_notes_must_be_sanitized_and_bounded_in_bundle_history() {
 
     // SECURE INVARIANT 2: no control / invisible / direction-manipulating
     // characters survive into persistent display metadata (CWE-20/CWE-1164).
-    let has_forbidden_chars = stored_notes.chars().any(|c| {
-        c.is_control() || is_invisible_format_char(c)
-    });
+    let has_forbidden_chars = stored_notes
+        .chars()
+        .any(|c| c.is_control() || is_invisible_format_char(c));
     assert!(
         !has_forbidden_chars,
         "AUDIT-W4-PRIV-701 VIOLATION: stored bundle notes contain control/\

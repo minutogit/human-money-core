@@ -226,9 +226,12 @@ impl Wallet {
             }))?,
         );
         if endorsement.endorsement_id != expected_endorsement_id {
-            return Err(crate::Error::Wallet(crate::error::WalletError::InvariantViolation { message: 
-                "Cannot add endorsement: endorsement_id does not match canonical hash of endorsement fields".to_string(),
-             }));
+            return Err(crate::Error::Wallet(
+                crate::error::WalletError::InvariantViolation {
+                    message: "Cannot add endorsement: endorsement_id does not match canonical hash of endorsement fields"
+                        .to_string(),
+                },
+            ));
         }
 
         // --- Signature gate: victim_signature over endorsement_id ---
@@ -283,10 +286,17 @@ impl Wallet {
             })?;
 
         // SECURITY (AUDIT-01-V051-02): Offender cannot self-forgive
-        if crate::services::crypto::get_pubkey_from_user_id(&entry.proof.offender_id).ok().as_ref() == Some(&victim_pk) {
-            return Err(VoucherCoreError::Validation(crate::error::ValidationError::SecurityViolation(
-                "Cannot add endorsement: offender cannot endorse their own conflict resolution".to_string(),
-            )));
+        if crate::services::crypto::get_pubkey_from_user_id(&entry.proof.offender_id)
+            .ok()
+            .as_ref()
+            == Some(&victim_pk)
+        {
+            return Err(VoucherCoreError::Validation(
+                crate::error::ValidationError::SecurityViolation(
+                    "Cannot add endorsement: offender cannot endorse their own conflict resolution"
+                        .to_string(),
+                ),
+            ));
         }
 
         // SECURITY (AUDIT-01-V051-02): Victim must match at least one recipient of the conflicting transactions
@@ -294,7 +304,9 @@ impl Wallet {
         let mut matched_recipient = false;
 
         for tx in &entry.proof.conflicting_transactions {
-            if let Ok(tx_recipient_pk) = crate::services::crypto::get_pubkey_from_user_id(&tx.recipient_id) {
+            if let Ok(tx_recipient_pk) =
+                crate::services::crypto::get_pubkey_from_user_id(&tx.recipient_id)
+            {
                 did_recipients_found = true;
                 if tx_recipient_pk == victim_pk {
                     matched_recipient = true;

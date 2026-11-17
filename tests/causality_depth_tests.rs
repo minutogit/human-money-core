@@ -6,8 +6,8 @@ use ed25519_dalek::SigningKey;
 use human_money_core::error::ValidationError;
 use human_money_core::models::profile::PublicProfile;
 use human_money_core::models::voucher::{
-    Transaction, ValueDefinition, Voucher, VoucherStandard, CONSOLIDATION_ZONE_THRESHOLD,
-    MAX_PATH_DEPTH,
+    CONSOLIDATION_ZONE_THRESHOLD, MAX_PATH_DEPTH, Transaction, ValueDefinition, Voucher,
+    VoucherStandard,
 };
 use human_money_core::models::voucher_standard_definition::VoucherStandardDefinition;
 use human_money_core::services::crypto::get_hash;
@@ -25,8 +25,7 @@ fn base_dt() -> chrono::DateTime<Utc> {
 }
 
 fn t_time_for(i: usize) -> String {
-    (base_dt() + Duration::seconds(i as i64))
-        .to_rfc3339_opts(chrono::SecondsFormat::Micros, true)
+    (base_dt() + Duration::seconds(i as i64)).to_rfc3339_opts(chrono::SecondsFormat::Micros, true)
 }
 
 fn key_for_index(i: usize) -> SigningKey {
@@ -64,7 +63,11 @@ fn recompute_tid(tx: &mut Transaction) {
     }
 }
 
-fn build_voucher(depth: usize, standard: VoucherStandardDefinition, standard_hash: String) -> Voucher {
+fn build_voucher(
+    depth: usize,
+    standard: VoucherStandardDefinition,
+    standard_hash: String,
+) -> Voucher {
     let creator = &ACTORS.alice.identity;
     let creator_id = creator.user_id.clone();
 
@@ -144,7 +147,11 @@ fn build_voucher(depth: usize, standard: VoucherStandardDefinition, standard_has
         let prev_tx = voucher.transactions.last().unwrap();
         let prev_hash = get_hash(to_canonical_json(prev_tx).unwrap());
         let t_time = t_time_for(i);
-        let sender_id = if i == 1 { creator_id.clone() } else { sender_id_for_depth(i) };
+        let sender_id = if i == 1 {
+            creator_id.clone()
+        } else {
+            sender_id_for_depth(i)
+        };
         let mut tx = Transaction {
             t_id: String::new(),
             prev_hash,
@@ -179,7 +186,10 @@ fn get_standard_with_min(min: Option<&str>) -> (VoucherStandardDefinition, Strin
     (std, new_hash)
 }
 
-fn verify(voucher: &Voucher, standard: &VoucherStandardDefinition) -> Result<(), human_money_core::VoucherCoreError> {
+fn verify(
+    voucher: &Voucher,
+    standard: &VoucherStandardDefinition,
+) -> Result<(), human_money_core::VoucherCoreError> {
     human_money_core::services::voucher_validation::verify_transactions(voucher, standard)
 }
 
@@ -213,7 +223,9 @@ fn test_hop_limit_boundary() {
     let voucher_fail = build_voucher(1025, std.clone(), hash.clone());
     let res_fail = verify(&voucher_fail, &std);
     match res_fail {
-        Err(human_money_core::VoucherCoreError::Validation(ValidationError::HopLimitExceeded { depth, max })) => {
+        Err(human_money_core::VoucherCoreError::Validation(
+            ValidationError::HopLimitExceeded { depth, max },
+        )) => {
             assert_eq!(depth, 1025);
             assert_eq!(max, MAX_PATH_DEPTH);
         }
@@ -238,7 +250,11 @@ fn test_consolidation_split_forbidden() {
         recompute_tid(last);
     }
     let res_511 = verify(&voucher_511, &std);
-    assert!(res_511.is_ok(), "split at 511 should be allowed, got {:?}", res_511);
+    assert!(
+        res_511.is_ok(),
+        "split at 511 should be allowed, got {:?}",
+        res_511
+    );
 
     // depth 512 split forbidden
     let mut voucher_512 = build_voucher(512, std.clone(), hash.clone());
@@ -253,11 +269,19 @@ fn test_consolidation_split_forbidden() {
     }
     let res_512 = verify(&voucher_512, &std);
     match res_512 {
-        Err(human_money_core::VoucherCoreError::Validation(ValidationError::SplitForbiddenInConsolidationZone { depth, max_split_depth })) => {
+        Err(human_money_core::VoucherCoreError::Validation(
+            ValidationError::SplitForbiddenInConsolidationZone {
+                depth,
+                max_split_depth,
+            },
+        )) => {
             assert_eq!(depth, 512);
             assert_eq!(max_split_depth, CONSOLIDATION_ZONE_THRESHOLD);
         }
-        _ => panic!("expected SplitForbiddenInConsolidationZone at 512, got {:?}", res_512),
+        _ => panic!(
+            "expected SplitForbiddenInConsolidationZone at 512, got {:?}",
+            res_512
+        ),
     }
 
     // depth 600 split also forbidden
@@ -272,7 +296,12 @@ fn test_consolidation_split_forbidden() {
         recompute_tid(last);
     }
     let res_600 = verify(&voucher_600, &std);
-    assert!(matches!(res_600, Err(human_money_core::VoucherCoreError::Validation(ValidationError::SplitForbiddenInConsolidationZone { .. }))));
+    assert!(matches!(
+        res_600,
+        Err(human_money_core::VoucherCoreError::Validation(
+            ValidationError::SplitForbiddenInConsolidationZone { .. }
+        ))
+    ));
 }
 
 #[test]
@@ -282,7 +311,11 @@ fn test_consolidation_split_allowed_before_threshold_with_transfer() {
     let voucher = build_voucher(512, std.clone(), hash.clone());
     // last is transfer (default) so should pass
     let res = verify(&voucher, &std);
-    assert!(res.is_ok(), "transfer at 512 should be allowed, got {:?}", res);
+    assert!(
+        res.is_ok(),
+        "transfer at 512 should be allowed, got {:?}",
+        res
+    );
 }
 
 #[test]
@@ -298,7 +331,11 @@ fn test_issuer_recirculation_forbidden() {
         recompute_tid(last);
     }
     let res_511 = verify(&voucher_511, &std);
-    assert!(res_511.is_ok(), "issuer at 511 should be allowed, got {:?}", res_511);
+    assert!(
+        res_511.is_ok(),
+        "issuer at 511 should be allowed, got {:?}",
+        res_511
+    );
 
     let mut voucher_512 = build_voucher(512, std.clone(), hash.clone());
     {
@@ -308,11 +345,16 @@ fn test_issuer_recirculation_forbidden() {
     }
     let res_512 = verify(&voucher_512, &std);
     match res_512 {
-        Err(human_money_core::VoucherCoreError::Validation(ValidationError::IssuerRecirculationForbidden { depth, threshold })) => {
+        Err(human_money_core::VoucherCoreError::Validation(
+            ValidationError::IssuerRecirculationForbidden { depth, threshold },
+        )) => {
             assert_eq!(depth, 512);
             assert_eq!(threshold, CONSOLIDATION_ZONE_THRESHOLD);
         }
-        _ => panic!("expected IssuerRecirculationForbidden at 512, got {:?}", res_512),
+        _ => panic!(
+            "expected IssuerRecirculationForbidden at 512, got {:?}",
+            res_512
+        ),
     }
 
     let mut voucher_700 = build_voucher(700, std.clone(), hash.clone());
@@ -322,7 +364,12 @@ fn test_issuer_recirculation_forbidden() {
         recompute_tid(last);
     }
     let res_700 = verify(&voucher_700, &std);
-    assert!(matches!(res_700, Err(human_money_core::VoucherCoreError::Validation(ValidationError::IssuerRecirculationForbidden { .. }))));
+    assert!(matches!(
+        res_700,
+        Err(human_money_core::VoucherCoreError::Validation(
+            ValidationError::IssuerRecirculationForbidden { .. }
+        ))
+    ));
 }
 
 #[test]
@@ -332,7 +379,8 @@ fn test_min_transfer_amount() {
     let (std_min2, _) = get_standard_with_min(Some("10.00"));
 
     // amount below min should fail (use split so balance passes but amount fails)
-    let mut voucher_fail = build_voucher(1, std_min.clone(), get_standard_with_min(Some("10.00")).1);
+    let mut voucher_fail =
+        build_voucher(1, std_min.clone(), get_standard_with_min(Some("10.00")).1);
     {
         let last = voucher_fail.transactions.last_mut().unwrap();
         last.t_type = "split".to_string();
@@ -344,22 +392,35 @@ fn test_min_transfer_amount() {
     }
     let res_fail = verify(&voucher_fail, &std_min);
     match res_fail {
-        Err(human_money_core::VoucherCoreError::Validation(ValidationError::MinTransferAmountViolated { amount, min_allowed })) => {
+        Err(human_money_core::VoucherCoreError::Validation(
+            ValidationError::MinTransferAmountViolated {
+                amount,
+                min_allowed,
+            },
+        )) => {
             assert_eq!(amount, "5.00");
             assert_eq!(min_allowed, "10.00");
         }
-        _ => panic!("expected MinTransferAmountViolated for 5.00 < 10.00, got {:?}", res_fail),
+        _ => panic!(
+            "expected MinTransferAmountViolated for 5.00 < 10.00, got {:?}",
+            res_fail
+        ),
     }
 
     // amount exactly at min should pass with full transfer (100 >=10)
     let voucher_ok = build_voucher(1, std_min2.clone(), get_standard_with_min(Some("10.00")).1);
     // default transfer 100 passes min
     let res_ok = verify(&voucher_ok, &std_min2);
-    assert!(res_ok.is_ok(), "amount 100 >= 10 should pass, got {:?}", res_ok);
+    assert!(
+        res_ok.is_ok(),
+        "amount 100 >= 10 should pass, got {:?}",
+        res_ok
+    );
 
     // split remaining below min should fail
     let (std_min3, _) = get_standard_with_min(Some("10.00"));
-    let mut voucher_split_fail = build_voucher(1, std_min3.clone(), get_standard_with_min(Some("10.00")).1);
+    let mut voucher_split_fail =
+        build_voucher(1, std_min3.clone(), get_standard_with_min(Some("10.00")).1);
     {
         let last = voucher_split_fail.transactions.last_mut().unwrap();
         last.t_type = "split".to_string();
@@ -371,16 +432,25 @@ fn test_min_transfer_amount() {
     }
     let res_split_fail = verify(&voucher_split_fail, &std_min3);
     match res_split_fail {
-        Err(human_money_core::VoucherCoreError::Validation(ValidationError::MinTransferAmountViolated { amount, min_allowed })) => {
+        Err(human_money_core::VoucherCoreError::Validation(
+            ValidationError::MinTransferAmountViolated {
+                amount,
+                min_allowed,
+            },
+        )) => {
             assert_eq!(amount, "5.00");
             assert_eq!(min_allowed, "10.00");
         }
-        _ => panic!("expected MinTransferAmountViolated for remaining 5.00, got {:?}", res_split_fail),
+        _ => panic!(
+            "expected MinTransferAmountViolated for remaining 5.00, got {:?}",
+            res_split_fail
+        ),
     }
 
     // split with both amounts above min should pass (60+40)
     let (std_min4, _) = get_standard_with_min(Some("10.00"));
-    let mut voucher_split_ok = build_voucher(1, std_min4.clone(), get_standard_with_min(Some("10.00")).1);
+    let mut voucher_split_ok =
+        build_voucher(1, std_min4.clone(), get_standard_with_min(Some("10.00")).1);
     {
         let last = voucher_split_ok.transactions.last_mut().unwrap();
         last.t_type = "split".to_string();
@@ -391,11 +461,16 @@ fn test_min_transfer_amount() {
         recompute_tid(last);
     }
     let res_split_ok = verify(&voucher_split_ok, &std_min4);
-    assert!(res_split_ok.is_ok(), "split 60+40 both >=10 should pass, got {:?}", res_split_ok);
+    assert!(
+        res_split_ok.is_ok(),
+        "split 60+40 both >=10 should pass, got {:?}",
+        res_split_ok
+    );
 
     // split where amount below min should also fail
     let (std_min5, _) = get_standard_with_min(Some("10.00"));
-    let mut voucher_split_amount_fail = build_voucher(1, std_min5.clone(), get_standard_with_min(Some("10.00")).1);
+    let mut voucher_split_amount_fail =
+        build_voucher(1, std_min5.clone(), get_standard_with_min(Some("10.00")).1);
     {
         let last = voucher_split_amount_fail.transactions.last_mut().unwrap();
         last.t_type = "split".to_string();
@@ -406,7 +481,12 @@ fn test_min_transfer_amount() {
         recompute_tid(last);
     }
     let res_split_amount_fail = verify(&voucher_split_amount_fail, &std_min5);
-    assert!(matches!(res_split_amount_fail, Err(human_money_core::VoucherCoreError::Validation(ValidationError::MinTransferAmountViolated { .. }))));
+    assert!(matches!(
+        res_split_amount_fail,
+        Err(human_money_core::VoucherCoreError::Validation(
+            ValidationError::MinTransferAmountViolated { .. }
+        ))
+    ));
 
     // when min is None, small amount should pass
     let (std_none, hash_none) = get_standard_with_min(None);
@@ -421,7 +501,11 @@ fn test_min_transfer_amount() {
         recompute_tid(last);
     }
     let res_small_none = verify(&voucher_small_none, &std_none);
-    assert!(res_small_none.is_ok(), "without min, small split should pass, got {:?}", res_small_none);
+    assert!(
+        res_small_none.is_ok(),
+        "without min, small split should pass, got {:?}",
+        res_small_none
+    );
 }
 
 #[test]
@@ -439,7 +523,12 @@ fn test_min_transfer_and_consolidation_combined() {
         recompute_tid(last);
     }
     let res = verify(&voucher, &std_min);
-    assert!(matches!(res, Err(human_money_core::VoucherCoreError::Validation(ValidationError::SplitForbiddenInConsolidationZone { .. }))));
+    assert!(matches!(
+        res,
+        Err(human_money_core::VoucherCoreError::Validation(
+            ValidationError::SplitForbiddenInConsolidationZone { .. }
+        ))
+    ));
 }
 
 #[test]
@@ -458,7 +547,10 @@ fn test_immutable_features_min_transfer_serialization() {
     let json = serde_json::to_string(&std).unwrap();
     assert!(json.contains("10.00"));
     let parsed: VoucherStandardDefinition = serde_json::from_str(&json).unwrap();
-    assert_eq!(parsed.immutable.features.min_transfer_amount, Some("10.00".to_string()));
+    assert_eq!(
+        parsed.immutable.features.min_transfer_amount,
+        Some("10.00".to_string())
+    );
 
     let std_none = get_standard_with_min(None).0;
     let json_none = serde_json::to_string(&std_none).unwrap();
@@ -467,5 +559,8 @@ fn test_immutable_features_min_transfer_serialization() {
 
     let toml_str = toml::to_string(&std).unwrap();
     let parsed_toml: VoucherStandardDefinition = toml::from_str(&toml_str).unwrap();
-    assert_eq!(parsed_toml.immutable.features.min_transfer_amount, Some("10.00".to_string()));
+    assert_eq!(
+        parsed_toml.immutable.features.min_transfer_amount,
+        Some("10.00".to_string())
+    );
 }

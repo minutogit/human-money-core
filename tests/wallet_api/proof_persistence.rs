@@ -1,10 +1,7 @@
 // tests/wallet_api/proof_persistence.rs
+use human_money_core::VoucherStatus;
 use human_money_core::test_utils::{
-    ACTORS, FREETALER_STANDARD, add_voucher_to_wallet,
-    setup_in_memory_wallet, derive_holder_key,
-};
-use human_money_core::{
-    VoucherStatus,
+    ACTORS, FREETALER_STANDARD, add_voucher_to_wallet, derive_holder_key, setup_in_memory_wallet,
 };
 use std::collections::HashMap;
 
@@ -16,13 +13,8 @@ fn test_proof_is_created_even_when_transaction_missing_from_store() {
     // let standard_hash = get_hash(to_canonical_json(&standard.immutable).unwrap());
 
     // 1. Create a voucher for Alice
-    let local_id = add_voucher_to_wallet(
-        &mut wallet,
-        &alice.identity,
-        "100",
-        standard,
-        true,
-    ).unwrap();
+    let local_id =
+        add_voucher_to_wallet(&mut wallet, &alice.identity, "100", standard, true).unwrap();
 
     let (voucher_after_init, holder_key) = {
         let inst = wallet.voucher_store.vouchers.get(&local_id).unwrap();
@@ -50,7 +42,8 @@ fn test_proof_is_created_even_when_transaction_missing_from_store() {
         &watchtower.identity.user_id,
         "40",
         None,
-    ).unwrap();
+    )
+    .unwrap();
 
     // T2: Alice -> Watchtower (Double Spend of T1)
     let (voucher_to_wt_2, _secrets2) = human_money_core::models::voucher::Transaction::create(
@@ -62,7 +55,8 @@ fn test_proof_is_created_even_when_transaction_missing_from_store() {
         &watchtower.identity.user_id,
         "60",
         None,
-    ).unwrap();
+    )
+    .unwrap();
 
     // Alice "forgets" the vouchers (Archived)
     {
@@ -82,14 +76,17 @@ fn test_proof_is_created_even_when_transaction_missing_from_store() {
         vec![],
         vec![],
         None,
-    ).unwrap();
+    )
+    .unwrap();
 
-    watchtower_wallet.process_encrypted_transaction_bundle(
-        &watchtower.identity,
-        &bundle_wt_1,
-        None,
-        &standards_toml,
-    ).unwrap();
+    watchtower_wallet
+        .process_encrypted_transaction_bundle(
+            &watchtower.identity,
+            &bundle_wt_1,
+            None,
+            &standards_toml,
+        )
+        .unwrap();
 
     // --- CRITICAL STEP: Simulate the first voucher being archived/gone ---
     // We remove it from the voucher_store, but its fingerprints remain in known_fingerprints.
@@ -104,17 +101,23 @@ fn test_proof_is_created_even_when_transaction_missing_from_store() {
         vec![],
         vec![],
         None,
-    ).unwrap();
+    )
+    .unwrap();
 
-    watchtower_wallet.process_encrypted_transaction_bundle(
-        &watchtower.identity,
-        &bundle_wt_2,
-        None,
-        &standards_toml,
-    ).unwrap();
+    watchtower_wallet
+        .process_encrypted_transaction_bundle(
+            &watchtower.identity,
+            &bundle_wt_2,
+            None,
+            &standards_toml,
+        )
+        .unwrap();
 
     // 6. ASSERT: Watchtower should have a conflict proof!
     let conflicts = watchtower_wallet.list_conflicts();
-    
-    assert!(!conflicts.is_empty(), "A ProofOfDoubleSpend should have been created for the conflict");
+
+    assert!(
+        !conflicts.is_empty(),
+        "A ProofOfDoubleSpend should have been created for the conflict"
+    );
 }

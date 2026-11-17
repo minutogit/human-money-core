@@ -15,9 +15,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub enum ValidationFailureReason {
     /// A business rule from the standard has not yet been satisfied.
-    BusinessRule {
-        message: String,
-    },
+    BusinessRule { message: String },
     /// The number of additional signatures is too low.
     AdditionalSignatureCountLow { required: u32, current: u32 },
     /// A specific signature required by the standard is missing.
@@ -89,51 +87,51 @@ impl Wallet {
     }
 
     pub fn update_voucher_status(&mut self, local_instance_id: &str, new_status: VoucherStatus) {
-        let event_info = if let Some(instance) = self.voucher_store.vouchers.get_mut(local_instance_id) {
-            let old_status = std::mem::replace(&mut instance.status, new_status.clone());
+        let event_info =
+            if let Some(instance) = self.voucher_store.vouchers.get_mut(local_instance_id) {
+                let old_status = std::mem::replace(&mut instance.status, new_status.clone());
 
-            // Event logging on important status changes
-            let event_type = match (&old_status, &new_status) {
-                // From Incomplete to Active
-                (VoucherStatus::Incomplete { .. }, VoucherStatus::Active) => {
-                    Some(crate::models::wallet_event::WalletEventType::VoucherActivated)
-                }
-                // Freshly quarantined (unless already quarantined before)
-                (_, VoucherStatus::Quarantined { .. })
-                    if !matches!(old_status, VoucherStatus::Quarantined { .. }) =>
-                {
-                    Some(crate::models::wallet_event::WalletEventType::VoucherQuarantined)
-                }
-                _ => None,
-            };
-
-            if let Some(et) = event_type {
-                let voucher = &instance.voucher;
-                let bff_data = crate::models::wallet_event::EventBffData {
-                    display_currency: crate::wallet::format_bff_name(
-                        voucher.nominal_value.abbreviation.as_deref().unwrap_or(&voucher.nominal_value.unit),
-                        voucher.non_redeemable_test_voucher,
-                    ),
-                    amount: voucher.nominal_value.amount.clone(),
-                    is_test_voucher: voucher.non_redeemable_test_voucher,
-                    counterparty_id: None,
-                    counterparty_name: None,
+                // Event logging on important status changes
+                let event_type = match (&old_status, &new_status) {
+                    // From Incomplete to Active
+                    (VoucherStatus::Incomplete { .. }, VoucherStatus::Active) => {
+                        Some(crate::models::wallet_event::WalletEventType::VoucherActivated)
+                    }
+                    // Freshly quarantined (unless already quarantined before)
+                    (_, VoucherStatus::Quarantined { .. })
+                        if !matches!(old_status, VoucherStatus::Quarantined { .. }) =>
+                    {
+                        Some(crate::models::wallet_event::WalletEventType::VoucherQuarantined)
+                    }
+                    _ => None,
                 };
-                Some((et, voucher.voucher_id.clone(), bff_data))
+
+                if let Some(et) = event_type {
+                    let voucher = &instance.voucher;
+                    let bff_data = crate::models::wallet_event::EventBffData {
+                        display_currency: crate::wallet::format_bff_name(
+                            voucher
+                                .nominal_value
+                                .abbreviation
+                                .as_deref()
+                                .unwrap_or(&voucher.nominal_value.unit),
+                            voucher.non_redeemable_test_voucher,
+                        ),
+                        amount: voucher.nominal_value.amount.clone(),
+                        is_test_voucher: voucher.non_redeemable_test_voucher,
+                        counterparty_id: None,
+                        counterparty_name: None,
+                    };
+                    Some((et, voucher.voucher_id.clone(), bff_data))
+                } else {
+                    None
+                }
             } else {
                 None
-            }
-        } else {
-            None
-        };
+            };
 
         if let Some((et, voucher_id, bff_data)) = event_info {
-            self.emit_event(
-                et,
-                local_instance_id,
-                &voucher_id,
-                bff_data,
-            );
+            self.emit_event(et, local_instance_id, &voucher_id, bff_data);
         }
     }
 
@@ -172,4 +170,3 @@ impl Wallet {
         }
     }
 }
-

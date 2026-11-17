@@ -1,7 +1,12 @@
-#![allow(clippy::manual_filter, clippy::get_first, clippy::if_same_then_else, clippy::collapsible_if)]
+#![allow(
+    clippy::manual_filter,
+    clippy::get_first,
+    clippy::if_same_then_else,
+    clippy::collapsible_if
+)]
 use crate::error::{ValidationError, VoucherCoreError};
 use crate::models::voucher::{Transaction, Voucher};
-use crate::models::voucher_standard_definition::{VoucherStandardDefinition, PrivacyMode};
+use crate::models::voucher_standard_definition::{PrivacyMode, VoucherStandardDefinition};
 use crate::services::crypto::{get_hash, get_hash_from_slices, get_pubkey_from_user_id};
 use crate::services::utils::to_canonical_json;
 use ed25519_dalek::Signature;
@@ -30,7 +35,10 @@ pub(crate) fn parse_rfc3339_instant(
     })
 }
 
-pub fn validate_privacy_mode(voucher: &Voucher, mode: &PrivacyMode) -> Result<(), VoucherCoreError> {
+pub fn validate_privacy_mode(
+    voucher: &Voucher,
+    mode: &PrivacyMode,
+) -> Result<(), VoucherCoreError> {
     for (i, tx) in voucher.transactions.iter().enumerate() {
         if i == 0 {
             if tx.sender_id.is_none() {
@@ -55,15 +63,19 @@ pub fn validate_privacy_mode(voucher: &Voucher, mode: &PrivacyMode) -> Result<()
         match mode {
             PrivacyMode::Public => {
                 match &tx.sender_id {
-                    None => return Err(ValidationError::PrivacyModeViolation {
-                        t_id: tx.t_id.clone(),
-                        reason: "Missing sender_id in 'public' mode.".to_string(),
-                    }.into()),
+                    None => {
+                        return Err(ValidationError::PrivacyModeViolation {
+                            t_id: tx.t_id.clone(),
+                            reason: "Missing sender_id in 'public' mode.".to_string(),
+                        }
+                        .into());
+                    }
                     Some(id) if id == crate::models::voucher::ANONYMOUS_ID => {
                         return Err(ValidationError::PrivacyModeViolation {
                             t_id: tx.t_id.clone(),
                             reason: "Explicit anonymous sender_id in 'public' mode.".to_string(),
-                        }.into());
+                        }
+                        .into());
                     }
                     _ => {}
                 }
@@ -71,7 +83,8 @@ pub fn validate_privacy_mode(voucher: &Voucher, mode: &PrivacyMode) -> Result<()
                     return Err(ValidationError::PrivacyModeViolation {
                         t_id: tx.t_id.clone(),
                         reason: "Anonymous recipient_id in 'public' mode.".to_string(),
-                    }.into());
+                    }
+                    .into());
                 }
                 if !tx.recipient_id.starts_with("did:") && !tx.recipient_id.contains("@did:") {
                     return Err(ValidationError::InvalidTransaction(format!(
@@ -86,7 +99,8 @@ pub fn validate_privacy_mode(voucher: &Voucher, mode: &PrivacyMode) -> Result<()
                     return Err(ValidationError::PrivacyModeViolation {
                         t_id: tx.t_id.clone(),
                         reason: "Explicit sender_id in 'stealth' mode.".to_string(),
-                    }.into());
+                    }
+                    .into());
                 }
                 if tx.sender_identity_signature.is_some() {
                     return Err(ValidationError::PrivateSignatureLeak {
@@ -106,7 +120,7 @@ pub fn validate_privacy_mode(voucher: &Voucher, mode: &PrivacyMode) -> Result<()
             }
             PrivacyMode::Flexible => {
                 if tx.recipient_id.contains(':') || tx.recipient_id.contains('@') {
-                     return Err(ValidationError::PrivacyModeViolation {
+                    return Err(ValidationError::PrivacyModeViolation {
                         t_id: tx.t_id.clone(),
                         reason: format!(
                             "Identity leak detected: recipient_id ('{}') contains DID markers in 'flexible' mode.",
@@ -121,7 +135,8 @@ pub fn validate_privacy_mode(voucher: &Voucher, mode: &PrivacyMode) -> Result<()
                             "Non-anonymous recipient_id ('{}') in 'flexible' mode.",
                             tx.recipient_id
                         ),
-                    }.into());
+                    }
+                    .into());
                 }
                 if tx.sender_id.is_none() && tx.sender_identity_signature.is_some() {
                     return Err(ValidationError::FlexibleModeIdentityInconsistency {
@@ -159,10 +174,15 @@ pub fn verify_transactions(
         let amt = Decimal::from_str(&tx.amount)?;
         if amt.scale() > allowed_decimal_places {
             return Err(ValidationError::InvalidAmountPrecision {
-                path: if tx.t_type == "init" { "nominal_value.amount".to_string() } else { format!("transactions[{}].amount", i) },
+                path: if tx.t_type == "init" {
+                    "nominal_value.amount".to_string()
+                } else {
+                    format!("transactions[{}].amount", i)
+                },
                 max_places: allowed_decimal_places as u8,
                 found: amt.scale(),
-            }.into());
+            }
+            .into());
         }
         if let Some(rem) = &tx.sender_remaining_amount {
             let rem_amt = Decimal::from_str(rem)?;
@@ -171,7 +191,8 @@ pub fn verify_transactions(
                     path: format!("transactions[{}].sender_remaining_amount", i),
                     max_places: allowed_decimal_places as u8,
                     found: rem_amt.scale(),
-                }.into());
+                }
+                .into());
             }
         }
     }
@@ -228,12 +249,18 @@ pub fn verify_transactions(
                 .into());
             }
 
-            let min_duration_str = &standard.immutable.issuance.issuance_minimum_validity_duration;
+            let min_duration_str = &standard
+                .immutable
+                .issuance
+                .issuance_minimum_validity_duration;
             if !min_duration_str.is_empty() {
                 let tx_time_dt = parse_rfc3339_instant(&tx.t_time, "Transaction", &tx.t_id)?
                     .with_timezone(&chrono::Utc);
-                let min_required_dt = crate::services::utils::add_iso8601_duration(tx_time_dt, min_duration_str)?;
-                if let Ok(valid_until_parsed) = chrono::DateTime::parse_from_rfc3339(&voucher.valid_until) {
+                let min_required_dt =
+                    crate::services::utils::add_iso8601_duration(tx_time_dt, min_duration_str)?;
+                if let Ok(valid_until_parsed) =
+                    chrono::DateTime::parse_from_rfc3339(&voucher.valid_until)
+                {
                     let valid_until_dt = valid_until_parsed.with_timezone(&chrono::Utc);
                     if valid_until_dt < min_required_dt {
                         return Err(ValidationError::RedeemRequiredForExpiredIssuance {
@@ -260,9 +287,10 @@ pub fn verify_transactions(
             // `evil@did:key:zABC` is the same key — string check would miss it,
             // letting the issuer `transfer` past the consolidation threshold
             // instead of being forced to `redeem`.
-            let is_issuer = if let (Some(sid), Some(cid)) =
-                (tx.sender_id.as_deref(), voucher.creator_profile.id.as_deref())
-            {
+            let is_issuer = if let (Some(sid), Some(cid)) = (
+                tx.sender_id.as_deref(),
+                voucher.creator_profile.id.as_deref(),
+            ) {
                 if sid == cid {
                     true
                 } else if sid.contains(':') && cid.contains(':') {
@@ -393,17 +421,30 @@ pub fn verify_transactions(
         }
 
         if let Some(revealed_pub) = &tx.sender_ephemeral_pub {
-            let pub_bytes = crate::services::crypto::decode_bs58_fixed::<32>(revealed_pub, "revealed_pub")?;
+            let pub_bytes =
+                crate::services::crypto::decode_bs58_fixed::<32>(revealed_pub, "revealed_pub")?;
             let hash_pub = get_hash(pub_bytes);
-            let (correct_anchor, owner) = if prev_tx.receiver_ephemeral_pub_hash.as_ref() == Some(&hash_pub) {
-                (prev_tx.receiver_ephemeral_pub_hash.as_ref(), Some(prev_tx.recipient_id.as_str()))
-            } else if prev_tx.change_ephemeral_pub_hash.as_ref() == Some(&hash_pub) {
-                (prev_tx.change_ephemeral_pub_hash.as_ref(), prev_tx.sender_id.as_deref())
-            } else { (None, None) };
+            let (correct_anchor, owner) =
+                if prev_tx.receiver_ephemeral_pub_hash.as_ref() == Some(&hash_pub) {
+                    (
+                        prev_tx.receiver_ephemeral_pub_hash.as_ref(),
+                        Some(prev_tx.recipient_id.as_str()),
+                    )
+                } else if prev_tx.change_ephemeral_pub_hash.as_ref() == Some(&hash_pub) {
+                    (
+                        prev_tx.change_ephemeral_pub_hash.as_ref(),
+                        prev_tx.sender_id.as_deref(),
+                    )
+                } else {
+                    (None, None)
+                };
             if let (Some(owner), Some(sender)) = (owner, tx.sender_id.as_deref()) {
                 if let Ok(owner_pk) = crate::services::crypto::get_pubkey_from_user_id(owner) {
                     if owner_pk != crate::services::crypto::get_pubkey_from_user_id(sender)? {
-                        return Err(ValidationError::InvalidTransaction("Public sender differs from the spent output owner".into()).into());
+                        return Err(ValidationError::InvalidTransaction(
+                            "Public sender differs from the spent output owner".into(),
+                        )
+                        .into());
                     }
                 }
             }
@@ -433,9 +474,7 @@ pub fn verify_transactions(
             }
 
             // Structural ds_tag hygiene: must be valid Base58 32-byte hash.
-            let _ = crate::services::crypto::decode_bs58_fixed::<32>(
-                &trap.ds_tag, "ds_tag",
-            )?;
+            let _ = crate::services::crypto::decode_bs58_fixed::<32>(&trap.ds_tag, "ds_tag")?;
 
             // SECURITY (HMSEC-SA04-09): Structural shard sanity. The V3
             // digest binds the shard STRINGS verbatim, so a malicious payer
@@ -446,10 +485,7 @@ pub fn verify_transactions(
             // the genesis placeholder pair ("none"/"none") fails these gates
             // by design. Honest sends always satisfy this via
             // generate_sst_trap, so no legitimate path regresses.
-            crate::services::trap_manager::validate_shard_structure(
-                &trap.trap_r,
-                &trap.trap_s,
-            )?;
+            crate::services::trap_manager::validate_shard_structure(&trap.trap_r, &trap.trap_s)?;
 
             let expected_ds_tag = crate::services::crypto::get_ds_tag(
                 &tx.prev_hash,
@@ -473,9 +509,8 @@ pub fn verify_transactions(
 
         let sender_balance_before_tx = {
             let my_revealed_pub_hash = if let Some(k) = &tx.sender_ephemeral_pub {
-                let bytes = crate::services::crypto::decode_bs58_fixed::<32>(
-                    k, "sender_ephemeral_pub",
-                )?;
+                let bytes =
+                    crate::services::crypto::decode_bs58_fixed::<32>(k, "sender_ephemeral_pub")?;
                 get_hash(bytes)
             } else {
                 "".to_string()
@@ -504,7 +539,9 @@ pub fn verify_transactions(
             .into());
         }
 
-        if (tx.t_type == "transfer" || tx.t_type == "redeem") && sender_balance_before_tx != amount_to_send {
+        if (tx.t_type == "transfer" || tx.t_type == "redeem")
+            && sender_balance_before_tx != amount_to_send
+        {
             return Err(ValidationError::FullTransferAmountMismatch {
                 expected: sender_balance_before_tx.to_string(),
                 found: amount_to_send.to_string(),
@@ -512,10 +549,13 @@ pub fn verify_transactions(
             .into());
         }
 
-        if (tx.t_type == "transfer" || tx.t_type == "redeem") && tx.sender_remaining_amount.is_some() {
-            return Err(ValidationError::InvalidTransaction(
-                format!("A '{}' transaction must not have a sender_remaining_amount.", tx.t_type),
-            )
+        if (tx.t_type == "transfer" || tx.t_type == "redeem")
+            && tx.sender_remaining_amount.is_some()
+        {
+            return Err(ValidationError::InvalidTransaction(format!(
+                "A '{}' transaction must not have a sender_remaining_amount.",
+                tx.t_type
+            ))
             .into());
         }
 
@@ -620,7 +660,8 @@ pub fn verify_transaction_basics(
                 && (trap.ds_tag.is_empty() || trap.ds_tag == "none");
             if !is_trivial {
                 return Err(ValidationError::InvalidTransaction(
-                    "Initial ('init') transaction must not contain non-trivial trap_data.".to_string(),
+                    "Initial ('init') transaction must not contain non-trivial trap_data."
+                        .to_string(),
                 )
                 .into());
             }
@@ -638,9 +679,7 @@ pub fn verify_transaction_basics(
                     .to_string(),
             )
         })?;
-        if Some(creator_id) != tx.sender_id.as_deref()
-            || creator_id != tx.recipient_id
-        {
+        if Some(creator_id) != tx.sender_id.as_deref() || creator_id != tx.recipient_id {
             return Err(ValidationError::InitPartyMismatch {
                 expected: creator_id.to_string(),
                 found: tx.sender_id.clone().unwrap_or_default(),
@@ -658,11 +697,7 @@ pub fn verify_transaction_basics(
         }
         // SECURITY (AUDIT-W4-INT-502): instant-based comparison (see above).
         if parse_rfc3339_instant(&tx.t_time, "Initial Transaction", &tx.t_id)?
-            < parse_rfc3339_instant(
-                &voucher.creation_date,
-                "Initial Transaction",
-                &tx.t_id,
-            )?
+            < parse_rfc3339_instant(&voucher.creation_date, "Initial Transaction", &tx.t_id)?
         {
             return Err(ValidationError::InvalidTimeOrder {
                 entity: "Initial Transaction".to_string(),
@@ -705,17 +740,17 @@ pub fn verify_transaction_basics(
     } else if tx.t_type == "redeem" {
         if tx.sender_remaining_amount.is_some() {
             return Err(ValidationError::InvalidTransaction(
-                "Transaction of type 'redeem' must not have a sender_remaining_amount."
-                    .to_string(),
+                "Transaction of type 'redeem' must not have a sender_remaining_amount.".to_string(),
             )
             .into());
         }
         if let Some(creator_id) = &voucher.creator_profile.id {
             if tx.recipient_id != crate::models::voucher::ANONYMOUS_ID {
-                let is_creator = tx.recipient_id == *creator_id || (
-                    tx.recipient_id.contains(':') && creator_id.contains(':') &&
-                    crate::services::crypto::get_pubkey_from_user_id(&tx.recipient_id).ok() == crate::services::crypto::get_pubkey_from_user_id(creator_id).ok()
-                );
+                let is_creator = tx.recipient_id == *creator_id
+                    || (tx.recipient_id.contains(':')
+                        && creator_id.contains(':')
+                        && crate::services::crypto::get_pubkey_from_user_id(&tx.recipient_id).ok()
+                            == crate::services::crypto::get_pubkey_from_user_id(creator_id).ok());
                 if !is_creator {
                     return Err(ValidationError::InvalidRedeemRecipient {
                         recipient: tx.recipient_id.clone(),
@@ -801,30 +836,26 @@ pub fn verify_transaction_integrity_and_signature(
                 "sender_ephemeral_pub",
             )
             .map_err(|e| ValidationError::SignatureDecodeError(e.to_string()))?;
-            let l2_sig_bytes = crate::services::crypto::decode_bs58_fixed::<64>(
-                l2_sig,
-                "layer2_signature",
-            )
-            .map_err(|e| ValidationError::SignatureDecodeError(e.to_string()))?;
+            let l2_sig_bytes =
+                crate::services::crypto::decode_bs58_fixed::<64>(l2_sig, "layer2_signature")
+                    .map_err(|e| ValidationError::SignatureDecodeError(e.to_string()))?;
 
-            let ephem_key = ed25519_dalek::VerifyingKey::from_bytes(&ephem_pub_32)
-                .map_err(|_| {
+            let ephem_key =
+                ed25519_dalek::VerifyingKey::from_bytes(&ephem_pub_32).map_err(|_| {
                     ValidationError::SignatureDecodeError("Invalid ephemeral pubkey bytes".into())
                 })?;
             let signature = Signature::from_bytes(&l2_sig_bytes);
 
-            let t_id_32 = crate::services::crypto::decode_bs58_fixed::<32>(
-                &transaction.t_id,
-                "t_id",
-            )
-            .map_err(|e| ValidationError::SignatureDecodeError(e.to_string()))?;
+            let t_id_32 =
+                crate::services::crypto::decode_bs58_fixed::<32>(&transaction.t_id, "t_id")
+                    .map_err(|e| ValidationError::SignatureDecodeError(e.to_string()))?;
 
             let challenge_ds_tag = crate::services::l2_gateway::derive_challenge_tag(transaction)
                 .map_err(|_| {
-                    ValidationError::InvalidTransaction(
-                        "Missing trap_data for non-init transaction".to_string(),
-                    )
-                })?;
+                ValidationError::InvalidTransaction(
+                    "Missing trap_data for non-init transaction".to_string(),
+                )
+            })?;
 
             // V3 Protocol (HMC_TX_AUTH_V3): verify against the unified,
             // domain-separated digest binding the voucher id (audit_02_11),
@@ -839,8 +870,8 @@ pub fn verify_transaction_integrity_and_signature(
                     crate::services::l2_gateway::TRAP_NONE_PLACEHOLDER,
                 ),
             };
-            let encrypted_timestamp = crate::services::conflict_manager::
-                encrypt_transaction_timestamp(transaction)?;
+            let encrypted_timestamp =
+                crate::services::conflict_manager::encrypt_transaction_timestamp(transaction)?;
             let created_at_ms = crate::services::utils::parse_timestamp_ms(&transaction.t_time)?;
 
             let payload_hash = crate::services::l2_gateway::calculate_l2_payload_hash_raw(
@@ -898,11 +929,8 @@ pub fn verify_transaction_integrity_and_signature(
         .map_err(|e| ValidationError::SignatureDecodeError(e.to_string()))?;
         let signature = Signature::from_bytes(&sig_bytes);
 
-        let t_id_raw = crate::services::crypto::decode_bs58_fixed::<32>(
-            &transaction.t_id,
-            "t_id",
-        )
-        .map_err(|e| ValidationError::SignatureDecodeError(e.to_string()))?;
+        let t_id_raw = crate::services::crypto::decode_bs58_fixed::<32>(&transaction.t_id, "t_id")
+            .map_err(|e| ValidationError::SignatureDecodeError(e.to_string()))?;
         if pub_key.verify_strict(&t_id_raw, &signature).is_err() {
             return Err(ValidationError::InvalidTransaction(
                 "Invalid sender_identity_signature".to_string(),

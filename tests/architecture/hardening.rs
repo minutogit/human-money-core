@@ -279,12 +279,12 @@ mod tests {
 
         // Attempting to create a profile should immediately trigger the trap!
         let result = service.create_profile(
-            "Trap Test", 
-            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about", 
-            None, 
-            None, 
-            "password", 
-            human_money_core::services::mnemonic::MnemonicLanguage::English, 
+            "Trap Test",
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+            None,
+            None,
+            "password",
+            human_money_core::services::mnemonic::MnemonicLanguage::English,
             "dummy-device-123".to_string(),
             true,
         );

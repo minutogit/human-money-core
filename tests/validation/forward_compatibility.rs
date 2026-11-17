@@ -10,8 +10,7 @@ use human_money_core::models::voucher_standard_definition::VoucherStandardDefini
 use human_money_core::services::utils::to_canonical_json;
 use human_money_core::test_utils::{ACTORS, FREETALER_STANDARD};
 use human_money_core::{
-    NewVoucherData, ValueDefinition, Voucher, VoucherCoreError,
-    validate_voucher_against_standard,
+    NewVoucherData, ValueDefinition, Voucher, VoucherCoreError, validate_voucher_against_standard,
 };
 use serde_json::json;
 
@@ -41,7 +40,8 @@ mod compatibility_scenarios {
             voucher_data,
             freetaler_standard,
             standard_hash,
-            &identity.signing_key);
+            &identity.signing_key,
+        );
 
         // The validation might fail due to signature requirements, let's check what the actual error is and handle it
         let first_validation_result =
@@ -67,7 +67,8 @@ mod compatibility_scenarios {
             );
         let json_with_extra_fields = serde_json::to_string(&voucher_as_value).unwrap();
 
-        let deserialized_voucher: Voucher = Voucher::from_json_str(&json_with_extra_fields).unwrap();
+        let deserialized_voucher: Voucher =
+            Voucher::from_json_str(&json_with_extra_fields).unwrap();
         assert_eq!(valid_voucher, deserialized_voucher);
 
         let validation_result =
@@ -99,7 +100,8 @@ mod compatibility_scenarios {
             },
             freetaler_standard,
             standard_hash,
-            &identity.signing_key);
+            &identity.signing_key,
+        );
 
         // First check that the original voucher with signatures validates correctly
         let initial_validation = validate_voucher_against_standard(&voucher, freetaler_standard);
@@ -122,9 +124,8 @@ mod compatibility_scenarios {
             serde_json::from_value(serde_json::Value::Object(init_transaction.clone())).unwrap();
         temp_tx.t_id = "".to_string();
         temp_tx.layer2_signature = Some("".to_string());
-        let new_tid = human_money_core::services::crypto::get_hash(
-            to_canonical_json(&temp_tx).unwrap(),
-        );
+        let new_tid =
+            human_money_core::services::crypto::get_hash(to_canonical_json(&temp_tx).unwrap());
         init_transaction.insert("t_id".to_string(), json!(new_tid));
 
         let signature_payload = json!({ "prev_hash": &temp_tx.prev_hash, "sender_id": &temp_tx.sender_id, "t_id": new_tid });
@@ -170,7 +171,10 @@ mod compatibility_scenarios {
             VoucherCoreError::Generic(msg) if msg.contains("Only init transactions") => {
                 // This is acceptable, the L2 gateway rejected the malicious type before behavioral rules ran
             }
-            _ => panic!("Expected a validation error or generic L2 id error, but got: {:?}", error),
+            _ => panic!(
+                "Expected a validation error or generic L2 id error, but got: {:?}",
+                error
+            ),
         }
     }
 
@@ -183,7 +187,8 @@ mod compatibility_scenarios {
         // 2. Modify an EXISTING field. This changes the hash of the struct,
         // but the signature remains the old one, making the signature invalid.
         standard_struct
-            .immutable.identity
+            .immutable
+            .identity
             .name
             .push_str("modified-for-test");
 
@@ -212,4 +217,3 @@ mod compatibility_scenarios {
         );
     }
 }
-

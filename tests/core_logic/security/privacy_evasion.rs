@@ -44,7 +44,8 @@ fn create_valid_voucher(standard: &VoucherStandardDefinition, standard_hash: &st
         voucher_data,
         standard,
         standard_hash,
-        &identity.signing_key)
+        &identity.signing_key,
+    )
     .unwrap();
 
     // Add required guarantors so the base voucher is valid
@@ -89,7 +90,7 @@ fn detect_silent_signature_leak_in_private_mode() {
         t_time: human_money_core::services::utils::get_current_timestamp(),
         t_type: "transfer".to_string(),
         prev_hash: get_hash(to_canonical_json(voucher.transactions.last().unwrap()).unwrap()),
-        sender_id: None,                               // Correct for Private
+        sender_id: None, // Correct for Private
         recipient_id: human_money_core::models::voucher::ANONYMOUS_ID.to_string(), // Correct for Private
         amount: "10".to_string(),
         ..Default::default()
@@ -269,13 +270,13 @@ fn detect_whitespace_obfuscation_in_public_mode() {
 // or the proof challenge depends on transaction-specific data.
 #[test]
 fn prevent_trap_data_replay() {
+    use human_money_core::NewVoucherData;
     use human_money_core::models::profile::PublicProfile;
     use human_money_core::models::signature::DetachedSignature;
     use human_money_core::models::voucher::{Transaction, ValueDefinition};
     use human_money_core::services::crypto::{
         create_user_id, generate_ed25519_keypair_for_tests, get_hash,
     };
-    use human_money_core::NewVoucherData;
     use human_money_core::test_utils::{
         ACTORS, create_guarantor_signature_data, derive_holder_key,
     };
@@ -286,8 +287,7 @@ fn prevent_trap_data_replay() {
     // 1. Setup Voucher (Init)
     let (pk, sk) = generate_ed25519_keypair_for_tests(Some("creator_seed"));
     let creator_id = create_user_id(&pk, Some("cre")).unwrap();
-    let _my_id_point =
-        human_money_core::services::crypto::ed25519_pk_to_curve_point(&pk).unwrap();
+    let _my_id_point = human_money_core::services::crypto::ed25519_pk_to_curve_point(&pk).unwrap();
 
     let voucher_data = NewVoucherData {
         creator_profile: PublicProfile {
@@ -301,8 +301,13 @@ fn prevent_trap_data_replay() {
         validity_duration: Some("P4Y".to_string()),
         ..Default::default()
     };
-    let mut voucher = human_money_core::models::voucher::Voucher::create_with_key(voucher_data, &standard, &standard_hash, &sk)
-        .expect("Voucher creation failed");
+    let mut voucher = human_money_core::models::voucher::Voucher::create_with_key(
+        voucher_data,
+        &standard,
+        &standard_hash,
+        &sk,
+    )
+    .expect("Voucher creation failed");
 
     // Add Guarantors
     let sig_data1 =
@@ -370,8 +375,11 @@ fn prevent_trap_data_replay() {
 
     // Tx2 MUST have correct sender_ephemeral_pub matching Tx1's output
     let user_b_seed = bs58::decode(secrets.recipient_seed).into_vec().unwrap();
-    let sender_ephem_key_tx2 =
-        human_money_core::services::crypto::derive_owned_ephemeral_key(&generate_ed25519_keypair_for_tests(Some("tx2_seed")).1, &user_b_seed.try_into().unwrap()).unwrap();
+    let sender_ephem_key_tx2 = human_money_core::services::crypto::derive_owned_ephemeral_key(
+        &generate_ed25519_keypair_for_tests(Some("tx2_seed")).1,
+        &user_b_seed.try_into().unwrap(),
+    )
+    .unwrap();
     let sender_ephemeral_pub_tx2 =
         bs58::encode(sender_ephem_key_tx2.verifying_key().to_bytes()).into_string();
 
@@ -527,7 +535,7 @@ fn prevent_private_and_public_input_mixing() {
         t_time: human_money_core::services::utils::get_current_timestamp(),
         t_type: "transfer".to_string(),
         prev_hash: prev_hash1,
-        sender_id: None,                             // Anonymous
+        sender_id: None, // Anonymous
         recipient_id: human_money_core::models::voucher::ANONYMOUS_ID.to_string(), // Anonymous
         amount: "10".to_string(),
         layer2_signature: Some("bypass_sig".to_string()),

@@ -6,9 +6,9 @@
 //! This module consolidates the former `conflict_handler.rs` and
 //! `maintenance.rs` into a single coherent domain.
 
-mod proofs;
-mod maintenance;
-mod ingress;
 mod gossip;
+mod ingress;
+mod maintenance;
+mod proofs;
 
 pub(crate) use ingress::resolve_conflict_offline;

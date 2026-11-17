@@ -10,9 +10,10 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use ed25519_dalek::SigningKey;
 use human_money_core::{
+    MnemonicLanguage,
     crypto::{self, get_hash},
     models::voucher_standard_definition::VoucherStandardDefinition,
-    to_canonical_json, MnemonicLanguage,
+    to_canonical_json,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -93,7 +94,8 @@ fn generate_keys(prefix: &str) -> Result<()> {
     })?;
 
     // 2. Derive key pair from mnemonic
-    let (public_key, signing_key) = crypto::derive_ed25519_keypair(&mnemonic, None, MnemonicLanguage::English)?;
+    let (public_key, signing_key) =
+        crypto::derive_ed25519_keypair(&mnemonic, None, MnemonicLanguage::English)?;
 
     // 3. Save private key
     fs::write(&key_path, signing_key.to_bytes()).with_context(|| {
@@ -202,4 +204,3 @@ fn update_signature_in_toml(original_content: &str, new_signature_block: &str) -
         original_content.trim_end().to_string() + new_signature_block
     }
 }
-

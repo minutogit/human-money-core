@@ -95,7 +95,11 @@ pub enum AuthMethod<'a> {
     /// An already derived secondary session key (skips secondary key derivation).
     SecondarySessionKey([u8; 32]),
     /// Authentication via a mnemonic phrase (for recovery).
-    Mnemonic(&'a str, Option<&'a str>, crate::services::mnemonic::MnemonicLanguage),
+    Mnemonic(
+        &'a str,
+        Option<&'a str>,
+        crate::services::mnemonic::MnemonicLanguage,
+    ),
     /// Authentication via the cryptographic identity (for recovery).
     RecoveryIdentity(&'a UserIdentity),
 }

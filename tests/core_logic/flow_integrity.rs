@@ -1,5 +1,7 @@
 use human_money_core::models::profile::PublicProfile;
-use human_money_core::test_utils::{ACTORS, FREETALER_STANDARD, create_minuto_voucher_data, derive_recipient_holder_key};
+use human_money_core::test_utils::{
+    ACTORS, FREETALER_STANDARD, create_minuto_voucher_data, derive_recipient_holder_key,
+};
 use human_money_core::validate_voucher_against_standard;
 
 #[test]
@@ -23,7 +25,8 @@ fn test_init_transfer_split_chain() {
         voucher_data,
         standard,
         standard_hash,
-        &alice.signing_key)
+        &alice.signing_key,
+    )
     .expect("Voucher creation failed");
 
     // Verify Prev Hash of first transaction (Genesis)

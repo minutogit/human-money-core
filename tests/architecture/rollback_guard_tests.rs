@@ -1,8 +1,8 @@
 #[cfg(test)]
 mod tests {
+    use human_money_core::FileStorage;
     use human_money_core::app_service::AppService;
     use human_money_core::storage::AuthMethod;
-    use human_money_core::FileStorage;
     use human_money_core::test_utils::{self, ACTORS};
     use std::collections::HashMap;
     use tempfile::TempDir;
@@ -12,7 +12,7 @@ mod tests {
     #[test]
     fn test_fork_lock_prevents_state_changes() {
         let dir = TempDir::new().unwrap();
-        
+
         let (mut app, _profile) =
             test_utils::setup_service_with_profile(dir.path(), &ACTORS.alice, "Alice", PASSWORD);
 
@@ -38,22 +38,35 @@ mod tests {
                 sync_status: human_money_core::models::seal::SyncStatus::Synced,
                 lock_reason: Some(human_money_core::models::seal::SealLockReason::ForkDetected),
             };
-            
+
             storage.save_seal(&auth, &seal_record).unwrap();
         }
 
-        // Drop the old app service reference 
+        // Drop the old app service reference
         drop(app);
 
         // Force reload state by logging in again
         app = AppService::new(dir.path()).unwrap();
-        let _ = app.login(&ACTORS.alice.identity.user_id, PASSWORD, false, "test-id".to_string());
+        let _ = app.login(
+            &ACTORS.alice.identity.user_id,
+            PASSWORD,
+            false,
+            "test-id".to_string(),
+        );
 
         // Receiving bundle should be blocked
         let res = app.receive_bundle(b"fake data", &HashMap::new(), None, Some(PASSWORD), false);
-        assert!(res.is_err(), "Receiving bundle should be blocked by fork lock");
+        assert!(
+            res.is_err(),
+            "Receiving bundle should be blocked by fork lock"
+        );
         let err_str = res.unwrap_err().to_string();
-        assert!(err_str.contains("lock") || err_str.contains("Lock") || err_str.contains("Fork") || err_str.contains("fork"));
+        assert!(
+            err_str.contains("lock")
+                || err_str.contains("Lock")
+                || err_str.contains("Fork")
+                || err_str.contains("fork")
+        );
     }
 
     #[test]

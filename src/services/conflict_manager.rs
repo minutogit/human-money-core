@@ -13,9 +13,7 @@ use crate::models::conflict::{
 };
 use crate::models::profile::{UserIdentity, VoucherStore};
 use crate::models::voucher::{Transaction, Voucher};
-use crate::services::crypto::{
-    get_hash, get_hash_from_slices, sign_ed25519, verify_ed25519,
-};
+use crate::services::crypto::{get_hash, get_hash_from_slices, sign_ed25519, verify_ed25519};
 use crate::services::utils::{get_current_timestamp, to_canonical_json};
 use crate::wallet::DoubleSpendCheckResult;
 use chrono::{DateTime, Datelike, NaiveDate, SecondsFormat};
@@ -72,7 +70,9 @@ pub fn create_fingerprint_for_transaction(
         let end_of_month_dt = last_day_of_month
             .and_hms_micro_opt(23, 59, 59, 999999)
             .ok_or_else(|| {
-                VoucherCoreError::InvalidTimestamp("Failed to set time for end of month".to_string())
+                VoucherCoreError::InvalidTimestamp(
+                    "Failed to set time for end of month".to_string(),
+                )
             })?
             .and_utc();
         end_of_month_dt.to_rfc3339_opts(SecondsFormat::Micros, true)
@@ -141,7 +141,10 @@ pub fn create_fingerprint_for_transaction(
     // fingerprints never leave the wallet via gossip). For spends the
     // anonymized month-rounded voucher validity is used for retention only.
     let effective_deletable_at = if transaction.t_type == "init" {
-        transaction.deletable_at.clone().unwrap_or(valid_until_rounded)
+        transaction
+            .deletable_at
+            .clone()
+            .unwrap_or(valid_until_rounded)
     } else {
         valid_until_rounded
     };
@@ -156,17 +159,15 @@ pub fn create_fingerprint_for_transaction(
         crate::services::l2_gateway::extract_layer2_voucher_id(voucher)?
     };
 
-    let created_at_ms = crate::services::utils::parse_timestamp_ms(&transaction.t_time).unwrap_or(0);
+    let created_at_ms =
+        crate::services::utils::parse_timestamp_ms(&transaction.t_time).unwrap_or(0);
 
     Ok(TransactionFingerprint {
         ds_tag: tag,
         t_id: transaction.t_id.clone(),
         encrypted_timestamp: encrypt_transaction_timestamp(transaction)?,
         layer2_signature: transaction.layer2_signature.clone().unwrap_or_default(),
-        sender_ephemeral_pub: transaction
-            .sender_ephemeral_pub
-            .clone()
-            .unwrap_or_default(),
+        sender_ephemeral_pub: transaction.sender_ephemeral_pub.clone().unwrap_or_default(),
         deletable_at: effective_deletable_at,
         trap_r,
         trap_s,
@@ -205,25 +206,28 @@ pub fn verify_fingerprint_signature(fp: &TransactionFingerprint) -> bool {
     ) {
         Ok(v) => v,
         Err(e) => {
-            log::debug!("Fingerprint signature verification failed: invalid sender_ephemeral_pub: {e:?}");
+            log::debug!(
+                "Fingerprint signature verification failed: invalid sender_ephemeral_pub: {e:?}"
+            );
             return false;
         }
     };
-    let t_id_bytes =
-        match crate::services::crypto::decode_bs58_fixed::<32>(&fp.t_id, "t_id") {
-            Ok(v) => v,
-            Err(e) => {
-                log::debug!("Fingerprint signature verification failed: invalid t_id: {e:?}");
-                return false;
-            }
-        };
+    let t_id_bytes = match crate::services::crypto::decode_bs58_fixed::<32>(&fp.t_id, "t_id") {
+        Ok(v) => v,
+        Err(e) => {
+            log::debug!("Fingerprint signature verification failed: invalid t_id: {e:?}");
+            return false;
+        }
+    };
     let sig_bytes = match crate::services::crypto::decode_bs58_fixed::<64>(
         &fp.layer2_signature,
         "layer2_signature",
     ) {
         Ok(v) => v,
         Err(e) => {
-            log::debug!("Fingerprint signature verification failed: invalid layer2_signature: {e:?}");
+            log::debug!(
+                "Fingerprint signature verification failed: invalid layer2_signature: {e:?}"
+            );
             return false;
         }
     };
@@ -245,9 +249,7 @@ pub fn verify_fingerprint_signature(fp: &TransactionFingerprint) -> bool {
 
     // Genesis fingerprints signed the canonical "none" placeholder for the
     // voucher-id field (a genesis lock cannot bind its own derived id).
-    let effective_voucher_id = if fp.layer2_voucher_id.is_empty()
-        && is_init_fingerprint(fp)
-    {
+    let effective_voucher_id = if fp.layer2_voucher_id.is_empty() && is_init_fingerprint(fp) {
         crate::services::l2_gateway::TRAP_NONE_PLACEHOLDER.to_string()
     } else {
         fp.layer2_voucher_id.clone()
@@ -266,9 +268,13 @@ pub fn verify_fingerprint_signature(fp: &TransactionFingerprint) -> bool {
         &fp.privacy_guard_hash,
     );
 
-    let is_valid = crate::services::crypto::verify_ed25519(&verifying_key, &payload_hash, &signature);
+    let is_valid =
+        crate::services::crypto::verify_ed25519(&verifying_key, &payload_hash, &signature);
     if !is_valid {
-        log::debug!("Fingerprint signature verification failed: signature mismatch for t_id={}", fp.t_id);
+        log::debug!(
+            "Fingerprint signature verification failed: signature mismatch for t_id={}",
+            fp.t_id
+        );
     }
     is_valid
 }
@@ -547,11 +553,13 @@ pub fn derive_proof_id(
     let offender_pk_bytes = if let Some(pos) = sanitized.rfind("@did:key:z") {
         bs58::decode(&sanitized[pos + 10..])
             .into_vec()
-            .map_err(|_| VoucherCoreError::ProofImport("Invalid offender_id did format".to_string()))?
+            .map_err(|_| {
+                VoucherCoreError::ProofImport("Invalid offender_id did format".to_string())
+            })?
     } else if let Some(rest) = sanitized.strip_prefix("did:key:z") {
-        bs58::decode(rest)
-            .into_vec()
-            .map_err(|_| VoucherCoreError::ProofImport("Invalid offender_id did format".to_string()))?
+        bs58::decode(rest).into_vec().map_err(|_| {
+            VoucherCoreError::ProofImport("Invalid offender_id did format".to_string())
+        })?
     } else {
         // Fallback for anonymous offenders (Gossip soft proofs):
         // If there is no DID format, use the hash of the offender_id string
@@ -565,7 +573,10 @@ pub fn derive_proof_id(
         VoucherCoreError::ProofImport("Invalid fork_point_prev_hash format".to_string())
     })?;
 
-    Ok(get_hash_from_slices(&[&offender_pk_bytes, &fork_prev_hash_bytes]))
+    Ok(get_hash_from_slices(&[
+        &offender_pk_bytes,
+        &fork_prev_hash_bytes,
+    ]))
 }
 
 /// SECURITY GATE: Verifies the reporter signature of an imported proof.
@@ -586,7 +597,10 @@ pub fn verify_reporter_signature(proof: &ProofOfDoubleSpend) -> Result<(), Vouch
         "reporter_signature",
     )
     .map_err(|e| {
-        VoucherCoreError::ProofImport(format!("Cannot import proof: invalid reporter_signature: {}", e))
+        VoucherCoreError::ProofImport(format!(
+            "Cannot import proof: invalid reporter_signature: {}",
+            e
+        ))
     })?;
     let signature = ed25519_dalek::Signature::from_bytes(&sig_bytes);
 
@@ -862,9 +876,7 @@ pub fn cleanup_known_fingerprints(known_fingerprints: &mut KnownFingerprints) ->
     known_fingerprints.foreign_fingerprints.retain(|_, fps| {
         let before = fps.len();
         fps.retain(|fp| {
-            fp.deletable_at > now
-                && !is_init_fingerprint(fp)
-                && verify_fingerprint_signature(fp)
+            fp.deletable_at > now && !is_init_fingerprint(fp) && verify_fingerprint_signature(fp)
         });
         count += before - fps.len();
         !fps.is_empty()
@@ -1070,15 +1082,13 @@ pub fn import_foreign_fingerprints(
 
 /// Derives deterministic 128-bit XOR key for L2 timestamp obfuscation from (prev_hash, t_id).
 fn derive_timestamp_xor_key(transaction: &Transaction) -> Result<u128, VoucherCoreError> {
-    let prev_hash_bytes = crate::services::crypto::decode_bs58_fixed::<32>(
-        &transaction.prev_hash,
-        "prev_hash",
-    )
-    .map_err(|_| VoucherCoreError::Fingerprint("Invalid prev_hash format".to_string()))?;
-    let t_id_bytes =
-        crate::services::crypto::decode_bs58_fixed::<32>(&transaction.t_id, "t_id")?;
+    let prev_hash_bytes =
+        crate::services::crypto::decode_bs58_fixed::<32>(&transaction.prev_hash, "prev_hash")
+            .map_err(|_| VoucherCoreError::Fingerprint("Invalid prev_hash format".to_string()))?;
+    let t_id_bytes = crate::services::crypto::decode_bs58_fixed::<32>(&transaction.t_id, "t_id")?;
 
-    let key_hash = crate::services::crypto::get_raw_hash_from_slices(&[&prev_hash_bytes, &t_id_bytes]);
+    let key_hash =
+        crate::services::crypto::get_raw_hash_from_slices(&[&prev_hash_bytes, &t_id_bytes]);
     let key_bytes: [u8; 16] = key_hash[..16]
         .try_into()
         .expect("32-byte digest always contains at least 16 bytes");
@@ -1098,10 +1108,14 @@ fn derive_timestamp_xor_key(transaction: &Transaction) -> Result<u128, VoucherCo
 /// A `u128` value representing the encrypted timestamp in nanoseconds.
 pub fn encrypt_transaction_timestamp(transaction: &Transaction) -> Result<u128, VoucherCoreError> {
     let nanos = DateTime::parse_from_rfc3339(&transaction.t_time)
-        .map_err(|e| VoucherCoreError::InvalidTimestamp(format!("Failed to parse timestamp: {}", e)))?
+        .map_err(|e| {
+            VoucherCoreError::InvalidTimestamp(format!("Failed to parse timestamp: {}", e))
+        })?
         .timestamp_nanos_opt()
         .ok_or_else(|| {
-            VoucherCoreError::InvalidTimestamp("Invalid timestamp for nanosecond conversion".to_string())
+            VoucherCoreError::InvalidTimestamp(
+                "Invalid timestamp for nanosecond conversion".to_string(),
+            )
         })? as u128;
 
     let key = derive_timestamp_xor_key(transaction)?;

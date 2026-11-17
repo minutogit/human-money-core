@@ -112,7 +112,10 @@ fn sa05_01_archived_voucher_states_must_be_encrypted_at_rest() {
 
     // Plaintext canaries: identifiers and value data that must never appear
     // unencrypted on disk.
-    let last_tx = voucher.transactions.last().expect("voucher has transactions");
+    let last_tx = voucher
+        .transactions
+        .last()
+        .expect("voucher has transactions");
     let quoted_amount = format!("\"{}\"", voucher.nominal_value.amount);
     let mut markers: Vec<(&str, String)> = vec![
         ("voucher_id", voucher.voucher_id.clone()),
@@ -192,7 +195,10 @@ fn sa05_01_archived_voucher_states_must_be_encrypted_at_rest() {
 fn sa05_02_tampered_archive_record_must_be_detected_before_deserialization() {
     // 1. SETUP: archive a valid voucher state.
     let (standard, _standard_hash, alice, _bob, voucher, _secrets) = setup_voucher_with_one_tx();
-    let last_tx = voucher.transactions.last().expect("voucher has transactions");
+    let last_tx = voucher
+        .transactions
+        .last()
+        .expect("voucher has transactions");
 
     let dir = tempdir().expect("tempdir creation failed");
     let archive = FileVoucherArchive::new_secure(dir.path(), "audit-test-pw");
@@ -281,7 +287,9 @@ fn sa05_03_mnemonic_validation_errors_must_not_disclose_phrase_words() {
     let secret_phrase = loop {
         let phrase = MnemonicProcessor::generate(12, MnemonicLanguage::English)
             .expect("mnemonic generation failed");
-        let has_foreign_word = phrase.split_whitespace().any(|w| !GERMAN_WORDLIST.contains(&w));
+        let has_foreign_word = phrase
+            .split_whitespace()
+            .any(|w| !GERMAN_WORDLIST.contains(&w));
         let collides_with_sentinel = phrase
             .split_whitespace()
             .any(|w| ERROR_SENTINEL.contains(w));
@@ -425,7 +433,10 @@ fn sa05_04_rolled_back_voucher_store_must_not_load_silently() {
              key must be detected via a cross-file generation binding, never \
              served as valid wallet state (CWE-1258/CWE-778).",
             other.map(|(p, s, _)| {
-                (p.user_id.clone(), format!("{} voucher instances", s.vouchers.len()))
+                (
+                    p.user_id.clone(),
+                    format!("{} voucher instances", s.vouchers.len()),
+                )
             })
         ),
     }
@@ -439,8 +450,9 @@ fn sa05_04_rolled_back_voucher_store_must_not_load_silently() {
     //    tests/persistence/integrity.rs). This control pins that contract so
     //    future hardening cannot accidentally break the documented behavior.
     fs::remove_file(&store_path).expect("removing vouchers.enc must succeed");
-    let (loaded_profile, loaded_store, _identity) =
-        storage.load_wallet(&auth).expect("missing-store tolerance is documented design");
+    let (loaded_profile, loaded_store, _identity) = storage
+        .load_wallet(&auth)
+        .expect("missing-store tolerance is documented design");
     assert_eq!(loaded_profile.user_id, alice.user_id);
     assert!(
         loaded_store.vouchers.is_empty(),
@@ -496,7 +508,10 @@ fn sa05_05_plaintext_archive_record_must_be_rejected_as_integrity_violation() {
 
     // 1. SETUP: archive one valid voucher state via the sealed writer.
     let (standard, _standard_hash, alice, _bob, voucher, _secrets) = setup_voucher_with_one_tx();
-    let last_tx = voucher.transactions.last().expect("voucher has transactions");
+    let last_tx = voucher
+        .transactions
+        .last()
+        .expect("voucher has transactions");
 
     let dir = tempdir().expect("tempdir creation failed");
     let archive = FileVoucherArchive::new_secure(dir.path(), "audit-test-pw");
@@ -626,9 +641,7 @@ fn sa05_06_secure_container_drop_must_zeroize_all_sensitive_fields() {
         et: human_money_core::models::secure_container::EncryptionType::Symmetric,
         salt: Some("Z".repeat(64)),
         i: "i".repeat(8),
-        c: human_money_core::models::secure_container::PayloadType::Generic(
-            "audit".to_string(),
-        ),
+        c: human_money_core::models::secure_container::PayloadType::Generic("audit".to_string()),
     };
     container.recipients.push(JweRecipient {
         header: None,
@@ -734,13 +747,17 @@ fn sa05_07_store_binding_hash_must_be_authenticated_and_mandatory() {
         path: &Path,
         f: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>),
     ) {
-        let mut value: serde_json::Value = serde_json::from_slice(
-            &fs::read(path).expect("profile.enc must be readable"),
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&fs::read(path).expect("profile.enc must be readable"))
+                .expect("profile.enc must be valid JSON");
+        f(value
+            .as_object_mut()
+            .expect("profile.enc must be a JSON object"));
+        fs::write(
+            path,
+            serde_json::to_vec(&value).expect("re-serialization failed"),
         )
-        .expect("profile.enc must be valid JSON");
-        f(value.as_object_mut().expect("profile.enc must be a JSON object"));
-        fs::write(path, serde_json::to_vec(&value).expect("re-serialization failed"))
-            .expect("attacker write must succeed");
+        .expect("attacker write must succeed");
     }
 
     // 1. SETUP: identity + one fully valid voucher; two generations saved.
@@ -873,12 +890,12 @@ fn sa05_07_store_binding_hash_must_be_authenticated_and_mandatory() {
 // =============================================================================
 #[test]
 fn sa05_08_legacy_v2_fingerprint_data_must_not_be_silently_degraded() {
-    use base64::{engine::general_purpose, Engine as _};
+    use base64::{Engine as _, engine::general_purpose};
+    use human_money_core::FileStorage;
     use human_money_core::models::conflict::{OwnFingerprints, TransactionFingerprint};
     use human_money_core::models::profile::{UserProfile, VoucherStore};
     use human_money_core::services::crypto::{decrypt_data, encrypt_data};
     use human_money_core::storage::AuthMethod;
-    use human_money_core::FileStorage;
 
     const PW: &str = "sa05-08-pw";
 
@@ -936,8 +953,7 @@ fn sa05_08_legacy_v2_fingerprint_data_must_not_be_silently_degraded() {
         .derive_key_for_session(PW)
         .expect("session key derivation failed");
     let profile_container: serde_json::Value = serde_json::from_slice(
-        &fs::read(storage.user_storage_path.join("profile.enc"))
-            .expect("profile.enc readable"),
+        &fs::read(storage.user_storage_path.join("profile.enc")).expect("profile.enc readable"),
     )
     .expect("profile.enc is a JSON container");
     let wrapped = general_purpose::STANDARD
@@ -990,8 +1006,7 @@ fn sa05_08_legacy_v2_fingerprint_data_must_not_be_silently_degraded() {
             // (1) No degraded hybrid may be accepted: a spend fingerprint with
             //     an L2 signature but empty trap shards lost its forensic meaning.
             for fingerprint in own.history.values().flatten() {
-                let shards_missing =
-                    fingerprint.trap_r.is_empty() || fingerprint.trap_s.is_empty();
+                let shards_missing = fingerprint.trap_r.is_empty() || fingerprint.trap_s.is_empty();
                 assert!(
                     !(!fingerprint.layer2_signature.is_empty() && shards_missing),
                     "HMSEC-SA05-08 VIOLATION: legacy V2 spend fingerprint loaded as \
@@ -1015,15 +1030,18 @@ fn sa05_08_legacy_v2_fingerprint_data_must_not_be_silently_degraded() {
             let payload = decrypt_data(
                 &file_key,
                 &general_purpose::STANDARD
-                    .decode(written["encrypted_store_payload"].as_str().expect("payload present"))
+                    .decode(
+                        written["encrypted_store_payload"]
+                            .as_str()
+                            .expect("payload present"),
+                    )
                     .expect("base64 decode failed"),
             )
             .expect("round-trip decryption failed");
             let round_trip: serde_json::Value =
                 serde_json::from_slice(&payload).expect("payload is JSON");
             let entry = &round_trip["history"]["legacy-v2-spend-t-id"][0];
-            let preserved_verbatim =
-                entry.get("u").is_some() && entry.get("blinded_id").is_some();
+            let preserved_verbatim = entry.get("u").is_some() && entry.get("blinded_id").is_some();
             let upgraded_to_v3 = entry["trap_r"].as_str().is_some_and(|s| !s.is_empty())
                 && entry["trap_s"].as_str().is_some_and(|s| !s.is_empty());
             assert!(
@@ -1078,7 +1096,6 @@ fn sa05_08_legacy_v2_fingerprint_data_must_not_be_silently_degraded() {
 // =============================================================================
 #[test]
 fn sa05_09_archive_record_deletion_and_relocation_must_be_detectable() {
-    
     let (standard, _standard_hash, alice, _bob, voucher, _secrets) = setup_voucher_with_one_tx();
 
     // Fabricate a strictly newer state (longer chain). The archive layer is
@@ -1135,7 +1152,11 @@ fn sa05_09_archive_record_deletion_and_relocation_must_be_detectable() {
          UNDETECTED — get_archived_voucher silently served the older state \
          ({} transactions) instead of reporting the loss. Whole-record deletion \
          must be detected via a manifest/location binding (CWE-345).",
-        after_delete.as_ref().ok().map(|v| v.transactions.len()).unwrap_or(0)
+        after_delete
+            .as_ref()
+            .ok()
+            .map(|v| v.transactions.len())
+            .unwrap_or(0)
     );
 
     // --- Aspect (b): relocating a genuine envelope re-attributes history ---
@@ -1156,7 +1177,10 @@ fn sa05_09_archive_record_deletion_and_relocation_must_be_detectable() {
         .path()
         .join(&voucher.voucher_id)
         .join("sa05-09-newest-state-t-id.json");
-    assert!(genuine_newest.exists(), "test setup: genuine A record missing");
+    assert!(
+        genuine_newest.exists(),
+        "test setup: genuine A record missing"
+    );
 
     let smuggled_target = dir_b
         .path()
@@ -1167,8 +1191,7 @@ fn sa05_09_archive_record_deletion_and_relocation_must_be_detectable() {
     match archive_b.get_archived_voucher(&victim_b.voucher_id) {
         Err(_) => { /* secure: location/context binding rejects foreign envelopes */ }
         Ok(relocated) => assert_eq!(
-            relocated.voucher_id,
-            victim_b.voucher_id,
+            relocated.voucher_id, victim_b.voucher_id,
             "HMSEC-SA05-09 VIOLATION (b): moving a genuine encrypted envelope from \
              voucher A's directory into B's directory re-attributed A's history — \
              get_archived_voucher(B) returned a voucher carrying id '{}'. The AEAD \
@@ -1303,7 +1326,12 @@ fn sa05_11_arbitrary_data_read_paths_must_enforce_name_sanitization() {
     // names before any path construction.
     let save_reject = storage.save_arbitrary_data(&auth, "../outside", b"x");
     assert!(
-        matches!(save_reject, Err(StorageError::InvalidDataBlockName { .. }) | Err(StorageError::InvalidItemName { .. }) | Err(StorageError::InvariantViolation { .. })),
+        matches!(
+            save_reject,
+            Err(StorageError::InvalidDataBlockName { .. })
+                | Err(StorageError::InvalidItemName { .. })
+                | Err(StorageError::InvariantViolation { .. })
+        ),
         "test setup: save_arbitrary_data must reject traversal names (existing convention)"
     );
 
@@ -1312,7 +1340,8 @@ fn sa05_11_arbitrary_data_read_paths_must_enforce_name_sanitization() {
     let absolute_outside = outside_file.to_string_lossy().into_owned();
     for hostile_name in [absolute_outside, "../../outside_secret.txt".to_string()] {
         match storage.get_item_hash(&hostile_name) {
-            Err(StorageError::InvalidItemName { .. }) | Err(StorageError::InvariantViolation { .. }) => {}
+            Err(StorageError::InvalidItemName { .. })
+            | Err(StorageError::InvariantViolation { .. }) => {}
             other => panic!(
                 "HMSEC-SA05-11 VIOLATION: get_item_hash accepted hostile item name \
                  {:?} — raw join() lets absolute paths REPLACE the wallet base and \
@@ -1320,8 +1349,7 @@ fn sa05_11_arbitrary_data_read_paths_must_enforce_name_sanitization() {
                  oracle over arbitrary process-readable files. Expected the save-\
                  side rejection (Err(InvalidItemName)), got {:?} (CWE-22/CWE-23).",
                 hostile_name,
-                other
-                    .map(|h| format!("Ok(<sha3:{}...>)", h.chars().take(8).collect::<String>()))
+                other.map(|h| format!("Ok(<sha3:{}...>)", h.chars().take(8).collect::<String>()))
             ),
         }
     }
@@ -1330,7 +1358,9 @@ fn sa05_11_arbitrary_data_read_paths_must_enforce_name_sanitization() {
     // as the write side — NotFound would leak path-resolution semantics rather
     // than rejecting the hostile name itself.
     match storage.load_arbitrary_data(&auth, "../outside") {
-        Err(StorageError::InvalidDataBlockName { .. }) | Err(StorageError::InvalidItemName { .. }) | Err(StorageError::InvariantViolation { .. }) => {}
+        Err(StorageError::InvalidDataBlockName { .. })
+        | Err(StorageError::InvalidItemName { .. })
+        | Err(StorageError::InvariantViolation { .. }) => {}
         other => panic!(
             "HMSEC-SA05-11 VIOLATION: load_arbitrary_data does not enforce the name \
              validation that save_arbitrary_data applies (sanitize-on-write-only \

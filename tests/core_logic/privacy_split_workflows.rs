@@ -1,8 +1,10 @@
 #[cfg(test)]
 mod tests {
-    use human_money_core::test_utils::{setup_in_memory_wallet, add_voucher_to_wallet, ACTORS, MINUTO_STANDARD};
-    use std::collections::HashMap;
+    use human_money_core::test_utils::{
+        ACTORS, MINUTO_STANDARD, add_voucher_to_wallet, setup_in_memory_wallet,
+    };
     use human_money_core::wallet::types::{MultiTransferRequest, SourceTransfer};
+    use std::collections::HashMap;
 
     #[test]
     fn test_chained_privacy_splits() {
@@ -19,12 +21,22 @@ mod tests {
         let charlie = &ACTORS.charlie;
 
         let mut alice_wallet = setup_in_memory_wallet(&alice.identity);
-        
+
         let mut standards = HashMap::new();
-        standards.insert(MINUTO_STANDARD.0.immutable.identity.uuid.clone(), MINUTO_STANDARD.0.clone());
+        standards.insert(
+            MINUTO_STANDARD.0.immutable.identity.uuid.clone(),
+            MINUTO_STANDARD.0.clone(),
+        );
 
         // 1. Alice has an initial voucher (100)
-        let alice_local_id = add_voucher_to_wallet(&mut alice_wallet, &alice.identity, "100", &MINUTO_STANDARD.0, true).unwrap();
+        let alice_local_id = add_voucher_to_wallet(
+            &mut alice_wallet,
+            &alice.identity,
+            "100",
+            &MINUTO_STANDARD.0,
+            true,
+        )
+        .unwrap();
 
         // 2. FIRST SPLIT: Alice -> Bob (40), Alice keeps 60 (change)
         println!("--- Erster Privacy Split: Alice -> Bob (40) ---");
@@ -41,16 +53,14 @@ mod tests {
             contact_card_json: None,
         };
 
-        alice_wallet.execute_multi_transfer_and_bundle(
-            &alice.identity, 
-            &standards, 
-            request1, 
-            None
-        ).expect("Erster Split sollte erfolgreich sein");
+        alice_wallet
+            .execute_multi_transfer_and_bundle(&alice.identity, &standards, request1, None)
+            .expect("Erster Split sollte erfolgreich sein");
 
         // Check if Alice has the change (60) correctly in her wallet
         let alice_vouchers = alice_wallet.list_vouchers(Some(&alice.identity), None, None, None);
-        let remainder_local_id = alice_vouchers.iter()
+        let remainder_local_id = alice_vouchers
+            .iter()
             .find(|v| v.current_amount == "60")
             .map(|v| v.local_instance_id.clone())
             .expect("Alice sollte das Wechselgeld von 60 besitzen");
@@ -71,21 +81,29 @@ mod tests {
         };
 
         let result2 = alice_wallet.execute_multi_transfer_and_bundle(
-            &alice.identity, 
-            &standards, 
-            request2, 
-            None
+            &alice.identity,
+            &standards,
+            request2,
+            None,
         );
 
         // Verification
-        assert!(result2.is_ok(), "Der zweite Split vom Wechselgeld muss kryptographisch valide sein: {:?}", result2.err());
-        
+        assert!(
+            result2.is_ok(),
+            "Der zweite Split vom Wechselgeld muss kryptographisch valide sein: {:?}",
+            result2.err()
+        );
+
         let final_vouchers = alice_wallet.list_vouchers(Some(&alice.identity), None, None, None);
-        let final_remainder = final_vouchers.iter()
+        let final_remainder = final_vouchers
+            .iter()
             .find(|v| v.current_amount == "40")
             .is_some();
-        
-        assert!(final_remainder, "Alice sollte nach zwei Splits noch einen Restbetrag von 40 besitzen");
+
+        assert!(
+            final_remainder,
+            "Alice sollte nach zwei Splits noch einen Restbetrag von 40 besitzen"
+        );
         println!("Erfolg: Verkettete Privacy Splits wurden korrekt verarbeitet.");
     }
 }

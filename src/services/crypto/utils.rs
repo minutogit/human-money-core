@@ -7,15 +7,13 @@
 use crate::services::mnemonic::{MnemonicLanguage, MnemonicProcessor};
 
 // Symmetric encryption and hashes
-use sha2::{Digest as _, Sha512};
-use ed25519_dalek::{
-    Signature, Signer, SigningKey, VerifyingKey as EdPublicKey,
-};
-use curve25519_dalek::edwards::{CompressedEdwardsY, EdwardsPoint};
-use curve25519_dalek::scalar::Scalar;
-use curve25519_dalek::constants::ED25519_BASEPOINT_POINT;
 use argon2::{Algorithm, Argon2, Params, Version};
 use base64::{Engine as _, engine::general_purpose};
+use curve25519_dalek::constants::ED25519_BASEPOINT_POINT;
+use curve25519_dalek::edwards::{CompressedEdwardsY, EdwardsPoint};
+use curve25519_dalek::scalar::Scalar;
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey as EdPublicKey};
+use sha2::{Digest as _, Sha512};
 
 use crate::error::VoucherCoreError;
 
@@ -255,9 +253,9 @@ pub fn get_ds_tag(prev_hash: &str, sender_ephemeral_pub: &str) -> Result<String,
     let prev_hash_bytes = bs58::decode(prev_hash)
         .into_vec()
         .map_err(|e| VoucherCoreError::Crypto(format!("Invalid Base58 for prev_hash: {}", e)))?;
-    let ephem_pub_bytes = bs58::decode(sender_ephemeral_pub)
-        .into_vec()
-        .map_err(|e| VoucherCoreError::Crypto(format!("Invalid Base58 for sender_ephemeral_pub: {}", e)))?;
+    let ephem_pub_bytes = bs58::decode(sender_ephemeral_pub).into_vec().map_err(|e| {
+        VoucherCoreError::Crypto(format!("Invalid Base58 for sender_ephemeral_pub: {}", e))
+    })?;
     Ok(get_hash_from_slices(&[&prev_hash_bytes, &ephem_pub_bytes]))
 }
 
@@ -272,15 +270,18 @@ pub fn hash_to_curve(data: &[u8]) -> EdwardsPoint {
 /// Rejects inputs whose Base58 length exceeds `N*2+10` before allocating,
 /// then validates that the decoded payload is exactly `N` bytes.
 /// Errors preserve the `InvalidHashFormat` taxonomy (no flattening).
-pub fn decode_bs58_fixed<const N: usize>(s: &str, field_name: &str) -> Result<[u8; N], VoucherCoreError> {
+pub fn decode_bs58_fixed<const N: usize>(
+    s: &str,
+    field_name: &str,
+) -> Result<[u8; N], VoucherCoreError> {
     if s.len() > N * 2 + 10 {
         return Err(VoucherCoreError::InvalidHashFormat(format!(
             "{field_name} string exceeds maximum Base58 length for {N} bytes"
         )));
     }
-    let bytes = bs58::decode(s)
-        .into_vec()
-        .map_err(|e| VoucherCoreError::InvalidHashFormat(format!("Invalid base58 for {field_name}: {e}")))?;
+    let bytes = bs58::decode(s).into_vec().map_err(|e| {
+        VoucherCoreError::InvalidHashFormat(format!("Invalid base58 for {field_name}: {e}"))
+    })?;
     let len = bytes.len();
     bytes.try_into().map_err(|_| {
         VoucherCoreError::InvalidHashFormat(format!("{field_name} must be {N} bytes, got {len}"))
@@ -309,7 +310,8 @@ mod tests {
     fn test_decode_bs58_fixed_64_bytes_ok() {
         let raw = [9u8; 64];
         let encoded = bs58::encode(&raw).into_string();
-        let decoded = decode_bs58_fixed::<64>(&encoded, "layer2_signature").expect("valid 64 bytes");
+        let decoded =
+            decode_bs58_fixed::<64>(&encoded, "layer2_signature").expect("valid 64 bytes");
         assert_eq!(decoded, raw);
     }
 
@@ -318,7 +320,9 @@ mod tests {
         // '0', 'O', 'I', 'l' are not in the Bitcoin Base58 alphabet
         let err = decode_bs58_fixed::<32>("0OIl", "t_id").unwrap_err();
         match err {
-            VoucherCoreError::InvalidHashFormat(msg) => assert!(msg.contains("Invalid base58 for t_id")),
+            VoucherCoreError::InvalidHashFormat(msg) => {
+                assert!(msg.contains("Invalid base58 for t_id"))
+            }
             other => panic!("unexpected error variant: {other:?}"),
         }
     }
@@ -330,7 +334,9 @@ mod tests {
         let encoded = bs58::encode(&raw).into_string();
         let err = decode_bs58_fixed::<32>(&encoded, "t_id").unwrap_err();
         match err {
-            VoucherCoreError::InvalidHashFormat(msg) => assert!(msg.contains("must be 32 bytes, got 16")),
+            VoucherCoreError::InvalidHashFormat(msg) => {
+                assert!(msg.contains("must be 32 bytes, got 16"))
+            }
             other => panic!("unexpected error variant: {other:?}"),
         }
     }

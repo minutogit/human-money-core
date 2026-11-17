@@ -26,7 +26,8 @@ fn test_prevent_signature_reuse_in_init() {
         voucher_data1,
         &standard,
         &standard_hash,
-        &identity.signing_key)
+        &identity.signing_key,
+    )
     .unwrap();
 
     let g1 = &ACTORS.guarantor1;
@@ -100,7 +101,8 @@ fn test_prevent_signature_reuse_in_init() {
     let encrypted_timestamp =
         human_money_core::services::conflict_manager::encrypt_transaction_timestamp(&bad_tx)
             .unwrap_or(0);
-    let created_at_ms = human_money_core::services::utils::parse_timestamp_ms(&bad_tx.t_time).unwrap_or(0);
+    let created_at_ms =
+        human_money_core::services::utils::parse_timestamp_ms(&bad_tx.t_time).unwrap_or(0);
 
     let to_32_bytes = |vec: Vec<u8>| -> [u8; 32] { vec.try_into().unwrap() };
 
@@ -163,7 +165,8 @@ fn test_reject_same_key_different_prefix() {
         voucher_data,
         &standard,
         &standard_hash,
-        &identity.signing_key)
+        &identity.signing_key,
+    )
     .unwrap();
 
     let g1 = &ACTORS.guarantor1;
@@ -184,7 +187,7 @@ fn test_reject_same_key_different_prefix() {
         Some("private-fake"),
     )
     .unwrap();
-    
+
     voucher.signatures.push(create_guarantor_signature(
         &voucher,
         &fake_g2,
@@ -198,8 +201,11 @@ fn test_reject_same_key_different_prefix() {
         result.is_err(),
         "Voucher accepted despite creator's key being reused for guarantor role!"
     );
-    
-    if let Err(human_money_core::error::VoucherCoreError::Validation(human_money_core::error::ValidationError::DuplicateIdentityDetected { .. })) = result {
+
+    if let Err(human_money_core::error::VoucherCoreError::Validation(
+        human_money_core::error::ValidationError::DuplicateIdentityDetected { .. },
+    )) = result
+    {
         // Expected
     } else {
         panic!("Expected DuplicateIdentityDetected error, got {:?}", result);
@@ -222,7 +228,8 @@ fn test_reject_two_guarantors_same_key() {
         voucher_data,
         &standard,
         &standard_hash,
-        &identity.signing_key)
+        &identity.signing_key,
+    )
     .unwrap();
 
     // Use guarantor1
@@ -244,7 +251,7 @@ fn test_reject_two_guarantors_same_key() {
         Some("private-fake"),
     )
     .unwrap();
-    
+
     voucher.signatures.push(create_guarantor_signature(
         &voucher,
         &fake_g2,
@@ -258,8 +265,11 @@ fn test_reject_two_guarantors_same_key() {
         result.is_err(),
         "Voucher accepted despite identical guarantor keys!"
     );
-    
-    if let Err(human_money_core::error::VoucherCoreError::Validation(human_money_core::error::ValidationError::DuplicateIdentityDetected { .. })) = result {
+
+    if let Err(human_money_core::error::VoucherCoreError::Validation(
+        human_money_core::error::ValidationError::DuplicateIdentityDetected { .. },
+    )) = result
+    {
         // Expected
     } else {
         panic!("Expected DuplicateIdentityDetected error, got {:?}", result);

@@ -50,23 +50,29 @@ pub mod wallet;
 // Instead of `human_money_core::models::voucher::Voucher`, users can now write `human_money_core::Voucher`.
 
 // Models & Error
-pub use error::{AppFacadeError, Error, StandardDefinitionError, ValidationError, VoucherCoreError};
-pub use models::profile::{UserIdentity, UserProfile, VoucherStore};
-pub use models::seal::{
-    LocalSealRecord, SealPayload, SealSyncState, SyncStatus, WalletSeal, seal_state_hash_bytes,
+pub use error::{
+    AppFacadeError, Error, StandardDefinitionError, ValidationError, VoucherCoreError,
 };
-pub use models::secure_container::{ContainerConfig, EncryptionType, PayloadType, PrivacyMode, SecureContainer};
-pub use models::storage_integrity::{IntegrityPayload, IntegrityReport, LocalIntegrityRecord, StorageIntegrityRecord};
-pub use models::voucher::{
-    Address, Collateral, NewVoucherData, Transaction, TransactionSecrets, ValueDefinition, Voucher,
-    VoucherSignature, VoucherStandard,
-};
+pub use hex;
+pub use humoco_proto;
 pub use models::layer2_api::{
     CheckoutReleaseVerdict, DurablePurchaseBinding, L2ProcessingOutcome,
     VoucherReconciliationResult,
 };
-pub use humoco_proto;
-pub use hex;
+pub use models::profile::{UserIdentity, UserProfile, VoucherStore};
+pub use models::seal::{
+    LocalSealRecord, SealPayload, SealSyncState, SyncStatus, WalletSeal, seal_state_hash_bytes,
+};
+pub use models::secure_container::{
+    ContainerConfig, EncryptionType, PayloadType, PrivacyMode, SecureContainer,
+};
+pub use models::storage_integrity::{
+    IntegrityPayload, IntegrityReport, LocalIntegrityRecord, StorageIntegrityRecord,
+};
+pub use models::voucher::{
+    Address, Collateral, NewVoucherData, Transaction, TransactionSecrets, ValueDefinition, Voucher,
+    VoucherSignature, VoucherStandard,
+};
 pub use models::voucher_standard_definition::VoucherStandardDefinition;
 pub use models::wallet_event::{EventBffData, WalletEvent, WalletEventType};
 pub use services::latency_router::{PeerLatencyInfo, compute_median_latency, update_ema_latency};

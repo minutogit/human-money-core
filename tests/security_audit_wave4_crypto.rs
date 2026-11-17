@@ -168,9 +168,14 @@ mod security_audit_wave4_crypto {
             PayloadType::VoucherForSigning,
         )
         .expect("Positive control failed: a non-empty password must remain usable");
-        let reopened = control.open(&sender, Some("pin1234"))
+        let reopened = control
+            .open(&sender, Some("pin1234"))
             .expect("Positive control failed: PIN-sealed payload must reopen");
-        assert_eq!(reopened, payload.to_vec(), "PIN round-trip must stay intact");
+        assert_eq!(
+            reopened,
+            payload.to_vec(),
+            "PIN round-trip must stay intact"
+        );
     }
 
     // ===========================================================================
@@ -207,7 +212,8 @@ mod security_audit_wave4_crypto {
         )
         .expect("Honest container creation must succeed");
         assert_eq!(
-            honest.open(&victim, None)
+            honest
+                .open(&victim, None)
                 .expect("Honest decryption for the intended recipient must succeed"),
             honest_payload.to_vec(),
             "Honest round-trip broke while the forgery scenario is exercised"

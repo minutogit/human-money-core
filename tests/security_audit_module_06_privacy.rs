@@ -1952,7 +1952,11 @@ fn sa06_14_l2_lock_request_anchors_must_be_absent_or_digest_bound() {
         .try_into()
         .unwrap();
     let slot = human_money_core::humoco_proto::derive_slot(&anchor_id, &ds_bytes);
-    let child_lock: [u8; 32] = bs58::decode(&tx.t_id).into_vec().unwrap().try_into().unwrap();
+    let child_lock: [u8; 32] = bs58::decode(&tx.t_id)
+        .into_vec()
+        .unwrap()
+        .try_into()
+        .unwrap();
     let pt = HopPlaintextPayload {
         is_genesis: false,
         l2_voucher_id: [0x11u8; 32],

@@ -13,7 +13,7 @@ use human_money_core::services::crypto::{
     create_user_id, ed25519_pk_to_curve_point, get_hash_from_slices, sign_ed25519,
 };
 use human_money_core::services::trap_manager::{
-    extract_sst_identity, generate_sst_trap, verify_sst_witness, TrapWitness,
+    TrapWitness, extract_sst_identity, generate_sst_trap, verify_sst_witness,
 };
 use rand::rngs::OsRng;
 use sha2::Digest;
@@ -108,10 +108,11 @@ fn test_fabricated_shards_do_not_reveal_or_frame_identity() {
         ..Default::default()
     };
 
-    assert!(extract_sst_identity(&ds_tag, &eph, &fp1, &fp2).is_err(),
-        "fabricated evidence must fail closed before any identity attribution");
+    assert!(
+        extract_sst_identity(&ds_tag, &eph, &fp1, &fp2).is_err(),
+        "fabricated evidence must fail closed before any identity attribution"
+    );
     let _ = (attacker_id_point, victim_id_point);
-
 }
 
 /// Test 2: test_honest_double_spend_identity_always_recovered
@@ -136,7 +137,10 @@ fn test_honest_double_spend_identity_always_recovered() {
     // Assertions
     // 1. Generation is deterministic and fork-distinct at the same time.
     assert_eq!(trap1.ds_tag, trap2.ds_tag, "same input => identical ds_tag");
-    assert_ne!(trap1.trap_r, trap2.trap_r, "distinct t_ids => distinct shards");
+    assert_ne!(
+        trap1.trap_r, trap2.trap_r,
+        "distinct t_ids => distinct shards"
+    );
 
     // 2. extract_sst_identity(...) == id_point
     let fp1 = make_fp("tx_A", &trap1);
@@ -169,7 +173,8 @@ fn test_trap_replay_rejected_by_shard_mismatch() {
     let eph = human_money_core::test_utils::bound_test_point(&sk);
 
     // Create valid TrapData + witness for Tx_A.
-    let (trap_a, witness_a) = generate_sst_trap(&sk, &ds_tag, &eph, "tx_A", "", &[0u8; 32]).unwrap();
+    let (trap_a, witness_a) =
+        generate_sst_trap(&sk, &ds_tag, &eph, "tx_A", "", &[0u8; 32]).unwrap();
     let payer_did = create_user_id(&sk.verifying_key(), None).unwrap();
 
     // Tx_B reuses the copied shard under a different transaction id.
@@ -192,10 +197,16 @@ fn test_trap_replay_rejected_by_shard_mismatch() {
     let fp_copy = make_fp(t_id_b, &trap_a);
     let fp_a = make_fp("tx_A", &trap_a);
     // Sanity: the copy is value-identical to the original shard pair.
-    assert_eq!(fp_copy.trap_r, fp_a.trap_r, "shard values must be copied verbatim");
+    assert_eq!(
+        fp_copy.trap_r, fp_a.trap_r,
+        "shard values must be copied verbatim"
+    );
     assert_eq!(fp_copy.trap_s, fp_a.trap_s);
     let replay_result = extract_sst_identity(&ds_tag, &eph, &fp_a, &fp_copy);
-    assert!(replay_result.is_err(), "identical shards (replay) must abort extraction");
+    assert!(
+        replay_result.is_err(),
+        "identical shards (replay) must abort extraction"
+    );
 }
 
 /// Test 4: test_forged_witness_without_key_knowledge_rejected
@@ -211,7 +222,9 @@ fn test_forged_witness_without_key_knowledge_rejected() {
     let (ds_tag, _) = sst_context(prev_hash, &ephem_pub_bytes);
     let eph = human_money_core::test_utils::bound_test_point(&sk);
 
-    let honest_trap = generate_sst_trap(&sk, &ds_tag, &eph, "honest_t_id", "", &[0u8; 32]).unwrap().0;
+    let honest_trap = generate_sst_trap(&sk, &ds_tag, &eph, "honest_t_id", "", &[0u8; 32])
+        .unwrap()
+        .0;
 
     // Attacker tries to forge a witness over 1000 random attempts
     for _ in 0..1000 {
@@ -238,8 +251,14 @@ fn test_forged_witness_without_key_knowledge_rejected() {
         // 1. verify_sst_witness must fail (Schnorr equation is unsatisfiable
         //    without the payer secret).
         let verify_result = verify_sst_witness(
-            &fake_witness, &honest_trap, &payer_did, &ds_tag, &eph, "honest_t_id",
-         "",);
+            &fake_witness,
+            &honest_trap,
+            &payer_did,
+            &ds_tag,
+            &eph,
+            "honest_t_id",
+            "",
+        );
         assert!(verify_result.is_err());
         let err_msg = verify_result.err().unwrap().to_string();
         assert!(
@@ -286,8 +305,9 @@ fn test_ds_tag_prefix_independent() {
 fn test_scalar_malleability_no_bypass() {
     // Prime order l of Ed25519 / Ristretto255 curve
     const L_BYTES: [u8; 32] = [
-        0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde, 0x14,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10,
+        0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde,
+        0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x10,
     ];
 
     let sk = SigningKey::generate(&mut OsRng);
@@ -300,9 +320,8 @@ fn test_scalar_malleability_no_bypass() {
     let (trap1, _) = generate_sst_trap(&sk, &ds_tag, &eph, "tx_one", "", &[0u8; 32]).unwrap();
     let (trap2, _) = generate_sst_trap(&sk, &ds_tag, &eph, "tx_two", "", &[0u8; 32]).unwrap();
 
-    let s2_bytes: [u8; 32] = bs58::decode(&trap2.trap_s)
-        .into_vec()
-        .unwrap()[..32].try_into()
+    let s2_bytes: [u8; 32] = bs58::decode(&trap2.trap_s).into_vec().unwrap()[..32]
+        .try_into()
         .unwrap();
 
     // Modify the serialized s value by adding the curve order l
@@ -323,7 +342,10 @@ fn test_scalar_malleability_no_bypass() {
     let fp1 = make_fp("tx_one", &trap1);
 
     let verify_result = extract_sst_identity(&ds_tag, &eph, &fp1, &fp_attack);
-    assert!(verify_result.is_err(), "Non-canonical scalar encoding must be rejected");
+    assert!(
+        verify_result.is_err(),
+        "Non-canonical scalar encoding must be rejected"
+    );
     let err_msg = verify_result.err().unwrap().to_string();
     assert!(
         err_msg.contains("canonical"),
@@ -381,7 +403,9 @@ fn test_degenerate_and_invalid_extraction_handling() {
 
     // Downstream validity handling (unchanged wallet-side logic):
     // 1. A returned EdwardsPoint can always be compressed.
-    let genuine_pair_trap2 = generate_sst_trap(&sk, &ds_tag, &eph, "tx_C", "", &[0u8; 32]).unwrap().0;
+    let genuine_pair_trap2 = generate_sst_trap(&sk, &ds_tag, &eph, "tx_C", "", &[0u8; 32])
+        .unwrap()
+        .0;
     let fp_c = make_fp("tx_C", &genuine_pair_trap2);
     let recovered_point = extract_sst_identity(&ds_tag, &eph, &fp1, &fp_c).unwrap();
     let compressed_y = recovered_point.compress();
@@ -399,18 +423,25 @@ fn test_degenerate_and_invalid_extraction_handling() {
             break;
         }
     }
-    assert!(found_invalid, "Should find at least one invalid key representation that VerifyingKey::from_bytes rejects");
+    assert!(
+        found_invalid,
+        "Should find at least one invalid key representation that VerifyingKey::from_bytes rejects"
+    );
 
     // 3. The wallet logic in verify_and_create_proof checks this correctly
     // If the public key conversion fails (e.g. due to corrupted/invalid bytes), the wallet logic
     // preserves the offender_id as "anonymous" and does not update it.
     let mut offender_id = "anonymous".to_string();
     if let Ok(pk) = VerifyingKey::from_bytes(&corrupted_pk_bytes)
-        && let Ok(did_id) = create_user_id(&pk, None) {
-            offender_id = did_id;
-        }
+        && let Ok(did_id) = create_user_id(&pk, None)
+    {
+        offender_id = did_id;
+    }
 
-    assert_eq!(offender_id, "anonymous", "offender_id must not be updated with the invalid key");
+    assert_eq!(
+        offender_id, "anonymous",
+        "offender_id must not be updated with the invalid key"
+    );
 }
 
 /// Test 8: test_manipulated_shard_rejected_by_recipient_witness_check
@@ -423,7 +454,7 @@ fn test_manipulated_shard_rejected_by_recipient_witness_check() {
     use human_money_core::services::conflict_manager::encrypt_transaction_timestamp;
     use human_money_core::services::l2_gateway::calculate_l2_payload_hash_raw;
     use human_money_core::test_utils::{
-        add_voucher_to_wallet, setup_in_memory_wallet, ACTORS, MINUTO_STANDARD, derive_holder_key,
+        ACTORS, MINUTO_STANDARD, add_voucher_to_wallet, derive_holder_key, setup_in_memory_wallet,
     };
     use std::collections::HashMap;
 
@@ -438,10 +469,17 @@ fn test_manipulated_shard_rejected_by_recipient_witness_check() {
         &alice.identity,
         "100",
         &MINUTO_STANDARD.0,
-        true
-    ).unwrap();
+        true,
+    )
+    .unwrap();
 
-    let voucher = alice_wallet.voucher_store.vouchers.get(&alice_local_id).unwrap().voucher.clone();
+    let voucher = alice_wallet
+        .voucher_store
+        .vouchers
+        .get(&alice_local_id)
+        .unwrap()
+        .voucher
+        .clone();
     let holder_key = derive_holder_key(&voucher, &alice.identity.signing_key);
 
     // 1. Create a legitimate transaction (SST trap + private witness inside
@@ -455,7 +493,8 @@ fn test_manipulated_shard_rejected_by_recipient_witness_check() {
         &bob.identity.user_id,
         "100",
         None,
-    ).unwrap();
+    )
+    .unwrap();
 
     // V3 Protocol (audit_02_11): the voucher container id is bound into the
     // digest; this is a real spend, so the hex layer2_voucher_id must be used.
@@ -480,7 +519,10 @@ fn test_manipulated_shard_rejected_by_recipient_witness_check() {
         &eph,
         // Different t_id => different tau => shards off the honest line.
         "manipulated_evaluation_point",
-     "", &holder_key.input_seed().unwrap(),).unwrap();
+        "",
+        &holder_key.input_seed().unwrap(),
+    )
+    .unwrap();
     last_tx.trap_data = Some(fake_trap.clone());
 
     // Re-bind ONLY the layer2 digest to the manipulated shards (the attacker
@@ -498,7 +540,8 @@ fn test_manipulated_shard_rejected_by_recipient_witness_check() {
         .try_into()
         .unwrap();
     let encrypted_timestamp = encrypt_transaction_timestamp(last_tx).unwrap();
-    let created_at_ms = human_money_core::services::utils::parse_timestamp_ms(&last_tx.t_time).unwrap();
+    let created_at_ms =
+        human_money_core::services::utils::parse_timestamp_ms(&last_tx.t_time).unwrap();
     let payload_hash = calculate_l2_payload_hash_raw(
         &l2_voucher_id,
         &fake_trap.ds_tag,
@@ -519,18 +562,23 @@ fn test_manipulated_shard_rejected_by_recipient_witness_check() {
     last_tx.layer2_signature = Some(bs58::encode(l2_sig.to_bytes()).into_string());
 
     // 3. Encrypt bundle and attempt to process at recipient (Bob)
-    let (bundle_bytes, _header) = alice_wallet.create_and_encrypt_transaction_bundle(
-        &alice.identity,
-        vec![voucher_for_bob],
-        &bob.identity.user_id,
-        None,
-        vec![],
-        vec![],
-        None,
-    ).unwrap();
+    let (bundle_bytes, _header) = alice_wallet
+        .create_and_encrypt_transaction_bundle(
+            &alice.identity,
+            vec![voucher_for_bob],
+            &bob.identity.user_id,
+            None,
+            vec![],
+            vec![],
+            None,
+        )
+        .unwrap();
 
     let mut standards = HashMap::new();
-    standards.insert(MINUTO_STANDARD.0.immutable.identity.uuid.clone(), MINUTO_STANDARD.0.clone());
+    standards.insert(
+        MINUTO_STANDARD.0.immutable.identity.uuid.clone(),
+        MINUTO_STANDARD.0.clone(),
+    );
 
     let process_result = bob_wallet.process_encrypted_transaction_bundle(
         &bob.identity,

@@ -8,10 +8,10 @@
 #[cfg(test)]
 mod tests {
     use chrono::{Duration, Utc};
+    use human_money_core::NewVoucherData;
     use human_money_core::app_service::{AppService, ProfileInfo};
     use human_money_core::models::conflict::{DirectEntry, TransactionFingerprint};
     use human_money_core::services::bundle_processor;
-    use human_money_core::NewVoucherData;
     use human_money_core::test_utils::{self, ACTORS, FREETALER_STANDARD};
     use std::collections::HashMap;
     use tempfile::{TempDir, tempdir};
@@ -52,7 +52,12 @@ mod tests {
             std::fs::remove_file(&lock_file).unwrap();
         }
         service
-            .login(&profile.folder_name, "password", false, "test-id".to_string())
+            .login(
+                &profile.folder_name,
+                "password",
+                false,
+                "test-id".to_string(),
+            )
             .unwrap();
         let wallet_state = service.get_unlocked_mut_for_test().0;
         let now = Utc::now();
@@ -124,7 +129,12 @@ mod tests {
             std::fs::remove_file(&lock_file).unwrap();
         }
         service
-            .login(&profile.folder_name, "password", false, "test-id".to_string())
+            .login(
+                &profile.folder_name,
+                "password",
+                false,
+                "test-id".to_string(),
+            )
             .unwrap();
         let wallet = service.get_unlocked_mut_for_test().0;
         for i in 0..12 {
@@ -240,7 +250,12 @@ mod tests {
         }
 
         alice_service
-            .login(&alice_profile.folder_name, PASSWORD, false, "test-id".to_string())
+            .login(
+                &alice_profile.folder_name,
+                PASSWORD,
+                false,
+                "test-id".to_string(),
+            )
             .unwrap();
 
         // Create a voucher for Alice so the bundle carries V = 1 voucher
@@ -263,18 +278,28 @@ mod tests {
             )
             .unwrap();
 
-        let local_id = alice_service.get_unlocked_mut_for_test().0.voucher_store.vouchers.keys().next().unwrap().clone();
+        let local_id = alice_service
+            .get_unlocked_mut_for_test()
+            .0
+            .voucher_store
+            .vouchers
+            .keys()
+            .next()
+            .unwrap()
+            .clone();
 
         let fp_key = "test_fp_key".to_string();
-        let mut fingerprint =
-            human_money_core::test_utils::make_signed_fingerprint(&fp_key, "", 0);
+        let mut fingerprint = human_money_core::test_utils::make_signed_fingerprint(&fp_key, "", 0);
         fingerprint.deletable_at = (Utc::now() + Duration::days(10)).to_rfc3339();
 
         let (alice_wallet, _) = alice_service.get_unlocked_mut_for_test();
-        alice_wallet.active_gossip.direct_queue.push_back(DirectEntry {
-            fingerprint: fingerprint.clone(),
-            sent_to: Vec::new(),
-        });
+        alice_wallet
+            .active_gossip
+            .direct_queue
+            .push_back(DirectEntry {
+                fingerprint: fingerprint.clone(),
+                sent_to: Vec::new(),
+            });
 
         let mut standards = HashMap::new();
         standards.insert(
@@ -283,9 +308,16 @@ mod tests {
         );
 
         bob_service
-            .login(&bob_profile.folder_name, "password", false, "test-id".to_string())
+            .login(
+                &bob_profile.folder_name,
+                "password",
+                false,
+                "test-id".to_string(),
+            )
             .unwrap();
-        let bob_id = bob_service.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+        let bob_id = bob_service
+            .with_wallet(|w| w.get_user_id().to_string())
+            .unwrap();
         bob_service.logout();
 
         let request = human_money_core::wallet::MultiTransferRequest {
@@ -308,15 +340,31 @@ mod tests {
         alice_service.logout();
 
         bob_service
-            .login(&bob_profile.folder_name, "password", false, "test-id".to_string())
+            .login(
+                &bob_profile.folder_name,
+                "password",
+                false,
+                "test-id".to_string(),
+            )
             .unwrap();
 
         bob_service
-            .receive_bundle(&bundle_res.bundle_bytes, &standards, None, Some("password"), false)
+            .receive_bundle(
+                &bundle_res.bundle_bytes,
+                &standards,
+                None,
+                Some("password"),
+                false,
+            )
             .unwrap();
 
         let (bob_wallet, _) = bob_service.get_unlocked_mut_for_test();
-        assert!(bob_wallet.known_fingerprints.foreign_fingerprints.contains_key(&fp_key));
+        assert!(
+            bob_wallet
+                .known_fingerprints
+                .foreign_fingerprints
+                .contains_key(&fp_key)
+        );
     }
 
     #[test]
@@ -337,7 +385,12 @@ mod tests {
         }
 
         alice_service
-            .login(&alice_profile.folder_name, PASSWORD, false, "test-id".to_string())
+            .login(
+                &alice_profile.folder_name,
+                PASSWORD,
+                false,
+                "test-id".to_string(),
+            )
             .unwrap();
 
         // Create 1 voucher for Alice
@@ -361,7 +414,14 @@ mod tests {
             .unwrap();
 
         let (wallet, alice_identity) = alice_service.get_unlocked_mut_for_test();
-        let voucher = wallet.voucher_store.vouchers.values().next().unwrap().voucher.clone();
+        let voucher = wallet
+            .voucher_store
+            .vouchers
+            .values()
+            .next()
+            .unwrap()
+            .voucher
+            .clone();
 
         // Populate direct_queue and foreign_fingerprints
         for i in 0..10 {
@@ -371,19 +431,32 @@ mod tests {
                 fingerprint: fp.clone(),
                 sent_to: Vec::new(),
             });
-            wallet.known_fingerprints.local_history.insert(key, vec![fp]);
+            wallet
+                .known_fingerprints
+                .local_history
+                .insert(key, vec![fp]);
         }
         for i in 0..20 {
             let key = format!("foreign_key_{}", i);
             let fp = human_money_core::test_utils::make_signed_fingerprint(&key, "", 0);
-            wallet.known_fingerprints.foreign_fingerprints.insert(key.clone(), vec![fp.clone()]);
+            wallet
+                .known_fingerprints
+                .foreign_fingerprints
+                .insert(key.clone(), vec![fp.clone()]);
             wallet.active_gossip.fresh_gossip_pool.push_back(fp);
         }
 
         bob_service
-            .login(&bob_profile.folder_name, "password", false, "test-id".to_string())
+            .login(
+                &bob_profile.folder_name,
+                "password",
+                false,
+                "test-id".to_string(),
+            )
             .unwrap();
-        let bob_id = bob_service.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+        let bob_id = bob_service
+            .with_wallet(|w| w.get_user_id().to_string())
+            .unwrap();
         bob_service.logout();
 
         // 1. V = 0 vouchers -> budget is strictly 0 (no leakage)
@@ -392,8 +465,9 @@ mod tests {
         assert!(q_empty.is_empty());
 
         // 2. V = 1 voucher -> standard budget = 10 (3 direct + 7 gossip)
-        let (fingerprints_to_send, quarantine_to_send) =
-            wallet.select_fingerprints_for_bundle(&bob_id, std::slice::from_ref(&voucher)).unwrap();
+        let (fingerprints_to_send, quarantine_to_send) = wallet
+            .select_fingerprints_for_bundle(&bob_id, std::slice::from_ref(&voucher))
+            .unwrap();
 
         assert_eq!(fingerprints_to_send.len(), 10);
         assert!(quarantine_to_send.is_empty());
@@ -413,7 +487,12 @@ mod tests {
         alice_service.logout();
 
         bob_service
-            .login(&bob_profile.folder_name, "password", false, "test-id".to_string())
+            .login(
+                &bob_profile.folder_name,
+                "password",
+                false,
+                "test-id".to_string(),
+            )
             .unwrap();
         let bob_identity = &bob_service.get_unlocked_mut_for_test().1;
         let bundle = bundle_processor::open_and_verify_bundle(bob_identity, &bundle_bytes).unwrap();
@@ -432,27 +511,42 @@ mod tests {
         }
 
         alice_service
-            .login(&alice_profile.folder_name, PASSWORD, false, "test-id".to_string())
+            .login(
+                &alice_profile.folder_name,
+                PASSWORD,
+                false,
+                "test-id".to_string(),
+            )
             .unwrap();
         let (wallet, _) = alice_service.get_unlocked_mut_for_test();
 
         // Fill queues
         for i in 0..5 {
-            let fp = human_money_core::test_utils::make_signed_fingerprint(&format!("dq_{}", i), "", 0);
+            let fp =
+                human_money_core::test_utils::make_signed_fingerprint(&format!("dq_{}", i), "", 0);
             wallet.active_gossip.direct_queue.push_back(DirectEntry {
                 fingerprint: fp,
                 sent_to: Vec::new(),
             });
         }
         for i in 0..5 {
-            let fp = human_money_core::test_utils::make_signed_fingerprint(&format!("gp_{}", i), "", 0);
+            let fp =
+                human_money_core::test_utils::make_signed_fingerprint(&format!("gp_{}", i), "", 0);
             wallet.active_gossip.fresh_gossip_pool.push_back(fp);
         }
 
         // When vouchers_in_bundle is empty, selection must immediately return empty vecs
-        let (fps, qps) = wallet.select_fingerprints_for_bundle(&ACTORS.bob.user_id, &[]).unwrap();
-        assert!(fps.is_empty(), "0-voucher bundle must select 0 fingerprints");
-        assert!(qps.is_empty(), "0-voucher bundle must select 0 quarantine pairs");
+        let (fps, qps) = wallet
+            .select_fingerprints_for_bundle(&ACTORS.bob.user_id, &[])
+            .unwrap();
+        assert!(
+            fps.is_empty(),
+            "0-voucher bundle must select 0 fingerprints"
+        );
+        assert!(
+            qps.is_empty(),
+            "0-voucher bundle must select 0 quarantine pairs"
+        );
     }
 
     #[test]
@@ -467,7 +561,12 @@ mod tests {
         }
 
         alice_service
-            .login(&alice_profile.folder_name, PASSWORD, false, "test-id".to_string())
+            .login(
+                &alice_profile.folder_name,
+                PASSWORD,
+                false,
+                "test-id".to_string(),
+            )
             .unwrap();
 
         // Create a voucher
@@ -491,28 +590,55 @@ mod tests {
             .unwrap();
 
         let (wallet, _) = alice_service.get_unlocked_mut_for_test();
-        let voucher = wallet.voucher_store.vouchers.values().next().unwrap().voucher.clone();
+        let voucher = wallet
+            .voucher_store
+            .vouchers
+            .values()
+            .next()
+            .unwrap()
+            .voucher
+            .clone();
 
         // Obtain ds_tag for the transaction of the created voucher
         let voucher_tx = &voucher.transactions[0];
-        let voucher_fp = human_money_core::services::conflict_manager::create_fingerprint_for_transaction(
-            voucher_tx,
-            &voucher,
-        ).unwrap();
+        let voucher_fp =
+            human_money_core::services::conflict_manager::create_fingerprint_for_transaction(
+                voucher_tx, &voucher,
+            )
+            .unwrap();
 
         // Insert this exact fingerprint into fresh_gossip_pool along with other foreign fps
-        wallet.active_gossip.fresh_gossip_pool.push_back(voucher_fp.clone());
+        wallet
+            .active_gossip
+            .fresh_gossip_pool
+            .push_back(voucher_fp.clone());
         for i in 0..10 {
-            let fp = human_money_core::test_utils::make_signed_fingerprint(&format!("other_{}", i), "", 0);
+            let fp = human_money_core::test_utils::make_signed_fingerprint(
+                &format!("other_{}", i),
+                "",
+                0,
+            );
             wallet.active_gossip.fresh_gossip_pool.push_back(fp);
         }
 
         // Select fingerprints for a bundle containing this voucher
-        let (fps, _) = wallet.select_fingerprints_for_bundle(&ACTORS.bob.user_id, &[voucher]).unwrap();
+        let (fps, _) = wallet
+            .select_fingerprints_for_bundle(&ACTORS.bob.user_id, &[voucher])
+            .unwrap();
 
         // The bundle-owned ds_tag MUST NOT be selected as forwarded gossip, but PRESERVED in fresh_gossip_pool
-        assert!(!fps.iter().any(|f| f.ds_tag == voucher_fp.ds_tag), "Bundle ds_tag must not be gossiped");
-        assert!(wallet.active_gossip.fresh_gossip_pool.iter().any(|f| f.ds_tag == voucher_fp.ds_tag), "Bundle ds_tag must be preserved in pool");
+        assert!(
+            !fps.iter().any(|f| f.ds_tag == voucher_fp.ds_tag),
+            "Bundle ds_tag must not be gossiped"
+        );
+        assert!(
+            wallet
+                .active_gossip
+                .fresh_gossip_pool
+                .iter()
+                .any(|f| f.ds_tag == voucher_fp.ds_tag),
+            "Bundle ds_tag must be preserved in pool"
+        );
     }
 
     #[test]
@@ -527,7 +653,12 @@ mod tests {
         }
 
         alice_service
-            .login(&alice_profile.folder_name, PASSWORD, false, "test-id".to_string())
+            .login(
+                &alice_profile.folder_name,
+                PASSWORD,
+                false,
+                "test-id".to_string(),
+            )
             .unwrap();
 
         // Create a voucher
@@ -551,7 +682,14 @@ mod tests {
             .unwrap();
 
         let (wallet, _) = alice_service.get_unlocked_mut_for_test();
-        let voucher = wallet.voucher_store.vouchers.values().next().unwrap().voucher.clone();
+        let voucher = wallet
+            .voucher_store
+            .vouchers
+            .values()
+            .next()
+            .unwrap()
+            .voucher
+            .clone();
 
         let fp = human_money_core::test_utils::make_signed_fingerprint("test_direct_filter", "", 0);
         wallet.active_gossip.direct_queue.push_back(DirectEntry {
@@ -560,24 +698,35 @@ mod tests {
         });
 
         // Send 1 to Bob
-        let (fps1, _) = wallet.select_fingerprints_for_bundle("user_1@did:key:z6Mku", std::slice::from_ref(&voucher)).unwrap();
+        let (fps1, _) = wallet
+            .select_fingerprints_for_bundle("user_1@did:key:z6Mku", std::slice::from_ref(&voucher))
+            .unwrap();
         assert_eq!(fps1.len(), 1);
         assert_eq!(wallet.active_gossip.direct_queue.len(), 1);
         assert_eq!(wallet.active_gossip.direct_queue[0].sent_to.len(), 1);
 
         // Sending again to same recipient must NOT re-select it
-        let (fps1_dup, _) = wallet.select_fingerprints_for_bundle("user_1@did:key:z6Mku", std::slice::from_ref(&voucher)).unwrap();
+        let (fps1_dup, _) = wallet
+            .select_fingerprints_for_bundle("user_1@did:key:z6Mku", std::slice::from_ref(&voucher))
+            .unwrap();
         assert!(fps1_dup.is_empty());
 
         // Send to 2nd recipient
-        let (fps2, _) = wallet.select_fingerprints_for_bundle("user_2@did:key:z6Mkv", std::slice::from_ref(&voucher)).unwrap();
+        let (fps2, _) = wallet
+            .select_fingerprints_for_bundle("user_2@did:key:z6Mkv", std::slice::from_ref(&voucher))
+            .unwrap();
         assert_eq!(fps2.len(), 1);
         assert_eq!(wallet.active_gossip.direct_queue[0].sent_to.len(), 2);
 
         // Send to 3rd recipient -> must be purged afterwards (retain sent_to.len() < 3)
-        let (fps3, _) = wallet.select_fingerprints_for_bundle("user_3@did:key:z6Mkw", &[voucher]).unwrap();
+        let (fps3, _) = wallet
+            .select_fingerprints_for_bundle("user_3@did:key:z6Mkw", &[voucher])
+            .unwrap();
         assert_eq!(fps3.len(), 1);
-        assert!(wallet.active_gossip.direct_queue.is_empty(), "Entry must be removed after 3 distinct recipients");
+        assert!(
+            wallet.active_gossip.direct_queue.is_empty(),
+            "Entry must be removed after 3 distinct recipients"
+        );
     }
 
     #[test]
@@ -592,25 +741,47 @@ mod tests {
         }
 
         alice_service
-            .login(&alice_profile.folder_name, PASSWORD, false, "test-id".to_string())
+            .login(
+                &alice_profile.folder_name,
+                PASSWORD,
+                false,
+                "test-id".to_string(),
+            )
             .unwrap();
         let (wallet, _) = alice_service.get_unlocked_mut_for_test();
 
         // Push 505 quarantine pairs into quarantine_relay_pool using process_received_fingerprints
         const MAX_CAP: usize = 500;
         for i in 0..505 {
-            let fp1 = human_money_core::test_utils::make_signed_fingerprint(&format!("q_tag_{}", i), "tx1", 0);
-            let fp2 = human_money_core::test_utils::make_signed_fingerprint(&format!("q_tag_{}", i), "tx2", 0);
+            let fp1 = human_money_core::test_utils::make_signed_fingerprint(
+                &format!("q_tag_{}", i),
+                "tx1",
+                0,
+            );
+            let fp2 = human_money_core::test_utils::make_signed_fingerprint(
+                &format!("q_tag_{}", i),
+                "tx2",
+                0,
+            );
             // Simulate direct bounded push in active_gossip
             while wallet.active_gossip.quarantine_relay_pool.len() >= MAX_CAP {
                 wallet.active_gossip.quarantine_relay_pool.pop_front();
             }
-            wallet.active_gossip.quarantine_relay_pool.push_back([fp1, fp2]);
+            wallet
+                .active_gossip
+                .quarantine_relay_pool
+                .push_back([fp1, fp2]);
         }
 
         assert_eq!(wallet.active_gossip.quarantine_relay_pool.len(), MAX_CAP);
         // The first 5 entries should have been popped (q_tag_0 .. q_tag_4)
-        assert_eq!(wallet.active_gossip.quarantine_relay_pool[0][0].ds_tag, "q_tag_5");
-        assert_eq!(wallet.active_gossip.quarantine_relay_pool[MAX_CAP - 1][0].ds_tag, "q_tag_504");
+        assert_eq!(
+            wallet.active_gossip.quarantine_relay_pool[0][0].ds_tag,
+            "q_tag_5"
+        );
+        assert_eq!(
+            wallet.active_gossip.quarantine_relay_pool[MAX_CAP - 1][0].ds_tag,
+            "q_tag_504"
+        );
     }
 }

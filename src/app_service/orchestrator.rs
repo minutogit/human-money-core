@@ -133,13 +133,18 @@ impl TransactionOrchestrator {
                             access_mode,
                         };
                         match reason {
-                            crate::models::seal::SealLockReason::SupersededByHandover { target_epoch, .. } => {
+                            crate::models::seal::SealLockReason::SupersededByHandover {
+                                target_epoch,
+                                ..
+                            } => {
                                 return Err(crate::Error::WalletSupersededByHandover {
                                     target_epoch,
                                     is_seed_recovery: false,
                                 });
                             }
-                            crate::models::seal::SealLockReason::ConcurrentCloneDetected { .. } => {
+                            crate::models::seal::SealLockReason::ConcurrentCloneDetected {
+                                ..
+                            } => {
                                 return Err(crate::Error::WalletConcurrentCloneDetected);
                             }
                             crate::models::seal::SealLockReason::ForkDetected => {
@@ -551,8 +556,11 @@ impl TransactionOrchestrator {
                         generation,
                     }) => {
                         let _ = transaction.abort(&storage);
-                        let (mut recovered_wallet, _) =
-                            Wallet::load(&storage, &auth, current_wallet.local_instance_id.clone())?;
+                        let (mut recovered_wallet, _) = Wallet::load(
+                            &storage,
+                            &auth,
+                            current_wallet.local_instance_id.clone(),
+                        )?;
                         StateMergeHook::apply(&current_wallet, &mut recovered_wallet);
                         service.state = AppState::Unlocked {
                             storage,
@@ -569,8 +577,11 @@ impl TransactionOrchestrator {
                     }
                     Err(error) => {
                         transaction.abort(&storage)?;
-                        let (mut restored_wallet, _) =
-                            Wallet::load(&storage, &auth, current_wallet.local_instance_id.clone())?;
+                        let (mut restored_wallet, _) = Wallet::load(
+                            &storage,
+                            &auth,
+                            current_wallet.local_instance_id.clone(),
+                        )?;
                         StateMergeHook::apply(&current_wallet, &mut restored_wallet);
                         service.state = AppState::Unlocked {
                             storage,

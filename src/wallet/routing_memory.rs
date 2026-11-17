@@ -182,8 +182,7 @@ impl CorridorEntry {
 /// In-memory corridor reinforcement store.
 ///
 /// The store is serializable and cloneable so it can be persisted via `Wallet`.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[derive(Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct RoutingMemoryStore {
     /// Map from corridor_key -> entry.
     pub corridors: HashMap<String, CorridorEntry>,
@@ -259,12 +258,7 @@ impl RoutingMemoryStore {
     /// Returns the current weight for a corridor (calculating lazy decay purely on read).
     ///
     /// If the corridor does not exist, returns 0.
-    pub fn get_weight(
-        &self,
-        standard_uuid: &str,
-        recipient_id: &str,
-        now: DateTime<Utc>,
-    ) -> u32 {
+    pub fn get_weight(&self, standard_uuid: &str, recipient_id: &str, now: DateTime<Utc>) -> u32 {
         let key = corridor_key(standard_uuid, recipient_id);
         if let Some(entry) = self.corridors.get(&key) {
             entry.decayed_weight(now)
@@ -325,7 +319,9 @@ impl RoutingMemoryStore {
                 }
             }
         }
-        entry.seen_bundle_timestamps.insert(bundle_id.to_string(), now);
+        entry
+            .seen_bundle_timestamps
+            .insert(bundle_id.to_string(), now);
         entry.ensure_bundle_capacity();
         entry.reinforce();
         entry.last_update = now;
@@ -333,7 +329,12 @@ impl RoutingMemoryStore {
     }
 
     /// Convenience: record with current time.
-    pub fn record_transfer_now(&mut self, standard_uuid: &str, recipient_id: &str, bundle_id: &str) -> bool {
+    pub fn record_transfer_now(
+        &mut self,
+        standard_uuid: &str,
+        recipient_id: &str,
+        bundle_id: &str,
+    ) -> bool {
         self.record_transfer(standard_uuid, recipient_id, bundle_id, Utc::now())
     }
 
@@ -380,7 +381,12 @@ impl RoutingMemoryStore {
 
     /// Insert or overwrite a corridor entry – test helper.
     #[cfg(test)]
-    pub fn insert_for_test(&mut self, standard_uuid: &str, recipient_id: &str, entry: CorridorEntry) {
+    pub fn insert_for_test(
+        &mut self,
+        standard_uuid: &str,
+        recipient_id: &str,
+        entry: CorridorEntry,
+    ) {
         let key = corridor_key(standard_uuid, recipient_id);
         self.corridors.insert(key, entry);
     }
@@ -449,11 +455,19 @@ mod tests {
         // After exactly 365 days, weight should be ~500
         let one_year_later = fixed_time(365 * 86_400);
         entry.apply_lazy_decay(one_year_later);
-        assert!((entry.weight as i32 - 500).abs() <= 1, "weight after 1 half-life: {}", entry.weight);
+        assert!(
+            (entry.weight as i32 - 500).abs() <= 1,
+            "weight after 1 half-life: {}",
+            entry.weight
+        );
         // After another 365 days -> ~250
         let two_years = fixed_time(2 * 365 * 86_400);
         entry.apply_lazy_decay(two_years);
-        assert!((entry.weight as i32 - 250).abs() <= 1, "weight after 2 half-lives: {}", entry.weight);
+        assert!(
+            (entry.weight as i32 - 250).abs() <= 1,
+            "weight after 2 half-lives: {}",
+            entry.weight
+        );
     }
 
     #[test]
@@ -481,19 +495,27 @@ mod tests {
         // Fill store with (MAX_CORRIDORS - 1) zero-weight corridors updated at t1
         for i in 0..(MAX_CORRIDORS - 1) {
             let key = format!("zero-weight-{}", i);
-            store.insert_for_test(&key, "did:key:zBob", CorridorEntry {
-                weight: 0,
-                seen_bundle_timestamps: HashMap::new(),
-                last_update: t1,
-            });
+            store.insert_for_test(
+                &key,
+                "did:key:zBob",
+                CorridorEntry {
+                    weight: 0,
+                    seen_bundle_timestamps: HashMap::new(),
+                    last_update: t1,
+                },
+            );
         }
 
         // Add 1 hot corridor with high weight updated at earlier t0 (old timestamp)
-        store.insert_for_test("hot-corridor", "did:key:zBob", CorridorEntry {
-            weight: 900,
-            seen_bundle_timestamps: HashMap::new(),
-            last_update: t0,
-        });
+        store.insert_for_test(
+            "hot-corridor",
+            "did:key:zBob",
+            CorridorEntry {
+                weight: 900,
+                seen_bundle_timestamps: HashMap::new(),
+                last_update: t0,
+            },
+        );
 
         assert_eq!(store.len(), MAX_CORRIDORS);
 
@@ -504,18 +526,28 @@ mod tests {
 
         assert_eq!(store.len(), MAX_CORRIDORS);
         assert!(
-            store.corridors.contains_key(&corridor_key("hot-corridor", "did:key:zBob")),
+            store
+                .corridors
+                .contains_key(&corridor_key("hot-corridor", "did:key:zBob")),
             "Hot corridor should NOT be evicted by spam of zero-weight entries"
         );
-        assert!(store.corridors.contains_key(&corridor_key("new-corridor", "did:key:zBob")));
+        assert!(
+            store
+                .corridors
+                .contains_key(&corridor_key("new-corridor", "did:key:zBob"))
+        );
     }
 
     #[test]
     fn test_prune_expired_bundles() {
         let mut entry = CorridorEntry::new(fixed_time(0));
         // Insert bundles at t0
-        entry.seen_bundle_timestamps.insert("old".to_string(), fixed_time(0));
-        entry.seen_bundle_timestamps.insert("fresh".to_string(), fixed_time(80 * 86_400));
+        entry
+            .seen_bundle_timestamps
+            .insert("old".to_string(), fixed_time(0));
+        entry
+            .seen_bundle_timestamps
+            .insert("fresh".to_string(), fixed_time(80 * 86_400));
         // Prune at 100 days: old (100d) > 90d window expires, fresh (20d) stays
         let now = fixed_time(100 * 86_400);
         let pruned = entry.prune_expired_bundles(now);
@@ -527,7 +559,9 @@ mod tests {
     #[test]
     fn test_remove_bundle_id_conditional() {
         let mut entry = CorridorEntry::new(fixed_time(0));
-        entry.seen_bundle_timestamps.insert("b1".to_string(), fixed_time(0));
+        entry
+            .seen_bundle_timestamps
+            .insert("b1".to_string(), fixed_time(0));
         // Remove only if exists -> true
         assert!(entry.remove_bundle_id("b1"));
         assert!(!entry.seen_bundle_timestamps.contains_key("b1"));
@@ -540,11 +574,16 @@ mod tests {
     fn test_bundle_cap_enforcement() {
         let mut entry = CorridorEntry::new(fixed_time(0));
         for i in 0..(MAX_BUNDLE_IDS_PER_CORRIDOR + 10) {
-            entry.seen_bundle_timestamps.insert(format!("b{}", i), fixed_time(i as i64));
+            entry
+                .seen_bundle_timestamps
+                .insert(format!("b{}", i), fixed_time(i as i64));
         }
         assert!(entry.seen_bundle_timestamps.len() > MAX_BUNDLE_IDS_PER_CORRIDOR);
         entry.ensure_bundle_capacity();
-        assert_eq!(entry.seen_bundle_timestamps.len(), MAX_BUNDLE_IDS_PER_CORRIDOR);
+        assert_eq!(
+            entry.seen_bundle_timestamps.len(),
+            MAX_BUNDLE_IDS_PER_CORRIDOR
+        );
         // Oldest should be evicted
         assert!(!entry.seen_bundle_timestamps.contains_key("b0"));
     }

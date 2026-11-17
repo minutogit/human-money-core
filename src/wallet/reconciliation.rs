@@ -81,13 +81,13 @@ impl Wallet {
             .voucher
             .transactions
             .last()
-            .ok_or(crate::Error::Wallet(crate::error::WalletError::MissingTransactions))?;
-        let prev_hash = crate::services::crypto::get_hash(
-            crate::services::utils::to_canonical_json(last_tx)?,
-        );
+            .ok_or(crate::Error::Wallet(
+                crate::error::WalletError::MissingTransactions,
+            ))?;
+        let prev_hash =
+            crate::services::crypto::get_hash(crate::services::utils::to_canonical_json(last_tx)?);
         let holder_ephem = self.rederive_secret_seed(&instance.voucher, identity)?;
-        let holder_pub_bs58 =
-            bs58::encode(holder_ephem.verifying_key().to_bytes()).into_string();
+        let holder_pub_bs58 = bs58::encode(holder_ephem.verifying_key().to_bytes()).into_string();
         let ds_tag_str = crate::services::crypto::get_ds_tag(&prev_hash, &holder_pub_bs58)?;
         let ds_tag = crate::services::crypto::decode_bs58_fixed::<32>(&ds_tag_str, "ds_tag")?;
         let slot = derive_slot(&anchor_id, &ds_tag);
@@ -158,7 +158,9 @@ impl Wallet {
                     .voucher
                     .transactions
                     .last()
-                    .ok_or(crate::Error::Wallet(crate::error::WalletError::MissingTransactions))?;
+                    .ok_or(crate::Error::Wallet(
+                        crate::error::WalletError::MissingTransactions,
+                    ))?;
                 let lock_t_id_str = bs58::encode(entry.child_lock).into_string();
                 if lock_t_id_str == last_tx.t_id {
                     return Err(VoucherCoreError::Validation(
@@ -233,11 +235,15 @@ impl Wallet {
                 "offline N=0 voucher cannot reconcile Sync Lock entry".into(),
             ))
         })?;
-        let hop_tx = instance.voucher.transactions.get(hop_index).ok_or_else(|| {
-            VoucherCoreError::Validation(crate::error::ValidationError::InvalidTransaction(
-                format!("hop_index {hop_index} out of bounds"),
-            ))
-        })?;
+        let hop_tx = instance
+            .voucher
+            .transactions
+            .get(hop_index)
+            .ok_or_else(|| {
+                VoucherCoreError::Validation(crate::error::ValidationError::InvalidTransaction(
+                    format!("hop_index {hop_index} out of bounds"),
+                ))
+            })?;
         let creator_mig_pub = anchor_manifest
             .or_else(|| {
                 self.profile

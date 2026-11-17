@@ -181,7 +181,6 @@ impl AppService {
         self.with_unlocked_ref(|wallet, _, _| Ok(wallet.get_proof_id_for_voucher(local_id)))
     }
 
-
     // --- Sync Lock Facade (CORE-020) ---
 
     /// Generates serialized `SyncLockBatchRequest` payloads (`Vec<(ServerEntry, SyncLockBatchRequest)>`)
@@ -194,7 +193,9 @@ impl AppService {
         known_head_receipts: &HashMap<LockPubKey, LockReceipt>,
     ) -> Result<Vec<u8>, Error> {
         let (wallet, _identity) = match &self.state {
-            AppState::Unlocked { wallet, identity, .. } => (wallet, identity),
+            AppState::Unlocked {
+                wallet, identity, ..
+            } => (wallet, identity),
             _ => return Err(Error::WalletLocked),
         };
         let instance = wallet
@@ -267,7 +268,9 @@ impl AppService {
     /// for the next outgoing spend slot of an anchored voucher.
     pub fn generate_l2_read_urls(&self, local_instance_id: &str) -> Result<Vec<String>, Error> {
         let (wallet, identity) = match &self.state {
-            AppState::Unlocked { wallet, identity, .. } => (wallet, identity),
+            AppState::Unlocked {
+                wallet, identity, ..
+            } => (wallet, identity),
             _ => return Err(Error::WalletLocked),
         };
         let target = wallet.build_voucher_read_targets(identity, local_instance_id, None)?;
@@ -353,7 +356,9 @@ mod tests {
     #[test]
     fn z01_confirmed_observation_requires_durable_binding_for_auto_release() {
         let obs = CheckoutReleaseVerdict::new(
-            L2ProcessingOutcome::Confirmed { quorum_certificates: Vec::new() },
+            L2ProcessingOutcome::Confirmed {
+                quorum_certificates: Vec::new(),
+            },
             true,
         );
         assert!(!obs.can_release_goods_automatically);
@@ -369,14 +374,18 @@ mod tests {
     #[test]
     fn yellow_and_offline_require_explicit_merchant_approval() {
         let yellow_no = CheckoutReleaseVerdict::new(
-            L2ProcessingOutcome::Yellow { reason: "quorum incomplete".into() },
+            L2ProcessingOutcome::Yellow {
+                reason: "quorum incomplete".into(),
+            },
             false,
         );
         assert!(!yellow_no.is_goods_release_authorized);
         assert!(yellow_no.requires_merchant_approval);
 
         let yellow_yes = CheckoutReleaseVerdict::new(
-            L2ProcessingOutcome::Yellow { reason: "quorum incomplete".into() },
+            L2ProcessingOutcome::Yellow {
+                reason: "quorum incomplete".into(),
+            },
             true,
         );
         assert!(yellow_yes.is_goods_release_authorized);
@@ -389,7 +398,9 @@ mod tests {
     #[test]
     fn quarantined_never_authorizes_release_even_with_merchant_approval() {
         let quarantined = CheckoutReleaseVerdict::new(
-            L2ProcessingOutcome::Quarantined { reason: "ConflictSeen".into() },
+            L2ProcessingOutcome::Quarantined {
+                reason: "ConflictSeen".into(),
+            },
             true,
         )
         .with_durable_purchase_binding(DurablePurchaseBinding::backend_verified());
