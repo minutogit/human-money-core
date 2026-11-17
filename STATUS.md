@@ -3,10 +3,16 @@ project: human-money-core
 version: "0.5.1"
 phase: "active-development"
 health: "green"
-last_updated: "2026-11-16"
+last_updated: "2026-11-17"
 blocks: []
 blocked_by: []
 priority_tasks:
+  - id: "CORE-018"
+    title: "Slot Uniqueness Property Tests (SYNC-LOCKS Foundation)"
+    status: "completed"
+    priority: "critical"
+    depends_on: []
+    description: "Added property-based foundation tests (`tests/sync_locks_slot_uniqueness.rs`, 20 proptest cases each, real Ed25519 + SST V4 signatures without signature bypass) proving: 1) conflicting spends of the same input yield identical `ds_tag`, distinct `t_id`s, and deterministic SST V4 offender identity recovery; 2) arbitrary split trees generate strictly disjoint follow-up `ds_tag`s across recipient and change branches; 3) a merchant deterministically reconstructs every hop's `ds_tag`, P2PKH linkage, and `CausalOutputProof` (`0..=k` across `init`, `transfer`, `split`, `redeem`) from a received `TransactionBundle`. Verified with full Core suite (967 passed, 6 pre-existing skipped, 4 doctests passed, Clippy 0 warnings)."
   - id: "CORE-017"
     title: "Mnemonic Vault Isolation & Generalized Secondary Key Slot (`AccessMode` Enforcement)"
     status: "completed"
@@ -114,6 +120,10 @@ priority_tasks:
 # Human Money Core — Status
 
 ## Current Focus
+
+Slot Uniqueness Property Tests (`CORE-018`, 2026-11-17):
+- **Foundation Tests (`tests/sync_locks_slot_uniqueness.rs`)**: Added three real-signature `proptest` invariants verifying identical `ds_tag` derivation + SST V4 identity recovery on conflicting spends, pairwise disjoint `ds_tag`s across split trees, and full `0..=k` slot and `CausalOutputProof` reconstruction by a merchant receiving a `TransactionBundle`.
+- **Validation**: `cargo nextest run --workspace --offline` (967 passed, 6 pre-existing skipped), 4 doctests passed, `cargo clippy --workspace --all-targets --offline -- -D warnings` (0 warnings).
 
 Opaque Contact Card Piggybacking Transport Field (`CORE-014`, 2026-11-08):
 - **Opaque Transport Field (`contact_card_json`)**: Added `contact_card_json: Option<String>` (`MAX_CONTACT_CARD_JSON_BYTES = 8192` / 8 KiB) to `TransactionBundle`, `MultiTransferRequest`, and `ProcessBundleResult` right next to `wot_sync_json`. The field is an opaque payload not interpreted by `human-money-core`.
