@@ -233,12 +233,7 @@ impl AppService {
                     .anchor_manifest
                     .clone()
                     .ok_or_else(|| invalid("bundle missing AnchorManifest sidecar"))?;
-                let rev1 = manifest.rev1_anchor_id().map_err(invalid)?;
-                if rev1 != anchor_id {
-                    return Err(invalid(
-                        "AnchorManifest rev1_anchor_id mismatches voucher.layer2_anchor",
-                    ));
-                }
+                manifest.verify_anchor_id(&anchor_id).map_err(invalid)?;
 
                 let init = voucher
                     .transactions
@@ -269,11 +264,17 @@ impl AppService {
                     crate::services::l2_causality::validate_output_proof(voucher, tx, proof)?;
                 }
 
-                // Validate any carried QuorumCertificates (0..m).
-                let committee = manifest.committee().map_err(invalid)?;
+                // Validate any carried QuorumCertificates (0..m) against verified historical committees.
+                let historical_committees = manifest.verified_committees().map_err(invalid)?;
                 for qc in &bundle.quorum_certificates {
-                    qc.verify_with_anchor(&committee, &anchor_id, manifest.retain_until_quarter)
-                        .map_err(invalid)?;
+                    if !historical_committees.iter().any(|committee| {
+                        qc.verify_with_anchor(committee, &anchor_id, manifest.retain_until_quarter)
+                            .is_ok()
+                    }) {
+                        return Err(invalid(
+                            "QuorumCertificate invalid for all verified historical committees",
+                        ));
+                    }
                 }
 
                 let target_ds_tag = l2_gateway::derive_challenge_tag_bytes(last)?;

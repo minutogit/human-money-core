@@ -606,6 +606,9 @@ pub enum ValidationError {
     #[error("Invalid redeem recipient: expected creator '{creator}', found '{recipient}'.")]
     InvalidRedeemRecipient { recipient: String, creator: String },
 
+    #[error("Invalid claim recipient: '{recipient}' is not a voucher guarantor.")]
+    InvalidClaimRecipient { recipient: String },
+
     #[error(
         "Consolidation zone: Transaction at depth {depth} (threshold: {threshold}) to creator must be of type 'redeem'."
     )]

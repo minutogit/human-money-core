@@ -711,6 +711,30 @@ impl Voucher {
         )
     }
 
+    /// Creates a 'claim' (`Tx_claim`) transaction transferring the full spendable balance to a voucher guarantor.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_claim_transaction(
+        &self,
+        standard: &VoucherStandardDefinition,
+        sender_id: &str,
+        sender_permanent_key: &SigningKey,
+        sender_ephemeral_key: impl Into<crate::services::crypto::EphemeralKey>,
+        guarantor_id: &str,
+        amount_to_send_str: &str,
+        use_privacy_mode: Option<bool>,
+    ) -> Result<(Voucher, TransactionSecrets), VoucherCoreError> {
+        self.create_transaction_internal(
+            standard,
+            sender_id,
+            sender_permanent_key,
+            &sender_ephemeral_key.into(),
+            guarantor_id,
+            amount_to_send_str,
+            use_privacy_mode,
+            Some("claim"),
+        )
+    }
+
     /// Creates a 'transfer' transaction.
     #[allow(clippy::too_many_arguments)]
     pub fn create_transfer_transaction(
@@ -852,6 +876,24 @@ impl Voucher {
                     ));
                 }
                 ("redeem".to_string(), None)
+            }
+            Some("claim") => {
+                if !self.is_guarantor_user_id(recipient_id) {
+                    return Err(crate::error::ValidationError::InvalidClaimRecipient {
+                        recipient: recipient_id.to_string(),
+                    }
+                    .into());
+                }
+                if amount_to_send != spendable_balance {
+                    return Err(crate::Error::Wallet(
+                        crate::error::WalletError::InvariantViolation {
+                            message:
+                                "Claim transaction must consume the entire spendable balance (use a split first for partial guarantor claims)."
+                                    .to_string(),
+                        },
+                    ));
+                }
+                ("claim".to_string(), None)
             }
             Some("transfer") => {
                 if amount_to_send < spendable_balance {
@@ -1259,7 +1301,10 @@ impl Voucher {
             None => return Decimal::ZERO,
         };
 
-        if txs.iter().any(|tx| tx.t_type == "redeem") {
+        if txs
+            .iter()
+            .any(|tx| tx.t_type == "redeem" || tx.t_type == "claim")
+        {
             return Decimal::ZERO;
         }
 
@@ -1333,14 +1378,16 @@ impl Voucher {
 
             // SECURITY (AUDIT-W5-HARDEN): Return Decimal::ZERO on unparseable amounts
             // so malformed/corrupt transaction strings fail closed cleanly.
-            if holder_match {
-                Decimal::from_str(&last_tx.amount).unwrap_or(Decimal::ZERO)
-            } else if change_match {
+            // Check change branch first to match `Wallet::rederive_secret_seed` priority
+            // when a holder creates a self-split (`sender == recipient`).
+            if change_match {
                 last_tx
                     .sender_remaining_amount
                     .as_deref()
                     .and_then(|a| Decimal::from_str(a).ok())
                     .unwrap_or(Decimal::ZERO)
+            } else if holder_match {
+                Decimal::from_str(&last_tx.amount).unwrap_or(Decimal::ZERO)
             } else {
                 // Fallback to DID check (Public mode)
                 if is_same_identity(&last_tx.recipient_id, &id.user_id) {
@@ -1379,7 +1426,11 @@ impl Voucher {
 
         crate::services::voucher_validation::validate_voucher_against_standard(self, standard)?;
 
-        if self.transactions.iter().any(|tx| tx.t_type == "redeem") {
+        if self
+            .transactions
+            .iter()
+            .any(|tx| tx.t_type == "redeem" || tx.t_type == "claim")
+        {
             return Ok(Decimal::ZERO);
         }
 
@@ -1464,6 +1515,25 @@ impl Voucher {
         } else {
             false
         }
+    }
+
+    /// Checks whether `user_id` matches any signed guarantor on this voucher (prefix/SAI-tolerant).
+    pub fn is_guarantor_user_id(&self, user_id: &str) -> bool {
+        self.signatures.iter().any(|sig| {
+            if sig.role != "guarantor" {
+                return false;
+            }
+            if sig.signer_id == user_id {
+                return true;
+            }
+            match (
+                crate::services::crypto::get_pubkey_from_user_id(&sig.signer_id),
+                crate::services::crypto::get_pubkey_from_user_id(user_id),
+            ) {
+                (Ok(a), Ok(b)) => a == b,
+                _ => false,
+            }
+        })
     }
 
     /// Serializes this voucher to pretty JSON.

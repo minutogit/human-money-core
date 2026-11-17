@@ -29,7 +29,7 @@ amount_decimal_places = 2
 # (Enum: public, stealth, flexible) Privacy mode on L2
 privacy_mode = "flexible"
 # (Array[String]) Allowed transaction types
-allowed_t_types = ["init", "transfer", "split", "redeem"]
+allowed_t_types = ["init", "transfer", "split", "redeem", "claim"]
 
 [immutable.issuance]
 # (Array[String]) Allowed total validity duration range [Min, Max] (ISO 8601)
@@ -73,7 +73,7 @@ de = "Dieser Gutschein ist sofort nach der Signatur durch den Aussteller technis
 
 [signature]
 # The issuer `did:key` containing their public key.
-issuer_id = "0:7kX@did:key:z6Mkfd3mnXvq9vH3mETbYy5yBtefWpjpVNcxi63nFEjZH1td"
+issuer_id = "0:KjY@did:key:z6Mkis9kjqMUCyP1nM6MmyTgN6JGpG9XyUYYCfQSwr9CVPox"
 
 # The final Base58-encoded Ed25519 signature of the canonicalized content (without this block).
-signature = "T4oFFLG7n651kLY5Vctk7sQgvcHaqEBtuS1W9hnN7fdxpsKRbPRJSEZsfMS8Vx4b6GNqpna3DwXVJ3QeUTK1thf"
+signature = "4e88qmvL5nvR3gWQpA9YmD3DdrFqbu7UmAcwpfBLWBzUEY83hZnKwu3yV6wa1hRHXYYyotu7VpxpAPmdXRXStHso"

@@ -224,6 +224,70 @@ impl AppService {
         })
     }
 
+    /// Validates a new or migrated `AnchorManifest` and monotonically updates the wallet cache
+    /// when `manifest.revision >= existing.revision` (`CORE-021`).
+    pub fn update_l2_anchor_manifest(
+        &mut self,
+        manifest: humoco_proto::AnchorManifest,
+        password: Option<&str>,
+    ) -> Result<[u8; 32], Error> {
+        let anchor_id = manifest
+            .effective_anchor_id()
+            .map_err(|e| Error::Validation(ValidationError::SecurityViolation(e.into())))?;
+        manifest
+            .verify_anchor_id(&anchor_id)
+            .map_err(|e| Error::Validation(ValidationError::SecurityViolation(e.into())))?;
+        let anchor_hex = hex::encode(anchor_id);
+        self.with_transactional_mut(password, move |wallet, _, _, _| {
+            if let Some(existing) = wallet.profile.l2_anchor_manifests.get(&anchor_hex)
+                && manifest.revision < existing.revision
+            {
+                return TransactionOutcome::Rollback(Error::Validation(
+                    ValidationError::SecurityViolation(format!(
+                        "Cannot downgrade AnchorManifest from revision {} to {}",
+                        existing.revision, manifest.revision
+                    )),
+                ));
+            }
+            wallet
+                .profile
+                .l2_anchor_manifests
+                .insert(anchor_hex.clone(), manifest.clone());
+            TransactionOutcome::Commit(anchor_id)
+        })
+    }
+
+    /// Creates a guarantor claim (`t_type = "claim"`) bundle for `amount_to_claim` addressed to
+    /// `guarantor_id` (supporting partial amounts via automatic L1 split).
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_guarantor_claim_bundle(
+        &mut self,
+        local_instance_id: &str,
+        guarantor_id: &str,
+        amount_to_claim: &str,
+        standard_toml: &str,
+        use_privacy_mode: Option<bool>,
+        notes: Option<String>,
+        password: Option<&str>,
+    ) -> Result<CreateBundleResult, Error> {
+        self.require_access_mode(AccessMode::DailyPay, password)?;
+        let (verified_standard, _) = VoucherStandardDefinition::from_toml(standard_toml)?;
+        self.with_transactional_mut(password, |temp_wallet, identity, _, _| {
+            match temp_wallet.execute_guarantor_claim(
+                identity,
+                &verified_standard,
+                local_instance_id,
+                guarantor_id,
+                amount_to_claim,
+                use_privacy_mode,
+                notes.clone(),
+            ) {
+                Ok(res) => TransactionOutcome::Commit(res),
+                Err(e) => TransactionOutcome::Rollback(e),
+            }
+        })
+    }
+
     fn create_transfer_bundle_inner(
         &mut self,
         request: MultiTransferRequest,

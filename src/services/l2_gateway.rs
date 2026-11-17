@@ -562,13 +562,8 @@ pub fn first_unconfirmed_hop_index(
     let anchor_id = voucher
         .layer2_anchor
         .ok_or_else(|| invalid_l2("offline N=0 voucher has no anchor_id"))?;
-    let rev1 = manifest.rev1_anchor_id().map_err(invalid_l2)?;
-    if rev1 != anchor_id {
-        return Err(invalid_l2(
-            "AnchorManifest rev1_anchor_id mismatches voucher.layer2_anchor",
-        ));
-    }
-    let committee = manifest.committee().map_err(invalid_l2)?;
+    manifest.verify_anchor_id(&anchor_id).map_err(invalid_l2)?;
+    let historical_committees = manifest.verified_committees().map_err(invalid_l2)?;
 
     let mut covered = 0usize;
     for tx in &voucher.transactions {
@@ -581,10 +576,10 @@ pub fn first_unconfirmed_hop_index(
         else {
             break;
         };
-        if qc
-            .verify_with_anchor(&committee, &anchor_id, manifest.retain_until_quarter)
-            .is_err()
-        {
+        if !historical_committees.iter().any(|committee| {
+            qc.verify_with_anchor(committee, &anchor_id, manifest.retain_until_quarter)
+                .is_ok()
+        }) {
             break;
         }
         covered += 1;
@@ -604,7 +599,7 @@ pub fn build_committee_batch_requests(
     if entries.is_empty() {
         return Err(invalid_l2("lock batch must contain at least one LockEntry"));
     }
-    manifest.validate().map_err(invalid_l2)?;
+    manifest.verify_anchor_id(anchor_id).map_err(invalid_l2)?;
     if *recipient_nonce == [0u8; 32] {
         return Err(invalid_l2("recipient_nonce must be non-zero"));
     }
@@ -937,14 +932,9 @@ pub fn evaluate_bundle_checkout(
     let Some(anchor_id) = voucher.layer2_anchor else {
         return L2ProcessingOutcome::OfflineOnly;
     };
-    let Ok(rev1) = manifest.rev1_anchor_id() else {
+    if let Err(err) = manifest.verify_anchor_id(&anchor_id) {
         return L2ProcessingOutcome::Quarantined {
-            reason: "invalid AnchorManifest".to_string(),
-        };
-    };
-    if rev1 != anchor_id {
-        return L2ProcessingOutcome::Quarantined {
-            reason: "AnchorManifest rev1_anchor_id mismatches voucher.layer2_anchor".to_string(),
+            reason: format!("invalid AnchorManifest: {err}"),
         };
     }
     let Ok(committee) = manifest.committee() else {

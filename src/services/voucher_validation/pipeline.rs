@@ -392,6 +392,12 @@ impl ValidationPipeline {
                     }
                 }
             }
+            if last_tx.t_type == "claim" && !voucher.is_guarantor_user_id(own_user_id) {
+                return Err(ValidationError::InvalidClaimRecipient {
+                    recipient: own_user_id.clone(),
+                }
+                .into());
+            }
         }
         Ok(())
     }

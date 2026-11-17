@@ -223,7 +223,7 @@ pub fn verify_transactions(
             }
             .into());
         }
-        if tx.t_type == "redeem" {
+        if tx.t_type == "redeem" || tx.t_type == "claim" {
             redeem_depth = Some(i);
         }
 
@@ -539,7 +539,7 @@ pub fn verify_transactions(
             .into());
         }
 
-        if (tx.t_type == "transfer" || tx.t_type == "redeem")
+        if (tx.t_type == "transfer" || tx.t_type == "redeem" || tx.t_type == "claim")
             && sender_balance_before_tx != amount_to_send
         {
             return Err(ValidationError::FullTransferAmountMismatch {
@@ -549,7 +549,7 @@ pub fn verify_transactions(
             .into());
         }
 
-        if (tx.t_type == "transfer" || tx.t_type == "redeem")
+        if (tx.t_type == "transfer" || tx.t_type == "redeem" || tx.t_type == "claim")
             && tx.sender_remaining_amount.is_some()
         {
             return Err(ValidationError::InvalidTransaction(format!(
@@ -759,6 +759,27 @@ pub fn verify_transaction_basics(
                     .into());
                 }
             }
+        }
+    } else if tx.t_type == "claim" {
+        if tx.sender_remaining_amount.is_some() {
+            return Err(ValidationError::InvalidTransaction(
+                "Transaction of type 'claim' must not have a sender_remaining_amount.".to_string(),
+            )
+            .into());
+        }
+        if !voucher.signatures.iter().any(|s| s.role == "guarantor") {
+            return Err(ValidationError::InvalidClaimRecipient {
+                recipient: tx.recipient_id.clone(),
+            }
+            .into());
+        }
+        if tx.recipient_id != crate::models::voucher::ANONYMOUS_ID
+            && !voucher.is_guarantor_user_id(&tx.recipient_id)
+        {
+            return Err(ValidationError::InvalidClaimRecipient {
+                recipient: tx.recipient_id.clone(),
+            }
+            .into());
         }
     } else if !is_init {
         return Err(ValidationError::InvalidTransaction(format!(
