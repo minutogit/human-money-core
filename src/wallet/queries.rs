@@ -696,15 +696,37 @@ impl Wallet {
         recipient_id: &str,
         wot_bonuses: Option<&HashMap<String, i64>>,
     ) -> Result<Vec<crate::wallet::coin_selection::RankedVoucher>, VoucherCoreError> {
+        self.rank_vouchers_with_context(
+            None,
+            target_amount,
+            standard_uuid_filter,
+            None,
+            recipient_id,
+            wot_bonuses,
+        )
+    }
+
+    /// Returns ranked list sorted descending with identity, test-realm filter, and WoT bonuses.
+    pub fn rank_vouchers_with_context(
+        &self,
+        identity: Option<&crate::models::profile::UserIdentity>,
+        target_amount: &str,
+        standard_uuid_filter: Option<&str>,
+        is_test_filter: Option<bool>,
+        recipient_id: &str,
+        wot_bonuses: Option<&HashMap<String, i64>>,
+    ) -> Result<Vec<crate::wallet::coin_selection::RankedVoucher>, VoucherCoreError> {
         let target = Decimal::from_str(target_amount).map_err(|e| {
             crate::error::VoucherCoreError::Wallet(crate::error::WalletError::InvalidAmount {
                 reason: format!("Invalid target amount '{}': {}", target_amount, e),
             })
         })?;
-        let ranked = crate::wallet::coin_selection::rank_vouchers_with_wot(
+        let ranked = crate::wallet::coin_selection::rank_vouchers_with_context(
             self,
+            identity,
             target,
             standard_uuid_filter,
+            is_test_filter,
             recipient_id,
             &self.routing_memory,
             wot_bonuses,
@@ -730,15 +752,37 @@ impl Wallet {
         recipient_id: &str,
         wot_bonuses: Option<&HashMap<String, i64>>,
     ) -> Result<crate::wallet::coin_selection::TransferPlan, VoucherCoreError> {
+        self.prepare_transfer_with_context(
+            None,
+            target_amount,
+            standard_uuid_filter,
+            None,
+            recipient_id,
+            wot_bonuses,
+        )
+    }
+
+    /// Prepares a gravitational transfer plan with identity, test-realm filter, and WoT bonuses.
+    pub fn prepare_transfer_with_context(
+        &self,
+        identity: Option<&crate::models::profile::UserIdentity>,
+        target_amount: &str,
+        standard_uuid_filter: Option<&str>,
+        is_test_filter: Option<bool>,
+        recipient_id: &str,
+        wot_bonuses: Option<&HashMap<String, i64>>,
+    ) -> Result<crate::wallet::coin_selection::TransferPlan, VoucherCoreError> {
         let target = Decimal::from_str(target_amount).map_err(|e| {
             crate::error::VoucherCoreError::Wallet(crate::error::WalletError::InvalidAmount {
                 reason: format!("Invalid target amount '{}': {}", target_amount, e),
             })
         })?;
-        let plan = crate::wallet::coin_selection::prepare_transfer_with_wot(
+        let plan = crate::wallet::coin_selection::prepare_transfer_with_context(
             self,
+            identity,
             target,
             standard_uuid_filter,
+            is_test_filter,
             recipient_id,
             &self.routing_memory,
             wot_bonuses,

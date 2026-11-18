@@ -799,10 +799,30 @@ impl AppService {
         recipient_id: &str,
         wot_bonuses: Option<&HashMap<String, i64>>,
     ) -> Result<Vec<crate::wallet::coin_selection::RankedVoucher>, Error> {
-        self.with_wallet(|wallet| {
-            wallet.rank_vouchers_with_wot(
+        self.rank_vouchers_with_context(
+            target_amount,
+            standard_uuid_filter,
+            None,
+            recipient_id,
+            wot_bonuses,
+        )
+    }
+
+    /// Ranks vouchers for coin selection with unlocked identity, test-realm filter, and WoT bonuses.
+    pub fn rank_vouchers_with_context(
+        &self,
+        target_amount: &str,
+        standard_uuid_filter: Option<&str>,
+        is_test_filter: Option<bool>,
+        recipient_id: &str,
+        wot_bonuses: Option<&HashMap<String, i64>>,
+    ) -> Result<Vec<crate::wallet::coin_selection::RankedVoucher>, Error> {
+        self.with_wallet_and_identity(|wallet, identity| {
+            wallet.rank_vouchers_with_context(
+                Some(identity),
                 target_amount,
                 standard_uuid_filter,
+                is_test_filter,
                 recipient_id,
                 wot_bonuses,
             )
@@ -829,10 +849,30 @@ impl AppService {
         recipient_id: &str,
         wot_bonuses: Option<&HashMap<String, i64>>,
     ) -> Result<crate::wallet::coin_selection::TransferPlan, Error> {
-        self.with_wallet(|wallet| {
-            wallet.prepare_transfer_with_wot(
+        self.prepare_transfer_with_context(
+            target_amount,
+            standard_uuid_filter,
+            None,
+            recipient_id,
+            wot_bonuses,
+        )
+    }
+
+    /// Prepares a gravitational transfer plan with unlocked identity, test-realm filter, and WoT bonuses.
+    pub fn prepare_transfer_with_context(
+        &self,
+        target_amount: &str,
+        standard_uuid_filter: Option<&str>,
+        is_test_filter: Option<bool>,
+        recipient_id: &str,
+        wot_bonuses: Option<&HashMap<String, i64>>,
+    ) -> Result<crate::wallet::coin_selection::TransferPlan, Error> {
+        self.with_wallet_and_identity(|wallet, identity| {
+            wallet.prepare_transfer_with_context(
+                Some(identity),
                 target_amount,
                 standard_uuid_filter,
+                is_test_filter,
                 recipient_id,
                 wot_bonuses,
             )
