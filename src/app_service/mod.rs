@@ -224,8 +224,8 @@ impl AppService {
         }
     }
 
-    /// Ensures the current unlocked session satisfies `required` (or a valid master-password override was provided).
-    pub(crate) fn require_access_mode(
+    /// Ensures the current unlocked session satisfies `required` (or a valid master password override was provided).
+    pub fn require_access_mode(
         &self,
         required: AccessMode,
         master_password_override: Option<&str>,
@@ -241,11 +241,10 @@ impl AppService {
         if current_mode.satisfies(required) {
             return Ok(());
         }
-        if let Some(pwd) = master_password_override
-            && !pwd.is_empty()
-            && storage.verify_password(pwd).is_ok()
-        {
-            return Ok(());
+        if let Some(pwd) = master_password_override.filter(|p| !p.is_empty()) {
+            if storage.verify_password(pwd).is_ok() {
+                return Ok(());
+            }
         }
         Err(crate::Error::App(
             crate::error::AppError::InsufficientAccessMode {

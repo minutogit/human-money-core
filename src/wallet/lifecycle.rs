@@ -110,6 +110,7 @@ impl Wallet {
             l2_genesis_tickets: std::collections::BTreeMap::new(),
             l2_root_mig_sigs: std::collections::BTreeMap::new(),
             l2_quorum_certificates: std::collections::BTreeMap::new(),
+            l2_completed_dead_quorum_swaps: std::collections::BTreeMap::new(),
         };
 
         let voucher_store = VoucherStore::default();

@@ -1262,3 +1262,240 @@ fn checkout_upgrades_incomplete_purchase_manifest_and_completes_on_rev2() {
     ));
     assert!(completion.verdict.can_release_goods_automatically);
 }
+
+#[test]
+fn execute_dead_quorum_swap_issues_replacement_idempotently_and_archives_holder_old_voucher() {
+    set_signature_bypass(false);
+
+    let tmp_issuer = tempdir().unwrap();
+    let tmp_holder = tempdir().unwrap();
+    let (mut app_issuer, _) =
+        test_utils::setup_service_with_profile(tmp_issuer.path(), &ACTORS.alice, "Issuer", "pw");
+    let (mut app_holder, _) =
+        test_utils::setup_service_with_profile(tmp_holder.path(), &ACTORS.bob, "Holder", "pw");
+
+    let (standard, _) = (*FREETALER_STANDARD).clone();
+    let toml = std::fs::read_to_string(format!(
+        "{}/voucher_standards/freetaler_v1/standard.toml",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap();
+    let mut standards = HashMap::new();
+    standards.insert(standard.immutable.identity.uuid.clone(), toml.clone());
+
+    let issuer_id = app_issuer
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
+    let holder_id = app_holder
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
+
+    let dead_anchor = [0x44; 32];
+    let repl_anchor = [0x55; 32];
+
+    // 1. Issuer issues a voucher anchored on `dead_anchor` and transfers it to Holder.
+    let old_v = app_issuer
+        .create_new_voucher(
+            &toml,
+            NewVoucherData {
+                creator_profile: PublicProfile {
+                    id: Some(issuer_id),
+                    ..Default::default()
+                },
+                nominal_value: ValueDefinition {
+                    amount: "75.00".into(),
+                    ..Default::default()
+                },
+                validity_duration: Some("P1Y".into()),
+                layer2_anchor: Some(dead_anchor),
+                ..Default::default()
+            },
+            Some("pw"),
+        )
+        .unwrap();
+    let old_issuer_lid = app_issuer
+        .with_wallet(|w| w.voucher_store.vouchers.keys().next().cloned())
+        .unwrap()
+        .unwrap();
+    let transfer_to_holder = app_issuer
+        .create_transfer_bundle(
+            MultiTransferRequest {
+                recipient_id: holder_id.clone(),
+                sources: vec![SourceTransfer {
+                    local_instance_id: old_issuer_lid,
+                    amount_to_send: "75.00".into(),
+                }],
+                notes: None,
+                sender_profile_name: None,
+                use_privacy_mode: Some(false),
+                wot_sync_json: None,
+                contact_card_json: None,
+            },
+            &standards,
+            None,
+            Some("pw"),
+        )
+        .unwrap();
+    let recv_old = app_holder
+        .receive_bundle(&transfer_to_holder.bundle_bytes, &standards, None, Some("pw"), false)
+        .unwrap();
+    let old_holder_lid = recv_old.involved_vouchers[0].clone();
+
+    // 2. Holder creates DeadQuorumClaimSubmission against Issuer's signed DeadQuorumSwapOffer.
+    let opened = 1_795_000_000u64;
+    let offer = app_issuer
+        .with_wallet_and_identity(|_, id| {
+            DeadQuorumSwapOffer::create_and_sign(
+                id,
+                dead_anchor,
+                repl_anchor,
+                opened,
+                DEAD_QUORUM_CLAIM_WINDOW_SECS,
+                4,
+            )
+            .unwrap()
+        })
+        .unwrap();
+    let offer_digest = offer.verify().unwrap();
+    let holder_voucher = app_holder
+        .with_wallet(|w| w.voucher_store.vouchers[&old_holder_lid].voucher.clone())
+        .unwrap();
+    let tip_id = holder_voucher.transactions.last().unwrap().t_id.clone();
+    let pow_nonce = solve_swap_ticket_pow(
+        &offer_digest,
+        &holder_voucher.voucher_id,
+        &tip_id,
+        &holder_id,
+        4,
+        0,
+        100_000,
+    )
+    .unwrap();
+    let submission = DeadQuorumClaimSubmission {
+        voucher: holder_voucher,
+        claimant_did: holder_id,
+        quorum_certificates: vec![],
+        swap_pow_nonce: pow_nonce,
+    };
+
+    // 3. Issuer executes persistent swap after claim window closes.
+    let adj1 = app_issuer
+        .execute_dead_quorum_swap(
+            &offer,
+            &toml,
+            std::slice::from_ref(&submission),
+            offer.claim_window_ends_at_secs + 1,
+            Some("pw"),
+        )
+        .unwrap();
+    assert_eq!(adj1.approved.len(), 1);
+    let repl_vid = adj1.approved[0]
+        .replacement_voucher_id
+        .clone()
+        .expect("replacement voucher ID must be issued");
+    let repl_bundle_id = adj1.approved[0]
+        .replacement_bundle_id
+        .clone()
+        .expect("replacement bundle ID must be created");
+    let repl_bundle_bytes = adj1.approved[0]
+        .replacement_bundle_bytes
+        .clone()
+        .expect("replacement bundle bytes must be created");
+    assert_ne!(repl_vid, old_v.voucher_id);
+
+    // 4. Re-executing swap is strictly idempotent (same voucher + bundle, no duplicate issuance).
+    let adj2 = app_issuer
+        .execute_dead_quorum_swap(
+            &offer,
+            &toml,
+            &[submission],
+            offer.claim_window_ends_at_secs + 2,
+            Some("pw"),
+        )
+        .unwrap();
+    assert_eq!(adj2.approved.len(), 1);
+    assert_eq!(adj2.approved[0].replacement_voucher_id.as_deref(), Some(repl_vid.as_str()));
+    assert_eq!(
+        adj2.approved[0].replacement_bundle_id.as_deref(),
+        Some(repl_bundle_id.as_str())
+    );
+    assert_eq!(
+        adj2.approved[0].replacement_bundle_bytes.as_deref(),
+        Some(repl_bundle_bytes.as_slice())
+    );
+
+    // 5. Holder receives replacement bundle: new voucher on `repl_anchor` is Active,
+    //    and Holder's old voucher on `dead_anchor` is automatically Archived.
+    let recv_repl = app_holder
+        .receive_bundle(&repl_bundle_bytes, &standards, None, Some("pw"), false)
+        .unwrap();
+    let repl_holder_lid = &recv_repl.involved_vouchers[0];
+
+    app_holder
+        .with_wallet(|w| {
+            let new_inst = &w.voucher_store.vouchers[repl_holder_lid];
+            assert_eq!(new_inst.status, VoucherStatus::Active);
+            assert_eq!(new_inst.voucher.voucher_id, repl_vid);
+            assert_eq!(new_inst.voucher.layer2_anchor, Some(repl_anchor));
+
+            let old_inst = &w.voucher_store.vouchers[&old_holder_lid];
+            assert_eq!(old_inst.status, VoucherStatus::Archived);
+        })
+        .unwrap();
+}
+
+#[test]
+fn require_access_mode_supports_timeout_zero_pin_and_master_override() {
+    use human_money_core::{AccessMode, MnemonicLanguage, SecondaryScope};
+
+    let tmp = tempdir().unwrap();
+    let mut svc = AppService::new(tmp.path()).unwrap();
+    let phrase = AppService::generate_mnemonic(12, MnemonicLanguage::English).unwrap();
+    svc.create_profile(
+        "PinTest",
+        &phrase,
+        None,
+        None,
+        "master-secret-123",
+        MnemonicLanguage::English,
+        "dev-1".to_string(),
+        true,
+    )
+    .unwrap();
+    svc.enable_secondary_auth("master-secret-123", "123456", SecondaryScope::DailyPay)
+        .unwrap();
+    let folder = svc.list_profiles().unwrap()[0].folder_name.clone();
+    svc.logout();
+
+    // Log in with DailyPay PIN without creating a session cache (simulates timeout = 0)
+    let granted = svc
+        .login_with_secondary(&folder, "123456", false, "dev-1".to_string())
+        .unwrap();
+    assert_eq!(granted, AccessMode::DailyPay);
+
+    // DailyPay PIN satisfies DailyPay without session cache
+    assert!(
+        svc.require_access_mode(AccessMode::DailyPay, Some("123456"))
+            .is_ok()
+    );
+    // DailyPay PIN does NOT satisfy Full -> InsufficientAccessMode
+    assert!(
+        svc.require_access_mode(AccessMode::Full, Some("123456"))
+            .is_err()
+    );
+    // Master password satisfies Full even from DailyPay session with timeout = 0
+    assert!(
+        svc.require_access_mode(AccessMode::Full, Some("master-secret-123"))
+            .is_ok()
+    );
+    // Wrong master password cannot step up to Full
+    assert!(
+        svc.require_access_mode(AccessMode::Full, Some("wrong-pin"))
+            .is_err()
+    );
+    // Wrong PIN still fails storage authentication when no session cache exists (timeout = 0)
+    assert!(
+        svc.save_encrypted_data("test_k", b"val", Some("wrong-pin"))
+            .is_err()
+    );
+}

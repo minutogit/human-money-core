@@ -770,7 +770,8 @@ impl AppService {
         target_dir: &Path,
     ) -> Result<String, Error> {
         if self.is_wallet_unlocked() {
-            self.require_access_mode(AccessMode::Full, password)?;
+            // `password` decrypts the standard container, not the wallet session itself.
+            self.require_access_mode(AccessMode::Full, None)?;
         }
         // SECURITY (AUDIT-00-WILDCARD-39): Validate target_dir does not contain relative path traversal
         if target_dir

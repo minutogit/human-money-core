@@ -561,6 +561,7 @@ impl Wallet {
         // Capture sender metadata before consuming `bundle.vouchers` via `into_iter()`.
         let bundle_sender_id = bundle.sender_id.clone();
         let bundle_sender_profile_name = bundle.sender_profile_name.clone();
+        let bundle_notes = bundle.notes.clone();
 
         // Initialize the new result structures
         let mut transfer_summary = super::types::TransferSummary::default();
@@ -660,6 +661,48 @@ impl Wallet {
                     .or_else(|| Some(bundle_sender_id.clone())),
                 counterparty_name: bundle_sender_profile_name.clone(),
             });
+        }
+
+        // DeadQuorumSwap auto-archiving: when the original creator delivers a replacement voucher
+        // tagged with `swap:<old_voucher_id>`, archive any matching dead-anchor holder instances.
+        if let Some(old_vid) = bundle_notes
+            .as_deref()
+            .and_then(|n| n.trim().strip_prefix("swap:"))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let sender_pk = crate::services::crypto::get_pubkey_from_user_id(&bundle_sender_id).ok();
+            let has_creator_replacement = sender_pk.is_some_and(|spk| {
+                received_vouchers.iter().any(|v| {
+                    v.creator_profile
+                        .id
+                        .as_deref()
+                        .and_then(|cid| crate::services::crypto::get_pubkey_from_user_id(cid).ok())
+                        == Some(spk)
+                })
+            });
+            if has_creator_replacement {
+                let mut archived_ids = Vec::new();
+                for (lid, inst) in self.voucher_store.vouchers.iter_mut() {
+                    if inst.voucher.voucher_id == old_vid
+                        && inst
+                            .voucher
+                            .creator_profile
+                            .id
+                            .as_deref()
+                            .and_then(|cid| {
+                                crate::services::crypto::get_pubkey_from_user_id(cid).ok()
+                            })
+                            == sender_pk
+                    {
+                        inst.status = VoucherStatus::Archived;
+                        archived_ids.push(lid.clone());
+                    }
+                }
+                for lid in archived_ids {
+                    self.profile.l2_send_intents.remove(&lid);
+                }
+            }
         }
 
         // [INTENTIONAL DESIGN REQUIREMENT: HOP-BY-HOP OFFLINE FORENSICS IN STEALTH MODE]
@@ -2127,5 +2170,162 @@ impl Wallet {
         }
 
         Ok(())
+    }
+
+    /// Adjudicates dead-quorum swap claims, imports exposed SST V4 fraud proofs, and for the
+    /// voucher issuer idempotently issues replacement vouchers on `offer.replacement_anchor_id`
+    /// plus outbound transfer bundles for approved holders.
+    pub fn execute_dead_quorum_swap(
+        &mut self,
+        identity: &UserIdentity,
+        offer: &crate::services::dead_quorum_swap::DeadQuorumSwapOffer,
+        standard: &VoucherStandardDefinition,
+        standard_hash: &str,
+        submissions: &[crate::services::dead_quorum_swap::DeadQuorumClaimSubmission],
+        now_secs: u64,
+    ) -> Result<crate::services::dead_quorum_swap::DeadQuorumAdjudication, VoucherCoreError> {
+        let dead_manifest = self
+            .profile
+            .l2_anchor_manifests
+            .get(&hex::encode(offer.dead_anchor_id))
+            .cloned();
+        let mut adj = crate::services::dead_quorum_swap::adjudicate_dead_quorum_claims(
+            offer,
+            dead_manifest.as_ref(),
+            standard,
+            submissions,
+            identity,
+            now_secs,
+        )?;
+
+        for proof in &adj.double_spend_proofs {
+            let _ = self.import_proof(proof.clone());
+        }
+
+        let is_issuer = match (
+            crate::services::crypto::get_pubkey_from_user_id(&offer.issuer_did),
+            crate::services::crypto::get_pubkey_from_user_id(&identity.user_id),
+        ) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => offer.issuer_did.trim() == identity.user_id.trim(),
+        };
+
+        if !is_issuer {
+            return Ok(adj);
+        }
+
+        let offer_hex = hex::encode(offer.digest());
+        let mut std_map = HashMap::new();
+        std_map.insert(standard.immutable.identity.uuid.clone(), standard.clone());
+
+        for approved in &mut adj.approved {
+            let swap_key = format!(
+                "{offer_hex}:{}:{}:{}",
+                approved.voucher_id, approved.tip_t_id, approved.claimant_did
+            );
+            if let Some(completed) = self.profile.l2_completed_dead_quorum_swaps.get(&swap_key) {
+                approved.replacement_voucher_id = Some(completed.replacement_voucher_id.clone());
+                approved.replacement_bundle_id = completed.replacement_bundle_id.clone();
+                approved.replacement_bundle_bytes = completed.replacement_bundle_bytes.clone();
+                continue;
+            }
+
+            let Some(sub) = submissions.iter().find(|s| {
+                s.voucher.voucher_id == approved.voucher_id
+                    && s.claimant_did == approved.claimant_did
+            }) else {
+                continue;
+            };
+
+            for inst in self.voucher_store.vouchers.values_mut() {
+                if inst.voucher.voucher_id == approved.voucher_id
+                    && !matches!(inst.status, VoucherStatus::Archived)
+                {
+                    inst.status = VoucherStatus::Archived;
+                }
+            }
+
+            let validity_duration = standard
+                .mutable
+                .app_config
+                .default_validity_duration
+                .clone()
+                .or_else(|| {
+                    standard
+                        .immutable
+                        .issuance
+                        .validity_duration_range
+                        .first()
+                        .cloned()
+                });
+            let mut nom = sub.voucher.nominal_value.clone();
+            nom.amount = approved.approved_amount.clone();
+            let collateral = sub.voucher.collateral.clone().map(|mut c| {
+                c.value.amount = approved.approved_amount.clone();
+                c
+            });
+
+            let data = crate::models::voucher::NewVoucherData {
+                validity_duration,
+                non_redeemable_test_voucher: sub.voucher.non_redeemable_test_voucher,
+                nominal_value: nom,
+                collateral,
+                creator_profile: self.profile.to_public_profile(),
+                layer2_anchor: Some(offer.replacement_anchor_id),
+            };
+            let new_voucher =
+                self.create_new_voucher(identity, standard, standard_hash, data)?;
+            let new_local_id =
+                Self::calculate_local_instance_id(&new_voucher, &identity.user_id)?;
+
+            let is_new_active = self
+                .voucher_store
+                .vouchers
+                .get(&new_local_id)
+                .is_some_and(|inst| matches!(inst.status, VoucherStatus::Active));
+
+            let (bundle_id_opt, bundle_bytes_opt) =
+                if is_new_active && approved.claimant_did != identity.user_id {
+                    let bundle_res = self.execute_multi_transfer_and_bundle(
+                        identity,
+                        &std_map,
+                        MultiTransferRequest {
+                            recipient_id: approved.claimant_did.clone(),
+                            sources: vec![super::types::SourceTransfer {
+                                local_instance_id: new_local_id,
+                                amount_to_send: approved.approved_amount.clone(),
+                            }],
+                            notes: Some(format!("swap:{}", approved.voucher_id)),
+                            sender_profile_name: None,
+                            use_privacy_mode: None,
+                            wot_sync_json: None,
+                            contact_card_json: None,
+                        },
+                        None,
+                    )?;
+                    (Some(bundle_res.bundle_id), Some(bundle_res.bundle_bytes))
+                } else {
+                    (None, None)
+                };
+
+            let completed = crate::services::dead_quorum_swap::CompletedDeadQuorumSwap {
+                claimant_did: approved.claimant_did.clone(),
+                old_voucher_id: approved.voucher_id.clone(),
+                tip_t_id: approved.tip_t_id.clone(),
+                approved_amount: approved.approved_amount.clone(),
+                replacement_voucher_id: new_voucher.voucher_id.clone(),
+                replacement_bundle_id: bundle_id_opt.clone(),
+                replacement_bundle_bytes: bundle_bytes_opt.clone(),
+            };
+            self.profile
+                .l2_completed_dead_quorum_swaps
+                .insert(swap_key, completed);
+
+            approved.replacement_voucher_id = Some(new_voucher.voucher_id);
+            approved.replacement_bundle_id = bundle_id_opt;
+            approved.replacement_bundle_bytes = bundle_bytes_opt;
+        }
+
+        Ok(adj)
     }
 }

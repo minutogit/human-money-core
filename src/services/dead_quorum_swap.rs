@@ -193,6 +193,23 @@ pub struct ApprovedSwapClaim {
     pub voucher_id: String,
     pub tip_t_id: String,
     pub approved_amount: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replacement_voucher_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replacement_bundle_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replacement_bundle_bytes: Option<Vec<u8>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompletedDeadQuorumSwap {
+    pub claimant_did: String,
+    pub old_voucher_id: String,
+    pub tip_t_id: String,
+    pub approved_amount: String,
+    pub replacement_voucher_id: String,
+    pub replacement_bundle_id: Option<String>,
+    pub replacement_bundle_bytes: Option<Vec<u8>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -659,6 +676,9 @@ pub fn adjudicate_dead_quorum_claims(
                 voucher_id: vid.clone(),
                 tip_t_id: tip_id,
                 approved_amount: amt.to_string(),
+                replacement_voucher_id: None,
+                replacement_bundle_id: None,
+                replacement_bundle_bytes: None,
             });
         }
     }

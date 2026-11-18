@@ -91,8 +91,8 @@ pub use archive::file_archive::FileVoucherArchive;
 pub use services::crypto;
 pub use services::crypto::EphemeralKey;
 pub use services::dead_quorum_swap::{
-    ApprovedSwapClaim, DEAD_SWAP_OFFER_DOMAIN, DEAD_SWAP_POW_DOMAIN, DeadQuorumAdjudication,
-    DeadQuorumClaimSubmission, DeadQuorumSwapOffer, RejectedSwapClaim,
+    ApprovedSwapClaim, CompletedDeadQuorumSwap, DEAD_SWAP_OFFER_DOMAIN, DEAD_SWAP_POW_DOMAIN,
+    DeadQuorumAdjudication, DeadQuorumClaimSubmission, DeadQuorumSwapOffer, RejectedSwapClaim,
     adjudicate_dead_quorum_claims, solve_swap_ticket_pow, verify_swap_ticket_pow,
 };
 pub use services::l2_rotation;

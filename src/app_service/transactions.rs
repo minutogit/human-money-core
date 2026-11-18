@@ -777,6 +777,32 @@ impl AppService {
         })
     }
 
+    /// Persistently and idempotently executes dead-quorum swap adjudication and replacement issuance.
+    pub fn execute_dead_quorum_swap(
+        &mut self,
+        offer: &crate::services::dead_quorum_swap::DeadQuorumSwapOffer,
+        standard_toml: &str,
+        submissions: &[crate::services::dead_quorum_swap::DeadQuorumClaimSubmission],
+        now_secs: u64,
+        password: Option<&str>,
+    ) -> Result<crate::services::dead_quorum_swap::DeadQuorumAdjudication, Error> {
+        self.require_access_mode(AccessMode::DailyPay, password)?;
+        let (std_def, std_hash) = VoucherStandardDefinition::from_toml(standard_toml)?;
+        self.with_transactional_mut(password, |temp_wallet, identity, _, _| {
+            match temp_wallet.execute_dead_quorum_swap(
+                identity,
+                offer,
+                &std_def,
+                &std_hash,
+                submissions,
+                now_secs,
+            ) {
+                Ok(res) => TransactionOutcome::Commit(res),
+                Err(e) => TransactionOutcome::Rollback(e),
+            }
+        })
+    }
+
     // --- Gravitational Coin Selection ---
 
     /// Ranks vouchers for coin selection without requiring write access.
