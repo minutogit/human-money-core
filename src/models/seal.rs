@@ -347,6 +347,45 @@ impl WalletSeal {
         Self::compare_seals(self, remote)
     }
 
+    /// Compares two verified seals using bounded linear seal-hash chains so legitimate
+    /// multi-step progress (`gap > 1`) is distinguished from actual divergent forks.
+    pub fn compare_seals_with_history(
+        local: &Self,
+        local_history: &[String],
+        remote: &Self,
+        remote_history: &[String],
+    ) -> SealSyncState {
+        if local.payload == remote.payload {
+            return SealSyncState::Synchronized;
+        }
+        let base = Self::compare_seals(local, remote);
+        if base != SealSyncState::ForkDetected {
+            return base;
+        }
+        let Ok(local_hash) = local.compute_hash() else {
+            return SealSyncState::ForkDetected;
+        };
+        let Ok(remote_hash) = remote.compute_hash() else {
+            return SealSyncState::ForkDetected;
+        };
+
+        let local_pos = (local.payload.epoch, local.payload.tx_nonce);
+        let remote_pos = (remote.payload.epoch, remote.payload.tx_nonce);
+        if local_pos > remote_pos
+            && local_history.last().map(String::as_str) == Some(local_hash.as_str())
+            && local_history.iter().any(|h| h == &remote_hash)
+        {
+            return SealSyncState::LocalIsNewer;
+        }
+        if remote_pos > local_pos
+            && remote_history.last().map(String::as_str) == Some(remote_hash.as_str())
+            && remote_history.iter().any(|h| h == &local_hash)
+        {
+            return SealSyncState::RemoteIsNewer;
+        }
+        SealSyncState::ForkDetected
+    }
+
     /// Computes the hash of a WalletSeal for comparisons and sync purposes.
     ///
     /// Uses canonical JSON serialization followed by SHA3-256/Base58.
@@ -423,6 +462,9 @@ pub enum SealLockReason {
     ForkDetected,
 }
 
+/// Maximum number of recent seal hashes retained in `LocalSealRecord` / backup manifests.
+pub const MAX_RECENT_SEAL_HASHES: usize = 1024;
+
 /// The local storage wrapper for disk (storage format).
 ///
 /// Contains the pure cryptographic seal plus local metadata that
@@ -435,11 +477,24 @@ pub struct LocalSealRecord {
     pub sync_status: SyncStatus,
     /// Reason for wallet lockdown if superseded by handover, concurrent clone, or fork.
     pub lock_reason: Option<SealLockReason>,
+    /// Linear history of recent seal hashes (bounded to `MAX_RECENT_SEAL_HASHES`).
+    pub recent_seal_hashes: Vec<String>,
 }
 
 impl LocalSealRecord {
     pub fn is_locked(&self) -> bool {
         self.lock_reason.is_some()
+    }
+
+    /// Appends a seal hash while avoiding consecutive duplicates and enforcing `MAX_RECENT_SEAL_HASHES`.
+    pub fn push_seal_hash(&mut self, seal_hash: String) {
+        if self.recent_seal_hashes.last().map(String::as_str) != Some(seal_hash.as_str()) {
+            self.recent_seal_hashes.push(seal_hash);
+        }
+        if self.recent_seal_hashes.len() > MAX_RECENT_SEAL_HASHES {
+            let excess = self.recent_seal_hashes.len() - MAX_RECENT_SEAL_HASHES;
+            self.recent_seal_hashes.drain(0..excess);
+        }
     }
 }
 
@@ -832,6 +887,104 @@ mod tests {
                 "   "
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn test_compare_seals_with_history_multistep_fork_and_cross_epoch() {
+        let identity = test_identity();
+        let instance_id = "device_a";
+
+        let s0 =
+            WalletSeal::create_initial(&identity.user_id, &identity, &get_hash("s0"), instance_id)
+                .unwrap();
+        let mut hist = vec![s0.compute_hash().unwrap()];
+        let mut cur = s0.clone();
+        let mut s2 = s0.clone();
+        for i in 1..=5 {
+            cur = cur
+                .update(&identity, &get_hash(format!("s{i}")), instance_id)
+                .unwrap();
+            hist.push(cur.compute_hash().unwrap());
+            if i == 2 {
+                s2 = cur.clone();
+            }
+        }
+        let s5 = cur;
+
+        assert_eq!(
+            WalletSeal::compare_seals_with_history(&s5, &hist, &s0, &hist[..1]),
+            SealSyncState::LocalIsNewer
+        );
+        assert_eq!(
+            WalletSeal::compare_seals_with_history(&s0, &hist[..1], &s5, &hist),
+            SealSyncState::RemoteIsNewer
+        );
+
+        // Divergent branches starting from s1: 2a->3a vs 2b->3b
+        let s1 = s0.update(&identity, &get_hash("s1"), instance_id).unwrap();
+        let s2a = s1.update(&identity, &get_hash("s2a"), instance_id).unwrap();
+        let s3a = s2a
+            .update(&identity, &get_hash("s3a"), instance_id)
+            .unwrap();
+        let hist_a = vec![
+            s0.compute_hash().unwrap(),
+            s1.compute_hash().unwrap(),
+            s2a.compute_hash().unwrap(),
+            s3a.compute_hash().unwrap(),
+        ];
+
+        let s2b = s1.update(&identity, &get_hash("s2b"), instance_id).unwrap();
+        let s3b = s2b
+            .update(&identity, &get_hash("s3b"), instance_id)
+            .unwrap();
+        let hist_b = vec![
+            s0.compute_hash().unwrap(),
+            s1.compute_hash().unwrap(),
+            s2b.compute_hash().unwrap(),
+            s3b.compute_hash().unwrap(),
+        ];
+        assert_eq!(
+            WalletSeal::compare_seals_with_history(&s3a, &hist_a, &s3b, &hist_b),
+            SealSyncState::ForkDetected
+        );
+        // Same-branch history length mismatch (s3b is newer nonce than s2a) must still detect fork
+        assert_eq!(
+            WalletSeal::compare_seals_with_history(&s2a, &hist_a[..3], &s3b, &hist_b),
+            SealSyncState::ForkDetected
+        );
+
+        // Cross-epoch recovery from s2 (e0:2) -> e1:0 -> e1:3
+        let e1_0 = WalletSeal::recover_epoch(
+            Some(&s2),
+            &identity.user_id,
+            &identity,
+            &get_hash("e1_0"),
+            "device_b",
+        )
+        .unwrap();
+        let mut hist_e1 = hist[..3].to_vec();
+        hist_e1.push(e1_0.compute_hash().unwrap());
+        let mut cur_e1 = e1_0;
+        for i in 1..=3 {
+            cur_e1 = cur_e1
+                .update(&identity, &get_hash(format!("e1_{i}")), "device_b")
+                .unwrap();
+            hist_e1.push(cur_e1.compute_hash().unwrap());
+        }
+        assert_eq!(
+            WalletSeal::compare_seals_with_history(&s2, &hist[..3], &cur_e1, &hist_e1),
+            SealSyncState::RemoteIsNewer
+        );
+        // Divergent e0:3 branch vs e1:3 must detect fork
+        let s3_orig = s2
+            .update(&identity, &get_hash("s3_orig"), instance_id)
+            .unwrap();
+        let mut hist_s3_orig = hist[..3].to_vec();
+        hist_s3_orig.push(s3_orig.compute_hash().unwrap());
+        assert_eq!(
+            WalletSeal::compare_seals_with_history(&s3_orig, &hist_s3_orig, &cur_e1, &hist_e1),
+            SealSyncState::ForkDetected
         );
     }
 }

@@ -155,6 +155,9 @@ fn validate(payload: &BackupManifestPayload, key: &[u8; 32]) -> Result<(), Error
     {
         return Err(invalid("Incomplete backup inventory"));
     }
+    if payload.seal_chain_hashes.len() > crate::models::seal::MAX_RECENT_SEAL_HASHES {
+        return Err(invalid("Backup seal chain exceeds maximum length"));
+    }
     Ok(())
 }
 fn open_with_key(bytes: &[u8], key: &[u8; 32]) -> Result<BackupManifestPayload, Error> {
@@ -272,10 +275,11 @@ impl AppService {
         let record = storage
             .load_integrity()?
             .ok_or_else(|| invalid("Missing local integrity record"))?;
-        let seal = storage
+        let seal_record = storage
             .load_seal(&auth)?
-            .ok_or_else(|| invalid("Missing local seal"))?
-            .seal;
+            .ok_or_else(|| invalid("Missing local seal"))?;
+        let seal = seal_record.seal;
+        let seal_chain_hashes = seal_record.recent_seal_hashes;
         verify_raw_state(storage, &auth, &seal)?;
         let source_hashes = storage.get_all_item_hashes()?;
         if record.verify(&seal, source_hashes.clone(), &identity.user_id)? != IntegrityReport::Valid
@@ -374,6 +378,7 @@ impl AppService {
             profile_name,
             folder_name,
             seal: seal.clone(),
+            seal_chain_hashes,
             integrity,
             blob_map,
             source_integrity: StorageIntegrityRecord::create_record(identity, &seal, sources)?,
@@ -411,6 +416,30 @@ impl AppService {
             summary,
         })
     }
+    fn compare_manifest_against_unlocked_seal(
+        &self,
+        manifest: &BackupManifestPayload,
+    ) -> Result<Option<crate::models::seal::SealSyncState>, Error> {
+        if let AppState::Unlocked {
+            storage, identity, ..
+        } = &self.state
+        {
+            if identity.user_id == manifest.seal.payload.user_id {
+                return Ok(storage
+                    .load_seal(&AuthMethod::RecoveryIdentity(identity))?
+                    .map(|s| {
+                        WalletSeal::compare_seals_with_history(
+                            &s.seal,
+                            &s.recent_seal_hashes,
+                            &manifest.seal,
+                            &manifest.seal_chain_hashes,
+                        )
+                    }));
+            }
+        }
+        Ok(None)
+    }
+
     /// Decrypts and authenticates metadata before requesting blobs from the backup provider.
     pub fn inspect_backup(
         &self,
@@ -419,20 +448,28 @@ impl AppService {
     ) -> Result<BackupInspectionReport, Error> {
         let key = zeroize::Zeroizing::new(credentials_key(bytes, credentials)?);
         let manifest = open_with_key(bytes, &key)?;
-        let sync_state = if let AppState::Unlocked {
-            storage, identity, ..
-        } = &self.state
-        {
-            if identity.user_id == manifest.seal.payload.user_id {
-                storage
-                    .load_seal(&AuthMethod::RecoveryIdentity(identity))?
-                    .map(|s| WalletSeal::compare_seals(&s.seal, &manifest.seal))
-            } else {
-                None
-            }
-        } else {
-            None
+        let sync_state = self.compare_manifest_against_unlocked_seal(&manifest)?;
+        Ok(BackupInspectionReport {
+            manifest,
+            sync_state,
+        })
+    }
+
+    /// Decrypts a `MnemonicOnly` backup manifest using the currently unlocked wallet identity
+    /// and compares its seal & linear seal chain against the local seal.
+    pub fn inspect_mnemonic_backup_with_unlocked_identity(
+        &self,
+        bytes: &[u8],
+    ) -> Result<BackupInspectionReport, Error> {
+        let AppState::Unlocked { identity, .. } = &self.state else {
+            return Err(Error::WalletLocked);
         };
+        let key = zeroize::Zeroizing::new(derive_backup_envelope_key_from_identity(identity));
+        let manifest = open_with_key(bytes, &key)?;
+        if manifest.seal.payload.user_id != identity.user_id {
+            return Err(invalid("Backup account mismatch"));
+        }
+        let sync_state = self.compare_manifest_against_unlocked_seal(&manifest)?;
         Ok(BackupInspectionReport {
             manifest,
             sync_state,
@@ -528,6 +565,7 @@ impl AppService {
             )?;
             // Advance beyond the newest locally known epoch when restoring an older copy.
             let mut last_known_seal = payload.seal.clone();
+            let mut last_known_history = payload.seal_chain_hashes.clone();
             for profile in self.list_profiles()? {
                 if profile.folder_name.is_empty()
                     || !profile
@@ -556,6 +594,7 @@ impl AppService {
                         )
                     {
                         last_known_seal = record.seal;
+                        last_known_history = record.recent_seal_hashes;
                     }
                 }
             }
@@ -579,13 +618,18 @@ impl AppService {
                 &local_instance_id,
             )?;
 
+            let mut restored_seal_record = crate::models::seal::LocalSealRecord {
+                seal: seal.clone(),
+                sync_status: crate::models::seal::SyncStatus::PendingUpload,
+                lock_reason: None,
+                recent_seal_hashes: last_known_history,
+            };
+            restored_seal_record.push_seal_hash(last_known_seal.compute_hash()?);
+            restored_seal_record.push_seal_hash(seal.compute_hash()?);
+
             storage.save_seal(
                 &AuthMethod::Password(new_local_password),
-                &crate::models::seal::LocalSealRecord {
-                    seal: seal.clone(),
-                    sync_status: crate::models::seal::SyncStatus::PendingUpload,
-                    lock_reason: None,
-                },
+                &restored_seal_record,
             )?;
             storage.save_integrity(&StorageIntegrityRecord::create_record(
                 &identity,
@@ -910,6 +954,143 @@ mod tests {
         assert_eq!(
             restored.check_integrity(Some("new")).unwrap(),
             IntegrityReport::Valid
+        );
+    }
+
+    #[test]
+    fn local_sidecar_is_isolated_from_seal_integrity_and_backups() {
+        let (_dir, mut app) = setup();
+        let before_nonce = match &app.state {
+            AppState::Unlocked { storage, .. } => {
+                storage
+                    .load_seal(&AuthMethod::Password("1234"))
+                    .unwrap()
+                    .unwrap()
+                    .seal
+                    .payload
+                    .tx_nonce
+            }
+            _ => panic!("expected unlocked"),
+        };
+
+        app.save_local_sidecar_data("sync_meta", br#"{"seq":7}"#, Some("1234"))
+            .unwrap();
+        let loaded = app
+            .load_local_sidecar_data("sync_meta", Some("1234"))
+            .unwrap();
+        assert_eq!(loaded, br#"{"seq":7}"#);
+
+        let after_nonce = match &app.state {
+            AppState::Unlocked { storage, .. } => {
+                storage
+                    .load_seal(&AuthMethod::Password("1234"))
+                    .unwrap()
+                    .unwrap()
+                    .seal
+                    .payload
+                    .tx_nonce
+            }
+            _ => panic!("expected unlocked"),
+        };
+        assert_eq!(
+            before_nonce, after_nonce,
+            "local sidecar write must not increment WalletSeal tx_nonce"
+        );
+        assert_eq!(
+            app.check_integrity(Some("1234")).unwrap(),
+            IntegrityReport::Valid
+        );
+
+        let backup = app
+            .create_differential_backup(None, BackupProtection::MnemonicOnly, Some("1234"))
+            .unwrap();
+        let report = app
+            .inspect_mnemonic_backup_with_unlocked_identity(&backup.encrypted_manifest_bytes)
+            .unwrap();
+        assert_eq!(
+            report.sync_state,
+            Some(crate::models::seal::SealSyncState::Synchronized)
+        );
+        assert!(
+            !report
+                .manifest
+                .blob_map
+                .values()
+                .any(|p| p.contains("sync_meta")),
+            "local sidecar must never be exported inside backups"
+        );
+    }
+
+    fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) {
+        fs::create_dir_all(dst).unwrap();
+        for entry in fs::read_dir(src).unwrap() {
+            let entry = entry.unwrap();
+            let ty = entry.file_type().unwrap();
+            let to = dst.join(entry.file_name());
+            if ty.is_dir() {
+                copy_dir_recursive(&entry.path(), &to);
+            } else {
+                fs::copy(entry.path(), to).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn inspect_mnemonic_backup_with_unlocked_identity_detects_multistep_progress() {
+        let (dir, mut app) = setup();
+        let folder = app.list_profiles().unwrap()[0].folder_name.clone();
+        let initial_backup = app
+            .create_differential_backup(None, BackupProtection::MnemonicOnly, Some("1234"))
+            .unwrap();
+
+        // Snapshot disk state before advancing `app`
+        let stale_copy_dir = tempfile::tempdir().unwrap();
+        copy_dir_recursive(dir.path(), stale_copy_dir.path());
+
+        // Advance `app` by 4 steps -> gap > 1
+        for i in 0..4 {
+            app.save_encrypted_data(&format!("step_{i}"), b"v", Some("1234"))
+                .unwrap();
+        }
+        let newer_backup = app
+            .create_differential_backup(None, BackupProtection::MnemonicOnly, Some("1234"))
+            .unwrap();
+        assert_eq!(
+            app.inspect_mnemonic_backup_with_unlocked_identity(
+                &initial_backup.encrypted_manifest_bytes
+            )
+            .unwrap()
+            .sync_state,
+            Some(crate::models::seal::SealSyncState::LocalIsNewer)
+        );
+
+        // Stale copy (same chain, 4 steps behind) inspects newer_backup -> RemoteIsNewer
+        let mut stale_app = AppService::new(stale_copy_dir.path()).unwrap();
+        stale_app
+            .login(&folder, "1234", false, "device-a".into())
+            .unwrap();
+        assert_eq!(
+            stale_app
+                .inspect_mnemonic_backup_with_unlocked_identity(
+                    &newer_backup.encrypted_manifest_bytes
+                )
+                .unwrap()
+                .sync_state,
+            Some(crate::models::seal::SealSyncState::RemoteIsNewer)
+        );
+
+        // Divergent mutation on stale copy -> ForkDetected
+        stale_app
+            .save_encrypted_data("fork_step", b"diverge", Some("1234"))
+            .unwrap();
+        assert_eq!(
+            stale_app
+                .inspect_mnemonic_backup_with_unlocked_identity(
+                    &newer_backup.encrypted_manifest_bytes
+                )
+                .unwrap()
+                .sync_state,
+            Some(crate::models::seal::SealSyncState::ForkDetected)
         );
     }
     proptest::proptest! {

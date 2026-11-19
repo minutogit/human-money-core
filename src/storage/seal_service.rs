@@ -136,6 +136,10 @@ impl SealService {
                     .seal
                     .update(identity, &comp_hash, &wallet.local_instance_id)?;
 
+                if record.recent_seal_hashes.is_empty() && !seal.payload.prev_seal_hash.is_empty() {
+                    record.push_seal_hash(seal.payload.prev_seal_hash.clone());
+                }
+                record.push_seal_hash(seal.compute_hash()?);
                 record.seal = seal.clone();
                 record.sync_status = SyncStatus::PendingUpload;
 
@@ -152,11 +156,13 @@ impl SealService {
                     &genesis_hash,
                     &wallet.local_instance_id,
                 )?;
+                let seal_hash = seal.compute_hash()?;
 
                 let new_record = LocalSealRecord {
                     seal: seal.clone(),
                     sync_status: SyncStatus::PendingUpload,
                     lock_reason: None,
+                    recent_seal_hashes: vec![seal_hash],
                 };
                 storage.save_seal(auth, &new_record)?;
                 seal

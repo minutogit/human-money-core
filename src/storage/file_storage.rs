@@ -1133,6 +1133,51 @@ impl FileStorage {
         self.save_encrypted_payload(ACTIVE_GOSSIP_FILE_NAME, auth, gossip)
     }
 
+    fn validate_data_block_name(name: &str) -> Result<(), StorageError> {
+        if name.is_empty()
+            || name.starts_with('.')
+            || name.contains('/')
+            || name.contains('\\')
+            || name.contains("..")
+        {
+            return Err(StorageError::InvalidDataBlockName {
+                name: name.to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    fn save_encrypted_blob_at(
+        &self,
+        auth: &AuthMethod,
+        filename: &str,
+        data: &[u8],
+    ) -> Result<(), StorageError> {
+        let master_key = self.get_master_key_from_auth(auth)?;
+        let ciphertext = crypto::encrypt_data(&master_key, data).map_err(|e| {
+            StorageError::EncryptionFailed {
+                reason: e.to_string(),
+            }
+        })?;
+        self.write_atomic(filename, &ciphertext)?;
+        Ok(())
+    }
+
+    fn load_encrypted_blob_at(
+        &self,
+        auth: &AuthMethod,
+        filename: &str,
+    ) -> Result<Vec<u8>, StorageError> {
+        let master_key = self.get_master_key_from_auth(auth)?;
+        let path = self.user_storage_path.join(filename);
+        if !path.exists() {
+            return Err(StorageError::NotFound);
+        }
+        let ciphertext = fs::read(&path).map_err(StorageError::from)?;
+        crypto::decrypt_data(&master_key, &ciphertext)
+            .map_err(|_| StorageError::AuthenticationFailed)
+    }
+
     /// Stores an arbitrary, named data block encrypted.
     pub fn save_arbitrary_data(
         &mut self,
@@ -1140,22 +1185,8 @@ impl FileStorage {
         name: &str,
         data: &[u8],
     ) -> Result<(), StorageError> {
-        if name.contains('/') || name.contains('\\') || name.contains("..") {
-            return Err(StorageError::InvalidDataBlockName {
-                name: name.to_string(),
-            });
-        }
-
-        let master_key = self.get_master_key_from_auth(auth)?;
-
-        let ciphertext = crypto::encrypt_data(&master_key, data).map_err(|e| {
-            StorageError::EncryptionFailed {
-                reason: e.to_string(),
-            }
-        })?;
-        self.write_atomic(format!("generic_{}.enc", name), &ciphertext)?;
-
-        Ok(())
+        Self::validate_data_block_name(name)?;
+        self.save_encrypted_blob_at(auth, &format!("generic_{}.enc", name), data)
     }
 
     /// Loads any named and encrypted data block.
@@ -1164,23 +1195,31 @@ impl FileStorage {
         auth: &AuthMethod,
         name: &str,
     ) -> Result<Vec<u8>, StorageError> {
-        if name.contains('/') || name.contains('\\') || name.contains("..") {
-            return Err(StorageError::InvalidDataBlockName {
-                name: name.to_string(),
-            });
-        }
+        Self::validate_data_block_name(name)?;
+        self.load_encrypted_blob_at(auth, &format!("generic_{}.enc", name))
+    }
 
-        let master_key = self.get_master_key_from_auth(auth)?;
+    /// Stores a device-local encrypted sidecar dotfile (`.local_<name>.enc`).
+    ///
+    /// Excluded from `StorageIntegrityRecord`, `WalletSeal`, and portable backups.
+    pub fn save_local_sidecar_data(
+        &mut self,
+        auth: &AuthMethod,
+        name: &str,
+        data: &[u8],
+    ) -> Result<(), StorageError> {
+        Self::validate_data_block_name(name)?;
+        self.save_encrypted_blob_at(auth, &format!(".local_{}.enc", name), data)
+    }
 
-        let path = self.user_storage_path.join(format!("generic_{}.enc", name));
-
-        if !path.exists() {
-            return Err(StorageError::NotFound);
-        }
-
-        let ciphertext = fs::read(&path).map_err(StorageError::from)?;
-        crypto::decrypt_data(&master_key, &ciphertext)
-            .map_err(|_| StorageError::AuthenticationFailed)
+    /// Loads a device-local encrypted sidecar dotfile (`.local_<name>.enc`).
+    pub fn load_local_sidecar_data(
+        &self,
+        auth: &AuthMethod,
+        name: &str,
+    ) -> Result<Vec<u8>, StorageError> {
+        Self::validate_data_block_name(name)?;
+        self.load_encrypted_blob_at(auth, &format!(".local_{}.enc", name))
     }
 
     pub fn test_session_key(&self, session_key: &[u8; 32]) -> Result<(), StorageError> {

@@ -162,6 +162,26 @@ impl AppService {
         }
     }
 
+    /// Returns the current local `WalletSeal` regardless of upload status.
+    pub fn get_current_seal(&self) -> Result<Option<WalletSeal>, Error> {
+        match &self.state {
+            AppState::Unlocked {
+                storage,
+                identity,
+                session_cache,
+                ..
+            } => {
+                let auth = match self.get_read_auth(session_cache) {
+                    Ok(a) => a,
+                    Err(Error::SessionNotActive(_)) => AuthMethod::RecoveryIdentity(identity),
+                    Err(e) => return Err(e),
+                };
+                Ok(storage.load_seal(&auth)?.map(|r| r.seal))
+            }
+            AppState::Locked => Err(Error::WalletLocked),
+        }
+    }
+
     /// Acknowledges the successful upload of a seal to the server.
     ///
     /// Standardized via [`TransactionOrchestrator`]:
@@ -198,22 +218,37 @@ impl AppService {
     // --- C) Remote Sync Check & Hard Lock ---
 
     /// Compares a seal downloaded from the server with the local seal.
-    ///
-    /// Standardized via [`TransactionOrchestrator`]:
-    /// only `storage.save_seal` is performed when a fork is detected, without
-    /// a wallet generation bump, under the same fork-lock and file-lock discipline.
     pub fn compare_remote_seal(
         &mut self,
         remote_seal_bytes: &[u8],
         password: Option<&str>,
     ) -> Result<SealSyncState, Error> {
-        let remote_bytes = remote_seal_bytes.to_vec();
+        let remote_seal: WalletSeal = serde_json::from_slice(remote_seal_bytes)?;
+        self.compare_remote_seal_inner(&remote_seal, None, password)
+    }
+
+    /// Compares a verified remote seal and its bounded history chain against the local seal.
+    pub fn compare_remote_seal_with_history(
+        &mut self,
+        remote_seal: &WalletSeal,
+        remote_history: &[String],
+        password: Option<&str>,
+    ) -> Result<SealSyncState, Error> {
+        self.compare_remote_seal_inner(remote_seal, Some(remote_history), password)
+    }
+
+    fn compare_remote_seal_inner(
+        &mut self,
+        remote_seal: &WalletSeal,
+        remote_history: Option<&[String]>,
+        password: Option<&str>,
+    ) -> Result<SealSyncState, Error> {
+        let remote_seal = remote_seal.clone();
+        let remote_history_owned = remote_history.map(|h| h.to_vec());
         TransactionOrchestrator::execute_seal_only(
             self,
             password,
             |storage, auth, wallet, identity| {
-                let remote_seal: WalletSeal = serde_json::from_slice(&remote_bytes)?;
-
                 match remote_seal.verify_integrity(
                     &identity.user_id,
                     &identity.user_id,
@@ -238,7 +273,15 @@ impl AppService {
                     None => return Err(Error::App(crate::error::AppError::MissingLocalSeal)),
                 };
 
-                let sync_state = record.seal.compare_with(&remote_seal);
+                let sync_state = match remote_history_owned.as_deref() {
+                    Some(hist) => WalletSeal::compare_seals_with_history(
+                        &record.seal,
+                        &record.recent_seal_hashes,
+                        &remote_seal,
+                        hist,
+                    ),
+                    None => record.seal.compare_with(&remote_seal),
+                };
 
                 if sync_state == SealSyncState::ForkDetected {
                     let mut locked_record = record;
@@ -398,7 +441,7 @@ impl AppService {
                     );
 
                 // Create updated seal matching L2 reality
-                let updated_seal = match storage.load_seal(auth)? {
+                let (updated_seal, mut recent_seal_hashes) = match storage.load_seal(auth)? {
                     Some(record) => {
                         let mut s = record.seal.clone();
                         s.payload.tx_nonce = next_nonce;
@@ -413,21 +456,27 @@ impl AppService {
                             hash.as_bytes(),
                         );
                         s.signature = bs58::encode(sig.to_bytes()).into_string();
-                        s
+                        (s, record.recent_seal_hashes)
                     }
-                    None => crate::models::seal::WalletSeal::create_initial(
-                        &identity.user_id,
-                        identity,
-                        &consolidated_hash,
-                        &temp_wallet.local_instance_id,
-                    )?,
+                    None => (
+                        crate::models::seal::WalletSeal::create_initial(
+                            &identity.user_id,
+                            identity,
+                            &consolidated_hash,
+                            &temp_wallet.local_instance_id,
+                        )?,
+                        Vec::new(),
+                    ),
                 };
 
-                let new_record = crate::models::seal::LocalSealRecord {
+                let mut new_record = crate::models::seal::LocalSealRecord {
                     seal: updated_seal.clone(),
                     sync_status: SyncStatus::Synced,
                     lock_reason: None,
+                    recent_seal_hashes: Vec::new(),
                 };
+                new_record.recent_seal_hashes = std::mem::take(&mut recent_seal_hashes);
+                new_record.push_seal_hash(updated_seal.compute_hash()?);
                 storage.save_seal(auth, &new_record)?;
 
                 let item_hashes = storage.get_all_item_hashes()?;
@@ -612,11 +661,13 @@ impl AppService {
                 &genesis_hash,
                 &wallet.local_instance_id,
             )?;
+            let new_seal_hash = new_seal.compute_hash()?;
 
             let new_record = LocalSealRecord {
                 seal: new_seal.clone(),
                 sync_status: SyncStatus::PendingUpload,
                 lock_reason: None,
+                recent_seal_hashes: vec![new_seal_hash],
             };
             storage.save_seal(auth, &new_record)?;
 
@@ -1001,6 +1052,77 @@ impl AppService {
         }
     }
 
+    /// Saves device-local encrypted sidecar data (`.local_<name>.enc`) without triggering
+    /// `update_seal_after_state_change` or backup dirtying.
+    pub fn save_local_sidecar_data(
+        &mut self,
+        name: &str,
+        data: &[u8],
+        password: Option<&str>,
+    ) -> Result<(), Error> {
+        let mut session_auth_override: Option<AuthMethod<'static>> = None;
+        if password.is_none() {
+            session_auth_override = Some(self.get_session_auth_method()?);
+        }
+        match &mut self.state {
+            AppState::Unlocked {
+                storage,
+                session_cache,
+                base_access_mode,
+                ..
+            } => {
+                let auth_method = match session_auth_override {
+                    Some(a) => a,
+                    None => Self::resolve_auth_method_for_state(
+                        password,
+                        session_cache,
+                        *base_access_mode,
+                        storage,
+                    )?,
+                };
+                let _lock_guard = WalletLockGuard::new(storage)?;
+                storage
+                    .save_local_sidecar_data(&auth_method, name, data)
+                    .map_err(Error::from)
+            }
+            AppState::Locked => Err(Error::WalletLocked),
+        }
+    }
+
+    /// Loads device-local encrypted sidecar data (`.local_<name>.enc`).
+    pub fn load_local_sidecar_data(
+        &mut self,
+        name: &str,
+        password: Option<&str>,
+    ) -> Result<Vec<u8>, Error> {
+        let mut session_auth_override: Option<AuthMethod<'static>> = None;
+        if password.is_none() {
+            session_auth_override = Some(self.get_session_auth_method()?);
+        }
+        match &self.state {
+            AppState::Unlocked {
+                storage,
+                session_cache,
+                base_access_mode,
+                ..
+            } => {
+                let auth_method = match session_auth_override {
+                    Some(a) => a,
+                    None => Self::resolve_auth_method_for_state(
+                        password,
+                        session_cache,
+                        *base_access_mode,
+                        storage,
+                    )?,
+                };
+                storage
+                    .load_local_sidecar_data(&auth_method, name)
+                    .map_err(Error::from)
+            }
+            AppState::Locked => Err(Error::WalletLocked),
+        }
+    }
+
     // --- Web-of-Trust Container Helpers ---
 
     /// Seals and signs a .wot trust container payload.
@@ -1195,7 +1317,12 @@ signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevgg
         assert_eq!(def.immutable.identity.uuid, "test-standard-uuid-12345");
 
         let uuid = app
-            .import_voucher_standard(&container_bytes, Some(password), None, &target_standards_dir)
+            .import_voucher_standard(
+                &container_bytes,
+                Some(password),
+                None,
+                &target_standards_dir,
+            )
             .expect("Import with correct password failed");
         assert_eq!(uuid, "test-standard-uuid-12345");
 

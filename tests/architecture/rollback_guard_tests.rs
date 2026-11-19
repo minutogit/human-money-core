@@ -37,6 +37,7 @@ mod tests {
                 },
                 sync_status: human_money_core::models::seal::SyncStatus::Synced,
                 lock_reason: Some(human_money_core::models::seal::SealLockReason::ForkDetected),
+                recent_seal_hashes: Vec::new(),
             };
 
             storage.save_seal(&auth, &seal_record).unwrap();

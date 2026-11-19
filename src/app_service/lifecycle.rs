@@ -158,10 +158,12 @@ impl AppService {
             &local_instance_id,
         )?;
 
+        let initial_hash = initial_seal.compute_hash()?;
         let seal_record = LocalSealRecord {
             seal: initial_seal,
             sync_status: SyncStatus::PendingUpload,
             lock_reason: None,
+            recent_seal_hashes: vec![initial_hash],
         };
         storage.save_seal(&AuthMethod::Password(password), &seal_record)?;
         // --- WALLET SEAL END ---
@@ -392,12 +394,24 @@ impl AppService {
                 &comp_hash,
                 &local_instance_id,
             )?;
+            let mut recent_seal_hashes = existing_seal
+                .as_ref()
+                .map(|r| r.recent_seal_hashes.clone())
+                .unwrap_or_default();
 
-            let new_record = LocalSealRecord {
-                seal: recovered_seal,
+            let mut new_record = LocalSealRecord {
+                seal: recovered_seal.clone(),
                 sync_status: SyncStatus::PendingUpload,
                 lock_reason: None, // Recovery lifts any fork/lock reason!
+                recent_seal_hashes: Vec::new(),
             };
+            new_record.recent_seal_hashes = std::mem::take(&mut recent_seal_hashes);
+            if new_record.recent_seal_hashes.is_empty() {
+                if let Some(prev) = existing_seal.as_ref() {
+                    new_record.push_seal_hash(prev.seal.compute_hash()?);
+                }
+            }
+            new_record.push_seal_hash(recovered_seal.compute_hash()?);
             storage.save_seal(&auth_for_seal, &new_record)?;
 
             // --- INTEGRITY UPDATE ---
@@ -499,12 +513,10 @@ impl AppService {
                 ..
             } => {
                 if *base_access_mode == AccessMode::Full {
-                    return Err(Error::App(
-                        crate::error::AppError::InsufficientAccessMode {
-                            required: AccessMode::Full.as_str().to_string(),
-                            current: AccessMode::DailyPay.as_str().to_string(),
-                        },
-                    ));
+                    return Err(Error::App(crate::error::AppError::InsufficientAccessMode {
+                        required: AccessMode::Full.as_str().to_string(),
+                        current: AccessMode::DailyPay.as_str().to_string(),
+                    }));
                 }
                 let session_key = storage.derive_secondary_key_for_session(secondary_secret)?;
                 storage.test_secondary_session_key(&session_key)?;
@@ -835,12 +847,18 @@ impl AppService {
             .map_err(|e| Error::Crypto(format!("Loading seal for handover failed: {}", e)))?
             .ok_or(Error::RequiresSealRecovery)?;
         let new_seal = wallet.force_device_handover(&identity, Some(&old_record.seal))?;
+        let new_seal_hash = new_seal.compute_hash()?;
 
-        let new_record = crate::models::seal::LocalSealRecord {
+        let mut new_record = crate::models::seal::LocalSealRecord {
             seal: new_seal.clone(),
             sync_status: crate::models::seal::SyncStatus::PendingUpload,
             lock_reason: None,
+            recent_seal_hashes: old_record.recent_seal_hashes,
         };
+        if new_record.recent_seal_hashes.is_empty() {
+            new_record.push_seal_hash(old_record.seal.compute_hash()?);
+        }
+        new_record.push_seal_hash(new_seal_hash);
         storage
             .save_seal(&auth, &new_record)
             .map_err(|e| Error::Crypto(format!("Saving new seal failed: {}", e)))?;
