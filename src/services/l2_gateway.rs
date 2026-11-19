@@ -12,6 +12,13 @@
 //! - **Deterministic Retry Invariant:** Clients deterministically derive the 24-byte nonce from
 //!   `(anchor_id, ds_tag, child_lock, layer2_signature)` so two honest terminals locking the exact
 //!   same transaction produce byte-identical 605-byte `LockEntry` records.
+//!
+//! ## Future Backend Seam (ADR-001)
+//! - `HopPlaintextPayload`, Pro-Hop AEAD, `LockEntry` construction, SST V4 forensics, and
+//!   `CheckoutReleaseVerdict` (Z01/Z08) stay backend-neutral; only committee resolution/transport
+//!   and Green-Rule evaluation are Sync-Lock-specific.
+//! - Intentionally NO speculative `LockBackend` trait is defined while Sync-Locks are the sole
+//!   active L2 backend (Zero-Compat / KISS).
 
 use crate::error::VoucherCoreError;
 use crate::models::conflict::TransactionFingerprint;

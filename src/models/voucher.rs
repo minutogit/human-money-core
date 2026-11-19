@@ -25,6 +25,10 @@ pub struct NewVoucherData {
     pub creator_profile: PublicProfile,
     /// Opaque 32-byte Layer-2 committee anchor (`SHA-256` of Rev-1 `AnchorManifest`),
     /// or `None` for offline-only (`N = 0`) vouchers.
+    ///
+    /// **Architectural Invariant (ADR-001):** Permanently opaque, backend-agnostic 32-byte
+    /// commitment. Sync-Locks hash `HUMOCO_ANCHOR_MANIFEST_V1\0`; future L2 backends (e.g., HMNN)
+    /// mint distinct domain tags without changing the Layer-1 `Voucher` schema.
     #[serde(with = "humoco_proto::types::serde_hex_opt_32")]
     pub layer2_anchor: Option<[u8; 32]>,
 }
@@ -320,6 +324,9 @@ pub struct Voucher {
     pub non_redeemable_test_voucher: bool,
     /// Opaque 32-byte Layer-2 committee anchor (`SHA-256` of Rev-1 `AnchorManifest`),
     /// or `None` for offline-only (`N = 0`) vouchers. Covered by `voucher_id` and never interpreted by Layer 1.
+    ///
+    /// **Architectural Invariant (ADR-001):** Permanently opaque, backend-agnostic commitment;
+    /// future L2 backends (e.g., HMNN) attach via separate anchor domain tags without altering L1.
     #[serde(with = "humoco_proto::types::serde_hex_opt_32")]
     pub layer2_anchor: Option<[u8; 32]>,
     /// Defines the nominal value of the voucher.

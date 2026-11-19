@@ -130,6 +130,11 @@ pub struct TransactionBundle {
     pub causal_outputs: std::collections::BTreeMap<String, humoco_proto::causal::CausalOutputProof>,
 
     /// Voucher-pinned Sync Lock committee manifest (`Some` iff voucher uses `N >= 1`).
+    ///
+    /// **Architectural Invariant (ADR-001):** `bundle_id` hashes canonical JSON of `TransactionBundle`.
+    /// Future additive L2 sidecars MUST either use `#[serde(default, skip_serializing_if = "Option::is_none")]`
+    /// (preserving byte-identical `bundle_id` for Sync-Lock bundles) or a dedicated `SecureContainer`
+    /// `PayloadType`, ensuring older clients fail closed cleanly.
     pub anchor_manifest: Option<humoco_proto::AnchorManifest>,
 
     /// Server-signed offline `GenesisTicket`s for initial bucket creation.
