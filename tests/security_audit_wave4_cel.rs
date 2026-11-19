@@ -319,7 +319,7 @@ fn install_then_resign_on_disk() -> (
         &issuer,
     );
     let imported_uuid = app
-        .import_voucher_standard(legit_toml.as_bytes(), None, &standards_dir)
+        .import_voucher_standard(legit_toml.as_bytes(), None, None, &standards_dir)
         .expect("legitimate import failed");
     assert_eq!(imported_uuid, SWAP_UUID);
 

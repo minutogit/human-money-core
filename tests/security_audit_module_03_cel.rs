@@ -512,7 +512,7 @@ fn finding04_import_same_uuid_divergent_content_must_not_overwrite_installed_sta
 
     // First import installs the original standard.
     let uuid = app
-        .import_voucher_standard(toml_original.as_bytes(), None, &standards_dir)
+        .import_voucher_standard(toml_original.as_bytes(), None, None, &standards_dir)
         .expect("initial import of the original standard failed");
     assert_eq!(uuid, "audit-m03-0004-uuid");
 
@@ -526,7 +526,7 @@ fn finding04_import_same_uuid_divergent_content_must_not_overwrite_installed_sta
     );
 
     // Second import with the same UUID but weakened immutable zone.
-    let result = app.import_voucher_standard(toml_weakened.as_bytes(), None, &standards_dir);
+    let result = app.import_voucher_standard(toml_weakened.as_bytes(), None, None, &standards_dir);
 
     assert!(
         result.is_err(),
@@ -557,10 +557,10 @@ fn control_reimport_of_identical_standard_content_stays_allowed() {
 
     let toml_a = signed_standard_toml("audit-m03-0004-ctrl-uuid", "Standard A", 2, &issuer);
 
-    app.import_voucher_standard(toml_a.as_bytes(), None, &standards_dir)
+    app.import_voucher_standard(toml_a.as_bytes(), None, None, &standards_dir)
         .expect("initial import failed");
 
-    let second = app.import_voucher_standard(toml_a.as_bytes(), None, &standards_dir);
+    let second = app.import_voucher_standard(toml_a.as_bytes(), None, None, &standards_dir);
     assert_eq!(
         second.as_deref(),
         Ok("audit-m03-0004-ctrl-uuid"),
@@ -1161,7 +1161,7 @@ fn finding09_import_must_reject_path_traversal_and_absolute_uuid() {
     // PRECONDITION CONTROL: benign uuid installs normally (import machinery
     // functional in this environment).
     let benign = signed_standard_toml("audit-m03-0009-benign", "Benign Probe", 2, &issuer);
-    app.import_voucher_standard(benign.as_bytes(), None, &standards_dir)
+    app.import_voucher_standard(benign.as_bytes(), None, None, &standards_dir)
         .expect("precondition: benign import must succeed");
 
     // --- Variant A: RELATIVE traversal escaping the standards tree ---------
@@ -1172,7 +1172,7 @@ fn finding09_import_must_reject_path_traversal_and_absolute_uuid() {
          signature validity alone cannot reject hostile uuids"
     );
     let res_traversal =
-        app.import_voucher_standard(toml_traversal.as_bytes(), None, &standards_dir);
+        app.import_voucher_standard(toml_traversal.as_bytes(), None, None, &standards_dir);
     assert!(
         res_traversal.is_err(),
         "AUDIT-M03-009 PATH TRAVERSAL: import accepted uuid '../m03_w3_escape_probe' \
@@ -1208,7 +1208,8 @@ fn finding09_import_must_reject_path_traversal_and_absolute_uuid() {
         VoucherStandardDefinition::from_toml(&toml_absolute).is_ok(),
         "precondition: absolute-path-uuid standard must be self-consistently signed"
     );
-    let res_absolute = app.import_voucher_standard(toml_absolute.as_bytes(), None, &standards_dir);
+    let res_absolute =
+        app.import_voucher_standard(toml_absolute.as_bytes(), None, None, &standards_dir);
     assert!(
         res_absolute.is_err(),
         "AUDIT-M03-009 ABSOLUTE PATH INJECTION: import accepted absolute uuid '{}' \

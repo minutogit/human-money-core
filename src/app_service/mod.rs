@@ -94,15 +94,29 @@ pub struct ProfileInfo {
 }
 
 /// Cache for the "Remember password" (or "Remember secondary secret") function.
+#[derive(zeroize::ZeroizeOnDrop)]
 pub struct SessionCache {
     /// The derived storage key (wraps `password_wrapped_key` or `secondary.wrapped_file_key`).
     session_key: [u8; 32],
-    /// True if `session_key` belongs to the secondary auth slot instead of the master password.
-    is_secondary: bool,
+    /// Effective `AccessMode` granted for this cached session key (`Full`, `DailyPay`, or `ReceiveOnly`).
+    #[zeroize(skip)]
+    granted_mode: AccessMode,
     /// The configured duration of inactivity (e.g., 900 sec).
+    #[zeroize(skip)]
     session_duration: Duration,
     /// The time of the last detected activity (for "Sliding Window").
+    #[zeroize(skip)]
     last_activity: Instant,
+}
+
+impl SessionCache {
+    pub(super) fn is_secondary(&self) -> bool {
+        self.granted_mode != AccessMode::Full
+    }
+
+    pub(super) fn is_expired(&self) -> bool {
+        self.last_activity.elapsed() > self.session_duration
+    }
 }
 
 /// Represents the core state of the application.
@@ -119,8 +133,8 @@ pub enum AppState {
         /// The cache for the "Remember password" function.
         /// If Some(...), actions without password entry are possible.
         session_cache: Option<SessionCache>,
-        /// Permission level of this unlocked session (`Full`, `DailyPay`, `ReceiveOnly`).
-        access_mode: AccessMode,
+        /// Immutable baseline permission level established at login (`Full`, `DailyPay`, `ReceiveOnly`).
+        base_access_mode: AccessMode,
     },
 }
 
@@ -183,17 +197,34 @@ impl AppService {
             .unwrap_or_else(|_| crypto::get_hash(secret_string.as_bytes()))
     }
 
+    /// Computes the effective access mode from the immutable login `base_access_mode`
+    /// and any active (unexpired) elevated `session_cache`.
+    pub(super) fn effective_access_mode_for_state(
+        base_access_mode: AccessMode,
+        session_cache: &Option<SessionCache>,
+    ) -> AccessMode {
+        if base_access_mode == AccessMode::Full {
+            return AccessMode::Full;
+        }
+        if let Some(cache) = session_cache {
+            if !cache.is_expired() && cache.granted_mode.satisfies(base_access_mode) {
+                return cache.granted_mode;
+            }
+        }
+        base_access_mode
+    }
+
     /// Resolves the authentication method (password, secondary secret, or cached session key).
     /// Also checks the session timeout.
     pub(super) fn resolve_auth_method_for_state<'a>(
         password: Option<&'a str>,
         session_cache: &Option<SessionCache>,
-        access_mode: AccessMode,
+        base_access_mode: AccessMode,
         storage: &FileStorage,
     ) -> Result<crate::storage::AuthMethod<'a>, crate::Error> {
         match password {
             Some(pwd) => {
-                if access_mode == AccessMode::Full || storage.verify_password(pwd).is_ok() {
+                if base_access_mode == AccessMode::Full || storage.verify_password(pwd).is_ok() {
                     Ok(crate::storage::AuthMethod::Password(pwd))
                 } else {
                     Ok(crate::storage::AuthMethod::Secondary(pwd))
@@ -203,11 +234,11 @@ impl AppService {
                 Some(cache) => {
                     // Panic-free deadline check: elapsed() cannot overflow, unlike
                     // `last_activity + session_duration` for host-supplied durations.
-                    if cache.last_activity.elapsed() > cache.session_duration {
+                    if cache.is_expired() {
                         Err(crate::Error::App(crate::error::AppError::SessionExpired {
                             reason: "Session timed out. Please provide password.".to_string(),
                         }))
-                    } else if cache.is_secondary {
+                    } else if cache.is_secondary() {
                         Ok(crate::storage::AuthMethod::SecondarySessionKey(
                             cache.session_key,
                         ))
@@ -230,15 +261,28 @@ impl AppService {
         required: AccessMode,
         master_password_override: Option<&str>,
     ) -> Result<(), crate::Error> {
-        let (storage, current_mode) = match &self.state {
+        let (storage, effective_mode, has_active_full_cache) = match &self.state {
             AppState::Unlocked {
                 storage,
-                access_mode,
+                session_cache,
+                base_access_mode,
                 ..
-            } => (storage, *access_mode),
+            } => (
+                storage,
+                Self::effective_access_mode_for_state(*base_access_mode, session_cache),
+                matches!(
+                    session_cache,
+                    Some(c) if !c.is_expired() && c.granted_mode == AccessMode::Full
+                ),
+            ),
             AppState::Locked => return Err(crate::Error::WalletLocked),
         };
-        if current_mode.satisfies(required) {
+        if effective_mode.satisfies(required) {
+            if required == AccessMode::Full && !has_active_full_cache {
+                if let Some(pwd) = master_password_override.filter(|p| !p.is_empty()) {
+                    storage.verify_password(pwd)?;
+                }
+            }
             return Ok(());
         }
         if let Some(pwd) = master_password_override.filter(|p| !p.is_empty()) {
@@ -249,15 +293,32 @@ impl AppService {
         Err(crate::Error::App(
             crate::error::AppError::InsufficientAccessMode {
                 required: required.as_str().to_string(),
-                current: current_mode.as_str().to_string(),
+                current: effective_mode.as_str().to_string(),
             },
         ))
     }
 
-    /// Returns the active session access mode (`Full`, `DailyPay`, or `ReceiveOnly`).
+    /// Returns the effective active session access mode (`Full`, `DailyPay`, or `ReceiveOnly`).
     pub fn get_access_mode(&self) -> Result<AccessMode, crate::Error> {
         match &self.state {
-            AppState::Unlocked { access_mode, .. } => Ok(*access_mode),
+            AppState::Unlocked {
+                session_cache,
+                base_access_mode,
+                ..
+            } => Ok(Self::effective_access_mode_for_state(
+                *base_access_mode,
+                session_cache,
+            )),
+            AppState::Locked => Err(crate::Error::WalletLocked),
+        }
+    }
+
+    /// Returns the immutable baseline access mode established at login (`Full`, `DailyPay`, or `ReceiveOnly`).
+    pub fn get_base_access_mode(&self) -> Result<AccessMode, crate::Error> {
+        match &self.state {
+            AppState::Unlocked {
+                base_access_mode, ..
+            } => Ok(*base_access_mode),
             AppState::Locked => Err(crate::Error::WalletLocked),
         }
     }
@@ -396,12 +457,20 @@ impl AppService {
     /// Note: prefer `get_session_auth_method` when handling both primary and secondary sessions.
     pub fn get_session_key(&mut self) -> Result<[u8; 32], crate::Error> {
         match &mut self.state {
-            AppState::Unlocked { session_cache, .. } => {
+            AppState::Unlocked {
+                session_cache,
+                identity,
+                base_access_mode,
+                ..
+            } => {
                 if let Some(cache) = session_cache {
                     // Panic-free deadline check (see resolve_auth_method).
-                    if cache.last_activity.elapsed() > cache.session_duration {
+                    if cache.is_expired() {
                         // --- Timeout! ---
                         *session_cache = None; // Clear key
+                        if *base_access_mode != AccessMode::Full {
+                            identity.clear_mnemonic_cache();
+                        }
                         Err(crate::Error::SessionExpired(
                             "Session timed out. Please provide password.".to_string(),
                         ))
@@ -426,16 +495,24 @@ impl AppService {
         &mut self,
     ) -> Result<crate::storage::AuthMethod<'static>, crate::Error> {
         match &mut self.state {
-            AppState::Unlocked { session_cache, .. } => {
+            AppState::Unlocked {
+                session_cache,
+                identity,
+                base_access_mode,
+                ..
+            } => {
                 if let Some(cache) = session_cache {
-                    if cache.last_activity.elapsed() > cache.session_duration {
+                    if cache.is_expired() {
                         *session_cache = None;
+                        if *base_access_mode != AccessMode::Full {
+                            identity.clear_mnemonic_cache();
+                        }
                         Err(crate::Error::SessionExpired(
                             "Session timed out. Please provide password.".to_string(),
                         ))
                     } else {
                         cache.last_activity = Instant::now();
-                        if cache.is_secondary {
+                        if cache.is_secondary() {
                             Ok(crate::storage::AuthMethod::SecondarySessionKey(
                                 cache.session_key,
                             ))
@@ -462,7 +539,7 @@ impl AppService {
                 ..
             } => {
                 // Panic-free deadline check (see resolve_auth_method).
-                cache.last_activity.elapsed() <= cache.session_duration
+                !cache.is_expired()
             }
             _ => false,
         }

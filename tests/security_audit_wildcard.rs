@@ -1085,7 +1085,7 @@ issuer_name = "Evil"
 issuer_id = "0:riw@did:key:z6Mki8QqVMb66hjtTwcceVXbZuSHTk61jqiprRvEhuotZmSA"
 signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevggafJeJuzhgYV4rvhLgMs5m"
 "#;
-    let res = app.import_voucher_standard(toml_bytes, None, &evil_target);
+    let res = app.import_voucher_standard(toml_bytes, None, None, &evil_target);
     let escaped_file = dir
         .path()
         .join("evil_escape")

@@ -32,7 +32,7 @@ pub(crate) struct TxPreamble<'a> {
     pub auth: crate::storage::AuthMethod<'a>,
     pub _guard: WalletLockGuard,
     pub session_cache: Option<super::SessionCache>,
-    pub access_mode: crate::storage::AccessMode,
+    pub base_access_mode: crate::storage::AccessMode,
 }
 
 /// Hook that merges live-session state into a freshly reloaded wallet.
@@ -84,7 +84,7 @@ impl TransactionOrchestrator {
                 wallet,
                 identity,
                 session_cache,
-                access_mode,
+                base_access_mode,
             } => {
                 // 3. Physical File Locking (RAII)
                 let _guard = match WalletLockGuard::new(&storage) {
@@ -95,7 +95,7 @@ impl TransactionOrchestrator {
                             wallet,
                             identity,
                             session_cache,
-                            access_mode,
+                            base_access_mode,
                         };
                         return Err(crate::Error::from(e));
                     }
@@ -105,7 +105,7 @@ impl TransactionOrchestrator {
                 let auth = match AppService::resolve_auth_method_for_state(
                     password,
                     &session_cache,
-                    access_mode,
+                    base_access_mode,
                     &storage,
                 ) {
                     Ok(a) => a,
@@ -115,7 +115,7 @@ impl TransactionOrchestrator {
                             wallet,
                             identity,
                             session_cache,
-                            access_mode,
+                            base_access_mode,
                         };
                         return Err(e);
                     }
@@ -130,7 +130,7 @@ impl TransactionOrchestrator {
                             wallet,
                             identity,
                             session_cache,
-                            access_mode,
+                            base_access_mode,
                         };
                         match reason {
                             crate::models::seal::SealLockReason::SupersededByHandover {
@@ -166,7 +166,7 @@ impl TransactionOrchestrator {
                                     wallet: current_wallet,
                                     identity,
                                     session_cache,
-                                    access_mode,
+                                    base_access_mode,
                                 };
                                 return Err(crate::Error::from(e));
                             }
@@ -189,7 +189,7 @@ impl TransactionOrchestrator {
                                         wallet: current_wallet,
                                         identity,
                                         session_cache,
-                                        access_mode,
+                                        base_access_mode,
                                     };
                                     return Err(gate_err);
                                 }
@@ -203,7 +203,7 @@ impl TransactionOrchestrator {
                                 wallet: current_wallet,
                                 identity,
                                 session_cache,
-                                access_mode,
+                                base_access_mode,
                             };
                             match policy {
                                 ReloadPolicy::Always | ReloadPolicy::ReconcileReload => {
@@ -232,7 +232,7 @@ impl TransactionOrchestrator {
                     auth,
                     _guard,
                     session_cache,
-                    access_mode,
+                    base_access_mode,
                 })
             }
             AppState::Locked => Err(crate::Error::WalletLocked),
@@ -296,7 +296,7 @@ impl TransactionOrchestrator {
             auth,
             _guard,
             session_cache,
-            access_mode,
+            base_access_mode,
         } = Self::prepare(service, password, policy)?;
 
         // The undo journal must be durable before the closure can write any files.
@@ -308,7 +308,7 @@ impl TransactionOrchestrator {
                     wallet: current_wallet,
                     identity,
                     session_cache,
-                    access_mode,
+                    base_access_mode,
                 };
                 return Err(error.into());
             }
@@ -329,7 +329,7 @@ impl TransactionOrchestrator {
                 wallet: current_wallet,
                 identity,
                 session_cache,
-                access_mode,
+                base_access_mode,
             };
             return result;
         }
@@ -351,7 +351,7 @@ impl TransactionOrchestrator {
                     wallet: temp_wallet,
                     identity,
                     session_cache,
-                    access_mode,
+                    base_access_mode,
                 };
                 result
             }
@@ -372,7 +372,7 @@ impl TransactionOrchestrator {
                     wallet: recovered_wallet,
                     identity,
                     session_cache,
-                    access_mode,
+                    base_access_mode,
                 };
                 Err(crate::Error::UncertainOutcome {
                     reason,
@@ -391,7 +391,7 @@ impl TransactionOrchestrator {
                     wallet: recovered_wallet,
                     identity,
                     session_cache,
-                    access_mode,
+                    base_access_mode,
                 };
                 Err(error)
             }
@@ -450,7 +450,7 @@ impl TransactionOrchestrator {
             auth,
             _guard,
             session_cache,
-            access_mode,
+            base_access_mode,
         } = Self::prepare(service, password, policy)?;
 
         let initial_gen = storage.read_generation()?;
@@ -466,7 +466,7 @@ impl TransactionOrchestrator {
                     wallet: current_wallet,
                     identity,
                     session_cache,
-                    access_mode,
+                    base_access_mode,
                 };
                 Ok(val)
             }
@@ -476,7 +476,7 @@ impl TransactionOrchestrator {
                     wallet: current_wallet,
                     identity,
                     session_cache,
-                    access_mode,
+                    base_access_mode,
                 };
                 Err(e)
             }
@@ -505,7 +505,7 @@ impl TransactionOrchestrator {
             auth,
             _guard,
             session_cache,
-            access_mode,
+            base_access_mode,
         } = Self::prepare(service, password, ReloadPolicy::ReconcileReload)?;
 
         let transaction = match storage.begin_wallet_transaction(&auth) {
@@ -516,7 +516,7 @@ impl TransactionOrchestrator {
                     wallet: current_wallet,
                     identity,
                     session_cache,
-                    access_mode,
+                    base_access_mode,
                 };
                 return Err(error.into());
             }
@@ -546,7 +546,7 @@ impl TransactionOrchestrator {
                             wallet: temp_wallet,
                             identity,
                             session_cache,
-                            access_mode,
+                            base_access_mode,
                         };
                         Ok(value)
                     }
@@ -567,7 +567,7 @@ impl TransactionOrchestrator {
                             wallet: recovered_wallet,
                             identity,
                             session_cache,
-                            access_mode,
+                            base_access_mode,
                         };
                         Err(crate::Error::UncertainOutcome {
                             reason,
@@ -588,7 +588,7 @@ impl TransactionOrchestrator {
                             wallet: restored_wallet,
                             identity,
                             session_cache,
-                            access_mode,
+                            base_access_mode,
                         };
                         Err(error.into())
                     }
@@ -604,7 +604,7 @@ impl TransactionOrchestrator {
                     wallet: restored_wallet,
                     identity,
                     session_cache,
-                    access_mode,
+                    base_access_mode,
                 };
                 Err(error)
             }

@@ -34,13 +34,13 @@ impl AppService {
                 storage,
                 identity,
                 session_cache,
-                access_mode,
+                base_access_mode,
                 ..
             } => {
                 let auth = Self::resolve_auth_method_for_state(
                     password,
                     session_cache,
-                    *access_mode,
+                    *base_access_mode,
                     storage,
                 )?;
 
@@ -79,13 +79,13 @@ impl AppService {
                 wallet: _,
                 identity,
                 session_cache,
-                access_mode,
+                base_access_mode,
                 ..
             } => {
                 let auth = Self::resolve_auth_method_for_state(
                     password,
                     session_cache,
-                    *access_mode,
+                    *base_access_mode,
                     storage,
                 )?;
 
@@ -282,13 +282,13 @@ impl AppService {
                 storage,
                 session_cache,
                 identity,
-                access_mode,
+                base_access_mode,
                 ..
             } => {
                 let auth = match Self::resolve_auth_method_for_state(
                     password,
                     session_cache,
-                    *access_mode,
+                    *base_access_mode,
                     storage,
                 ) {
                     Ok(a) => a,
@@ -460,11 +460,11 @@ impl AppService {
     ) -> Result<AuthMethod<'_>, Error> {
         match session_cache {
             Some(cache) => {
-                if cache.last_activity.elapsed() > cache.session_duration {
+                if cache.is_expired() {
                     Err(Error::SessionExpired(
                         "Session timed out. Please provide password.".to_string(),
                     ))
-                } else if cache.is_secondary {
+                } else if cache.is_secondary() {
                     Ok(AuthMethod::SecondarySessionKey(cache.session_key))
                 } else {
                     Ok(AuthMethod::SessionKey(cache.session_key))
@@ -639,13 +639,13 @@ impl AppService {
                 storage,
                 identity,
                 session_cache,
-                access_mode,
+                base_access_mode,
                 ..
             } => {
                 let auth = Self::resolve_auth_method_for_state(
                     password,
                     session_cache,
-                    *access_mode,
+                    *base_access_mode,
                     storage,
                 )?;
                 let record = storage.load_seal(&auth)?;
@@ -669,13 +669,13 @@ impl AppService {
                 wallet,
                 identity,
                 session_cache,
-                access_mode,
+                base_access_mode,
                 ..
             } => {
                 let auth = Self::resolve_auth_method_for_state(
                     password,
                     session_cache,
-                    *access_mode,
+                    *base_access_mode,
                     storage,
                 )?;
                 let tx = storage.begin_wallet_transaction(&auth)?;
@@ -767,11 +767,12 @@ impl AppService {
         &self,
         container_bytes: &[u8],
         password: Option<&str>,
+        wallet_password: Option<&str>,
         target_dir: &Path,
     ) -> Result<String, Error> {
         if self.is_wallet_unlocked() {
-            // `password` decrypts the standard container, not the wallet session itself.
-            self.require_access_mode(AccessMode::Full, None)?;
+            // `password` decrypts the standard container; `wallet_password` authorizes Full access.
+            self.require_access_mode(AccessMode::Full, wallet_password)?;
         }
         // SECURITY (AUDIT-00-WILDCARD-39): Validate target_dir does not contain relative path traversal
         if target_dir
@@ -859,9 +860,10 @@ impl AppService {
     pub fn delete_voucher_standard(
         &self,
         standard_id: &str,
+        wallet_password: Option<&str>,
         target_dir: &Path,
     ) -> Result<(), Error> {
-        self.require_access_mode(AccessMode::Full, None)?;
+        self.require_access_mode(AccessMode::Full, wallet_password)?;
         // SECURITY (AUDIT-00-WILDCARD-39): Validate target_dir does not contain relative path traversal
         if target_dir
             .components()
@@ -941,7 +943,7 @@ impl AppService {
             AppState::Unlocked {
                 storage,
                 session_cache,
-                access_mode,
+                base_access_mode,
                 ..
             } => {
                 let auth_method = match session_auth_override {
@@ -949,7 +951,7 @@ impl AppService {
                     None => Self::resolve_auth_method_for_state(
                         password,
                         session_cache,
-                        *access_mode,
+                        *base_access_mode,
                         storage,
                     )?,
                 };
@@ -979,7 +981,7 @@ impl AppService {
             AppState::Unlocked {
                 storage,
                 session_cache,
-                access_mode,
+                base_access_mode,
                 ..
             } => {
                 let auth_method = match session_auth_override {
@@ -987,7 +989,7 @@ impl AppService {
                     None => Self::resolve_auth_method_for_state(
                         password,
                         session_cache,
-                        *access_mode,
+                        *base_access_mode,
                         storage,
                     )?,
                 };
@@ -1155,7 +1157,7 @@ signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevgg
         assert_eq!(def.immutable.identity.name, "Test Currency Standard");
 
         let uuid = app
-            .import_voucher_standard(&container_bytes, None, &target_standards_dir)
+            .import_voucher_standard(&container_bytes, None, None, &target_standards_dir)
             .expect("Import standard failed");
         assert_eq!(uuid, "test-standard-uuid-12345");
 
@@ -1193,7 +1195,7 @@ signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevgg
         assert_eq!(def.immutable.identity.uuid, "test-standard-uuid-12345");
 
         let uuid = app
-            .import_voucher_standard(&container_bytes, Some(password), &target_standards_dir)
+            .import_voucher_standard(&container_bytes, Some(password), None, &target_standards_dir)
             .expect("Import with correct password failed");
         assert_eq!(uuid, "test-standard-uuid-12345");
 
@@ -1252,7 +1254,7 @@ signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevgg
         assert_eq!(def.immutable.identity.uuid, "test-standard-uuid-12345");
 
         let uuid = app
-            .import_voucher_standard(raw_toml_bytes, None, &target_standards_dir)
+            .import_voucher_standard(raw_toml_bytes, None, None, &target_standards_dir)
             .expect("Import raw TOML failed");
         assert_eq!(uuid, "test-standard-uuid-12345");
 
@@ -1274,12 +1276,12 @@ signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevgg
         let target_standards_dir = temp_dir.join("voucher_standards");
 
         let uuid = app
-            .import_voucher_standard(SAMPLE_TOML.as_bytes(), None, &target_standards_dir)
+            .import_voucher_standard(SAMPLE_TOML.as_bytes(), None, None, &target_standards_dir)
             .expect("Import standard failed");
         let standard_folder = target_standards_dir.join(&uuid);
         assert!(standard_folder.exists());
 
-        let result = app.delete_voucher_standard(&uuid, &target_standards_dir);
+        let result = app.delete_voucher_standard(&uuid, None, &target_standards_dir);
         assert!(result.is_ok());
         assert!(!standard_folder.exists());
 
@@ -1296,7 +1298,7 @@ signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevgg
         let target_standards_dir = temp_dir.join("voucher_standards");
 
         let uuid = app
-            .import_voucher_standard(SAMPLE_TOML.as_bytes(), None, &target_standards_dir)
+            .import_voucher_standard(SAMPLE_TOML.as_bytes(), None, None, &target_standards_dir)
             .expect("Import standard failed");
         assert!(target_standards_dir.join(&uuid).exists());
 
@@ -1324,7 +1326,7 @@ signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevgg
             );
         }
 
-        let result = app.delete_voucher_standard(&uuid, &target_standards_dir);
+        let result = app.delete_voucher_standard(&uuid, None, &target_standards_dir);
         assert!(result.is_err());
         let err_str = result.unwrap_err().to_string();
         assert!(
@@ -1375,7 +1377,7 @@ signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevgg
             );
         }
 
-        let result = app.delete_voucher_standard("minuto_v1", &target_standards_dir);
+        let result = app.delete_voucher_standard("minuto_v1", None, &target_standards_dir);
         assert!(result.is_err());
         let err_str = result.unwrap_err().to_string();
         assert!(
@@ -1399,12 +1401,12 @@ signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevgg
         let target_standards_dir = temp_dir.join("voucher_standards");
 
         let uuid = app
-            .import_voucher_standard(SAMPLE_TOML.as_bytes(), None, &target_standards_dir)
+            .import_voucher_standard(SAMPLE_TOML.as_bytes(), None, None, &target_standards_dir)
             .expect("Import standard failed");
 
         app.logout();
 
-        let result = app.delete_voucher_standard(&uuid, &target_standards_dir);
+        let result = app.delete_voucher_standard(&uuid, None, &target_standards_dir);
         assert!(matches!(result, Err(Error::WalletLocked)));
 
         #[cfg(feature = "test-utils")]
@@ -1416,7 +1418,7 @@ signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevgg
         let (app, temp_dir) = setup_test_app("test_delete_standard_traversal");
         let target_standards_dir = temp_dir.join("voucher_standards");
 
-        let result = app.delete_voucher_standard("../other_dir", &target_standards_dir);
+        let result = app.delete_voucher_standard("../other_dir", None, &target_standards_dir);
         let err_str = result.unwrap_err().to_string();
         assert!(
             err_str.contains("Invalid standard ID"),
@@ -1430,7 +1432,7 @@ signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevgg
         let (app, temp_dir) = setup_test_app("test_delete_non_existent");
         let target_standards_dir = temp_dir.join("voucher_standards");
 
-        let result = app.delete_voucher_standard("non_existent_id", &target_standards_dir);
+        let result = app.delete_voucher_standard("non_existent_id", None, &target_standards_dir);
         assert!(result.is_ok());
     }
 

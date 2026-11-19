@@ -248,15 +248,19 @@ impl AppService {
             storage,
             identity,
             session_cache,
-            access_mode,
+            base_access_mode,
             ..
         } = &self.state
         else {
             return Err(Error::WalletLocked);
         };
         let _guard = WalletLockGuard::new(storage)?;
-        let auth =
-            Self::resolve_auth_method_for_state(password, session_cache, *access_mode, storage)?;
+        let auth = Self::resolve_auth_method_for_state(
+            password,
+            session_cache,
+            *base_access_mode,
+            storage,
+        )?;
         let secondary_slot = if matches!(
             auth,
             AuthMethod::Secondary(_) | AuthMethod::SecondarySessionKey(_)

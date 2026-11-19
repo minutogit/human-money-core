@@ -392,3 +392,211 @@ fn test_real_argon2_secondary_kdf_and_bounds_check() {
 fn test_hash_smoke() {
     assert!(!crypto::get_hash(b"smoke").is_empty());
 }
+
+#[test]
+fn test_elevate_session_zero_duration_keeps_base_mode_and_no_ram_entropy() {
+    let dir = tempdir().unwrap();
+    let master_pw = "Master-Zero-99!";
+    let pin_secret = "pin-secret-zero-01";
+    let (mut app, _, folder) = setup_creator_profile(dir.path(), master_pw, "dev-zero");
+    app.enable_secondary_auth(master_pw, pin_secret, SecondaryScope::DailyPay)
+        .unwrap();
+    app.logout();
+
+    let granted = app
+        .login_with_secondary(&folder, pin_secret, false, "dev-zero".into())
+        .unwrap();
+    assert_eq!(granted, AccessMode::DailyPay);
+    assert_eq!(app.get_access_mode().unwrap(), AccessMode::DailyPay);
+    assert_eq!(app.get_base_access_mode().unwrap(), AccessMode::DailyPay);
+
+    // Wrong password must fail
+    assert!(matches!(
+        app.elevate_session("Wrong-Master", 0),
+        Err(Error::Storage(StorageError::AuthenticationFailed))
+    ));
+
+    // Valid master password with duration_seconds == 0 validates without elevating persistent session
+    // or loading mnemonic entropy into RAM.
+    app.elevate_session(master_pw, 0).unwrap();
+    assert_eq!(app.get_access_mode().unwrap(), AccessMode::DailyPay);
+    assert_eq!(app.get_base_access_mode().unwrap(), AccessMode::DailyPay);
+    assert!(!app.is_session_active());
+    assert!(
+        !app.with_wallet_and_identity(|_, id| id.mnemonic_entropy.is_some())
+            .unwrap()
+    );
+
+    // Per-call master password override works for Full-protected operations without mutating mode.
+    let freetaler_toml = human_money_core::test_utils::generate_signed_standard_toml(
+        "voucher_standards/freetaler_v1/standard.toml",
+    );
+    let standards_dir = dir.path().join("voucher_standards");
+    let imported_uuid = app
+        .import_voucher_standard(
+            freetaler_toml.as_bytes(),
+            None,
+            Some(master_pw),
+            &standards_dir,
+        )
+        .unwrap();
+    let alice_id = app
+        .with_wallet_and_identity(|_, id| id.user_id.clone())
+        .unwrap();
+    let created = app.create_new_voucher(
+        &freetaler_toml,
+        NewVoucherData {
+            creator_profile: PublicProfile {
+                id: Some(alice_id),
+                first_name: Some("Alice".into()),
+                ..Default::default()
+            },
+            nominal_value: ValueDefinition {
+                amount: "50".into(),
+                ..Default::default()
+            },
+            validity_duration: None,
+            non_redeemable_test_voucher: true,
+            collateral: None,
+            layer2_anchor: None,
+        },
+        Some(master_pw),
+    );
+    assert!(created.is_ok());
+    assert_eq!(app.get_access_mode().unwrap(), AccessMode::DailyPay);
+
+    // Deleting a standard still in use returns StandardInUse, but deleting an unused one needs Full override.
+    let unused_std_dir = dir.path().join("unused_standards");
+    let minuto_toml = human_money_core::test_utils::generate_signed_standard_toml(
+        "voucher_standards/minuto_v1/standard.toml",
+    );
+    let unused_uuid = app
+        .import_voucher_standard(
+            minuto_toml.as_bytes(),
+            None,
+            Some(master_pw),
+            &unused_std_dir,
+        )
+        .unwrap();
+    assert!(matches!(
+        app.delete_voucher_standard(&unused_uuid, None, &unused_std_dir),
+        Err(Error::App(AppError::InsufficientAccessMode { .. }))
+    ));
+    app.delete_voucher_standard(&unused_uuid, Some(master_pw), &unused_std_dir)
+        .unwrap();
+    assert!(!unused_std_dir.join(&unused_uuid).exists());
+    assert!(standards_dir.join(&imported_uuid).exists());
+    assert_eq!(app.get_access_mode().unwrap(), AccessMode::DailyPay);
+}
+
+#[test]
+fn test_elevate_session_timed_reverts_on_lock_and_expiry() {
+    let dir = tempdir().unwrap();
+    let master_pw = "Master-Timed-99!";
+    let pin_secret = "pin-secret-timed-01";
+    let (mut app, _, folder) = setup_creator_profile(dir.path(), master_pw, "dev-timed");
+    app.enable_secondary_auth(master_pw, pin_secret, SecondaryScope::DailyPay)
+        .unwrap();
+    app.logout();
+
+    app.login_with_secondary(&folder, pin_secret, false, "dev-timed".into())
+        .unwrap();
+    assert_eq!(app.get_base_access_mode().unwrap(), AccessMode::DailyPay);
+
+    // Timed elevation grants effective Full access without caching mnemonic_entropy or changing base mode.
+    app.elevate_session(master_pw, 60).unwrap();
+    assert_eq!(app.get_access_mode().unwrap(), AccessMode::Full);
+    assert_eq!(app.get_base_access_mode().unwrap(), AccessMode::DailyPay);
+    assert!(app.is_session_active());
+    assert!(
+        !app.with_wallet_and_identity(|_, id| id.mnemonic_entropy.is_some())
+            .unwrap()
+    );
+
+    // lock_session() immediately demotes effective access_mode back to base_access_mode.
+    app.lock_session();
+    assert!(!app.is_session_active());
+    assert_eq!(app.get_access_mode().unwrap(), AccessMode::DailyPay);
+    assert_eq!(app.get_base_access_mode().unwrap(), AccessMode::DailyPay);
+
+    // Short 1s elevation expires automatically and blocks Full-only ops again.
+    app.elevate_session(master_pw, 1).unwrap();
+    assert_eq!(app.get_access_mode().unwrap(), AccessMode::Full);
+    std::thread::sleep(std::time::Duration::from_millis(1150));
+    assert!(!app.is_session_active());
+    assert_eq!(app.get_access_mode().unwrap(), AccessMode::DailyPay);
+
+    let full_err = app.update_public_profile(PublicProfile::default(), None);
+    assert!(matches!(
+        full_err,
+        Err(Error::App(AppError::InsufficientAccessMode { .. }))
+    ));
+}
+
+#[test]
+fn test_unlock_secondary_session_renews_expired_pin_session() {
+    let dir = tempdir().unwrap();
+    let master_pw = "Master-Renew-99!";
+    let pin_secret = "pin-secret-renew-01";
+    let (mut app, _, folder) = setup_creator_profile(dir.path(), master_pw, "dev-renew");
+    app.enable_secondary_auth(master_pw, pin_secret, SecondaryScope::DailyPay)
+        .unwrap();
+    app.logout();
+
+    app.login_with_secondary(&folder, pin_secret, false, "dev-renew".into())
+        .unwrap();
+
+    // Unlock secondary session for 1s and let it expire
+    app.unlock_secondary_session(pin_secret, 1).unwrap();
+    assert!(app.is_session_active());
+    std::thread::sleep(std::time::Duration::from_millis(1150));
+    assert!(!app.is_session_active());
+
+    // Renew secondary session directly with secondary_secret (no master password needed)
+    app.unlock_secondary_session(pin_secret, 300).unwrap();
+    assert!(app.is_session_active());
+    assert_eq!(app.get_access_mode().unwrap(), AccessMode::DailyPay);
+    app.save_encrypted_data("pin_renewed", b"ok", None).unwrap();
+    assert_eq!(
+        app.load_encrypted_data("pin_renewed", None).unwrap(),
+        b"ok"
+    );
+
+    // duration_seconds == 0 validates secondary_secret without caching a key
+    app.unlock_secondary_session(pin_secret, 0).unwrap();
+    assert!(!app.is_session_active());
+    assert!(app.load_encrypted_data("pin_renewed", None).is_err());
+}
+
+#[test]
+fn test_pin_session_unlock_blocked_on_full_baseline_and_wrong_override_rejected() {
+    let dir = tempdir().unwrap();
+    let master_pw = "Master-Full-Baseline-99!";
+    let pin_secret = "pin-secret-full-block-01";
+    let (mut app, _, _) = setup_creator_profile(dir.path(), master_pw, "dev-full-block");
+    app.enable_secondary_auth(master_pw, pin_secret, SecondaryScope::DailyPay)
+        .unwrap();
+
+    // Logged in with Master Password (`base_access_mode == Full`), no cached session (e.g., locked/timeout=0)
+    app.lock_session();
+    assert!(!app.is_session_active());
+    assert_eq!(app.get_base_access_mode().unwrap(), AccessMode::Full);
+
+    // Secondary PIN cannot unlock/populate session cache on a Full-baseline session
+    let pin_err = app.unlock_secondary_session(pin_secret, 300).unwrap_err();
+    assert!(matches!(
+        pin_err,
+        Error::App(AppError::InsufficientAccessMode { .. })
+    ));
+    assert!(!app.is_session_active());
+
+    // Wrong master password override fails closed even when `base_access_mode == Full` has no cache
+    assert!(
+        app.require_access_mode(AccessMode::Full, Some("wrong-master"))
+            .is_err()
+    );
+    assert!(
+        app.require_access_mode(AccessMode::Full, Some(master_pw))
+            .is_ok()
+    );
+}

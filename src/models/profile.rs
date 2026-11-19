@@ -38,6 +38,18 @@ pub struct UserIdentity {
     pub has_bip39_passphrase: bool,
 }
 
+impl UserIdentity {
+    /// Securely wipes any cached mnemonic entropy and metadata from RAM.
+    pub fn clear_mnemonic_cache(&mut self) {
+        if let Some(ref mut entropy) = self.mnemonic_entropy {
+            zeroize::Zeroize::zeroize(entropy);
+        }
+        self.mnemonic_entropy = None;
+        self.mnemonic_language = None;
+        self.has_bip39_passphrase = false;
+    }
+}
+
 impl Default for UserIdentity {
     fn default() -> Self {
         let signing_key = SigningKey::from_bytes(&[0u8; 32]);

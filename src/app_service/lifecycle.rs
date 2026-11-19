@@ -183,7 +183,7 @@ impl AppService {
             wallet,
             identity,
             session_cache: None,
-            access_mode: AccessMode::Full,
+            base_access_mode: AccessMode::Full,
         };
 
         // BUG-FIX: Initialize the "session anchor".
@@ -297,7 +297,7 @@ impl AppService {
             wallet,
             identity,
             session_cache: None,
-            access_mode: AccessMode::Full,
+            base_access_mode: AccessMode::Full,
         };
 
         // The session-anchor helper acquires its own transaction guard.
@@ -419,7 +419,7 @@ impl AppService {
             wallet,
             identity,
             session_cache: None,
-            access_mode: AccessMode::Full,
+            base_access_mode: AccessMode::Full,
         };
 
         recovery_guard.keep_session_lock();
@@ -451,12 +451,12 @@ impl AppService {
                 wallet: _,
                 identity: _,
                 session_cache,
-                access_mode,
+                base_access_mode,
             } => {
-                if *access_mode != AccessMode::Full {
+                if *base_access_mode != AccessMode::Full {
                     return Err(Error::App(crate::error::AppError::InsufficientAccessMode {
                         required: AccessMode::Full.as_str().to_string(),
-                        current: access_mode.as_str().to_string(),
+                        current: base_access_mode.as_str().to_string(),
                     }));
                 }
                 // Verify the password by trying to derive the session key
@@ -467,13 +467,16 @@ impl AppService {
                 // This validates that the password was correct.
                 storage.test_session_key(&session_key)?;
 
-                // Create the session cache
-                *session_cache = Some(super::SessionCache {
-                    session_key,
-                    is_secondary: false,
-                    session_duration: Duration::from_secs(duration_seconds),
-                    last_activity: Instant::now(),
-                });
+                if duration_seconds == 0 {
+                    *session_cache = None;
+                } else {
+                    *session_cache = Some(super::SessionCache {
+                        session_key,
+                        granted_mode: AccessMode::Full,
+                        session_duration: Duration::from_secs(duration_seconds),
+                        last_activity: Instant::now(),
+                    });
+                }
 
                 Ok(())
             }
@@ -492,20 +495,37 @@ impl AppService {
                 storage,
                 identity,
                 session_cache,
+                base_access_mode,
                 ..
             } => {
+                if *base_access_mode == AccessMode::Full {
+                    return Err(Error::App(
+                        crate::error::AppError::InsufficientAccessMode {
+                            required: AccessMode::Full.as_str().to_string(),
+                            current: AccessMode::DailyPay.as_str().to_string(),
+                        },
+                    ));
+                }
                 let session_key = storage.derive_secondary_key_for_session(secondary_secret)?;
                 storage.test_secondary_session_key(&session_key)?;
-                let _ = storage.load_secondary_scope(
+                let scope = storage.load_secondary_scope(
                     &AuthMethod::SecondarySessionKey(session_key),
                     &identity.user_id,
                 )?;
-                *session_cache = Some(super::SessionCache {
-                    session_key,
-                    is_secondary: true,
-                    session_duration: Duration::from_secs(duration_seconds),
-                    last_activity: Instant::now(),
-                });
+                let granted_mode = AccessMode::from(scope);
+                if *base_access_mode != AccessMode::Full {
+                    identity.clear_mnemonic_cache();
+                }
+                if duration_seconds == 0 {
+                    *session_cache = None;
+                } else {
+                    *session_cache = Some(super::SessionCache {
+                        session_key,
+                        granted_mode,
+                        session_duration: Duration::from_secs(duration_seconds),
+                        last_activity: Instant::now(),
+                    });
+                }
                 Ok(())
             }
             AppState::Locked => Err(Error::WalletLocked),
@@ -552,19 +572,19 @@ impl AppService {
 
     /// Removes the local secondary authentication slot after freshly verifying `master_password`.
     pub fn disable_secondary_auth(&mut self, master_password: &str) -> Result<(), Error> {
-        match &mut self.state {
-            AppState::Unlocked {
-                storage,
-                session_cache,
-                ..
-            } => {
-                storage.disable_secondary_auth(master_password)?;
-                if session_cache.as_ref().is_some_and(|c| c.is_secondary) {
-                    *session_cache = None;
-                }
-                Ok(())
+        if let AppState::Unlocked {
+            storage,
+            session_cache,
+            ..
+        } = &mut self.state
+        {
+            storage.disable_secondary_auth(master_password)?;
+            if session_cache.as_ref().is_some_and(|c| c.is_secondary()) {
+                *session_cache = None;
             }
-            AppState::Locked => Err(Error::WalletLocked),
+            Ok(())
+        } else {
+            Err(Error::WalletLocked)
         }
     }
 
@@ -676,7 +696,7 @@ impl AppService {
             wallet,
             identity,
             session_cache: None,
-            access_mode: granted_mode,
+            base_access_mode: granted_mode,
         };
 
         login_guard.keep_session_lock();
@@ -688,9 +708,12 @@ impl AppService {
         Ok(granted_mode)
     }
 
-    /// Elevates an unlocked secondary session (`DailyPay` / `ReceiveOnly`) to `AccessMode::Full`
-    /// by freshly verifying `master_password` against `profile.enc` and decrypting the isolated
-    /// mnemonic vault into RAM.
+    /// Validates `master_password` freshly against `profile.enc` and optionally grants a timed
+    /// `AccessMode::Full` session cache (`duration_seconds > 0`).
+    ///
+    /// Never overwrites `base_access_mode` and never keeps `mnemonic_entropy` cached in RAM for
+    /// secondary sessions (`export_mnemonic` loads freshly from disk). When `duration_seconds == 0`,
+    /// any existing session cache is cleared (`None`) so privileged actions must pass `Some(password)`.
     pub fn elevate_session(
         &mut self,
         master_password: &str,
@@ -701,25 +724,24 @@ impl AppService {
                 storage,
                 identity,
                 session_cache,
-                access_mode,
+                base_access_mode,
                 ..
             } => {
                 storage.verify_password(master_password)?;
-                let vault = storage.load_mnemonic_vault_with_password(master_password)?;
-                identity.mnemonic_entropy = vault.mnemonic_entropy;
-                identity.mnemonic_language = vault.mnemonic_language;
-                identity.has_bip39_passphrase = vault.has_bip39_passphrase;
-                *access_mode = AccessMode::Full;
+                if *base_access_mode != AccessMode::Full {
+                    identity.clear_mnemonic_cache();
+                }
 
                 if duration_seconds > 0 {
                     let session_key = storage.derive_key_for_session(master_password)?;
+                    storage.test_session_key(&session_key)?;
                     *session_cache = Some(super::SessionCache {
                         session_key,
-                        is_secondary: false,
+                        granted_mode: AccessMode::Full,
                         session_duration: Duration::from_secs(duration_seconds),
                         last_activity: Instant::now(),
                     });
-                } else if session_cache.as_ref().is_some_and(|c| c.is_secondary) {
+                } else {
                     *session_cache = None;
                 }
                 Ok(())
@@ -730,10 +752,20 @@ impl AppService {
 
     /// Deactivates the "remember password" feature immediately and clears the cached storage key from RAM.
     ///
-    /// `AppService` remains `Unlocked` (read access works), but actions now require `unlock_session` or a `password` argument.
+    /// `AppService` remains `Unlocked` (read access works), demotes any temporary `Full` step-up back to
+    /// `base_access_mode`, and clears any cached mnemonic entropy on secondary sessions.
     pub fn lock_session(&mut self) {
-        if let AppState::Unlocked { session_cache, .. } = &mut self.state {
+        if let AppState::Unlocked {
+            session_cache,
+            identity,
+            base_access_mode,
+            ..
+        } = &mut self.state
+        {
             *session_cache = None;
+            if *base_access_mode != AccessMode::Full {
+                identity.clear_mnemonic_cache();
+            }
         }
     }
 
@@ -745,13 +777,22 @@ impl AppService {
     /// * `Ok(())` - If the session was active and was successfully extended.
     /// * `Err(...)` - If the session was already expired (will be locked), no session is active, or wallet is locked.
     pub fn refresh_session_activity(&mut self) -> Result<(), Error> {
-        if let AppState::Unlocked { session_cache, .. } = &mut self.state {
+        if let AppState::Unlocked {
+            session_cache,
+            identity,
+            base_access_mode,
+            ..
+        } = &mut self.state
+        {
             // Check if a session exists at all
             if let Some(cache) = session_cache {
                 // BUGFIX: Validate if the session is physically expired
-                if cache.last_activity.elapsed() > cache.session_duration {
-                    // Session expired: Clear cache and return error
+                if cache.is_expired() {
+                    // Session expired: Clear cache, wipe any secondary mnemonic cache, and return error
                     *session_cache = None;
+                    if *base_access_mode != AccessMode::Full {
+                        identity.clear_mnemonic_cache();
+                    }
                     return Err(Error::SessionExpired("Session expired.".to_string()));
                 } else {
                     // Session valid: Renew timer.
@@ -819,7 +860,7 @@ impl AppService {
             wallet,
             identity,
             session_cache: None,
-            access_mode: AccessMode::Full,
+            base_access_mode: AccessMode::Full,
         };
 
         Ok(())
@@ -944,7 +985,7 @@ impl AppService {
                 storage,
                 wallet,
                 session_cache,
-                access_mode,
+                base_access_mode,
                 ..
             } => {
                 let auth = match session_auth {
@@ -952,7 +993,7 @@ impl AppService {
                     None => Self::resolve_auth_method_for_state(
                         password,
                         session_cache,
-                        *access_mode,
+                        *base_access_mode,
                         storage,
                     )?,
                 };
