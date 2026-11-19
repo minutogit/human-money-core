@@ -797,6 +797,11 @@ impl Voucher {
     ) -> Result<(Voucher, TransactionSecrets), VoucherCoreError> {
         crate::services::voucher_validation::validate_voucher_against_standard(self, standard)?;
 
+        let validated_sender = crate::services::crypto::ValidatedUserId::parse(sender_id)?;
+        let validated_recipient = crate::services::crypto::ValidatedUserId::parse(recipient_id)?;
+        let sender_id = validated_sender.as_str();
+        let recipient_id = validated_recipient.as_str();
+
         self.validate_issuance_firewall(standard, sender_id, recipient_id)?;
 
         let decimal_places = standard.immutable.features.amount_decimal_places as u32;
@@ -1007,7 +1012,7 @@ impl Voucher {
         let mut recipient_seed = [0u8; 32];
         OsRng.fill_bytes(&mut recipient_seed);
 
-        let recipient_ed_pk = crate::services::crypto::get_pubkey_from_user_id(recipient_id)?;
+        let recipient_ed_pk = *validated_recipient.public_key();
         let p_eph = crate::services::crypto::derive_stealth_ephemeral_point(
             &recipient_ed_pk,
             &recipient_seed,
@@ -1103,7 +1108,6 @@ impl Voucher {
 
             let (ephemeral_pk, ephemeral_sk) =
                 crate::services::crypto::generate_ephemeral_x25519_keypair();
-            let recipient_ed_pk = crate::services::crypto::get_pubkey_from_user_id(recipient_id)?;
             let recipient_x_pk = crate::services::crypto::ed25519_pub_to_x25519(&recipient_ed_pk);
             let shared_secret = crate::services::crypto::perform_diffie_hellman(
                 ephemeral_sk,

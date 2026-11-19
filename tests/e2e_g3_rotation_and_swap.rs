@@ -1549,7 +1549,7 @@ async fn g3_06_total_quorum_death_dead_quorum_swap_deepest_chain_sst_exposure_an
 
     // Partial Tx_claim test (30.00 claimed at Bob guarantor -> change stays 50.00!)
     let claim_c_local = find_local_id(&mut charlie, &v_clean.voucher_id);
-    let claim_partial = charlie
+    let (claim_partial, _) = charlie
         .create_guarantor_claim_bundle(
             &claim_c_local,
             &bob_id,
@@ -1557,6 +1557,7 @@ async fn g3_06_total_quorum_death_dead_quorum_swap_deepest_chain_sst_exposure_an
             &ft_toml,
             Some(true),
             Some("Partial G3 claim".into()),
+            human_money_core::L2TransferMode::Offline,
             Some(pw),
         )
         .unwrap();

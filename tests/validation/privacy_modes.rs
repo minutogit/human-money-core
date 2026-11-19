@@ -6,7 +6,7 @@ use human_money_core::{Transaction, to_canonical_json};
 
 #[test]
 fn test_public_mode_enforcement() {
-    let (standard_ref, _hash, _creator, _recipient, mut voucher, _secrets) =
+    let (standard_ref, _hash, _creator, recipient, mut voucher, _secrets) =
         setup_voucher_with_one_tx();
     let mut standard = standard_ref.clone();
 
@@ -63,7 +63,7 @@ fn test_public_mode_enforcement() {
         t_type: "transfer".to_string(),
         amount,
         sender_id: None, // Fail case first
-        recipient_id: "did:key:recipient".to_string(),
+        recipient_id: recipient.user_id.clone(),
         sender_ephemeral_pub: Some(secret.to_string()), // Needed for balance check
         ..Default::default()
     };

@@ -28,7 +28,7 @@ pub use lifecycle::MAX_PENDING_EVENTS;
 pub use types::*;
 
 pub(crate) use crate::wallet::types::format_bff_name;
-pub(crate) use transactions::L2TransferMode;
+pub use transactions::L2TransferMode;
 
 use crate::models::conflict::{ActiveGossipState, KnownFingerprints, OwnFingerprints, ProofStore};
 use crate::models::profile::{BundleMetadataStore, UserProfile, VoucherStore};

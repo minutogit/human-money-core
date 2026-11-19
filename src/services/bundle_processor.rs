@@ -15,7 +15,7 @@ use crate::models::secure_container::{
 };
 use crate::models::voucher::Voucher;
 use crate::services::crypto::{
-    decode_base64, get_hash, get_pubkey_from_user_id, sign_ed25519, verify_ed25519,
+    ValidatedUserId, decode_base64, get_hash, sign_ed25519, verify_ed25519,
 };
 use crate::services::utils::{get_current_timestamp, to_canonical_json};
 
@@ -187,11 +187,13 @@ pub fn create_and_encrypt_bundle_with_sync_locks(
         ));
     }
     validate_bundle_privacy_homogeneity(&vouchers)?;
+    let validated_recipient = ValidatedUserId::parse(recipient_id)?;
+    let canonical_recipient = validated_recipient.as_str();
 
     let mut bundle = TransactionBundle {
         bundle_id: "".to_string(),
         sender_id: identity.user_id.clone(),
-        recipient_id: recipient_id.to_string(),
+        recipient_id: canonical_recipient.to_string(),
         vouchers,
         timestamp: get_current_timestamp(),
         notes,
@@ -217,7 +219,7 @@ pub fn create_and_encrypt_bundle_with_sync_locks(
 
     let mut secure_container = SecureContainer::seal(
         identity,
-        &ContainerConfig::TargetDid(recipient_id.to_string(), PrivacyMode::TrialDecryption),
+        &ContainerConfig::TargetDid(canonical_recipient.to_string(), PrivacyMode::TrialDecryption),
         &signed_bundle_bytes,
         PayloadType::TransactionBundle, // content type
     )?;
@@ -433,11 +435,12 @@ fn verify_container_signature(
     container: &mut SecureContainer,
     sender_id: &str,
 ) -> Result<(), VoucherCoreError> {
-    let sender_pubkey_ed = get_pubkey_from_user_id(sender_id)?;
+    let validated_sender = ValidatedUserId::parse_exact(sender_id)?;
+    let sender_pubkey_ed = validated_sender.public_key();
     let signature_bytes = decode_base64(&container.signature)?;
     let signature = Signature::from_slice(&signature_bytes)?;
 
-    if !verify_ed25519(&sender_pubkey_ed, container.i.as_bytes(), &signature) {
+    if !verify_ed25519(sender_pubkey_ed, container.i.as_bytes(), &signature) {
         return Err(ValidationError::InvalidContainerSignature.into());
     }
 
@@ -446,7 +449,8 @@ fn verify_container_signature(
 
 /// Verifies the digital signature of a `TransactionBundle`.
 fn verify_bundle_signature(bundle: &TransactionBundle) -> Result<(), VoucherCoreError> {
-    let sender_pubkey_ed = get_pubkey_from_user_id(&bundle.sender_id)?;
+    let validated_sender = ValidatedUserId::parse_exact(&bundle.sender_id)?;
+    let sender_pubkey_ed = validated_sender.public_key();
     let signature_bytes = crate::services::crypto::decode_bs58_fixed::<64>(
         &bundle.sender_signature,
         "sender_signature",
@@ -454,7 +458,7 @@ fn verify_bundle_signature(bundle: &TransactionBundle) -> Result<(), VoucherCore
     .map_err(|e| ValidationError::SignatureDecodeError(e.to_string()))?;
     let signature = Signature::from_bytes(&signature_bytes);
 
-    if !verify_ed25519(&sender_pubkey_ed, bundle.bundle_id.as_bytes(), &signature) {
+    if !verify_ed25519(sender_pubkey_ed, bundle.bundle_id.as_bytes(), &signature) {
         return Err(ValidationError::InvalidBundleSignature.into());
     }
 

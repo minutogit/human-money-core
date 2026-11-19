@@ -7,7 +7,7 @@
 use crate::error::VoucherCoreError;
 use crate::models::profile::UserIdentity;
 use crate::services::crypto::dh::{ed25519_pub_to_x25519, ed25519_sk_to_x25519_sk};
-use crate::services::crypto::identity::get_pubkey_from_user_id;
+use crate::services::crypto::identity::ValidatedUserId;
 use crate::services::crypto::symmetric::{
     decrypt_data, decrypt_data_with_aad, decrypt_symmetric_password, encrypt_data,
     encrypt_data_with_aad, encrypt_symmetric_password,
@@ -284,7 +284,8 @@ impl SecureContainer {
 
                     // Key wrapping for all recipients
                     for recipient_id in recipient_ids {
-                        let recipient_pubkey_ed = get_pubkey_from_user_id(&recipient_id)?;
+                        let validated_recipient = ValidatedUserId::parse(&recipient_id)?;
+                        let recipient_pubkey_ed = *validated_recipient.public_key();
                         let recipient_pubkey_x = ed25519_pub_to_x25519(&recipient_pubkey_ed);
 
                         let shared_secret = esk_priv_static.diffie_hellman(&recipient_pubkey_x);
@@ -301,9 +302,11 @@ impl SecureContainer {
                         let header = match privacy_mode {
                             PrivacyMode::TrialDecryption => None,
                             PrivacyMode::HashedRouting => {
-                                Some(json!({"kid": get_hash(&recipient_id)}))
+                                Some(json!({"kid": get_hash(validated_recipient.as_str())}))
                             }
-                            PrivacyMode::CleartextRouting => Some(json!({"kid": recipient_id})),
+                            PrivacyMode::CleartextRouting => {
+                                Some(json!({"kid": validated_recipient.as_str()}))
+                            }
                         };
 
                         recipients.push(JweRecipient {
@@ -473,11 +476,12 @@ impl SecureContainer {
 
     /// Verifies the digital signature of the SecureContainer against a claimed sender ID.
     pub fn verify_container_signature(&self, sender_id: &str) -> Result<(), VoucherCoreError> {
-        let sender_pubkey_ed = get_pubkey_from_user_id(sender_id)?;
+        let validated_sender = ValidatedUserId::parse_exact(sender_id)?;
+        let sender_pubkey_ed = validated_sender.public_key();
         let signature_bytes = decode_base64(&self.signature)?;
         let signature = ed25519_dalek::Signature::from_slice(&signature_bytes)?;
 
-        if !crypto::verify_ed25519(&sender_pubkey_ed, self.i.as_bytes(), &signature) {
+        if !crypto::verify_ed25519(sender_pubkey_ed, self.i.as_bytes(), &signature) {
             return Err(crate::error::ValidationError::InvalidContainerSignature.into());
         }
 

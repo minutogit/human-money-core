@@ -13,6 +13,48 @@ fn invalid(reason: &str) -> Error {
 }
 
 impl Wallet {
+    /// Rejects operations on vouchers blocked by an unresolved or conflicted durable Sync Lock intent,
+    /// including split change branches created by an unresolved/conflicted parent intent.
+    pub fn assert_no_blocking_l2_intent(&self, local_instance_id: &str) -> Result<(), Error> {
+        if let Some(intent) = self.profile.l2_send_intents.get(local_instance_id)
+            && (intent.terminal_resolution.is_none()
+                || matches!(
+                    intent.terminal_resolution,
+                    Some(crate::models::l2_intent::IntentTerminalResolution::Conflicted { .. })
+                ))
+        {
+            return Err(invalid("Output has an unresolved durable L2 send intent"));
+        }
+        if self.profile.l2_send_intents.values().any(|intent| {
+            intent.created_change_local_id.as_deref() == Some(local_instance_id)
+                && (intent.terminal_resolution.is_none()
+                    || matches!(
+                        intent.terminal_resolution,
+                        Some(
+                            crate::models::l2_intent::IntentTerminalResolution::Conflicted { .. }
+                        )
+                    ))
+        }) {
+            return Err(invalid(
+                "Split change voucher is blocked by unresolved or conflicted parent intent",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Rejects interactions with identities flagged as `KnownOffender` in the local proof store.
+    pub fn assert_not_known_offender(&self, did: &str) -> Result<(), Error> {
+        if let crate::models::conflict::TrustStatus::KnownOffender(proof_id) =
+            self.check_reputation(did)
+        {
+            return Err(Error::KnownOffenderTransactionBlocked {
+                id: did.to_string(),
+                proof_id,
+            });
+        }
+        Ok(())
+    }
+
     /// Builds an outbound Sync Lock `L2SendIntent` for an L2-anchored voucher without persisting
     /// it into profile storage. Returns an explicit error if the voucher is offline (`N = 0`)
     /// or its `AnchorManifest` is not registered in the wallet profile.
@@ -109,6 +151,16 @@ impl Wallet {
         voucher: &Voucher,
         pow_base_bits: u32,
     ) -> Result<L2SendIntent, Error> {
+        self.stage_l2_send_intent_with_change(local_id, voucher, pow_base_bits, None)
+    }
+
+    pub(crate) fn stage_l2_send_intent_with_change(
+        &mut self,
+        local_id: &str,
+        voucher: &Voucher,
+        pow_base_bits: u32,
+        explicit_change_local_id: Option<String>,
+    ) -> Result<L2SendIntent, Error> {
         if let Some(intent) = self.profile.l2_send_intents.get(local_id)
             && intent.terminal_resolution.is_none()
         {
@@ -139,7 +191,10 @@ impl Wallet {
                 return Err(invalid("pending intent capacity exhausted"));
             }
         }
-        let intent = self.build_ephemeral_l2_send_intent(local_id, voucher, pow_base_bits)?;
+        let mut intent = self.build_ephemeral_l2_send_intent(local_id, voucher, pow_base_bits)?;
+        if explicit_change_local_id.is_some() {
+            intent.created_change_local_id = explicit_change_local_id;
+        }
         let used: usize = self
             .profile
             .l2_send_intents

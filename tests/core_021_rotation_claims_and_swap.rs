@@ -596,6 +596,7 @@ fn test_core021_tx_claim_partial_split_and_validator_guards() {
                 &ft_toml,
                 Some(true),
                 None,
+                human_money_core::L2TransferMode::Offline,
                 Some("pw"),
             )
             .is_err()
@@ -623,7 +624,7 @@ fn test_core021_tx_claim_partial_split_and_validator_guards() {
     ));
 
     // 2. Partial split claims across TWO guarantors (60.00 -> G1, remaining 40.00 -> G2)
-    let claim1 = app_bob
+    let (claim1, _) = app_bob
         .create_guarantor_claim_bundle(
             &bob_local_id,
             &g1.user_id,
@@ -631,6 +632,7 @@ fn test_core021_tx_claim_partial_split_and_validator_guards() {
             &ft_toml,
             Some(true),
             Some("Partial claim #1".into()),
+            human_money_core::L2TransferMode::Offline,
             Some("pw"),
         )
         .expect("partial claim to guarantor 1 must succeed");
@@ -653,7 +655,7 @@ fn test_core021_tx_claim_partial_split_and_validator_guards() {
         })
         .unwrap();
 
-    let claim2 = app_bob
+    let (claim2, _) = app_bob
         .create_guarantor_claim_bundle(
             &change_id,
             &g2.user_id,
@@ -661,6 +663,7 @@ fn test_core021_tx_claim_partial_split_and_validator_guards() {
             &ft_toml,
             Some(true),
             Some("Partial claim #2".into()),
+            human_money_core::L2TransferMode::Offline,
             Some("pw"),
         )
         .expect("partial claim to guarantor 2 must succeed");
@@ -1291,7 +1294,57 @@ fn execute_dead_quorum_swap_issues_replacement_idempotently_and_archives_holder_
         .unwrap();
 
     let dead_anchor = [0x44; 32];
-    let repl_anchor = [0x55; 32];
+    let repl_nonce = b"core021-repl-nonce";
+    let repl_mig_pub = app_issuer
+        .with_wallet_and_identity(|_, id| {
+            derive_anchor_mig_signing_key(id, repl_nonce)
+                .unwrap()
+                .verifying_key()
+                .to_bytes()
+        })
+        .unwrap();
+    let repl_keys = [make_server(21, NominatedBy::Creator), make_server(22, NominatedBy::Guarantor(0)), make_server(23, NominatedBy::Guarantor(0))];
+    let repl_retain_q = encode_quarter(2035, 4).unwrap();
+    let repl_manifest = AnchorManifest {
+        revision: 1,
+        threshold: 2,
+        servers: vec![
+            repl_keys[0].1.clone(),
+            repl_keys[1].1.clone(),
+            repl_keys[2].1.clone(),
+        ],
+        successors: vec![],
+        authority: AnchorAuthority {
+            creator_mig_pub: repl_mig_pub,
+            guarantor_mig_pubs: vec![SigningKey::from_bytes(&[32; 32]).verifying_key().to_bytes()],
+        },
+        migration_chain: vec![],
+        issued_at_ms: 1_760_000_000_000,
+        retain_until_quarter: repl_retain_q,
+    };
+    let repl_anchor = repl_manifest.rev1_anchor_id().unwrap();
+    let repl_tickets: Vec<humoco_proto::GenesisTicket> = repl_keys
+        .iter()
+        .map(|(sk, _)| {
+            let mut t = humoco_proto::GenesisTicket {
+                anchor_id: repl_anchor,
+                retain_until_quarter: repl_retain_q,
+                issued_at: 1_760_000_000,
+                lock_pub: sk.verifying_key().to_bytes(),
+                sig: [0; 64],
+            };
+            t.sig = sk.sign(&t.digest()).to_bytes();
+            t
+        })
+        .collect();
+    app_issuer
+        .register_l2_anchor_template_with_nonce(
+            repl_manifest,
+            repl_tickets,
+            Some(repl_nonce),
+            Some("pw"),
+        )
+        .unwrap();
 
     // 1. Issuer issues a voucher anchored on `dead_anchor` and transfers it to Holder.
     let old_v = app_issuer
@@ -1379,16 +1432,22 @@ fn execute_dead_quorum_swap_issues_replacement_idempotently_and_archives_holder_
     };
 
     // 3. Issuer executes persistent swap after claim window closes.
-    let adj1 = app_issuer
+    let (adj1, swap_intents1) = app_issuer
         .execute_dead_quorum_swap(
             &offer,
             &toml,
             std::slice::from_ref(&submission),
             offer.claim_window_ends_at_secs + 1,
+            human_money_core::L2TransferMode::DurableIntent(0),
             Some("pw"),
         )
         .unwrap();
     assert_eq!(adj1.approved.len(), 1);
+    assert_eq!(swap_intents1.len(), 1);
+    assert_eq!(
+        adj1.approved[0].status,
+        human_money_core::DeadQuorumSwapStatus::PendingL2Lock
+    );
     let repl_vid = adj1.approved[0]
         .replacement_voucher_id
         .clone()
@@ -1404,17 +1463,22 @@ fn execute_dead_quorum_swap_issues_replacement_idempotently_and_archives_holder_
     assert_ne!(repl_vid, old_v.voucher_id);
 
     // 4. Re-executing swap is strictly idempotent (same voucher + bundle, no duplicate issuance).
-    let adj2 = app_issuer
+    let (adj2, swap_intents2) = app_issuer
         .execute_dead_quorum_swap(
             &offer,
             &toml,
             &[submission],
             offer.claim_window_ends_at_secs + 2,
+            human_money_core::L2TransferMode::DurableIntent(0),
             Some("pw"),
         )
         .unwrap();
     assert_eq!(adj2.approved.len(), 1);
-    assert_eq!(adj2.approved[0].replacement_voucher_id.as_deref(), Some(repl_vid.as_str()));
+    assert_eq!(swap_intents2.len(), 1);
+    assert_eq!(
+        adj2.approved[0].replacement_voucher_id.as_deref(),
+        Some(repl_vid.as_str())
+    );
     assert_eq!(
         adj2.approved[0].replacement_bundle_id.as_deref(),
         Some(repl_bundle_id.as_str())
@@ -1498,4 +1562,664 @@ fn require_access_mode_supports_timeout_zero_pin_and_master_override() {
         svc.save_encrypted_data("test_k", b"val", Some("wrong-pin"))
             .is_err()
     );
+}
+
+fn make_real_double_spend_proof(
+    offender_identity: &human_money_core::UserIdentity,
+    offender_mnemonic: &str,
+) -> human_money_core::models::conflict::ProofOfDoubleSpend {
+    let (_std_def, _) = &*FREETALER_STANDARD;
+    let ft_toml =
+        test_utils::generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+    let mut stds = HashMap::new();
+    stds.insert(
+        FREETALER_STANDARD.0.immutable.identity.uuid.clone(),
+        ft_toml.clone(),
+    );
+
+    let dir_a = tempdir().unwrap();
+    let dir_b = tempdir().unwrap();
+    let dir_recv = tempdir().unwrap();
+
+    let mut off_a = AppService::new(dir_a.path()).unwrap();
+    off_a
+        .create_profile(
+            "offA",
+            offender_mnemonic,
+            None,
+            None,
+            "pw",
+            MnemonicLanguage::English,
+            "d1".into(),
+            true,
+        )
+        .unwrap();
+    let mut off_b = AppService::new(dir_b.path()).unwrap();
+    off_b
+        .create_profile(
+            "offB",
+            offender_mnemonic,
+            None,
+            None,
+            "pw",
+            MnemonicLanguage::English,
+            "d2".into(),
+            true,
+        )
+        .unwrap();
+    let (mut recv, _) = test_utils::setup_service_with_profile(
+        dir_recv.path(),
+        &ACTORS.guarantor1,
+        "G1",
+        "pw",
+    );
+    let off_uid_a = off_a.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let off_uid_b = off_b.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let recv_uid = recv.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let _ = offender_identity;
+
+    // Issue identical voucher on off_a, clone state by transferring from Alice into off_a and off_b
+    let (alice_v, alice_sk) = build_anchored_voucher_with_two_guarantors([0x11; 32], "");
+    let mut w_alice = test_utils::setup_in_memory_wallet(&ACTORS.alice.identity);
+    let (v_for_off, _) = alice_v
+        .create_transfer_transaction(
+            &FREETALER_STANDARD.0,
+            &ACTORS.alice.identity.user_id,
+            &ACTORS.alice.identity.signing_key,
+            alice_sk,
+            &off_uid_a,
+            "50.00",
+            Some(true),
+        )
+        .unwrap();
+    let (to_off_a, _) = w_alice
+        .create_and_encrypt_transaction_bundle(
+            &ACTORS.alice.identity,
+            vec![v_for_off.clone()],
+            &off_uid_a,
+            None,
+            vec![],
+            vec![],
+            None,
+        )
+        .unwrap();
+    assert_eq!(off_uid_a, off_uid_b);
+    let r_a = off_a
+        .receive_bundle(&to_off_a, &stds, None, Some("pw"), false)
+        .unwrap();
+    let r_b = off_b
+        .receive_bundle(&to_off_a, &stds, None, Some("pw"), false)
+        .unwrap();
+
+    let b1 = off_a
+        .create_transfer_bundle(
+            MultiTransferRequest {
+                recipient_id: recv_uid.clone(),
+                sources: vec![SourceTransfer {
+                    local_instance_id: r_a.involved_vouchers[0].clone(),
+                    amount_to_send: "20.00".into(),
+                }],
+                notes: None,
+                sender_profile_name: None,
+                use_privacy_mode: Some(false),
+                wot_sync_json: None,
+                contact_card_json: None,
+            },
+            &stds,
+            None,
+            Some("pw"),
+        )
+        .unwrap();
+    let b2 = off_b
+        .create_transfer_bundle(
+            MultiTransferRequest {
+                recipient_id: recv_uid,
+                sources: vec![SourceTransfer {
+                    local_instance_id: r_b.involved_vouchers[0].clone(),
+                    amount_to_send: "30.00".into(),
+                }],
+                notes: None,
+                sender_profile_name: None,
+                use_privacy_mode: Some(false),
+                wot_sync_json: None,
+                contact_card_json: None,
+            },
+            &stds,
+            None,
+            Some("pw"),
+        )
+        .unwrap();
+
+    recv.receive_bundle(&b1.bundle_bytes, &stds, None, Some("pw"), false)
+        .unwrap();
+    recv.receive_bundle(&b2.bundle_bytes, &stds, None, Some("pw"), false)
+        .unwrap();
+    recv.with_wallet(|w| w.proof_store.proofs.values().next().unwrap().proof.clone())
+        .unwrap()
+}
+
+#[test]
+fn detached_signature_requires_full_access_and_rejects_known_offender_creator() {
+    use human_money_core::models::secure_container::{ContainerConfig, PrivacyMode};
+    use human_money_core::{AccessMode, SecondaryScope};
+
+    set_signature_bypass(false);
+
+    let dir_creator = tempdir().unwrap();
+    let dir_signer = tempdir().unwrap();
+    let (mut app_creator, _) =
+        test_utils::setup_service_with_profile(dir_creator.path(), &ACTORS.charlie, "Charlie", "pw");
+    let (mut app_signer, _) =
+        test_utils::setup_service_with_profile(dir_signer.path(), &ACTORS.guarantor1, "G1", "pw");
+
+    app_signer
+        .enable_secondary_auth("pw", "123456", SecondaryScope::DailyPay)
+        .unwrap();
+    let signer_folder = app_signer.list_profiles().unwrap()[0].folder_name.clone();
+
+    let (minuto_std, _) = &*MINUTO_STANDARD;
+    let minuto_toml =
+        test_utils::generate_signed_standard_toml("voucher_standards/minuto_v1/standard.toml");
+    let creator_uid = app_creator
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
+
+    let mut voucher = app_creator
+        .create_new_voucher(
+            &minuto_toml,
+            NewVoucherData {
+                creator_profile: PublicProfile {
+                    id: Some(creator_uid.clone()),
+                    first_name: Some("Charlie".into()),
+                    last_name: Some("Tester".into()),
+                    ..Default::default()
+                },
+                nominal_value: ValueDefinition {
+                    unit: minuto_std.immutable.blueprint.unit.clone(),
+                    amount: "60".into(),
+                    abbreviation: Some(minuto_std.immutable.identity.abbreviation.clone()),
+                    description: Some("60 Minuten".into()),
+                },
+                validity_duration: Some("P3Y".into()),
+                ..Default::default()
+            },
+            Some("pw"),
+        )
+        .unwrap();
+    // Adjust profile on creator and clear non-ASCII test issues by using ACTORS.charlie
+    voucher.creator_profile.id = Some(creator_uid.clone());
+
+    // 1. Secondary DailyPay session MUST reject create_detached_signature_response_bundle
+    app_signer.logout();
+    let granted = app_signer
+        .login_with_secondary(&signer_folder, "123456", false, "test-id".into())
+        .unwrap();
+    assert_eq!(granted, AccessMode::DailyPay);
+    let err_daily = app_signer
+        .create_detached_signature_response_bundle(
+            &voucher,
+            "guarantor",
+            true,
+            ContainerConfig::TargetDid(creator_uid.clone(), PrivacyMode::TrialDecryption),
+            Some("123456"),
+        )
+        .unwrap_err();
+    assert!(
+        err_daily.to_string().to_lowercase().contains("full"),
+        "expected Full access mode error, got: {err_daily}"
+    );
+
+    // 2. Full access succeeds while creator is clean
+    app_signer.logout();
+    app_signer
+        .login(&signer_folder, "pw", true, "test-id".into())
+        .unwrap();
+    assert!(
+        app_signer
+            .create_detached_signature_response_bundle(
+                &voucher,
+                "guarantor",
+                true,
+                ContainerConfig::TargetDid(creator_uid.clone(), PrivacyMode::TrialDecryption),
+                Some("pw"),
+            )
+            .is_ok()
+    );
+
+    // 3. When voucher creator is flagged KnownOffender, signing MUST be blocked
+    let ds_proof = make_real_double_spend_proof(&ACTORS.charlie.identity, test_utils::mnemonics::CHARLIE);
+    app_signer.import_proof(ds_proof, Some("pw")).unwrap();
+    let err_off = app_signer
+        .create_detached_signature_response_bundle(
+            &voucher,
+            "guarantor",
+            true,
+            ContainerConfig::TargetDid(creator_uid, PrivacyMode::TrialDecryption),
+            Some("pw"),
+        )
+        .unwrap_err();
+    assert!(matches!(
+        err_off,
+        human_money_core::Error::KnownOffenderTransactionBlocked { .. }
+    ));
+}
+
+#[test]
+fn dead_quorum_swap_minuto_resumes_and_rejects_known_offender_claimant() {
+    use human_money_core::models::secure_container::{ContainerConfig, PrivacyMode};
+
+    set_signature_bypass(false);
+
+    let tmp_issuer = tempdir().unwrap();
+    let tmp_holder = tempdir().unwrap();
+    let tmp_g1 = tempdir().unwrap();
+    let tmp_g2 = tempdir().unwrap();
+    let (mut app_issuer, _) =
+        test_utils::setup_service_with_profile(tmp_issuer.path(), &ACTORS.alice, "Alice", "pw");
+    let (mut app_holder, _) =
+        test_utils::setup_service_with_profile(tmp_holder.path(), &ACTORS.bob, "Bob", "pw");
+    let (mut app_g1, _) =
+        test_utils::setup_service_with_profile(tmp_g1.path(), &ACTORS.guarantor1, "G1", "pw");
+    let (mut app_g2, _) =
+        test_utils::setup_service_with_profile(tmp_g2.path(), &ACTORS.guarantor2, "G2", "pw");
+    app_g1
+        .update_public_profile(
+            PublicProfile {
+                first_name: Some("G1".into()),
+                gender: Some("1".into()),
+                ..Default::default()
+            },
+            Some("pw"),
+        )
+        .unwrap();
+    app_g2
+        .update_public_profile(
+            PublicProfile {
+                first_name: Some("G2".into()),
+                gender: Some("2".into()),
+                ..Default::default()
+            },
+            Some("pw"),
+        )
+        .unwrap();
+
+    let (minuto_std, _) = &*MINUTO_STANDARD;
+    let minuto_toml =
+        test_utils::generate_signed_standard_toml("voucher_standards/minuto_v1/standard.toml");
+    let mut standards = HashMap::new();
+    standards.insert(minuto_std.immutable.identity.uuid.clone(), minuto_toml.clone());
+
+    let issuer_id = app_issuer.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let holder_id = app_holder.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+
+    // Register manifests for dead_anchor and repl_anchor (with anchor nonces so root_mig_sig is signed)
+    let build_manifest_and_tickets = |seed_base: u8, nonce: &[u8]| {
+        let keys = [
+            make_server(seed_base, NominatedBy::Creator),
+            make_server(seed_base + 1, NominatedBy::Guarantor(0)),
+            make_server(seed_base + 2, NominatedBy::Guarantor(0)),
+        ];
+        let rq = encode_quarter(2035, 4).unwrap();
+        let creator_mig_pub = app_issuer
+            .with_wallet_and_identity(|_, id| {
+                derive_anchor_mig_signing_key(id, nonce)
+                    .unwrap()
+                    .verifying_key()
+                    .to_bytes()
+            })
+            .unwrap();
+        let m = AnchorManifest {
+            revision: 1,
+            threshold: 2,
+            servers: vec![keys[0].1.clone(), keys[1].1.clone(), keys[2].1.clone()],
+            successors: vec![],
+            authority: AnchorAuthority {
+                creator_mig_pub,
+                guarantor_mig_pubs: vec![
+                    SigningKey::from_bytes(&[seed_base + 11; 32])
+                        .verifying_key()
+                        .to_bytes(),
+                ],
+            },
+            migration_chain: vec![],
+            issued_at_ms: 1_760_000_000_000,
+            retain_until_quarter: rq,
+        };
+        let aid = m.rev1_anchor_id().unwrap();
+        let tix: Vec<humoco_proto::GenesisTicket> = keys
+            .iter()
+            .map(|(sk, _)| {
+                let mut t = humoco_proto::GenesisTicket {
+                    anchor_id: aid,
+                    retain_until_quarter: rq,
+                    issued_at: 1_760_000_000,
+                    lock_pub: sk.verifying_key().to_bytes(),
+                    sig: [0; 64],
+                };
+                t.sig = sk.sign(&t.digest()).to_bytes();
+                t
+            })
+            .collect();
+        (m, aid, tix, keys)
+    };
+
+    let dead_nonce = b"minuto-dead-nonce";
+    let repl_nonce = b"minuto-repl-nonce";
+    let (dead_m, dead_anchor, dead_tix, _) = build_manifest_and_tickets(40, dead_nonce);
+    let (repl_m, repl_anchor, repl_tix, repl_keys) = build_manifest_and_tickets(60, repl_nonce);
+    app_issuer
+        .register_l2_anchor_template_with_nonce(dead_m, dead_tix, Some(dead_nonce), Some("pw"))
+        .unwrap();
+    app_issuer
+        .register_l2_anchor_template_with_nonce(
+            repl_m.clone(),
+            repl_tix,
+            Some(repl_nonce),
+            Some("pw"),
+        )
+        .unwrap();
+
+    // Issuer creates Minuto voucher on dead_anchor and gets 2 guarantor sigs so it becomes Active
+    let old_data = NewVoucherData {
+        creator_profile: PublicProfile {
+            id: Some(issuer_id.clone()),
+            first_name: Some("Alice".into()),
+            ..Default::default()
+        },
+        nominal_value: ValueDefinition {
+            unit: minuto_std.immutable.blueprint.unit.clone(),
+            amount: "60".into(),
+            abbreviation: Some(minuto_std.immutable.identity.abbreviation.clone()),
+            description: Some("Test Minuto".into()),
+        },
+        validity_duration: Some("P3Y".into()),
+        layer2_anchor: Some(dead_anchor),
+        ..Default::default()
+    };
+    let old_v = app_issuer
+        .create_new_voucher(&minuto_toml, old_data, Some("pw"))
+        .unwrap();
+    let old_issuer_lid = app_issuer
+        .with_wallet(|w| w.voucher_store.vouchers.keys().next().cloned())
+        .unwrap()
+        .unwrap();
+    for g_app in [&mut app_g1, &mut app_g2] {
+        let sig_bytes = g_app
+            .create_detached_signature_response_bundle(
+                &old_v,
+                "guarantor",
+                true,
+                ContainerConfig::TargetDid(issuer_id.clone(), PrivacyMode::TrialDecryption),
+                Some("pw"),
+            )
+            .unwrap();
+        app_issuer
+            .process_and_attach_signature(&sig_bytes, &minuto_toml, None, Some("pw"))
+            .unwrap();
+    }
+
+    let b_hold = app_issuer
+        .create_transfer_bundle(
+            MultiTransferRequest {
+                recipient_id: holder_id.clone(),
+                sources: vec![SourceTransfer {
+                    local_instance_id: old_issuer_lid,
+                    amount_to_send: "60".into(),
+                }],
+                notes: None,
+                sender_profile_name: None,
+                use_privacy_mode: Some(false),
+                wot_sync_json: None,
+                contact_card_json: None,
+            },
+            &standards,
+            None,
+            Some("pw"),
+        )
+        .unwrap();
+    let recv_old = app_holder
+        .receive_bundle(&b_hold.bundle_bytes, &standards, None, Some("pw"), false)
+        .unwrap();
+    let old_holder_v = app_holder
+        .with_wallet(|w| {
+            w.voucher_store.vouchers[&recv_old.involved_vouchers[0]]
+                .voucher
+                .clone()
+        })
+        .unwrap();
+
+    // Create DeadQuorumSwapOffer and claim submission
+    let offer = app_issuer
+        .with_wallet_and_identity(|_, id| {
+            DeadQuorumSwapOffer::create_and_sign(
+                id,
+                dead_anchor,
+                repl_anchor,
+                1_795_000_000,
+                DEAD_QUORUM_CLAIM_WINDOW_SECS,
+                4,
+            )
+            .unwrap()
+        })
+        .unwrap();
+    let offer_digest = offer.verify().unwrap();
+    let tip_id = old_holder_v.transactions.last().unwrap().t_id.clone();
+    let nonce_pow = solve_swap_ticket_pow(
+        &offer_digest,
+        &old_holder_v.voucher_id,
+        &tip_id,
+        &holder_id,
+        4,
+        0,
+        100_000,
+    )
+    .unwrap();
+    let sub = DeadQuorumClaimSubmission {
+        voucher: old_holder_v,
+        claimant_did: holder_id.clone(),
+        quorum_certificates: vec![],
+        swap_pow_nonce: nonce_pow,
+    };
+
+    // Phase A: First execution creates replacement Minuto voucher in Incomplete -> AwaitingGuarantorSignatures!
+    let (adj1, intents1) = app_issuer
+        .execute_dead_quorum_swap(
+            &offer,
+            &minuto_toml,
+            std::slice::from_ref(&sub),
+            offer.claim_window_ends_at_secs + 1,
+            human_money_core::L2TransferMode::DurableIntent(0),
+            Some("pw"),
+        )
+        .unwrap();
+    assert_eq!(adj1.approved.len(), 1);
+    assert!(intents1.is_empty());
+    assert_eq!(
+        adj1.approved[0].status,
+        human_money_core::DeadQuorumSwapStatus::AwaitingGuarantorSignatures
+    );
+    assert!(adj1.approved[0].replacement_bundle_bytes.is_none());
+    let repl_lid = adj1.approved[0]
+        .replacement_local_instance_id
+        .clone()
+        .unwrap();
+
+    // Guarantors sign replacement voucher and issuer attaches -> becomes Active
+    let repl_v = app_issuer
+        .with_wallet(|w| w.voucher_store.vouchers[&repl_lid].voucher.clone())
+        .unwrap();
+    for g_app in [&mut app_g1, &mut app_g2] {
+        let sig_bytes = g_app
+            .create_detached_signature_response_bundle(
+                &repl_v,
+                "guarantor",
+                true,
+                ContainerConfig::TargetDid(issuer_id.clone(), PrivacyMode::TrialDecryption),
+                Some("pw"),
+            )
+            .unwrap();
+        app_issuer
+            .process_and_attach_signature(&sig_bytes, &minuto_toml, None, Some("pw"))
+            .unwrap();
+    }
+
+    // Phase B: Re-execute resumes -> builds transfer bundle + durable L2SendIntent (PendingL2Lock)
+    let (adj2, intents2) = app_issuer
+        .execute_dead_quorum_swap(
+            &offer,
+            &minuto_toml,
+            std::slice::from_ref(&sub),
+            offer.claim_window_ends_at_secs + 2,
+            human_money_core::L2TransferMode::DurableIntent(0),
+            Some("pw"),
+        )
+        .unwrap();
+    assert_eq!(
+        adj2.approved[0].status,
+        human_money_core::DeadQuorumSwapStatus::PendingL2Lock
+    );
+    assert!(adj2.approved[0].replacement_bundle_bytes.is_some());
+    assert_eq!(intents2.len(), 1);
+    let intent = &intents2[0];
+    let target_entry = intent.entries.last().unwrap();
+    let eh = target_entry.entry_hash().unwrap();
+    let rn = [0xAB; 32];
+    let receipts: Vec<_> = repl_keys
+        .iter()
+        .map(|(sk, _)| {
+            sign_lock_receipt(
+                sk,
+                &repl_anchor,
+                repl_m.retain_until_quarter,
+                target_entry.slot,
+                target_entry.child_lock,
+                eh,
+                rn,
+            )
+        })
+        .collect();
+    app_issuer
+        .record_intent_server_receipts(
+            &intent.local_instance_id,
+            &rn,
+            &receipts,
+            None,
+            0,
+            current_unix_timestamp_ms(),
+            Some("pw"),
+        )
+        .unwrap();
+
+    // Phase C: Re-execute sees Completed!
+    let (adj3, intents3) = app_issuer
+        .execute_dead_quorum_swap(
+            &offer,
+            &minuto_toml,
+            &[sub],
+            offer.claim_window_ends_at_secs + 3,
+            human_money_core::L2TransferMode::DurableIntent(0),
+            Some("pw"),
+        )
+        .unwrap();
+    assert_eq!(
+        adj3.approved[0].status,
+        human_money_core::DeadQuorumSwapStatus::Completed
+    );
+    assert!(intents3.is_empty());
+
+    // Negative check: KnownOffender claimant is moved to rejected with "claimant_known_offender"
+    let tmp_off = tempdir().unwrap();
+    let (mut app_off, _) =
+        test_utils::setup_service_with_profile(tmp_off.path(), &ACTORS.charlie, "Charlie", "pw");
+    let off_id = app_off.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let (ft_def, _) = &*FREETALER_STANDARD;
+    let ft_toml =
+        test_utils::generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+    let v_ft = app_issuer
+        .create_new_voucher(
+            &ft_toml,
+            NewVoucherData {
+                creator_profile: PublicProfile {
+                    id: Some(issuer_id),
+                    ..Default::default()
+                },
+                nominal_value: ValueDefinition {
+                    amount: "25.00".into(),
+                    ..Default::default()
+                },
+                validity_duration: Some("P1Y".into()),
+                layer2_anchor: Some(dead_anchor),
+                ..Default::default()
+            },
+            Some("pw"),
+        )
+        .unwrap();
+    let off_lid = app_issuer
+        .with_wallet(|w| {
+            w.voucher_store
+                .vouchers
+                .iter()
+                .find(|(_, inst)| inst.voucher.voucher_id == v_ft.voucher_id)
+                .map(|(k, _)| k.clone())
+                .unwrap()
+        })
+        .unwrap();
+    let mut std_ft = HashMap::new();
+    std_ft.insert(ft_def.immutable.identity.uuid.clone(), ft_toml.clone());
+    let b_off = app_issuer
+        .create_transfer_bundle(
+            MultiTransferRequest {
+                recipient_id: off_id.clone(),
+                sources: vec![SourceTransfer {
+                    local_instance_id: off_lid,
+                    amount_to_send: "25.00".into(),
+                }],
+                notes: None,
+                sender_profile_name: None,
+                use_privacy_mode: Some(false),
+                wot_sync_json: None,
+                contact_card_json: None,
+            },
+            &std_ft,
+            None,
+            Some("pw"),
+        )
+        .unwrap();
+    let r_off = app_off
+        .receive_bundle(&b_off.bundle_bytes, &std_ft, None, Some("pw"), false)
+        .unwrap();
+    let v_off = app_off
+        .with_wallet(|w| w.voucher_store.vouchers[&r_off.involved_vouchers[0]].voucher.clone())
+        .unwrap();
+    let charlie_proof =
+        make_real_double_spend_proof(&ACTORS.charlie.identity, test_utils::mnemonics::CHARLIE);
+    app_issuer.import_proof(charlie_proof, Some("pw")).unwrap();
+    let pow_off = solve_swap_ticket_pow(
+        &offer_digest,
+        &v_off.voucher_id,
+        &v_off.transactions.last().unwrap().t_id,
+        &off_id,
+        4,
+        0,
+        100_000,
+    )
+    .unwrap();
+    let (adj_off, _) = app_issuer
+        .execute_dead_quorum_swap(
+            &offer,
+            &ft_toml,
+            &[DeadQuorumClaimSubmission {
+                voucher: v_off,
+                claimant_did: off_id.clone(),
+                quorum_certificates: vec![],
+                swap_pow_nonce: pow_off,
+            }],
+            offer.claim_window_ends_at_secs + 4,
+            human_money_core::L2TransferMode::DurableIntent(0),
+            Some("pw"),
+        )
+        .unwrap();
+    assert!(adj_off.approved.is_empty());
+    assert_eq!(adj_off.rejected.len(), 1);
+    assert_eq!(adj_off.rejected[0].reason, "claimant_known_offender");
 }

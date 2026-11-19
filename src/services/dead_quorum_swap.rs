@@ -187,6 +187,14 @@ pub struct DeadQuorumClaimSubmission {
     pub swap_pow_nonce: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeadQuorumSwapStatus {
+    AwaitingGuarantorSignatures,
+    PendingL2Lock,
+    Completed,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApprovedSwapClaim {
     pub claimant_did: String,
@@ -196,20 +204,28 @@ pub struct ApprovedSwapClaim {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replacement_voucher_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replacement_local_instance_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replacement_bundle_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replacement_bundle_bytes: Option<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replacement_intent_local_id: Option<String>,
+    pub status: DeadQuorumSwapStatus,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CompletedDeadQuorumSwap {
+pub struct DeadQuorumSwapRecord {
     pub claimant_did: String,
     pub old_voucher_id: String,
     pub tip_t_id: String,
     pub approved_amount: String,
     pub replacement_voucher_id: String,
+    pub replacement_local_instance_id: String,
     pub replacement_bundle_id: Option<String>,
     pub replacement_bundle_bytes: Option<Vec<u8>>,
+    pub replacement_intent_local_id: Option<String>,
+    pub status: DeadQuorumSwapStatus,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -677,8 +693,11 @@ pub fn adjudicate_dead_quorum_claims(
                 tip_t_id: tip_id,
                 approved_amount: amt.to_string(),
                 replacement_voucher_id: None,
+                replacement_local_instance_id: None,
                 replacement_bundle_id: None,
                 replacement_bundle_bytes: None,
+                replacement_intent_local_id: None,
+                status: DeadQuorumSwapStatus::Completed,
             });
         }
     }

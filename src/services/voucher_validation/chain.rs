@@ -7,7 +7,7 @@
 use crate::error::{ValidationError, VoucherCoreError};
 use crate::models::voucher::{Transaction, Voucher};
 use crate::models::voucher_standard_definition::{PrivacyMode, VoucherStandardDefinition};
-use crate::services::crypto::{get_hash, get_hash_from_slices, get_pubkey_from_user_id};
+use crate::services::crypto::{get_hash, get_hash_from_slices};
 use crate::services::utils::to_canonical_json;
 use ed25519_dalek::Signature;
 use rust_decimal::Decimal;
@@ -77,7 +77,16 @@ pub fn validate_privacy_mode(
                         }
                         .into());
                     }
-                    _ => {}
+                    Some(id) => {
+                        crate::services::crypto::ValidatedUserId::parse_exact(id).map_err(
+                            |e| {
+                                ValidationError::InvalidTransaction(format!(
+                                    "Transaction {} has invalid public sender_id '{}': {}",
+                                    tx.t_id, id, e
+                                ))
+                            },
+                        )?;
+                    }
                 }
                 if tx.recipient_id == crate::models::voucher::ANONYMOUS_ID {
                     return Err(ValidationError::PrivacyModeViolation {
@@ -86,13 +95,14 @@ pub fn validate_privacy_mode(
                     }
                     .into());
                 }
-                if !tx.recipient_id.starts_with("did:") && !tx.recipient_id.contains("@did:") {
-                    return Err(ValidationError::InvalidTransaction(format!(
-                        "Transaction {} has non-DID recipient in 'public' mode.",
-                        tx.t_id
-                    ))
-                    .into());
-                }
+                crate::services::crypto::ValidatedUserId::parse_exact(&tx.recipient_id).map_err(
+                    |e| {
+                        ValidationError::InvalidTransaction(format!(
+                            "Transaction {} has invalid recipient_id '{}' in 'public' mode: {}",
+                            tx.t_id, tx.recipient_id, e
+                        ))
+                    },
+                )?;
             }
             PrivacyMode::Stealth => {
                 if tx.sender_id.is_some() {
@@ -942,7 +952,8 @@ pub fn verify_transaction_integrity_and_signature(
                 )
             })?;
 
-        let pub_key = get_pubkey_from_user_id(sender_id)?;
+        let validated_sender = crate::services::crypto::ValidatedUserId::parse_exact(sender_id)?;
+        let pub_key = validated_sender.public_key();
         let sig_bytes = crate::services::crypto::decode_bs58_fixed::<64>(
             identity_sig_enc,
             "sender_identity_signature",

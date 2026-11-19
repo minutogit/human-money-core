@@ -82,18 +82,19 @@ pub use wallet::instance::{ValidationFailureReason, VoucherInstance, VoucherStat
 pub use services::mnemonic::MnemonicLanguage;
 pub use storage::file_storage::FileStorage;
 pub use storage::{AccessMode, AuthMethod, SecondaryScope, StorageError};
-pub use wallet::Wallet;
+pub use wallet::{L2TransferMode, Wallet};
 
 // Archive
 pub use archive::file_archive::FileVoucherArchive;
 
 // Services
 pub use services::crypto;
-pub use services::crypto::EphemeralKey;
+pub use services::crypto::{EphemeralKey, ValidatedUserId};
 pub use services::dead_quorum_swap::{
-    ApprovedSwapClaim, CompletedDeadQuorumSwap, DEAD_SWAP_OFFER_DOMAIN, DEAD_SWAP_POW_DOMAIN,
-    DeadQuorumAdjudication, DeadQuorumClaimSubmission, DeadQuorumSwapOffer, RejectedSwapClaim,
-    adjudicate_dead_quorum_claims, solve_swap_ticket_pow, verify_swap_ticket_pow,
+    ApprovedSwapClaim, DEAD_SWAP_OFFER_DOMAIN, DEAD_SWAP_POW_DOMAIN, DeadQuorumAdjudication,
+    DeadQuorumClaimSubmission, DeadQuorumSwapOffer, DeadQuorumSwapRecord, DeadQuorumSwapStatus,
+    RejectedSwapClaim, adjudicate_dead_quorum_claims, solve_swap_ticket_pow,
+    verify_swap_ticket_pow,
 };
 pub use services::l2_rotation;
 pub use services::trust_provider::{NoopTrustProvider, TrustProvider};

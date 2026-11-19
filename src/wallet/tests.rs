@@ -674,3 +674,117 @@ fn sst_guard_equivocation_with_same_id_survives_proof_creation_and_import() {
     destination.import_proof(proof).unwrap();
     assert_eq!(destination.proof_store.proofs.len(), 1);
 }
+
+#[test]
+fn test_forged_prefix_and_checksum_rejected_at_transfer_claim_and_container_boundaries() {
+    use crate::L2TransferMode;
+    use crate::models::profile::PublicProfile;
+    use crate::models::secure_container::{ContainerConfig, PayloadType, PrivacyMode, SecureContainer};
+    use crate::models::voucher::Voucher;
+    use crate::services::crypto::create_user_id;
+    use crate::test_utils::{FREETALER_STANDARD, MINUTO_STANDARD, add_voucher_to_wallet};
+    use crate::wallet::instance::{VoucherInstance, VoucherStatus};
+    use crate::wallet::types::{MultiTransferRequest, SourceTransfer};
+    use std::collections::HashMap;
+
+    let alice = &ACTORS.alice.identity;
+    let bob = &ACTORS.bob.identity;
+    let bob_root = create_user_id(&bob.public_key, None).unwrap();
+    let forged_no_checksum = format!("forged@{}", bob_root);
+    let forged_bad_checksum = format!("forged:BAD@{}", bob_root);
+
+    // 1. Transfer rejection
+    let (ft_std, _ft_hash) = &*FREETALER_STANDARD;
+    let mut alice_wallet = setup_in_memory_wallet(alice);
+    let lid = add_voucher_to_wallet(&mut alice_wallet, alice, "50.00", ft_std, true).unwrap();
+    let mut std_map = HashMap::new();
+    std_map.insert(ft_std.immutable.identity.uuid.clone(), ft_std.clone());
+
+    for bad_id in [&forged_no_checksum, &forged_bad_checksum] {
+        let err = alice_wallet
+            .execute_multi_transfer_and_bundle(
+                alice,
+                &std_map,
+                MultiTransferRequest {
+                    recipient_id: bad_id.clone(),
+                    sources: vec![SourceTransfer {
+                        local_instance_id: lid.clone(),
+                        amount_to_send: "10.00".to_string(),
+                    }],
+                    notes: None,
+                    sender_profile_name: None,
+                    use_privacy_mode: None,
+                    wot_sync_json: None,
+                    contact_card_json: None,
+                },
+                None,
+            )
+            .unwrap_err();
+        assert!(
+            matches!(err, crate::Error::KeyOrId(_)),
+            "Expected KeyOrId error for forged recipient '{}', got: {:?}",
+            bad_id,
+            err
+        );
+    }
+
+    // 2. Guarantor claim rejection (even when the trailing did:key belongs to the actual guarantor)
+    let (minuto_std, minuto_hash) = &*MINUTO_STANDARD;
+    let mut data = crate::test_utils::create_minuto_voucher_data(PublicProfile {
+        id: Some(alice.user_id.clone()),
+        ..Default::default()
+    });
+    data.non_redeemable_test_voucher = true;
+    let mut v = Voucher::create(alice, minuto_std, minuto_hash, data).unwrap();
+    let guarantor_sig =
+        crate::test_utils::create_guarantor_signature(&v, bob, "Bob", "guarantor", "1");
+    v.signatures.push(guarantor_sig);
+    let claim_lid = crate::Wallet::calculate_local_instance_id(&v, &alice.user_id).unwrap();
+    let mut claim_wallet = setup_in_memory_wallet(alice);
+    claim_wallet.voucher_store.vouchers.insert(
+        claim_lid.clone(),
+        VoucherInstance {
+            voucher: v,
+            status: VoucherStatus::Active,
+            local_instance_id: claim_lid.clone(),
+        },
+    );
+
+    for bad_id in [&forged_no_checksum, &forged_bad_checksum] {
+        let err = claim_wallet
+            .execute_guarantor_claim(
+                alice,
+                minuto_std,
+                &claim_lid,
+                bad_id,
+                "10",
+                None,
+                None,
+                L2TransferMode::Offline,
+            )
+            .unwrap_err();
+        assert!(
+            matches!(err, crate::Error::KeyOrId(_)),
+            "Expected KeyOrId error for forged guarantor '{}', got: {:?}",
+            bad_id,
+            err
+        );
+    }
+
+    // 3. SecureContainer::seal rejection
+    for bad_id in [&forged_no_checksum, &forged_bad_checksum] {
+        let err = SecureContainer::seal(
+            alice,
+            &ContainerConfig::TargetDid(bad_id.clone(), PrivacyMode::HashedRouting),
+            b"secret payload",
+            PayloadType::Generic("test".to_string()),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, crate::Error::KeyOrId(_)),
+            "Expected KeyOrId error in SecureContainer::seal for '{}', got: {:?}",
+            bad_id,
+            err
+        );
+    }
+}

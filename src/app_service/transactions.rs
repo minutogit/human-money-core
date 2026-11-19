@@ -282,7 +282,8 @@ impl AppService {
     }
 
     /// Creates a guarantor claim (`t_type = "claim"`) bundle for `amount_to_claim` addressed to
-    /// `guarantor_id` (supporting partial amounts via automatic L1 split).
+    /// `guarantor_id` (supporting partial amounts via automatic L1 split), optionally staging a
+    /// durable Sync Lock intent when `l2_mode` is `DurableIntent`.
     #[allow(clippy::too_many_arguments)]
     pub fn create_guarantor_claim_bundle(
         &mut self,
@@ -292,8 +293,9 @@ impl AppService {
         standard_toml: &str,
         use_privacy_mode: Option<bool>,
         notes: Option<String>,
+        l2_mode: crate::wallet::L2TransferMode,
         password: Option<&str>,
-    ) -> Result<CreateBundleResult, Error> {
+    ) -> Result<(CreateBundleResult, Option<crate::models::l2_intent::L2SendIntent>), Error> {
         self.require_access_mode(AccessMode::DailyPay, password)?;
         let (verified_standard, _) = VoucherStandardDefinition::from_toml(standard_toml)?;
         self.with_transactional_mut(password, |temp_wallet, identity, _, _| {
@@ -305,6 +307,7 @@ impl AppService {
                 amount_to_claim,
                 use_privacy_mode,
                 notes.clone(),
+                l2_mode,
             ) {
                 Ok(res) => TransactionOutcome::Commit(res),
                 Err(e) => TransactionOutcome::Rollback(e),
@@ -540,7 +543,7 @@ impl AppService {
         config: ContainerConfig,
         password: Option<&str>,
     ) -> Result<Vec<u8>, Error> {
-        self.require_access_mode(AccessMode::DailyPay, password)?;
+        self.require_access_mode(AccessMode::Full, password)?;
         self.with_transactional_mut(password, |temp_wallet, identity, _, _| {
             // Create wrapper object with metadata
             let signature_data = DetachedSignature::Signature(VoucherSignature {
@@ -784,9 +787,16 @@ impl AppService {
         standard_toml: &str,
         submissions: &[crate::services::dead_quorum_swap::DeadQuorumClaimSubmission],
         now_secs: u64,
+        l2_mode: crate::wallet::L2TransferMode,
         password: Option<&str>,
-    ) -> Result<crate::services::dead_quorum_swap::DeadQuorumAdjudication, Error> {
-        self.require_access_mode(AccessMode::DailyPay, password)?;
+    ) -> Result<
+        (
+            crate::services::dead_quorum_swap::DeadQuorumAdjudication,
+            Vec<crate::models::l2_intent::L2SendIntent>,
+        ),
+        Error,
+    > {
+        self.require_access_mode(AccessMode::Full, password)?;
         let (std_def, std_hash) = VoucherStandardDefinition::from_toml(standard_toml)?;
         self.with_transactional_mut(password, |temp_wallet, identity, _, _| {
             match temp_wallet.execute_dead_quorum_swap(
@@ -796,6 +806,7 @@ impl AppService {
                 &std_hash,
                 submissions,
                 now_secs,
+                l2_mode,
             ) {
                 Ok(res) => TransactionOutcome::Commit(res),
                 Err(e) => TransactionOutcome::Rollback(e),
