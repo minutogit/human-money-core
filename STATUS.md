@@ -1,12 +1,18 @@
 ---
 project: human-money-core
-version: "0.5.6"
+version: "0.5.7"
 phase: "active-development"
 health: "green"
-last_updated: "2026-11-20"
+last_updated: "2026-11-21"
 blocks: []
 blocked_by: []
 priority_tasks:
+  - id: "CORE-024"
+    title: "Systemic Audit Remediation: Transactional Companion Blobs, Lock Lifecycle & Precision Guards (`v0.5.7`)"
+    status: "completed"
+    priority: "high"
+    depends_on: ["CORE-023"]
+    description: "Hardened Core APIs and invariants in `v0.5.7`: 1) Added atomic `AppService::process_and_attach_signature_with_companions` with rollback on invalid/excess signatures instead of quarantining existing vouchers (`src/app_service/transactions.rs`); 2) Enforced `GenesisTicket` committee membership (`lock_pub` in `manifest.servers`) and uniqueness in `register_l2_anchor_template`; 3) Normalized trailing fractional zeros (`amount_to_send.normalize().scale()`) and fail-closed subaccount creator comparisons in `src/models/voucher.rs`; 4) Added `FileStorage::owns_lock` RAII `Drop` cleanup (`adopt_session_lock`/`disarm_session_lock`) alongside lifecycle/chain/CLI hardening and regression coverage (`tests/audit_wave1_regressions.rs`). Verified with `cargo test --offline`, `cargo clippy --all-targets --offline -- -D warnings`, and `cargo fmt --all -- --check`."
   - id: "CORE-023"
     title: "Strict Manifest Revision Guard (K1) & Multi-Standard Exact-UUID Signature Attachment (H3)"
     status: "completed"

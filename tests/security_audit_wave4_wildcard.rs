@@ -548,12 +548,7 @@ fn stage2_attach_attacker_signature_raw(
         FREETALER_STANDARD.0.immutable.identity.uuid.clone(),
         generate_signed_standard_toml(FREETALER_TOML_PATH),
     )]);
-    service.process_and_attach_signature(
-        &bytes,
-        &standards_map,
-        None,
-        Some(PASSWORD),
-    )
+    service.process_and_attach_signature(&bytes, &standards_map, None, Some(PASSWORD))
 }
 
 #[test]

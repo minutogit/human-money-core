@@ -140,7 +140,9 @@ impl TransactionOrchestrator {
                             return Err(crate::Error::WalletConcurrentCloneDetected);
                         }
                         crate::models::seal::SealLockReason::ForkDetected => {
-                            return Err(crate::Error::WalletLockedDueToFork);
+                            if policy != ReloadPolicy::ReconcileReload {
+                                return Err(crate::Error::WalletLockedDueToFork);
+                            }
                         }
                     }
                 }

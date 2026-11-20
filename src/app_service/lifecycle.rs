@@ -48,6 +48,25 @@ fn write_profiles_index_atomic(base_dir: &Path, json: &str) -> Result<(), Error>
 impl AppService {
     // --- Lifecycle Management ---
 
+    /// Replaces `self.state` with a newly unlocked profile state without letting the previous
+    /// `FileStorage::drop` unlink the live `.wallet.lock` when re-authenticating the same profile.
+    fn install_unlocked_state(&mut self, new_state: AppState) {
+        let new_lock_path = match &new_state {
+            AppState::Unlocked { storage, .. } => Some(storage.get_lock_file_path().clone()),
+            AppState::Locked => None,
+        };
+        if let AppState::Unlocked {
+            storage: old_storage,
+            ..
+        } = &self.state
+        {
+            if new_lock_path.as_ref() == Some(old_storage.get_lock_file_path()) {
+                old_storage.disarm_session_lock();
+            }
+        }
+        self.state = new_state;
+    }
+
     /// Initializes a new `AppService` in the `Locked` state.
     ///
     /// # Arguments
@@ -225,13 +244,13 @@ impl AppService {
         let updated_index = serde_json::to_string_pretty(&profiles)?;
         write_profiles_index_atomic(&self.base_storage_path, &updated_index)?;
 
-        self.state = AppState::Unlocked {
+        self.install_unlocked_state(AppState::Unlocked {
             storage,
             wallet,
             identity,
             session_cache: None,
             base_access_mode: AccessMode::Full,
-        };
+        });
 
         // BUG-FIX: Initialize the "session anchor".
         let _ = self.save_encrypted_data("__storage_session_anchor", b"init", Some(password));
@@ -338,18 +357,17 @@ impl AppService {
 
         // Acquire lock
         storage.lock()?;
+        login_guard.keep_session_lock();
+        storage.adopt_session_lock();
+        drop(login_guard);
 
-        self.state = AppState::Unlocked {
+        self.install_unlocked_state(AppState::Unlocked {
             storage,
             wallet,
             identity,
             session_cache: None,
             base_access_mode: AccessMode::Full,
-        };
-
-        // The session-anchor helper acquires its own transaction guard.
-        login_guard.keep_session_lock();
-        drop(login_guard);
+        });
 
         // BUG-FIX: Initialize the "session anchor". (See create_profile)
         // This ensures that Mode A / Mode B operations work after a
@@ -472,16 +490,18 @@ impl AppService {
 
         // Acquire lock
         storage.lock()?;
+        recovery_guard.keep_session_lock();
+        storage.adopt_session_lock();
+        drop(recovery_guard);
 
-        self.state = AppState::Unlocked {
+        self.install_unlocked_state(AppState::Unlocked {
             storage,
             wallet,
             identity,
             session_cache: None,
             base_access_mode: AccessMode::Full,
-        };
+        });
 
-        recovery_guard.keep_session_lock();
         Ok(())
     }
 
@@ -632,10 +652,12 @@ impl AppService {
         if let AppState::Unlocked {
             storage,
             session_cache,
+            base_access_mode,
             ..
         } = &mut self.state
         {
             storage.disable_secondary_auth(master_password)?;
+            *base_access_mode = AccessMode::Full;
             if session_cache.as_ref().is_some_and(|c| c.is_secondary()) {
                 *session_cache = None;
             }
@@ -747,17 +769,17 @@ impl AppService {
         Self::initialize_seal_if_missing_with_auth(&mut storage, &wallet, &identity, &auth)?;
 
         storage.lock()?;
+        login_guard.keep_session_lock();
+        storage.adopt_session_lock();
+        drop(login_guard);
 
-        self.state = AppState::Unlocked {
+        self.install_unlocked_state(AppState::Unlocked {
             storage,
             wallet,
             identity,
             session_cache: None,
             base_access_mode: granted_mode,
-        };
-
-        login_guard.keep_session_lock();
-        drop(login_guard);
+        });
 
         let _ =
             self.save_encrypted_data("__storage_session_anchor", b"init", Some(secondary_secret));
@@ -879,12 +901,20 @@ impl AppService {
             ));
         }
 
+        self.check_instance_id_trap(&profile_path)?;
+
         let mut storage = FileStorage::new(profile_path);
+        let mut handover_guard = crate::storage::WalletLockGuard::new(&storage)?;
         let auth = AuthMethod::Password(password);
+        storage.recover_wallet_transaction(&auth)?;
 
         // 1. Load wallet
-        let (wallet, identity) = Wallet::load(&storage, &auth, local_instance_id.clone())
+        let (mut wallet, identity) = Wallet::load(&storage, &auth, local_instance_id.clone())
             .map_err(|e| Error::Crypto(format!("Loading for handover failed: {}", e)))?;
+
+        if !wallet.pending_events.is_empty() {
+            wallet.save(&mut storage, &identity, &auth)?;
+        }
 
         // 2. Perform handover – pure in-memory, persistence owned by FileStorage
         let old_record = storage
@@ -917,14 +947,19 @@ impl AppService {
 
         // 3. Perform login
         storage.lock()?;
+        handover_guard.keep_session_lock();
+        storage.adopt_session_lock();
+        drop(handover_guard);
 
-        self.state = AppState::Unlocked {
+        self.install_unlocked_state(AppState::Unlocked {
             storage,
             wallet,
             identity,
             session_cache: None,
             base_access_mode: AccessMode::Full,
-        };
+        });
+
+        let _ = self.save_encrypted_data("__storage_session_anchor", b"init", Some(password));
 
         Ok(())
     }

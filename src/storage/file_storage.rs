@@ -212,6 +212,8 @@ pub struct FileStorage {
     pub user_storage_path: PathBuf,
     /// The path to the lock file for this wallet.
     lock_file_path: PathBuf,
+    /// Tracks whether this `FileStorage` instance owns the session `.wallet.lock`.
+    owns_lock: std::sync::atomic::AtomicBool,
 }
 
 impl FileStorage {
@@ -221,6 +223,7 @@ impl FileStorage {
         FileStorage {
             lock_file_path: path_buf.join(LOCK_FILE_NAME),
             user_storage_path: path_buf,
+            owns_lock: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -1260,10 +1263,27 @@ impl FileStorage {
     // --- Lock Logic (delegated) ---
 
     pub fn lock(&self) -> Result<bool, StorageError> {
-        crate::storage::lock::acquire_lock(self)
+        let newly_locked = crate::storage::lock::acquire_lock(self)?;
+        if newly_locked {
+            self.owns_lock
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        Ok(newly_locked)
+    }
+
+    pub(crate) fn adopt_session_lock(&self) {
+        self.owns_lock
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub(crate) fn disarm_session_lock(&self) {
+        self.owns_lock
+            .store(false, std::sync::atomic::Ordering::SeqCst);
     }
 
     pub fn unlock(&self) -> Result<(), StorageError> {
+        self.owns_lock
+            .store(false, std::sync::atomic::Ordering::SeqCst);
         crate::storage::lock::release_lock(self)
     }
 
@@ -1479,5 +1499,13 @@ impl FileStorage {
         limit: usize,
     ) -> Result<Vec<crate::models::wallet_event::WalletEvent>, StorageError> {
         crate::storage::event_store::load_events(self, auth, offset, limit)
+    }
+}
+
+impl Drop for FileStorage {
+    fn drop(&mut self) {
+        if *self.owns_lock.get_mut() {
+            let _ = self.unlock();
+        }
     }
 }

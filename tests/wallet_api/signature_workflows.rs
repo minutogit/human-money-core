@@ -445,12 +445,7 @@ fn api_app_service_full_signature_workflow() {
         freetaler_standard_toml.clone(),
     )]);
     service_creator
-        .process_and_attach_signature(
-            &response_bytes,
-            &freetaler_map,
-            None,
-            Some(password),
-        )
+        .process_and_attach_signature(&response_bytes, &freetaler_map, None, Some(password))
         .unwrap();
 
     let details = service_creator
@@ -700,12 +695,7 @@ fn test_full_guarantor_workflow_via_app_service() {
         minuto_standard_toml.clone(),
     )]);
     service_creator
-        .process_and_attach_signature(
-            &response_bundle_1,
-            &minuto_map,
-            None,
-            Some(password),
-        )
+        .process_and_attach_signature(&response_bundle_1, &minuto_map, None, Some(password))
         .expect("Failed to attach G1's signature");
     let details_mid = service_creator
         .with_wallet(|w| w.get_voucher_details(&local_id).unwrap())
@@ -753,12 +743,7 @@ fn test_full_guarantor_workflow_via_app_service() {
         )
         .expect("Failed to create signature response from G2");
     service_creator
-        .process_and_attach_signature(
-            &response_bundle_2,
-            &minuto_map,
-            None,
-            Some(password),
-        )
+        .process_and_attach_signature(&response_bundle_2, &minuto_map, None, Some(password))
         .expect("Failed to attach G2's signature");
 
     // --- 5. Assertion 3: Verify final `Active` state ---

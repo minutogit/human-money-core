@@ -137,10 +137,16 @@ impl AppService {
         let anchor_id = manifest
             .rev1_anchor_id()
             .map_err(|e| Error::Validation(ValidationError::SecurityViolation(e.into())))?;
+        let mut seen_lock_pubs = std::collections::HashSet::with_capacity(genesis_tickets.len());
         for ticket in &genesis_tickets {
             if !ticket.verify()
                 || ticket.anchor_id != anchor_id
                 || ticket.retain_until_quarter != manifest.retain_until_quarter
+                || !manifest
+                    .servers
+                    .iter()
+                    .any(|srv| srv.lock_pub == ticket.lock_pub)
+                || !seen_lock_pubs.insert(ticket.lock_pub)
             {
                 return Err(Error::Validation(ValidationError::SecurityViolation(
                     "invalid GenesisTicket for AnchorManifest".into(),
@@ -747,6 +753,28 @@ impl AppService {
         container_password: Option<&str>,
         wallet_password: Option<&str>,
     ) -> Result<String, Error> {
+        self.process_and_attach_signature_with_companions(
+            container_bytes,
+            standard_definitions_toml,
+            container_password,
+            wallet_password,
+            |_, _| Ok(Vec::new()),
+        )
+    }
+
+    /// Atomically processes and attaches a detached signature together with host-supplied
+    /// companion encrypted blobs inside a single undo-journaled transaction.
+    pub fn process_and_attach_signature_with_companions<F>(
+        &mut self,
+        container_bytes: &[u8],
+        standard_definitions_toml: &HashMap<String, String>,
+        container_password: Option<&str>,
+        wallet_password: Option<&str>,
+        build_companions: F,
+    ) -> Result<String, Error>
+    where
+        F: FnOnce(&str, &crate::wallet::Wallet) -> Result<Vec<(String, Vec<u8>)>, Error>,
+    {
         self.require_access_mode(AccessMode::DailyPay, wallet_password)?;
 
         self.with_transactional_mut(wallet_password, |temp_wallet, identity, _, _| {
@@ -792,10 +820,10 @@ impl AppService {
                 &verified_standard,
             );
 
-            let (operation_outcome, new_status) = match validation_result {
+            let new_status = match validation_result {
                 Ok(_) => {
                     // Validation successful! The voucher is now Active.
-                    (Ok(updated_instance_id.clone()), VoucherStatus::Active)
+                    VoucherStatus::Active
                 }
                 Err(err @ Error::Validation(ValidationError::StandardUuidMismatch { .. }))
                 | Err(err @ Error::Standard(_)) => {
@@ -818,26 +846,15 @@ impl AppService {
                     let reasons = vec![crate::ValidationFailureReason::RequiredSignatureMissing {
                         role_description: validation_err.to_string(),
                     }];
-                    (
-                        Ok(updated_instance_id.clone()),
-                        VoucherStatus::Incomplete { reasons },
-                    )
+                    VoucherStatus::Incomplete { reasons }
                 }
                 Err(Error::Validation(ValidationError::BusinessRuleViolated(message))) => {
                     let reasons = vec![crate::ValidationFailureReason::BusinessRule { message }];
-                    (
-                        Ok(updated_instance_id.clone()),
-                        VoucherStatus::Incomplete { reasons },
-                    )
+                    VoucherStatus::Incomplete { reasons }
                 }
                 Err(fatal_error) => {
-                    // Structural corruption / cryptographic fraud / excess signatures -> quarantine.
-                    (
-                        Err(fatal_error.clone()),
-                        VoucherStatus::Quarantined {
-                            reason: fatal_error.to_string(),
-                        },
-                    )
+                    // Reject invalid/excess signatures without quarantining existing vouchers.
+                    return TransactionOutcome::Rollback(fatal_error);
                 }
             };
 
@@ -862,10 +879,14 @@ impl AppService {
             };
 
             temp_wallet.update_voucher_status(&updated_instance_id, final_status);
-
-            match operation_outcome {
-                Ok(res) => TransactionOutcome::Commit(res),
-                Err(err) => TransactionOutcome::CommitAndReturnError(err),
+            match build_companions(&updated_instance_id, temp_wallet) {
+                Ok(companions) if companions.is_empty() => {
+                    TransactionOutcome::Commit(updated_instance_id)
+                }
+                Ok(companions) => {
+                    TransactionOutcome::CommitWithCompanionBlobs(updated_instance_id, companions)
+                }
+                Err(e) => TransactionOutcome::Rollback(e),
             }
         })
     }

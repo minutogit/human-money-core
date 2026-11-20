@@ -885,7 +885,8 @@ pub fn handle_sign(ctx: &CliContext, cmd: SignCommand) -> Result<()> {
             ..
         } => {
             let std_def = ctx.resolve_standard(&standard, &standard_file)?;
-            let standards_map = std::collections::HashMap::from([(std_def.uuid, std_def.toml_content)]);
+            let standards_map =
+                std::collections::HashMap::from([(std_def.uuid, std_def.toml_content)]);
             let bytes = fs::read(&input).with_context(|| {
                 format!("Failed to read endorsement file '{}'", input.display())
             })?;

@@ -180,7 +180,8 @@ pub fn verify_transactions(
 
     for (i, tx) in voucher.transactions.iter().enumerate() {
         let amt = Decimal::from_str(&tx.amount)?;
-        if amt.scale() > allowed_decimal_places {
+        let amt_scale = amt.normalize().scale();
+        if amt_scale > allowed_decimal_places {
             return Err(ValidationError::InvalidAmountPrecision {
                 path: if tx.t_type == "init" {
                     "nominal_value.amount".to_string()
@@ -188,17 +189,18 @@ pub fn verify_transactions(
                     format!("transactions[{}].amount", i)
                 },
                 max_places: allowed_decimal_places as u8,
-                found: amt.scale(),
+                found: amt_scale,
             }
             .into());
         }
         if let Some(rem) = &tx.sender_remaining_amount {
             let rem_amt = Decimal::from_str(rem)?;
-            if rem_amt.scale() > allowed_decimal_places {
+            let rem_scale = rem_amt.normalize().scale();
+            if rem_scale > allowed_decimal_places {
                 return Err(ValidationError::InvalidAmountPrecision {
                     path: format!("transactions[{}].sender_remaining_amount", i),
                     max_places: allowed_decimal_places as u8,
-                    found: rem_amt.scale(),
+                    found: rem_scale,
                 }
                 .into());
             }
@@ -239,8 +241,13 @@ pub fn verify_transactions(
             if tx.recipient_id == *creator_id {
                 true
             } else if tx.recipient_id.contains(':') && creator_id.contains(':') {
-                crate::services::crypto::get_pubkey_from_user_id(&tx.recipient_id).ok()
-                    == crate::services::crypto::get_pubkey_from_user_id(creator_id).ok()
+                matches!(
+                    (
+                        crate::services::crypto::get_pubkey_from_user_id(&tx.recipient_id),
+                        crate::services::crypto::get_pubkey_from_user_id(creator_id),
+                    ),
+                    (Ok(a), Ok(b)) if a == b
+                )
             } else {
                 false
             }

@@ -820,10 +820,11 @@ impl Voucher {
             self.spendable_balance_for_user(sender_id, standard, Some(&revealed_pub_hash))?;
 
         let amount_to_send = Decimal::from_str(amount_to_send_str)?;
-        if amount_to_send.scale() > decimal_places {
+        let normalized_scale = amount_to_send.normalize().scale();
+        if normalized_scale > decimal_places {
             return Err(VoucherCoreError::AmountPrecisionExceeded {
                 allowed: decimal_places,
-                found: amount_to_send.scale(),
+                found: normalized_scale,
             });
         }
 
@@ -1518,8 +1519,13 @@ impl Voucher {
             if recipient_id == creator_id {
                 true
             } else if recipient_id.contains(':') && creator_id.contains(':') {
-                crate::services::crypto::get_pubkey_from_user_id(recipient_id).ok()
-                    == crate::services::crypto::get_pubkey_from_user_id(creator_id).ok()
+                matches!(
+                    (
+                        crate::services::crypto::get_pubkey_from_user_id(recipient_id),
+                        crate::services::crypto::get_pubkey_from_user_id(creator_id),
+                    ),
+                    (Ok(a), Ok(b)) if a == b
+                )
             } else {
                 false
             }

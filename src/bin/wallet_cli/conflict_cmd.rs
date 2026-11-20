@@ -780,6 +780,120 @@ fn sync_l2(_ctx: &CliContext, _profile: &str, _local_id: &str) -> Result<()> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn is_blocked_cli_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            let o = v4.octets();
+            let is_cgnat = o[0] == 100 && (o[1] & 0b1100_0000) == 64;
+            let is_doc = (o[0] == 192 && o[1] == 0 && o[2] == 2)
+                || (o[0] == 198 && o[1] == 51 && o[2] == 100)
+                || (o[0] == 203 && o[1] == 0 && o[2] == 113);
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_unspecified()
+                || v4.is_multicast()
+                || is_cgnat
+                || is_doc
+        }
+        std::net::IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_blocked_cli_ip(std::net::IpAddr::V4(mapped));
+            }
+            let s = v6.segments();
+            // NAT64 (64:ff9b::/96, 64:ff9b:1::/48)
+            if (s[0] == 0x0064
+                && s[1] == 0xff9b
+                && s[2] == 0
+                && s[3] == 0
+                && s[4] == 0
+                && s[5] == 0)
+                || (s[0] == 0x0064 && s[1] == 0xff9b && s[2] == 0x0001)
+            {
+                return true;
+            }
+            // IPv4-translated (::ffff:0:0:0/96)
+            if s[0] == 0 && s[1] == 0 && s[2] == 0 && s[3] == 0 && s[4] == 0xffff && s[5] == 0 {
+                return true;
+            }
+            // 6to4 (2002::/16), Teredo (2001::/32), Benchmarking (2001:2::/48), ORCHID, Discard (100::/64), Doc (2001:db8::/32, 3fff::/20)
+            if s[0] == 0x2002
+                || (s[0] == 0x2001 && s[1] == 0)
+                || (s[0] == 0x2001 && s[1] == 2 && s[2] == 0)
+                || (s[0] == 0x2001 && (s[1] & 0xfff0) == 0x0010)
+                || (s[0] == 0x2001 && (s[1] & 0xfff0) == 0x0020)
+                || (s[0] == 0x0100 && s[1] == 0 && s[2] == 0 && s[3] == 0)
+                || (s[0] == 0x2001 && s[1] == 0x0db8)
+                || (s[0] & 0xfff0) == 0x3ff0
+            {
+                return true;
+            }
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || v6.is_unique_local()
+                || v6.is_unicast_link_local()
+                || (s[0] & 0xffc0) == 0xfec0
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn validate_and_pin_cli_sync_url(
+    raw: &str,
+) -> Result<(String, Option<(String, std::net::SocketAddr)>)> {
+    use std::net::ToSocketAddrs;
+    let parsed = reqwest::Url::parse(raw.trim())
+        .map_err(|e| anyhow::anyhow!("Invalid Sync Lock server URL '{}': {}", raw, e))?;
+    if parsed.scheme() != "https" {
+        bail!("Sync Lock server URL must use HTTPS: '{}'", raw);
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() || parsed.fragment().is_some() {
+        bail!(
+            "Sync Lock server URL must not contain credentials or fragment: '{}'",
+            raw
+        );
+    }
+    let host_str = parsed
+        .host_str()
+        .ok_or_else(|| anyhow::anyhow!("Missing host in Sync Lock URL '{}'", raw))?;
+    let host_clean = host_str
+        .trim_matches(|c| c == '[' || c == ']')
+        .trim_end_matches('.');
+    let lower = host_clean.to_ascii_lowercase();
+    if lower.is_empty()
+        || lower == "localhost"
+        || lower.ends_with(".localhost")
+        || lower.ends_with(".local")
+        || lower.ends_with(".internal")
+    {
+        bail!("Blocked internal Sync Lock host '{}'", host_str);
+    }
+    if let Ok(ip) = host_clean.parse::<std::net::IpAddr>() {
+        if is_blocked_cli_ip(ip) {
+            bail!("Blocked private/loopback Sync Lock IP '{}'", ip);
+        }
+        return Ok((parsed.as_str().trim_end_matches('/').to_string(), None));
+    }
+    let port = parsed.port_or_known_default().unwrap_or(443);
+    let addrs: Vec<std::net::SocketAddr> = (host_clean, port)
+        .to_socket_addrs()
+        .map_err(|e| anyhow::anyhow!("DNS resolution failed for '{}': {}", host_clean, e))?
+        .collect();
+    if addrs.is_empty() || addrs.iter().any(|a| is_blocked_cli_ip(a.ip())) {
+        bail!(
+            "Blocked resolved IP address for Sync Lock host '{}'",
+            host_clean
+        );
+    }
+    Ok((
+        parsed.as_str().trim_end_matches('/').to_string(),
+        Some((host_clean.to_string(), addrs[0])),
+    ))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn sync_l2(ctx: &CliContext, profile: &str, local_id: &str) -> Result<()> {
     use rand_core::RngCore;
     let (mut app, _profile_info, pwd) = ctx.unlock_profile(profile)?;
@@ -794,15 +908,23 @@ fn sync_l2(ctx: &CliContext, profile: &str, local_id: &str) -> Result<()> {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let client = reqwest::Client::builder()
+    let mut validated_reqs = Vec::with_capacity(reqs.len());
+    let mut client_builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(30))
-        .build()?;
+        .timeout(std::time::Duration::from_secs(30));
+    for (srv, batch_req) in reqs {
+        let (clean_base, pinned) = validate_and_pin_cli_sync_url(&srv.write_url)?;
+        if let Some((host, addr)) = pinned {
+            client_builder = client_builder.resolve(&host, addr);
+        }
+        validated_reqs.push((clean_base, batch_req));
+    }
+    let client = client_builder.build()?;
 
     let mut collected = Vec::new();
     let mut competing = None;
-    for (srv, batch_req) in reqs {
-        let url = format!("{}?lock", srv.write_url.trim_end_matches('/'));
+    for (clean_base, batch_req) in validated_reqs {
+        let url = format!("{clean_base}?lock");
         let resp: SyncLockBatchResponse = rt.block_on(async {
             let r = client.post(&url).json(&batch_req).send().await?;
             let status = r.status();

@@ -451,6 +451,7 @@ impl AppService {
             independently_pinned_creator_keys,
             standards,
             now_ms,
+            false,
             password,
             |_, _| Ok(Vec::new()),
         )
@@ -469,6 +470,7 @@ impl AppService {
         independently_pinned_creator_keys: &[LockPubKey],
         standards: &HashMap<String, String>,
         now_ms: u64,
+        force_accept_tolerance_bundle: bool,
         password: Option<&str>,
         build_companions: F,
     ) -> Result<CheckoutCompletion, Error>
@@ -562,7 +564,7 @@ impl AppService {
                     &registry,
                     Some(epoch_start.as_str()),
                     epoch,
-                    false,
+                    force_accept_tolerance_bundle,
                 ) {
                     Ok(o) => o,
                     Err(e) => return TransactionOutcome::Rollback(e),

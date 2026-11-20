@@ -2207,6 +2207,14 @@ impl Wallet {
             ) {
                 return Err(VoucherCoreError::VoucherNotActive(best.status.clone()));
             }
+            if best.voucher.transactions.len() > 1 {
+                return Err(VoucherCoreError::VoucherAlreadyInCirculation);
+            }
+            if matches!(best.status, VoucherStatus::Active)
+                && !best.voucher.is_to_creator(&identity.user_id)
+            {
+                return Err(VoucherCoreError::NotTheCreator);
+            }
             best
         };
 

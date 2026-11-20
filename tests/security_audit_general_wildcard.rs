@@ -385,12 +385,7 @@ fn audit_00_wildcard_21_detached_signature_must_not_attach_to_arbitrary_instance
         freetaler_toml,
     )]);
     let attached_local = service
-        .process_and_attach_signature(
-            &bytes,
-            &standards_map,
-            None,
-            Some("pw-w21-12345"),
-        )
+        .process_and_attach_signature(&bytes, &standards_map, None, Some("pw-w21-12345"))
         .expect("attach must succeed");
     assert_eq!(
         attached_local, "incomplete-local-id-aaaaaaaaaaaaaaaaaaaaaaaaaaaa",

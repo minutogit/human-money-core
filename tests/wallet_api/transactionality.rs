@@ -480,12 +480,7 @@ fn test_attach_signature_is_transactional_on_save_failure() {
 
     // FIX: The 2nd argument is the standard TOML, not the local_id.
     service_creator
-        .process_and_attach_signature(
-            &detached_sig1,
-            &standards_map,
-            None,
-            Some(correct_password),
-        )
+        .process_and_attach_signature(&detached_sig1, &standards_map, None, Some(correct_password))
         .expect("First signature attachment failed. The utility logic should now be correct.");
 
     let details_mid = service_creator
@@ -1117,10 +1112,7 @@ fn test_process_and_attach_signature_selects_exact_standard_and_rolls_back_misma
     );
 
     // 2. Full map containing both standards (even with Freetaler present) selects Minuto cleanly
-    let full_map = HashMap::from([
-        (freetaler_uuid, freetaler_toml),
-        (minuto_uuid, minuto_toml),
-    ]);
+    let full_map = HashMap::from([(freetaler_uuid, freetaler_toml), (minuto_uuid, minuto_toml)]);
     let attached_id = service_creator
         .process_and_attach_signature(&sig_bytes, &full_map, None, Some("pwd"))
         .expect("retry with full standards map must succeed without already-attached error");
