@@ -36,6 +36,10 @@ pub enum SecondaryScope {
     DailyPay,
     /// Cashier / receive-only mode: allows viewing balance/status and receiving bundles/PoS payments,
     /// while blocking outgoing transfers and all security-critical actions.
+    ///
+    /// Intentionally retained in `human-money-core` even if the standard desktop wallet UI does not
+    /// currently expose it, so specialized host applications (e.g., POS / cashier terminals) can
+    /// enforce strict receive-only sessions.
     ReceiveOnly,
 }
 
@@ -48,6 +52,9 @@ pub enum AccessMode {
     /// Secondary day-to-day payment access.
     DailyPay,
     /// Secondary receive-only / cashier access.
+    ///
+    /// Intentionally retained in `human-money-core` so host applications (e.g., POS terminals) can
+    /// opt into a session-level receive-only mode.
     ReceiveOnly,
 }
 

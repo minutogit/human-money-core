@@ -600,3 +600,89 @@ fn test_pin_session_unlock_blocked_on_full_baseline_and_wrong_override_rejected(
             .is_ok()
     );
 }
+
+#[test]
+fn test_h2_require_access_mode_and_authorized_identity_fail_closed() {
+    let dir = tempdir().unwrap();
+    let master_pw = "Master-H2-FailClosed-99!";
+    let pin_secret = "pin-h2-fail-closed-01";
+    let (mut app, _mnemonic, folder) =
+        setup_creator_profile(dir.path(), master_pw, "dev-h2-fail-closed");
+    let user_id = app.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    app.enable_secondary_auth(master_pw, pin_secret, SecondaryScope::DailyPay)
+        .unwrap();
+
+    // 1. Locked / missing session cache (`lock_session()`) must fail closed for None override.
+    app.lock_session();
+    assert!(!app.is_session_active());
+    assert!(matches!(
+        app.require_access_mode(AccessMode::Full, None),
+        Err(Error::App(AppError::SessionNotActive { .. }))
+    ));
+    assert!(matches!(
+        app.require_access_mode(AccessMode::DailyPay, None),
+        Err(Error::App(AppError::SessionNotActive { .. }))
+    ));
+
+    let mut invoked = false;
+    let auth_id_err = app
+        .with_authorized_identity(AccessMode::Full, None, |_, _| {
+            invoked = true;
+        })
+        .unwrap_err();
+    assert!(!invoked);
+    assert!(matches!(
+        auth_id_err,
+        Error::App(AppError::SessionNotActive { .. })
+    ));
+
+    // 2. Expired session cache must fail closed with SessionExpired for None override.
+    app.unlock_session(master_pw, 1).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    assert!(matches!(
+        app.require_access_mode(AccessMode::Full, None),
+        Err(Error::App(AppError::SessionExpired { .. }))
+    ));
+    assert!(matches!(
+        app.require_access_mode(AccessMode::DailyPay, None),
+        Err(Error::App(AppError::SessionExpired { .. }))
+    ));
+
+    // Explicit valid master password authorizes `with_authorized_identity`.
+    let resolved_id = app
+        .with_authorized_identity(AccessMode::Full, Some(master_pw), |_, id| {
+            id.user_id.clone()
+        })
+        .unwrap();
+    assert_eq!(resolved_id, user_id);
+
+    // 3. Secondary DailyPay session with timeout=0 verifies PIN vs wrong PIN & master override.
+    app.logout();
+    let granted = app
+        .login_with_secondary(&folder, pin_secret, false, "dev-h2-fail-closed".to_string())
+        .unwrap();
+    assert_eq!(granted, AccessMode::DailyPay);
+    assert!(matches!(
+        app.require_access_mode(AccessMode::DailyPay, None),
+        Err(Error::App(AppError::SessionNotActive { .. }))
+    ));
+    assert!(matches!(
+        app.require_access_mode(AccessMode::DailyPay, Some("wrong-pin")),
+        Err(Error::Storage(StorageError::AuthenticationFailed))
+    ));
+    assert!(
+        app.require_access_mode(AccessMode::DailyPay, Some(pin_secret))
+            .is_ok()
+    );
+    assert!(matches!(
+        app.require_access_mode(AccessMode::Full, Some(pin_secret)),
+        Err(Error::App(AppError::InsufficientAccessMode { .. }))
+    ));
+    assert_eq!(
+        app.with_authorized_identity(AccessMode::Full, Some(master_pw), |_, id| id
+            .user_id
+            .clone())
+        .unwrap(),
+        user_id
+    );
+}

@@ -59,32 +59,9 @@ impl AppService {
             archive,
             password,
             crate::wallet::L2TransferMode::Offline,
+            |_, _| Ok(Vec::new()),
         )
         .map(|(res, _)| res)
-    }
-
-    /// Builds the L1 bundle and ephemeral L2 payloads without persisting blocking intents.
-    pub fn create_transfer_bundle_with_best_effort_l2(
-        &mut self,
-        request: MultiTransferRequest,
-        standard_definitions_toml: &HashMap<String, String>,
-        archive: Option<&FileVoucherArchive>,
-        password: Option<&str>,
-        pow_base_bits: u32,
-    ) -> Result<
-        (
-            CreateBundleResult,
-            Vec<crate::models::l2_intent::L2SendIntent>,
-        ),
-        Error,
-    > {
-        self.create_transfer_bundle_inner(
-            request,
-            standard_definitions_toml,
-            archive,
-            password,
-            crate::wallet::L2TransferMode::BestEffortEphemeral(pow_base_bits),
-        )
     }
 
     /// Atomically commits the signed L1 transfer and exact outbound L2 bytes.
@@ -97,12 +74,38 @@ impl AppService {
         password: Option<&str>,
         pow_base_bits: u32,
     ) -> Result<CreateBundleResult, Error> {
+        self.create_transfer_bundle_with_l2_intents_and_companions(
+            request,
+            standard_definitions_toml,
+            archive,
+            password,
+            pow_base_bits,
+            |_, _| Ok(Vec::new()),
+        )
+    }
+
+    /// Atomically commits the signed L1 transfer, durable L2 intents, and host-supplied companion
+    /// encrypted blobs (such as canonical outgoing bundle bytes and derived history) inside a
+    /// single undo-journaled `WalletTransaction` and seal update.
+    pub fn create_transfer_bundle_with_l2_intents_and_companions<F>(
+        &mut self,
+        request: MultiTransferRequest,
+        standard_definitions_toml: &HashMap<String, String>,
+        archive: Option<&FileVoucherArchive>,
+        password: Option<&str>,
+        pow_base_bits: u32,
+        build_companions: F,
+    ) -> Result<CreateBundleResult, Error>
+    where
+        F: FnOnce(&CreateBundleResult, &crate::wallet::Wallet) -> Result<Vec<(String, Vec<u8>)>, Error>,
+    {
         self.create_transfer_bundle_inner(
             request,
             standard_definitions_toml,
             archive,
             password,
             crate::wallet::L2TransferMode::DurableIntent(pow_base_bits),
+            build_companions,
         )
         .map(|(res, _)| res)
     }
@@ -315,20 +318,24 @@ impl AppService {
         })
     }
 
-    fn create_transfer_bundle_inner(
+    fn create_transfer_bundle_inner<F>(
         &mut self,
         request: MultiTransferRequest,
         standard_definitions_toml: &HashMap<String, String>,
         archive: Option<&FileVoucherArchive>,
         password: Option<&str>,
         mode: crate::wallet::L2TransferMode,
+        build_companions: F,
     ) -> Result<
         (
             CreateBundleResult,
             Vec<crate::models::l2_intent::L2SendIntent>,
         ),
         Error,
-    > {
+    >
+    where
+        F: FnOnce(&CreateBundleResult, &crate::wallet::Wallet) -> Result<Vec<(String, Vec<u8>)>, Error>,
+    {
         self.require_access_mode(AccessMode::DailyPay, password)?;
         // Parse the TOML definitions BEFORE the lock/state swap occurs
         let mut verified_definitions = HashMap::new();
@@ -347,14 +354,6 @@ impl AppService {
                         archive,
                     )
                     .map(|res| (res, Vec::new())),
-                crate::wallet::L2TransferMode::BestEffortEphemeral(network) => temp_wallet
-                    .execute_multi_transfer_and_bundle_with_best_effort_l2(
-                        identity,
-                        &verified_definitions,
-                        request,
-                        archive,
-                        network,
-                    ),
                 crate::wallet::L2TransferMode::DurableIntent(network) => temp_wallet
                     .execute_multi_transfer_and_bundle_with_l2_intents(
                         identity,
@@ -366,7 +365,15 @@ impl AppService {
                     .map(|res| (res, Vec::new())),
             };
             match created {
-                Ok(create_result) => TransactionOutcome::Commit(create_result),
+                Ok(create_result) => match build_companions(&create_result.0, temp_wallet) {
+                    Ok(companions) if companions.is_empty() => {
+                        TransactionOutcome::Commit(create_result)
+                    }
+                    Ok(companions) => {
+                        TransactionOutcome::CommitWithCompanionBlobs(create_result, companions)
+                    }
+                    Err(e) => TransactionOutcome::Rollback(e),
+                },
                 // --- SELF-HEALING ---
                 Err(Error::DoubleSpendAttemptBlocked { local_instance_id }) => {
                     temp_wallet.update_voucher_status(

@@ -158,9 +158,13 @@ fn test_transfer_bundle_is_transactional_on_save_failure() {
         error_msg
     );
 
-    // Authentication rejection deliberately locks the live wallet. Reopen the
-    // authenticated durable snapshot before asserting that no mutation escaped.
-    assert!(service.with_wallet(|_| ()).is_err());
+    // Rejecting a wrong step-up password pre-flight leaves both the live wallet and disk untouched.
+    let live_summaries = service
+        .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
+        .unwrap();
+    assert_eq!(live_summaries.len(), 1);
+    assert_eq!(live_summaries[0].current_amount, "100.00");
+    service.logout();
     let profile = service.list_profiles().unwrap().remove(0);
     service
         .login(
@@ -183,6 +187,49 @@ fn test_transfer_bundle_is_transactional_on_save_failure() {
         summaries_after[0].current_amount, "100.00",
         "Voucher amount should be rolled back to 100"
     );
+
+    // Also verify create_transfer_bundle_with_l2_intents_and_companions rolls back L1 spend
+    // AND companion blobs when companion persistence fails mid-transaction.
+    let request_comp = human_money_core::wallet::MultiTransferRequest {
+        recipient_id: id_recipient.clone(),
+        sources: vec![human_money_core::wallet::SourceTransfer {
+            local_instance_id: voucher_id.clone(),
+            amount_to_send: "30".to_string(),
+        }],
+        notes: None,
+        sender_profile_name: None,
+        use_privacy_mode: None,
+        wot_sync_json: None,
+        contact_card_json: None,
+    };
+    let comp_err = service
+        .create_transfer_bundle_with_l2_intents_and_companions(
+            request_comp,
+            &standards_toml,
+            None,
+            Some(correct_password),
+            10,
+            |res, _| {
+                assert!(!res.bundle_id.is_empty());
+                Ok(vec![
+                    ("outgoing_bundles".to_string(), b"written-first".to_vec()),
+                    ("../invalid_companion".to_string(), b"fail".to_vec()),
+                ])
+            },
+        )
+        .unwrap_err();
+    assert!(matches!(comp_err, human_money_core::Error::Storage(_)));
+    let summaries_comp_after = service
+        .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
+        .unwrap();
+    assert_eq!(summaries_comp_after.len(), 1);
+    assert_eq!(summaries_comp_after[0].current_amount, "100.00");
+    assert!(matches!(
+        service.load_encrypted_data("outgoing_bundles", Some(correct_password)),
+        Err(human_money_core::Error::Storage(
+            human_money_core::StorageError::NotFound
+        ))
+    ));
 }
 
 /// Test 7.2: Ensures that `receive_bundle` does not retain the new
@@ -487,9 +534,12 @@ fn test_attach_signature_is_transactional_on_save_failure() {
     // 3. ASSERT: Operation fails, state remains unchanged.
     assert!(result.is_err(), "Signature attachment should fail");
 
-    // Authentication rejection deliberately locks the live wallet. Reopen the
-    // authenticated durable snapshot before asserting that no mutation escaped.
-    assert!(service_creator.with_wallet(|_| ()).is_err());
+    // Rejecting a wrong step-up password pre-flight leaves both the live wallet and disk untouched.
+    let live_details = service_creator
+        .with_wallet(|w| w.get_voucher_details(&local_id).unwrap())
+        .unwrap();
+    assert_eq!(live_details.voucher.signatures.len(), 2);
+    service_creator.logout();
     let profile = service_creator.list_profiles().unwrap().remove(0);
     service_creator
         .login(

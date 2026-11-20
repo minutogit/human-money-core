@@ -315,11 +315,12 @@ impl TransactionOrchestrator {
         };
         let mut temp_wallet = current_wallet.clone();
         let outcome = f(&mut temp_wallet, &identity, &mut storage, &auth);
-        let (result, needs_commit) = match outcome {
-            TransactionOutcome::Commit(value) => (Ok(value), true),
-            TransactionOutcome::CommitAndReturnError(error) => (Err(error), true),
-            TransactionOutcome::Abort(value) => (Ok(value), false),
-            TransactionOutcome::Rollback(error) => (Err(error), false),
+        let (result, needs_commit, companion_blobs) = match outcome {
+            TransactionOutcome::Commit(value) => (Ok(value), true, Vec::new()),
+            TransactionOutcome::CommitWithCompanionBlobs(value, blobs) => (Ok(value), true, blobs),
+            TransactionOutcome::CommitAndReturnError(error) => (Err(error), true, Vec::new()),
+            TransactionOutcome::Abort(value) => (Ok(value), false, Vec::new()),
+            TransactionOutcome::Rollback(error) => (Err(error), false, Vec::new()),
         };
         if !needs_commit {
             // Failure keeps the session locked if durable restoration fails.
@@ -334,7 +335,20 @@ impl TransactionOrchestrator {
             return result;
         }
         let persistence = (|| -> Result<(), crate::Error> {
+            const MAX_COMPANION_BATCH_BYTES: usize = 16 * 1024 * 1024;
+            let total_companion_bytes: usize =
+                companion_blobs.iter().map(|(_, b)| b.len()).sum();
+            if total_companion_bytes > MAX_COMPANION_BATCH_BYTES {
+                return Err(crate::Error::Storage(
+                    crate::storage::StorageError::InvalidFormat(format!(
+                        "Companion batch exceeds transactional undo limit ({total_companion_bytes} > {MAX_COMPANION_BATCH_BYTES} bytes)"
+                    )),
+                ));
+            }
             storage.commit_wallet_atomic(&mut temp_wallet, &identity, &auth)?;
+            for (name, bytes) in &companion_blobs {
+                storage.save_arbitrary_data(&auth, name, bytes)?;
+            }
             SealService::persist_seal_for_wallet_state(
                 &mut storage,
                 &identity,

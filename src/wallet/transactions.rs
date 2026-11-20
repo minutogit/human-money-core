@@ -90,7 +90,6 @@ fn derive_deterministic_change_key(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum L2TransferMode {
     Offline,
-    BestEffortEphemeral(u32),
     DurableIntent(u32),
 }
 
@@ -1173,31 +1172,6 @@ impl Wallet {
         .map(|(res, _)| res)
     }
 
-    /// Builds the L1 bundle and ephemeral L2 payloads without persisting
-    /// blocking intents in the wallet profile.
-    pub(crate) fn execute_multi_transfer_and_bundle_with_best_effort_l2(
-        &mut self,
-        identity: &UserIdentity,
-        standard_definitions: &HashMap<String, VoucherStandardDefinition>,
-        request: MultiTransferRequest,
-        archive: Option<&FileVoucherArchive>,
-        pow_base_bits: u32,
-    ) -> Result<
-        (
-            CreateBundleResult,
-            Vec<crate::models::l2_intent::L2SendIntent>,
-        ),
-        VoucherCoreError,
-    > {
-        self.execute_multi_transfer_and_bundle_inner(
-            identity,
-            standard_definitions,
-            request,
-            archive,
-            L2TransferMode::BestEffortEphemeral(pow_base_bits),
-        )
-    }
-
     /// Builds the L1 bundle and durable-intent state together; the host commits
     /// this wallet before dispatch. Offline L1 serialization remains unchanged.
     pub(crate) fn execute_multi_transfer_and_bundle_with_l2_intents(
@@ -1236,18 +1210,7 @@ impl Wallet {
         // 1. Create a temporary copy of the wallet. All changes are
         //    initially performed on this copy.
         let mut temp_wallet = self.clone();
-        if matches!(mode, L2TransferMode::BestEffortEphemeral(_)) {
-            // Self-heal unresolved ephemeral intents on best-effort offline transfers,
-            // while keeping anchored (`layer2_anchor.is_some()`) and terminal intents intact.
-            temp_wallet.profile.l2_send_intents.retain(|id, intent| {
-                intent.terminal_resolution.is_some()
-                    || temp_wallet
-                        .voucher_store
-                        .vouchers
-                        .get(id)
-                        .is_some_and(|v| v.voucher.layer2_anchor.is_some())
-            });
-        }
+        let _ = &mode;
         if request.sources.is_empty() {
             let _ = crate::services::crypto::ValidatedUserId::parse(&request.recipient_id)?;
         }
@@ -1322,31 +1285,6 @@ impl Wallet {
 
             match mode {
                 L2TransferMode::Offline => {}
-                L2TransferMode::BestEffortEphemeral(pow_base_bits) => {
-                    if new_voucher.layer2_anchor.is_some()
-                        && let Some(anchor_id) = new_voucher.layer2_anchor
-                        && temp_wallet
-                            .profile
-                            .l2_anchor_manifests
-                            .contains_key(&hex::encode(anchor_id))
-                    {
-                        let mut intent = temp_wallet.build_ephemeral_l2_send_intent(
-                            &source.local_instance_id,
-                            &new_voucher,
-                            pow_base_bits,
-                        )?;
-                        if let Some(last_tx) = new_voucher.transactions.last() {
-                            if last_tx.sender_remaining_amount.is_some() {
-                                let change_id = Self::calculate_local_instance_id(
-                                    &new_voucher,
-                                    &identity.user_id,
-                                )?;
-                                intent.created_change_local_id = Some(change_id);
-                            }
-                        }
-                        ephemeral_intents.push(intent);
-                    }
-                }
                 L2TransferMode::DurableIntent(pow_base_bits) => {
                     if new_voucher.layer2_anchor.is_some() {
                         // The input local ID is the durable transport handle. It stays
@@ -1663,19 +1601,6 @@ impl Wallet {
 
         let staged_intent = match mode {
             L2TransferMode::Offline => None,
-            L2TransferMode::BestEffortEphemeral(pow_base_bits) => {
-                if claim_voucher.layer2_anchor.is_some() {
-                    let mut intent = temp_wallet.build_ephemeral_l2_send_intent(
-                        &claim_local_id,
-                        &claim_voucher,
-                        pow_base_bits,
-                    )?;
-                    intent.created_change_local_id = change_local_id_opt;
-                    Some(intent)
-                } else {
-                    None
-                }
-            }
             L2TransferMode::DurableIntent(pow_base_bits) => {
                 if claim_voucher.layer2_anchor.is_some() {
                     Some(temp_wallet.stage_l2_send_intent_with_change(

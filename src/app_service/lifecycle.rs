@@ -1032,6 +1032,17 @@ impl AppService {
         profile: PublicProfile,
         password: Option<&str>,
     ) -> Result<(), AppFacadeError> {
+        self.update_public_profile_with_companions(profile, Vec::new(), password)
+    }
+
+    /// Atomically updates the wallet's `PublicProfile` together with companion encrypted blobs
+    /// inside a single undo-journaled transaction and seal update.
+    pub fn update_public_profile_with_companions(
+        &mut self,
+        profile: PublicProfile,
+        companion_blobs: Vec<(String, Vec<u8>)>,
+        password: Option<&str>,
+    ) -> Result<(), AppFacadeError> {
         self.require_access_mode(AccessMode::Full, password)?;
         self.with_transactional_mut(password, |temp_wallet, _, _, _| {
             temp_wallet.profile.first_name = profile.first_name;
@@ -1048,7 +1059,11 @@ impl AppService {
             temp_wallet.profile.needs = profile.needs;
             temp_wallet.profile.picture_url = profile.picture_url;
 
-            TransactionOutcome::Commit(())
+            if companion_blobs.is_empty() {
+                TransactionOutcome::Commit(())
+            } else {
+                TransactionOutcome::CommitWithCompanionBlobs((), companion_blobs)
+            }
         })
     }
 

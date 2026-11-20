@@ -845,7 +845,12 @@ fn test_create_voucher_is_transactional_on_save_failure() {
         creation_result_fail.is_err(),
         "Creation with wrong password should fail"
     );
-    assert!(app_service.with_wallet(|_| ()).is_err());
+    // Rejecting a wrong step-up password pre-flight leaves both the live session and disk untouched.
+    let live_after_fail = app_service
+        .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
+        .unwrap();
+    assert_eq!(live_after_fail.len(), 0);
+    app_service.logout();
     let profile = app_service.list_profiles().unwrap().remove(0);
     app_service
         .login(

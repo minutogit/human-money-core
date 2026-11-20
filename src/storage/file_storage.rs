@@ -543,6 +543,16 @@ impl FileStorage {
         Ok(())
     }
 
+    pub(crate) fn verify_secondary_secret(
+        &self,
+        secret: &str,
+        expected_user_id: &str,
+    ) -> Result<SecondaryScope, StorageError> {
+        let sk = Zeroizing::new(self.derive_secondary_key_for_session(secret)?);
+        self.test_secondary_session_key(&sk)?;
+        self.load_secondary_scope(&AuthMethod::SecondarySessionKey(*sk), expected_user_id)
+    }
+
     pub fn profile_exists(&self) -> bool {
         self.user_storage_path.join(PROFILE_FILE_NAME).exists()
     }

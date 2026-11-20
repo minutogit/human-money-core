@@ -157,6 +157,9 @@ pub(super) enum TransactionOutcome<T, E> {
     /// the cryptographic seal is updated, the main memory state is updated, and the successful
     /// value `T` is returned.
     Commit(T),
+    /// Commits both the wallet state and a set of named companion encrypted blobs (`generic_<name>.enc`)
+    /// within the same undo-journaled transaction and seal update.
+    CommitWithCompanionBlobs(T, Vec<(String, Vec<u8>)>),
     /// Indicates an error occurred, but the modified wallet state must still be persisted.
     /// This is used for self-healing, garbage-collection, or database maintenance tasks
     /// where an error needs to be reported to the caller, but the structural updates (e.g., fixing integrity
@@ -255,47 +258,90 @@ impl AppService {
         }
     }
 
-    /// Ensures the current unlocked session satisfies `required` (or a valid master password override was provided).
+    /// Ensures the current unlocked session satisfies `required` either via an active unexpired
+    /// `SessionCache` or an explicit `secret_override` credential.
+    ///
+    /// Fails closed when no active session cache exists (`SessionNotActive`), when it has expired
+    /// (`SessionExpired`), or when an explicit credential is wrong (`AuthenticationFailed`) or has
+    /// insufficient privilege (`InsufficientAccessMode`). Never falls back to `base_access_mode`
+    /// without an active session or freshly verified credential.
     pub fn require_access_mode(
         &self,
         required: AccessMode,
-        master_password_override: Option<&str>,
+        secret_override: Option<&str>,
     ) -> Result<(), crate::Error> {
-        let (storage, effective_mode, has_active_full_cache) = match &self.state {
+        let (storage, identity, session_cache, base_access_mode) = match &self.state {
             AppState::Unlocked {
                 storage,
+                identity,
                 session_cache,
                 base_access_mode,
                 ..
-            } => (
-                storage,
-                Self::effective_access_mode_for_state(*base_access_mode, session_cache),
-                matches!(
-                    session_cache,
-                    Some(c) if !c.is_expired() && c.granted_mode == AccessMode::Full
-                ),
-            ),
+            } => (storage, identity, session_cache, *base_access_mode),
             AppState::Locked => return Err(crate::Error::WalletLocked),
         };
-        if effective_mode.satisfies(required) {
-            if required == AccessMode::Full && !has_active_full_cache {
-                if let Some(pwd) = master_password_override.filter(|p| !p.is_empty()) {
-                    storage.verify_password(pwd)?;
-                }
-            }
-            return Ok(());
-        }
-        if let Some(pwd) = master_password_override.filter(|p| !p.is_empty()) {
+
+        if let Some(pwd) = secret_override.filter(|p| !p.is_empty()) {
             if storage.verify_password(pwd).is_ok() {
                 return Ok(());
             }
+            if base_access_mode == AccessMode::Full {
+                return Err(crate::Error::Storage(
+                    crate::storage::StorageError::AuthenticationFailed,
+                ));
+            }
+            if required == AccessMode::Full {
+                let current =
+                    Self::effective_access_mode_for_state(base_access_mode, session_cache);
+                return Err(crate::Error::App(
+                    crate::error::AppError::InsufficientAccessMode {
+                        required: required.as_str().to_string(),
+                        current: current.as_str().to_string(),
+                    },
+                ));
+            }
+            let scope = storage.verify_secondary_secret(pwd, &identity.user_id)?;
+            let granted = AccessMode::from(scope);
+            if granted.satisfies(required) {
+                return Ok(());
+            }
+            return Err(crate::Error::App(
+                crate::error::AppError::InsufficientAccessMode {
+                    required: required.as_str().to_string(),
+                    current: granted.as_str().to_string(),
+                },
+            ));
         }
-        Err(crate::Error::App(
-            crate::error::AppError::InsufficientAccessMode {
-                required: required.as_str().to_string(),
-                current: effective_mode.as_str().to_string(),
-            },
-        ))
+
+        let effective_mode = Self::effective_access_mode_for_state(base_access_mode, session_cache);
+        if !effective_mode.satisfies(required) {
+            return Err(crate::Error::App(
+                crate::error::AppError::InsufficientAccessMode {
+                    required: required.as_str().to_string(),
+                    current: effective_mode.as_str().to_string(),
+                },
+            ));
+        }
+
+        match session_cache {
+            Some(cache) if cache.is_expired() => Err(crate::Error::App(
+                crate::error::AppError::SessionExpired {
+                    reason: "Session timed out. Please provide password.".to_string(),
+                },
+            )),
+            Some(cache) if cache.granted_mode.satisfies(required) => Ok(()),
+            Some(cache) => Err(crate::Error::App(
+                crate::error::AppError::InsufficientAccessMode {
+                    required: required.as_str().to_string(),
+                    current: cache.granted_mode.as_str().to_string(),
+                },
+            )),
+            None => Err(crate::Error::App(
+                crate::error::AppError::SessionNotActive {
+                    reason: "Password required. Please use 'unlock_session'.".to_string(),
+                },
+            )),
+        }
     }
 
     /// Returns the effective active session access mode (`Full`, `DailyPay`, or `ReceiveOnly`).
@@ -368,6 +414,24 @@ impl AppService {
     where
         F: FnOnce(&Wallet, &UserIdentity) -> R,
     {
+        self.with_unlocked_ref(|wallet, identity, _| Ok(f(wallet, identity)))
+    }
+
+    /// Executes `f` with the unlocked `Wallet` and `UserIdentity` ONLY after enforcing `required`
+    /// access (active unexpired session or freshly verified credential override).
+    ///
+    /// Use this instead of `with_wallet_and_identity` for all authorization-sensitive in-memory
+    /// signing operations that do not read from encrypted disk storage.
+    pub fn with_authorized_identity<F, R>(
+        &self,
+        required: AccessMode,
+        password_override: Option<&str>,
+        f: F,
+    ) -> Result<R, crate::Error>
+    where
+        F: FnOnce(&Wallet, &UserIdentity) -> R,
+    {
+        self.require_access_mode(required, password_override)?;
         self.with_unlocked_ref(|wallet, identity, _| Ok(f(wallet, identity)))
     }
 

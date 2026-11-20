@@ -1017,6 +1017,28 @@ impl AppService {
         }
     }
 
+    /// Persists multiple named encrypted data blocks (`generic_<name>.enc`) atomically under a
+    /// single undo-journaled `WalletTransaction` and one seal update.
+    ///
+    /// Either every block in `items` commits or none are left written on disk.
+    pub fn save_encrypted_batch(
+        &mut self,
+        items: &[(&str, &[u8])],
+        password: Option<&str>,
+    ) -> Result<(), Error> {
+        self.require_access_mode(AccessMode::ReceiveOnly, password)?;
+        if items.is_empty() {
+            return Ok(());
+        }
+        let owned_blobs: Vec<(String, Vec<u8>)> = items
+            .iter()
+            .map(|(name, data)| ((*name).to_string(), data.to_vec()))
+            .collect();
+        self.with_transactional_mut(password, |_, _, _, _| {
+            TransactionOutcome::CommitWithCompanionBlobs((), owned_blobs)
+        })
+    }
+
     /// Loads and decrypts a previously saved, arbitrary data block.
     #[allow(unused_variables)]
     pub fn load_encrypted_data(
@@ -1223,6 +1245,7 @@ mod tests {
             true,
         )
         .unwrap();
+        app.unlock_session("password123", 3600).unwrap();
 
         (app, temp_dir)
     }
@@ -1713,5 +1736,82 @@ signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevgg
             result.unwrap_err(),
             Error::PlaintextNotAllowedForFinancialPayload
         ));
+    }
+
+    #[test]
+    fn test_atomic_save_encrypted_batch_and_companion_rollback() {
+        let (mut app, temp_dir) = setup_test_app("test_atomic_batch_and_rollback");
+
+        // 1. Happy path batch commit + load roundtrip
+        app.save_encrypted_batch(&[("alpha", b"v1"), ("beta", b"v2")], None)
+            .unwrap();
+        assert_eq!(app.load_encrypted_data("alpha", None).unwrap(), b"v1");
+        assert_eq!(app.load_encrypted_data("beta", None).unwrap(), b"v2");
+
+        // 2. Partial batch failure (2nd item invalid key) must roll back 1st item AND new 3rd key
+        let rollback_err = app
+            .save_encrypted_batch(
+                &[
+                    ("alpha", b"mutated"),
+                    ("gamma", b"should-not-exist"),
+                    ("../traversal", b"boom"),
+                ],
+                None,
+            )
+            .unwrap_err();
+        assert!(matches!(rollback_err, Error::Storage(_)));
+        assert_eq!(app.load_encrypted_data("alpha", None).unwrap(), b"v1");
+        assert!(matches!(
+            app.load_encrypted_data("gamma", None),
+            Err(Error::Storage(crate::StorageError::NotFound))
+        ));
+
+        // 3. Oversized companion batch (>16 MiB) rejects cleanly before mutating existing data
+        let oversized = vec![0x55u8; 16 * 1024 * 1024 + 64];
+        let cap_err = app
+            .save_encrypted_batch(&[("alpha", b"too-big"), ("huge", &oversized)], None)
+            .unwrap_err();
+        assert!(matches!(cap_err, Error::Storage(_)));
+        assert_eq!(app.load_encrypted_data("alpha", None).unwrap(), b"v1");
+
+        // 4. update_public_profile_with_companions rolls back both profile and earlier companions on failure
+        let mut bad_profile = app.with_wallet(|w| w.profile.to_public_profile()).unwrap();
+        let orig_name = bad_profile.first_name.clone();
+        bad_profile.first_name = Some("ShouldRollback".to_string());
+        let profile_err = app
+            .update_public_profile_with_companions(
+                bad_profile,
+                vec![
+                    ("alpha".to_string(), b"prof-mutated".to_vec()),
+                    ("../bad_companion".to_string(), b"x".to_vec()),
+                ],
+                None,
+            )
+            .unwrap_err();
+        assert!(matches!(profile_err, Error::Storage(_)));
+        assert_eq!(
+            app.with_wallet(|w| w.profile.first_name.clone()).unwrap(),
+            orig_name
+        );
+        assert_eq!(app.load_encrypted_data("alpha", None).unwrap(), b"v1");
+
+        // 5. Happy-path update_public_profile_with_companions commits both atomically
+        let mut ok_profile = app.with_wallet(|w| w.profile.to_public_profile()).unwrap();
+        ok_profile.first_name = Some("AtomicUpdated".to_string());
+        app.update_public_profile_with_companions(
+            ok_profile,
+            vec![("alpha".to_string(), b"v2".to_vec())],
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            app.with_wallet(|w| w.profile.first_name.clone())
+                .unwrap()
+                .as_deref(),
+            Some("AtomicUpdated")
+        );
+        assert_eq!(app.load_encrypted_data("alpha", None).unwrap(), b"v2");
+
+        let _ = fs::remove_dir_all(&temp_dir);
     }
 }
