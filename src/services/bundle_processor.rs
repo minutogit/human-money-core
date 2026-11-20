@@ -219,7 +219,10 @@ pub fn create_and_encrypt_bundle_with_sync_locks(
 
     let mut secure_container = SecureContainer::seal(
         identity,
-        &ContainerConfig::TargetDid(canonical_recipient.to_string(), PrivacyMode::TrialDecryption),
+        &ContainerConfig::TargetDid(
+            canonical_recipient.to_string(),
+            PrivacyMode::TrialDecryption,
+        ),
         &signed_bundle_bytes,
         PayloadType::TransactionBundle, // content type
     )?;

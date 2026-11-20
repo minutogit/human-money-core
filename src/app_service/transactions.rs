@@ -97,7 +97,10 @@ impl AppService {
         build_companions: F,
     ) -> Result<CreateBundleResult, Error>
     where
-        F: FnOnce(&CreateBundleResult, &crate::wallet::Wallet) -> Result<Vec<(String, Vec<u8>)>, Error>,
+        F: FnOnce(
+            &CreateBundleResult,
+            &crate::wallet::Wallet,
+        ) -> Result<Vec<(String, Vec<u8>)>, Error>,
     {
         self.create_transfer_bundle_inner(
             request,
@@ -298,7 +301,13 @@ impl AppService {
         notes: Option<String>,
         l2_mode: crate::wallet::L2TransferMode,
         password: Option<&str>,
-    ) -> Result<(CreateBundleResult, Option<crate::models::l2_intent::L2SendIntent>), Error> {
+    ) -> Result<
+        (
+            CreateBundleResult,
+            Option<crate::models::l2_intent::L2SendIntent>,
+        ),
+        Error,
+    > {
         self.create_guarantor_claim_bundle_with_companions(
             local_instance_id,
             guarantor_id,
@@ -326,10 +335,19 @@ impl AppService {
         l2_mode: crate::wallet::L2TransferMode,
         password: Option<&str>,
         build_companions: F,
-    ) -> Result<(CreateBundleResult, Option<crate::models::l2_intent::L2SendIntent>), Error>
+    ) -> Result<
+        (
+            CreateBundleResult,
+            Option<crate::models::l2_intent::L2SendIntent>,
+        ),
+        Error,
+    >
     where
         F: FnOnce(
-            &(CreateBundleResult, Option<crate::models::l2_intent::L2SendIntent>),
+            &(
+                CreateBundleResult,
+                Option<crate::models::l2_intent::L2SendIntent>,
+            ),
             &crate::wallet::Wallet,
         ) -> Result<Vec<(String, Vec<u8>)>, Error>,
     {
@@ -372,7 +390,10 @@ impl AppService {
         Error,
     >
     where
-        F: FnOnce(&CreateBundleResult, &crate::wallet::Wallet) -> Result<Vec<(String, Vec<u8>)>, Error>,
+        F: FnOnce(
+            &CreateBundleResult,
+            &crate::wallet::Wallet,
+        ) -> Result<Vec<(String, Vec<u8>)>, Error>,
     {
         self.require_access_mode(AccessMode::DailyPay, password)?;
         // Parse the TOML definitions BEFORE the lock/state swap occurs
@@ -464,7 +485,10 @@ impl AppService {
         build_companions: F,
     ) -> Result<ProcessBundleResult, Error>
     where
-        F: FnOnce(&ProcessBundleResult, &crate::wallet::Wallet) -> Result<Vec<(String, Vec<u8>)>, Error>,
+        F: FnOnce(
+            &ProcessBundleResult,
+            &crate::wallet::Wallet,
+        ) -> Result<Vec<(String, Vec<u8>)>, Error>,
     {
         let registry = StandardRegistry::from_toml_map(standard_definitions_toml)?;
         let epoch_info = self.get_epoch_info(password).ok().flatten();

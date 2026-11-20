@@ -218,14 +218,18 @@ creator_inactivity_secs = {creator_inactivity_secs}
         let admin_pk_hex = hex::encode(self.admin_pub);
         let lock_pk_hex = hex::encode(self.lock_pub);
         let issued_at = unix_now_secs();
+        let write_url = self.write_url();
+        let read_url = self.read_url();
         let del_msg = format!(
-            "HUMOCO-LOCK-DELEGATE-V1\n{}\n{}\n{}",
-            admin_pk_hex, lock_pk_hex, issued_at
+            "HUMOCO-LOCK-DELEGATE-V1\n{}\n{}\n{}\n{}\n{}",
+            admin_pk_hex, lock_pk_hex, write_url, read_url, issued_at
         );
         let del_sig = hex::encode(self.admin_sk.sign(del_msg.as_bytes()).to_bytes());
         let body = serde_json::to_vec(&serde_json::json!({
             "admin_pub": admin_pk_hex,
             "lock_pub": lock_pk_hex,
+            "write_url": write_url,
+            "read_url": read_url,
             "issued_at": issued_at,
             "sig": del_sig,
         }))

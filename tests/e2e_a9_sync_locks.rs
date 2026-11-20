@@ -208,14 +208,18 @@ max_inodes = {max_inodes}
         let admin_pk_hex = hex::encode(self.admin_pub);
         let lock_pk_hex = hex::encode(self.lock_pub);
         let issued_at = unix_now_secs();
+        let write_url = self.write_url();
+        let read_url = self.read_url();
         let del_msg = format!(
-            "HUMOCO-LOCK-DELEGATE-V1\n{}\n{}\n{}",
-            admin_pk_hex, lock_pk_hex, issued_at
+            "HUMOCO-LOCK-DELEGATE-V1\n{}\n{}\n{}\n{}\n{}",
+            admin_pk_hex, lock_pk_hex, write_url, read_url, issued_at
         );
         let del_sig = hex::encode(self.admin_sk.sign(del_msg.as_bytes()).to_bytes());
         let body = serde_json::to_vec(&serde_json::json!({
             "admin_pub": admin_pk_hex,
             "lock_pub": lock_pk_hex,
+            "write_url": write_url,
+            "read_url": read_url,
             "issued_at": issued_at,
             "sig": del_sig,
         }))
@@ -1763,4 +1767,58 @@ async fn a9_scenario_8_retention_short_manifest_gc_and_account_immunity() {
     let after_del_get = client.get(&q_static_url).send().await.unwrap();
     assert_eq!(after_del_get.status().as_u16(), 200);
     assert_eq!(after_del_get.bytes().await.unwrap().len(), 605);
+}
+
+#[tokio::test]
+async fn a9_server_url_relocation_preserves_anchor_id_and_receipt_verification() {
+    use human_money_core::humoco_proto::{
+        AnchorAuthority, AnchorManifest, NominatedBy, ServerEntry, derive_bucket, derive_slot,
+        encode_quarter,
+    };
+
+    let admin_sk = SigningKey::from_bytes(&[31u8; 32]);
+    let lock_sk = SigningKey::from_bytes(&[32u8; 32]);
+    let creator_mig_sk = SigningKey::from_bytes(&[33u8; 32]);
+    let q = encode_quarter(2031, 4).unwrap();
+
+    let m_old = AnchorManifest {
+        revision: 1,
+        threshold: 1,
+        servers: vec![ServerEntry {
+            write_url: "https://old-host.example/sync.php".into(),
+            read_url: "https://old-host.example/d-0001".into(),
+            admin_pub: admin_sk.verifying_key().to_bytes(),
+            lock_pub: lock_sk.verifying_key().to_bytes(),
+            nominated_by: NominatedBy::Creator,
+        }],
+        successors: Vec::new(),
+        authority: AnchorAuthority {
+            creator_mig_pub: creator_mig_sk.verifying_key().to_bytes(),
+            guarantor_mig_pubs: Vec::new(),
+        },
+        migration_chain: Vec::new(),
+        issued_at_ms: 1_794_916_800_000,
+        retain_until_quarter: q,
+    };
+
+    let mut m_relocated = m_old.clone();
+    m_relocated.servers[0].write_url = "https://new-host.example/sync.php".into();
+    m_relocated.servers[0].read_url = "https://new-host.example/d-0001".into();
+
+    let id_old = m_old.rev1_anchor_id().unwrap();
+    let id_relocated = m_relocated.rev1_anchor_id().unwrap();
+    assert_eq!(
+        id_old, id_relocated,
+        "server domain relocation must preserve anchor_id"
+    );
+
+    let lock_pub = lock_sk.verifying_key().to_bytes();
+    assert_eq!(
+        derive_bucket(&id_old, &lock_pub),
+        derive_bucket(&id_relocated, &lock_pub)
+    );
+    assert_eq!(
+        derive_slot(&id_old, &[0x44; 32]),
+        derive_slot(&id_relocated, &[0x44; 32])
+    );
 }

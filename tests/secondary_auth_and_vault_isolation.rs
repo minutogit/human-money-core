@@ -557,10 +557,7 @@ fn test_unlock_secondary_session_renews_expired_pin_session() {
     assert!(app.is_session_active());
     assert_eq!(app.get_access_mode().unwrap(), AccessMode::DailyPay);
     app.save_encrypted_data("pin_renewed", b"ok", None).unwrap();
-    assert_eq!(
-        app.load_encrypted_data("pin_renewed", None).unwrap(),
-        b"ok"
-    );
+    assert_eq!(app.load_encrypted_data("pin_renewed", None).unwrap(), b"ok");
 
     // duration_seconds == 0 validates secondary_secret without caching a key
     app.unlock_secondary_session(pin_secret, 0).unwrap();
@@ -682,7 +679,7 @@ fn test_h2_require_access_mode_and_authorized_identity_fail_closed() {
         app.with_authorized_identity(AccessMode::Full, Some(master_pw), |_, id| id
             .user_id
             .clone())
-        .unwrap(),
+            .unwrap(),
         user_id
     );
 }

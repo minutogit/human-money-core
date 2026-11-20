@@ -1303,7 +1303,11 @@ fn execute_dead_quorum_swap_issues_replacement_idempotently_and_archives_holder_
                 .to_bytes()
         })
         .unwrap();
-    let repl_keys = [make_server(21, NominatedBy::Creator), make_server(22, NominatedBy::Guarantor(0)), make_server(23, NominatedBy::Guarantor(0))];
+    let repl_keys = [
+        make_server(21, NominatedBy::Creator),
+        make_server(22, NominatedBy::Guarantor(0)),
+        make_server(23, NominatedBy::Guarantor(0)),
+    ];
     let repl_retain_q = encode_quarter(2035, 4).unwrap();
     let repl_manifest = AnchorManifest {
         revision: 1,
@@ -1390,7 +1394,13 @@ fn execute_dead_quorum_swap_issues_replacement_idempotently_and_archives_holder_
         )
         .unwrap();
     let recv_old = app_holder
-        .receive_bundle(&transfer_to_holder.bundle_bytes, &standards, None, Some("pw"), false)
+        .receive_bundle(
+            &transfer_to_holder.bundle_bytes,
+            &standards,
+            None,
+            Some("pw"),
+            false,
+        )
         .unwrap();
     let old_holder_lid = recv_old.involved_vouchers[0].clone();
 
@@ -1607,12 +1617,8 @@ fn make_real_double_spend_proof(
             true,
         )
         .unwrap();
-    let (mut recv, _) = test_utils::setup_service_with_profile(
-        dir_recv.path(),
-        &ACTORS.guarantor1,
-        "G1",
-        "pw",
-    );
+    let (mut recv, _) =
+        test_utils::setup_service_with_profile(dir_recv.path(), &ACTORS.guarantor1, "G1", "pw");
     let off_uid_a = off_a.with_wallet(|w| w.get_user_id().to_string()).unwrap();
     let off_uid_b = off_b.with_wallet(|w| w.get_user_id().to_string()).unwrap();
     let recv_uid = recv.with_wallet(|w| w.get_user_id().to_string()).unwrap();
@@ -1707,8 +1713,12 @@ fn detached_signature_requires_full_access_and_rejects_known_offender_creator() 
 
     let dir_creator = tempdir().unwrap();
     let dir_signer = tempdir().unwrap();
-    let (mut app_creator, _) =
-        test_utils::setup_service_with_profile(dir_creator.path(), &ACTORS.charlie, "Charlie", "pw");
+    let (mut app_creator, _) = test_utils::setup_service_with_profile(
+        dir_creator.path(),
+        &ACTORS.charlie,
+        "Charlie",
+        "pw",
+    );
     let (mut app_signer, _) =
         test_utils::setup_service_with_profile(dir_signer.path(), &ACTORS.guarantor1, "G1", "pw");
 
@@ -1787,7 +1797,8 @@ fn detached_signature_requires_full_access_and_rejects_known_offender_creator() 
     );
 
     // 3. When voucher creator is flagged KnownOffender, signing MUST be blocked
-    let ds_proof = make_real_double_spend_proof(&ACTORS.charlie.identity, test_utils::mnemonics::CHARLIE);
+    let ds_proof =
+        make_real_double_spend_proof(&ACTORS.charlie.identity, test_utils::mnemonics::CHARLIE);
     app_signer.import_proof(ds_proof, Some("pw")).unwrap();
     let err_off = app_signer
         .create_detached_signature_response_bundle(
@@ -1847,10 +1858,17 @@ fn dead_quorum_swap_minuto_resumes_and_rejects_known_offender_claimant() {
     let minuto_toml =
         test_utils::generate_signed_standard_toml("voucher_standards/minuto_v1/standard.toml");
     let mut standards = HashMap::new();
-    standards.insert(minuto_std.immutable.identity.uuid.clone(), minuto_toml.clone());
+    standards.insert(
+        minuto_std.immutable.identity.uuid.clone(),
+        minuto_toml.clone(),
+    );
 
-    let issuer_id = app_issuer.with_wallet(|w| w.get_user_id().to_string()).unwrap();
-    let holder_id = app_holder.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let issuer_id = app_issuer
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
+    let holder_id = app_holder
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
 
     // Register manifests for dead_anchor and repl_anchor (with anchor nonces so root_mig_sig is signed)
     let build_manifest_and_tickets = |seed_base: u8, nonce: &[u8]| {
@@ -2131,7 +2149,9 @@ fn dead_quorum_swap_minuto_resumes_and_rejects_known_offender_claimant() {
     let tmp_off = tempdir().unwrap();
     let (mut app_off, _) =
         test_utils::setup_service_with_profile(tmp_off.path(), &ACTORS.charlie, "Charlie", "pw");
-    let off_id = app_off.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let off_id = app_off
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
     let (ft_def, _) = &*FREETALER_STANDARD;
     let ft_toml =
         test_utils::generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
@@ -2189,7 +2209,11 @@ fn dead_quorum_swap_minuto_resumes_and_rejects_known_offender_claimant() {
         .receive_bundle(&b_off.bundle_bytes, &std_ft, None, Some("pw"), false)
         .unwrap();
     let v_off = app_off
-        .with_wallet(|w| w.voucher_store.vouchers[&r_off.involved_vouchers[0]].voucher.clone())
+        .with_wallet(|w| {
+            w.voucher_store.vouchers[&r_off.involved_vouchers[0]]
+                .voucher
+                .clone()
+        })
         .unwrap();
     let charlie_proof =
         make_real_double_spend_proof(&ACTORS.charlie.identity, test_utils::mnemonics::CHARLIE);

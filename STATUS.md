@@ -1,12 +1,18 @@
 ---
 project: human-money-core
-version: "0.5.1"
+version: "0.5.5"
 phase: "active-development"
 health: "green"
-last_updated: "2026-11-17"
+last_updated: "2026-11-20"
 blocks: []
 blocked_by: []
 priority_tasks:
+  - id: "CORE-022"
+    title: "Pubkey-Only Relocation-Safe Sync-Lock Anchors (`humoco-proto v0.1.1` Integration)"
+    status: "completed"
+    priority: "high"
+    depends_on: ["PROTO-005", "CORE-021"]
+    description: "Aligned Core L2 client & E2E suites (`e2e_a9_sync_locks`, `e2e_g3_rotation_and_swap`) with `humoco-proto v0.1.1` pubkey-only `anchor_id` hashing (`write_url`/`read_url` excluded from canonical manifest hash) and `ServerEntry::same_identity`. Verified with `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --offline -- -D warnings` (0 warnings), and `cargo test --workspace --offline` (`968` passed, `0` failed, `6` pre-existing ignored)."
   - id: "CORE-021"
     title: "Committee Rotation Authority/Veto, Guarantor `Tx_claim` & Dead-Quorum L1 Swap"
     status: "completed"

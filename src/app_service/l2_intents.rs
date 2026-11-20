@@ -773,12 +773,21 @@ mod tests {
         let (mut app_bob, _) = setup_service_with_profile(dir_bob.path(), &ACTORS.bob, "Bob", "pw");
 
         let alice_uid = app.with_wallet(|w| w.get_user_id().to_string()).unwrap();
-        let bob_uid = app_bob.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+        let bob_uid = app_bob
+            .with_wallet(|w| w.get_user_id().to_string())
+            .unwrap();
         let g1_uid = app_g.with_wallet(|w| w.get_user_id().to_string()).unwrap();
 
         let (v_init, root_mig_sig) = app
             .with_wallet(|w| {
-                let v = w.voucher_store.vouchers.values().next().unwrap().voucher.clone();
+                let v = w
+                    .voucher_store
+                    .vouchers
+                    .values()
+                    .next()
+                    .unwrap()
+                    .voucher
+                    .clone();
                 let sig = w.profile.l2_root_mig_sigs[&v.transactions[0].t_id].clone();
                 (v, sig)
             })
@@ -840,8 +849,7 @@ mod tests {
                 Some("pw"),
             )
             .unwrap();
-        let root_mig_bytes =
-            humoco_proto::types::decode_hex_fixed::<64>(&root_mig_sig).unwrap();
+        let root_mig_bytes = humoco_proto::types::decode_hex_fixed::<64>(&root_mig_sig).unwrap();
         app_bob
             .register_l2_root_mig_sig(&init_t_id, root_mig_bytes, Some("pw"))
             .unwrap();
@@ -886,7 +894,13 @@ mod tests {
             .unwrap();
 
         let recv = app_bob
-            .receive_bundle(&transfer_res.bundle_bytes, &standards, None, Some("pw"), false)
+            .receive_bundle(
+                &transfer_res.bundle_bytes,
+                &standards,
+                None,
+                Some("pw"),
+                false,
+            )
             .unwrap();
         let bob_local_id = recv.involved_vouchers[0].clone();
 
@@ -904,7 +918,11 @@ mod tests {
             )
             .unwrap();
         let claim_intent = claim_intent_opt.expect("anchored guarantor claim must stage L2 intent");
-        assert_eq!(claim_intent.entries.len(), 2, "partial claim must cover split + claim hops");
+        assert_eq!(
+            claim_intent.entries.len(),
+            2,
+            "partial claim must cover split + claim hops"
+        );
         let change_id = claim_intent
             .created_change_local_id
             .clone()

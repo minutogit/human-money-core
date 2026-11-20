@@ -650,32 +650,22 @@ impl Wallet {
                 .map(|v| *v.public_key());
             let has_creator_replacement = sender_pk.is_some_and(|spk| {
                 received_vouchers.iter().any(|v| {
-                    v.creator_profile
-                        .id
-                        .as_deref()
-                        .and_then(|cid| {
-                            crate::services::crypto::ValidatedUserId::parse(cid)
-                                .ok()
-                                .map(|v| *v.public_key())
-                        })
-                        == Some(spk)
+                    v.creator_profile.id.as_deref().and_then(|cid| {
+                        crate::services::crypto::ValidatedUserId::parse(cid)
+                            .ok()
+                            .map(|v| *v.public_key())
+                    }) == Some(spk)
                 })
             });
             if has_creator_replacement {
                 let mut archived_ids = Vec::new();
                 for (lid, inst) in self.voucher_store.vouchers.iter_mut() {
                     if inst.voucher.voucher_id == old_vid
-                        && inst
-                            .voucher
-                            .creator_profile
-                            .id
-                            .as_deref()
-                            .and_then(|cid| {
-                                crate::services::crypto::ValidatedUserId::parse(cid)
-                                    .ok()
-                                    .map(|v| *v.public_key())
-                            })
-                            == sender_pk
+                        && inst.voucher.creator_profile.id.as_deref().and_then(|cid| {
+                            crate::services::crypto::ValidatedUserId::parse(cid)
+                                .ok()
+                                .map(|v| *v.public_key())
+                        }) == sender_pk
                     {
                         inst.status = VoucherStatus::Archived;
                         archived_ids.push(lid.clone());
@@ -857,12 +847,12 @@ impl Wallet {
             if self.active_gossip.quarantine_direct_queue.len() >= MAX_QUARANTINE_DIRECT_QUEUE {
                 self.active_gossip.quarantine_direct_queue.remove(0);
             }
-            self.active_gossip
-                .quarantine_direct_queue
-                .push(crate::models::conflict::QuarantineEntry {
+            self.active_gossip.quarantine_direct_queue.push(
+                crate::models::conflict::QuarantineEntry {
                     pair: [p0, p1],
                     sent_to: Vec::new(),
-                });
+                },
+            );
         }
     }
 
@@ -922,10 +912,8 @@ impl Wallet {
         }
 
         // Attempt direct SST V4 offender attribution if both spends are present.
-        let eph_bytes = crate::services::crypto::decode_bs58_fixed::<32>(
-            &local_fp.sender_ephemeral_pub,
-            "eph",
-        );
+        let eph_bytes =
+            crate::services::crypto::decode_bs58_fixed::<32>(&local_fp.sender_ephemeral_pub, "eph");
         let offender_id = if let Ok(eph) = eph_bytes
             && let Ok(pt) = crate::services::trap_manager::extract_sst_identity(
                 &ds_tag_str,
@@ -1637,8 +1625,13 @@ impl Wallet {
         use_privacy_mode: Option<bool>,
         notes: Option<String>,
         mode: L2TransferMode,
-    ) -> Result<(CreateBundleResult, Option<crate::models::l2_intent::L2SendIntent>), VoucherCoreError>
-    {
+    ) -> Result<
+        (
+            CreateBundleResult,
+            Option<crate::models::l2_intent::L2SendIntent>,
+        ),
+        VoucherCoreError,
+    > {
         let mut temp_wallet = self.clone();
         let instance = temp_wallet
             .voucher_store
@@ -2587,8 +2580,7 @@ impl Wallet {
             };
             let new_voucher =
                 temp_wallet.create_new_voucher(identity, standard, standard_hash, data)?;
-            let new_local_id =
-                Self::calculate_local_instance_id(&new_voucher, &identity.user_id)?;
+            let new_local_id = Self::calculate_local_instance_id(&new_voucher, &identity.user_id)?;
 
             let is_new_active = temp_wallet
                 .voucher_store
@@ -2596,59 +2588,59 @@ impl Wallet {
                 .get(&new_local_id)
                 .is_some_and(|inst| matches!(inst.status, VoucherStatus::Active));
 
-            let (bundle_id_opt, bundle_bytes_opt, intent_id_opt, status) =
-                if is_new_active && !same_did(&approved.claimant_did, &identity.user_id) {
-                    let validated_claimant =
-                        crate::services::crypto::ValidatedUserId::parse(&approved.claimant_did)?;
-                    let (bundle_res, mut intents) = temp_wallet
-                        .execute_multi_transfer_and_bundle_inner(
-                            identity,
-                            &std_map,
-                            MultiTransferRequest {
-                                recipient_id: validated_claimant.into_string(),
-                                sources: vec![super::types::SourceTransfer {
-                                    local_instance_id: new_local_id.clone(),
-                                    amount_to_send: approved.approved_amount.clone(),
-                                }],
-                                notes: Some(format!("swap:{}", approved.voucher_id)),
-                                sender_profile_name: None,
-                                use_privacy_mode: None,
-                                wot_sync_json: None,
-                                contact_card_json: None,
-                            },
-                            None,
-                            l2_mode,
-                        )?;
-                    let intent_id = intents.first().map(|i| i.local_instance_id.clone());
-                    let st = if intent_id.is_some()
-                        && matches!(l2_mode, L2TransferMode::DurableIntent(_))
-                    {
+            let (bundle_id_opt, bundle_bytes_opt, intent_id_opt, status) = if is_new_active
+                && !same_did(&approved.claimant_did, &identity.user_id)
+            {
+                let validated_claimant =
+                    crate::services::crypto::ValidatedUserId::parse(&approved.claimant_did)?;
+                let (bundle_res, mut intents) = temp_wallet
+                    .execute_multi_transfer_and_bundle_inner(
+                        identity,
+                        &std_map,
+                        MultiTransferRequest {
+                            recipient_id: validated_claimant.into_string(),
+                            sources: vec![super::types::SourceTransfer {
+                                local_instance_id: new_local_id.clone(),
+                                amount_to_send: approved.approved_amount.clone(),
+                            }],
+                            notes: Some(format!("swap:{}", approved.voucher_id)),
+                            sender_profile_name: None,
+                            use_privacy_mode: None,
+                            wot_sync_json: None,
+                            contact_card_json: None,
+                        },
+                        None,
+                        l2_mode,
+                    )?;
+                let intent_id = intents.first().map(|i| i.local_instance_id.clone());
+                let st =
+                    if intent_id.is_some() && matches!(l2_mode, L2TransferMode::DurableIntent(_)) {
                         crate::services::dead_quorum_swap::DeadQuorumSwapStatus::PendingL2Lock
                     } else {
                         crate::services::dead_quorum_swap::DeadQuorumSwapStatus::Completed
                     };
-                    staged_intents.append(&mut intents);
-                    (
-                        Some(bundle_res.bundle_id),
-                        Some(bundle_res.bundle_bytes),
-                        intent_id,
-                        st,
-                    )
-                } else if !is_new_active {
-                    (
+                staged_intents.append(&mut intents);
+                (
+                    Some(bundle_res.bundle_id),
+                    Some(bundle_res.bundle_bytes),
+                    intent_id,
+                    st,
+                )
+            } else if !is_new_active {
+                (
                         None,
                         None,
                         None,
                         crate::services::dead_quorum_swap::DeadQuorumSwapStatus::AwaitingGuarantorSignatures,
                     )
-                } else {
-                    (
-                        None,
-                        None,
-                        None,
-                        crate::services::dead_quorum_swap::DeadQuorumSwapStatus::Completed,
-                    )
-                };
+            } else {
+                (
+                    None,
+                    None,
+                    None,
+                    crate::services::dead_quorum_swap::DeadQuorumSwapStatus::Completed,
+                )
+            };
 
             let record = crate::services::dead_quorum_swap::DeadQuorumSwapRecord {
                 claimant_did: approved.claimant_did.clone(),

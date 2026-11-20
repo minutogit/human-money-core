@@ -30,9 +30,7 @@ impl Wallet {
                 && (intent.terminal_resolution.is_none()
                     || matches!(
                         intent.terminal_resolution,
-                        Some(
-                            crate::models::l2_intent::IntentTerminalResolution::Conflicted { .. }
-                        )
+                        Some(crate::models::l2_intent::IntentTerminalResolution::Conflicted { .. })
                     ))
         }) {
             return Err(invalid(

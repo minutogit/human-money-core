@@ -324,11 +324,11 @@ impl AppService {
         }
 
         match session_cache {
-            Some(cache) if cache.is_expired() => Err(crate::Error::App(
-                crate::error::AppError::SessionExpired {
+            Some(cache) if cache.is_expired() => {
+                Err(crate::Error::App(crate::error::AppError::SessionExpired {
                     reason: "Session timed out. Please provide password.".to_string(),
-                },
-            )),
+                }))
+            }
             Some(cache) if cache.granted_mode.satisfies(required) => Ok(()),
             Some(cache) => Err(crate::Error::App(
                 crate::error::AppError::InsufficientAccessMode {

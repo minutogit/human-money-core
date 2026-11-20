@@ -6,10 +6,7 @@ use crate::{
         AnchorManifest, CheckoutReleaseVerdict, DurablePurchaseBinding, L2ProcessingOutcome,
         LockEntry, LockPubKey, LockReceipt, ServerEntry, SyncLockBatchRequest,
     },
-    services::{
-        bundle_processor, l2_gateway,
-        voucher_validation::StandardRegistry,
-    },
+    services::{bundle_processor, l2_gateway, voucher_validation::StandardRegistry},
 };
 use humoco_proto::{derive_slot, retention_covers};
 use rand_core::{OsRng, RngCore};
@@ -476,7 +473,10 @@ impl AppService {
         build_companions: F,
     ) -> Result<CheckoutCompletion, Error>
     where
-        F: FnOnce(&crate::wallet::ProcessBundleResult, &crate::wallet::Wallet) -> Result<Vec<(String, Vec<u8>)>, Error>,
+        F: FnOnce(
+            &crate::wallet::ProcessBundleResult,
+            &crate::wallet::Wallet,
+        ) -> Result<Vec<(String, Vec<u8>)>, Error>,
     {
         if bundle_data.len() > crate::services::bundle_processor::MAX_CONTAINER_BYTES {
             return Err(invalid("purchase bundle too large"));
@@ -619,9 +619,10 @@ impl AppService {
                     Ok(companions) if companions.is_empty() => {
                         TransactionOutcome::Commit((true, eval_outcome))
                     }
-                    Ok(companions) => {
-                        TransactionOutcome::CommitWithCompanionBlobs((true, eval_outcome), companions)
-                    }
+                    Ok(companions) => TransactionOutcome::CommitWithCompanionBlobs(
+                        (true, eval_outcome),
+                        companions,
+                    ),
                     Err(e) => TransactionOutcome::Rollback(e),
                 }
             })?;
@@ -1279,26 +1280,46 @@ mod tests {
         // Receiver first receives bundle as Active (like PoST before L2 check), then records upstream conflict.
         let recv = fix
             .receiver
-            .receive_bundle(&bundle_bob, &fix.standards, None, Some(fix.receiver_pw), false)
+            .receive_bundle(
+                &bundle_bob,
+                &fix.standards,
+                None,
+                Some(fix.receiver_pw),
+                false,
+            )
             .unwrap();
         let recv_local_id = recv.involved_vouchers[0].clone();
         assert_eq!(
             fix.receiver
-                .with_wallet(|w| w.get_voucher_instance(&recv_local_id).unwrap().status.clone())
+                .with_wallet(|w| w
+                    .get_voucher_instance(&recv_local_id)
+                    .unwrap()
+                    .status
+                    .clone())
                 .unwrap(),
             crate::wallet::instance::VoucherStatus::Active
         );
 
         let recorded = fix
             .receiver
-            .record_checkout_upstream_conflict(&bundle_bob, &competing_entry, 0, Some(fix.receiver_pw))
+            .record_checkout_upstream_conflict(
+                &bundle_bob,
+                &competing_entry,
+                0,
+                Some(fix.receiver_pw),
+            )
             .unwrap();
         assert!(recorded);
 
         // Quarantined immediately, cannot spend, and Victim proof also blocks spend directly.
         let status_after = fix
             .receiver
-            .with_wallet(|w| w.get_voucher_instance(&recv_local_id).unwrap().status.clone())
+            .with_wallet(|w| {
+                w.get_voucher_instance(&recv_local_id)
+                    .unwrap()
+                    .status
+                    .clone()
+            })
             .unwrap();
         assert!(matches!(
             status_after,
@@ -1338,8 +1359,12 @@ mod tests {
             .receiver
             .with_wallet_and_identity(|w, id| {
                 let mut w_clone = w.clone();
-                w_clone.voucher_store.vouchers.get_mut(&recv_local_id).unwrap().status =
-                    crate::wallet::instance::VoucherStatus::Active;
+                w_clone
+                    .voucher_store
+                    .vouchers
+                    .get_mut(&recv_local_id)
+                    .unwrap()
+                    .status = crate::wallet::instance::VoucherStatus::Active;
                 w_clone.execute_guarantor_claim(
                     id,
                     &fix.standard,
@@ -1468,7 +1493,11 @@ mod tests {
                 Some(fix.receiver_pw),
                 false,
                 None,
-                |_, _| Err(Error::Storage(crate::StorageError::InvalidDataBlockName { name: "fail".into() })),
+                |_, _| {
+                    Err(Error::Storage(crate::StorageError::InvalidDataBlockName {
+                        name: "fail".into(),
+                    }))
+                },
             )
             .unwrap_err();
         assert!(matches!(rollback_err, Error::Storage(_)));
@@ -1496,7 +1525,12 @@ mod tests {
                 Some(fix.receiver_pw),
                 false,
                 Some(&bogus_ev),
-                |res, _| Ok(vec![("recv_hist".to_string(), res.header.bundle_id.as_bytes().to_vec())]),
+                |res, _| {
+                    Ok(vec![(
+                        "recv_hist".to_string(),
+                        res.header.bundle_id.as_bytes().to_vec(),
+                    )])
+                },
             )
             .unwrap_err();
         assert!(matches!(
@@ -1529,7 +1563,12 @@ mod tests {
                 Some(fix.receiver_pw),
                 false,
                 Some(&ev),
-                |res, _| Ok(vec![("recv_hist".to_string(), res.header.bundle_id.as_bytes().to_vec())]),
+                |res, _| {
+                    Ok(vec![(
+                        "recv_hist".to_string(),
+                        res.header.bundle_id.as_bytes().to_vec(),
+                    )])
+                },
             )
             .unwrap();
         let recv_id = &proc.involved_vouchers[0];
@@ -1537,7 +1576,10 @@ mod tests {
             .receiver
             .with_wallet(|w| w.get_voucher_instance(recv_id).unwrap().status.clone())
             .unwrap();
-        assert!(matches!(status, crate::wallet::instance::VoucherStatus::Quarantined { .. }));
+        assert!(matches!(
+            status,
+            crate::wallet::instance::VoucherStatus::Quarantined { .. }
+        ));
         assert_eq!(
             fix.receiver
                 .load_encrypted_data("recv_hist", Some(fix.receiver_pw))

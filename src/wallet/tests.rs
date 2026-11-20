@@ -679,7 +679,9 @@ fn sst_guard_equivocation_with_same_id_survives_proof_creation_and_import() {
 fn test_forged_prefix_and_checksum_rejected_at_transfer_claim_and_container_boundaries() {
     use crate::L2TransferMode;
     use crate::models::profile::PublicProfile;
-    use crate::models::secure_container::{ContainerConfig, PayloadType, PrivacyMode, SecureContainer};
+    use crate::models::secure_container::{
+        ContainerConfig, PayloadType, PrivacyMode, SecureContainer,
+    };
     use crate::models::voucher::Voucher;
     use crate::services::crypto::create_user_id;
     use crate::test_utils::{FREETALER_STANDARD, MINUTO_STANDARD, add_voucher_to_wallet};

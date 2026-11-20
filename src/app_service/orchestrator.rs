@@ -315,8 +315,7 @@ impl TransactionOrchestrator {
         }
         let persistence = (|| -> Result<(), crate::Error> {
             const MAX_COMPANION_BATCH_BYTES: usize = 16 * 1024 * 1024;
-            let total_companion_bytes: usize =
-                companion_blobs.iter().map(|(_, b)| b.len()).sum();
+            let total_companion_bytes: usize = companion_blobs.iter().map(|(_, b)| b.len()).sum();
             if total_companion_bytes > MAX_COMPANION_BATCH_BYTES {
                 return Err(crate::Error::Storage(
                     crate::storage::StorageError::InvalidFormat(format!(
@@ -648,7 +647,9 @@ mod tests {
             .save_encrypted_data("h9_test_key", b"value", Some(pw))
             .unwrap();
         assert_eq!(
-            service.load_encrypted_data("h9_test_key", Some(pw)).unwrap(),
+            service
+                .load_encrypted_data("h9_test_key", Some(pw))
+                .unwrap(),
             b"value"
         );
     }

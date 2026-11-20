@@ -1841,7 +1841,9 @@ signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevgg
 
         crate::storage::file_storage::inject_write_fault_once("seal.enc");
 
-        let err = app.save_encrypted_data("alpha", b"mutated", None).unwrap_err();
+        let err = app
+            .save_encrypted_data("alpha", b"mutated", None)
+            .unwrap_err();
         assert!(matches!(err, Error::Storage(_)));
 
         assert_eq!(app.load_encrypted_data("alpha", None).unwrap(), b"v1b");

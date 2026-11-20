@@ -12,9 +12,7 @@
 //!     [`VoucherStatus::Archived`].
 
 use crate::error::VoucherCoreError;
-use crate::models::layer2_api::{
-    AnchorManifest, ObservedSlotState, VoucherReconciliationResult,
-};
+use crate::models::layer2_api::{AnchorManifest, ObservedSlotState, VoucherReconciliationResult};
 use crate::models::profile::UserIdentity;
 use crate::services::l2_gateway;
 use crate::wallet::Wallet;

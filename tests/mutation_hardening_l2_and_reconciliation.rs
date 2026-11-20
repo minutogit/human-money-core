@@ -884,8 +884,9 @@ fn test_k1_observed_slot_state_quorum_404_coverage_and_geometry() {
     let (mut app, _) =
         test_utils::setup_service_with_profile(dir.path(), &ACTORS.alice, "Alice", pw);
     let fix = setup_pos_fixture(&dir.path().join("f"));
-    let standard_str =
-        human_money_core::test_utils::generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+    let standard_str = human_money_core::test_utils::generate_signed_standard_toml(
+        "voucher_standards/freetaler_v1/standard.toml",
+    );
     let alice_id = app.with_wallet(|w| w.get_user_id().to_string()).unwrap();
 
     app.register_l2_anchor_template(fix.manifest.clone(), Vec::new(), Some(pw))
@@ -959,7 +960,10 @@ fn test_k1_observed_slot_state_quorum_404_coverage_and_geometry() {
         let res = app
             .reconcile_voucher_state(&local_id, invalid, None, 0, Some(pw))
             .unwrap();
-        assert!(matches!(res, VoucherReconciliationResult::Inconclusive { .. }));
+        assert!(matches!(
+            res,
+            VoucherReconciliationResult::Inconclusive { .. }
+        ));
     }
 
     // 2/3 and 3/3 cleanly verify UnspentSafe.

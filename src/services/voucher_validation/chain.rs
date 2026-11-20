@@ -78,14 +78,12 @@ pub fn validate_privacy_mode(
                         .into());
                     }
                     Some(id) => {
-                        crate::services::crypto::ValidatedUserId::parse_exact(id).map_err(
-                            |e| {
-                                ValidationError::InvalidTransaction(format!(
-                                    "Transaction {} has invalid public sender_id '{}': {}",
-                                    tx.t_id, id, e
-                                ))
-                            },
-                        )?;
+                        crate::services::crypto::ValidatedUserId::parse_exact(id).map_err(|e| {
+                            ValidationError::InvalidTransaction(format!(
+                                "Transaction {} has invalid public sender_id '{}': {}",
+                                tx.t_id, id, e
+                            ))
+                        })?;
                     }
                 }
                 if tx.recipient_id == crate::models::voucher::ANONYMOUS_ID {

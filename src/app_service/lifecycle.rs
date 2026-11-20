@@ -25,7 +25,11 @@ fn write_profiles_index_atomic(base_dir: &Path, json: &str) -> Result<(), Error>
     let index_path = base_dir.join(PROFILES_INDEX_FILE);
     let mut nonce_bytes = [0u8; 16];
     OsRng.fill_bytes(&mut nonce_bytes);
-    let tmp_path = base_dir.join(format!("{}.tmp.{}", PROFILES_INDEX_FILE, hex::encode(nonce_bytes)));
+    let tmp_path = base_dir.join(format!(
+        "{}.tmp.{}",
+        PROFILES_INDEX_FILE,
+        hex::encode(nonce_bytes)
+    ));
     {
         let mut tmp_file = OpenOptions::new()
             .write(true)
@@ -70,7 +74,10 @@ impl AppService {
                 if storage.user_storage_path == target {
                     return true;
                 }
-                match (storage.user_storage_path.canonicalize(), target.canonicalize()) {
+                match (
+                    storage.user_storage_path.canonicalize(),
+                    target.canonicalize(),
+                ) {
                     (Ok(a), Ok(b)) => a == b,
                     _ => false,
                 }
@@ -1193,7 +1200,9 @@ mod tests {
             .unwrap();
         held_file.try_lock().unwrap();
 
-        let lock_err = app.delete_profile(&profile.folder_name, "pw123").unwrap_err();
+        let lock_err = app
+            .delete_profile(&profile.folder_name, "pw123")
+            .unwrap_err();
         assert!(matches!(lock_err, Error::Storage(_)));
         assert!(dir.path().join(&profile.folder_name).exists());
         assert!(app.is_wallet_unlocked());
