@@ -6,13 +6,15 @@
 //! - **Tier 2 (Static 605-byte Sync Lock Reads):** Queries `<read_url>/<YYYY-QN>/<bucket>/<file_S>.lock`
 //!   for the voucher's next outgoing spend slot (`derive_slot(anchor_id, outgoing_ds_tag)`) or
 //!   historical hop slots.
-//!   - `None` (HTTP 404): No successor lock exists on committee storage; voucher output stays safe.
-//!   - `Some(entry)` (HTTP 200, 605 bytes): Verifies `LockEntry` proof & AEAD payload against
+//!   - `ConfirmedEmpty` (quorum-covering HTTP 404 responses): No successor lock exists; safe to use.
+//!   - `Entry(entry)` (HTTP 200, 605 bytes): Verifies `LockEntry` proof & AEAD payload against
 //!     `(anchor_id, expected_outgoing_ds_tag, expected_holder_pub)` before transitioning to
 //!     [`VoucherStatus::Archived`].
 
 use crate::error::VoucherCoreError;
-use crate::models::layer2_api::{AnchorManifest, LockEntry, VoucherReconciliationResult};
+use crate::models::layer2_api::{
+    AnchorManifest, ObservedSlotState, VoucherReconciliationResult,
+};
 use crate::models::profile::UserIdentity;
 use crate::services::l2_gateway;
 use crate::wallet::Wallet;
@@ -28,6 +30,7 @@ pub struct VoucherLockReadTarget {
     pub anchor_id: [u8; 32],
     pub ds_tag: [u8; 32],
     pub slot: [u8; 32],
+    pub threshold: u16,
     /// Per-server static read paths relative to `read_url`: `<YYYY-QN>/<bucket_hex>/<file_S_hex>.lock`.
     pub server_paths: Vec<(humoco_proto::ServerEntry, String)>,
 }
@@ -114,17 +117,18 @@ impl Wallet {
             anchor_id,
             ds_tag,
             slot,
+            threshold: u16::from(manifest_ref.threshold),
             server_paths,
         })
     }
 
-    /// Reconciles an individual voucher's status against an observed 605-byte successor `LockEntry`
-    /// read from the voucher's next outgoing spend slot (`None` if all servers returned 404).
+    /// Reconciles an individual voucher's status against an observed Sync Lock slot state
+    /// read from the voucher's next outgoing spend slot.
     pub fn reconcile_voucher_state(
         &mut self,
         identity: &UserIdentity,
         voucher_id_or_local_id: &str,
-        successor_entry: Option<&LockEntry>,
+        observed_slot: ObservedSlotState<'_>,
         anchor_manifest: Option<&AnchorManifest>,
         pow_base_bits: u32,
     ) -> Result<VoucherReconciliationResult, VoucherCoreError> {
@@ -138,9 +142,20 @@ impl Wallet {
             .map(|(k, v)| (k.clone(), v.clone()))
             .ok_or_else(|| VoucherCoreError::VoucherNotFound(voucher_id_or_local_id.to_string()))?;
 
-        match successor_entry {
-            None => Ok(VoucherReconciliationResult::UnspentSafe),
-            Some(entry) => {
+        match observed_slot {
+            ObservedSlotState::ConfirmedEmpty {
+                responded_404,
+                total_servers,
+                threshold,
+            } => match ObservedSlotState::verify_quorum_404_coverage(
+                responded_404,
+                total_servers,
+                threshold,
+            ) {
+                Ok(()) => Ok(VoucherReconciliationResult::UnspentSafe),
+                Err(reason) => Ok(VoucherReconciliationResult::Inconclusive { reason }),
+            },
+            ObservedSlotState::Entry(entry) => {
                 let anchor_id = instance.voucher.layer2_anchor.ok_or_else(|| {
                     VoucherCoreError::Validation(crate::error::ValidationError::SecurityViolation(
                         "offline N=0 voucher cannot reconcile Sync Lock entry".into(),
@@ -206,14 +221,14 @@ impl Wallet {
         }
     }
 
-    /// Reconciles a historical hop (`hop_index < voucher.transactions.len()`) against a stored
-    /// 605-byte `LockEntry` from a Sync Lock server. If a valid competing `child_lock` is found on
+    /// Reconciles a historical hop (`hop_index < voucher.transactions.len()`) against an observed
+    /// Sync Lock slot state from its committee. If a valid competing `child_lock` is found on
     /// that slot, quarantines the voucher and returns `ConflictDetected`.
     pub fn reconcile_voucher_hop_entry(
         &mut self,
         voucher_id_or_local_id: &str,
         hop_index: usize,
-        observed_entry: Option<&LockEntry>,
+        observed_slot: ObservedSlotState<'_>,
         anchor_manifest: Option<&AnchorManifest>,
         pow_base_bits: u32,
     ) -> Result<VoucherReconciliationResult, VoucherCoreError> {
@@ -227,8 +242,22 @@ impl Wallet {
             .map(|(k, v)| (k.clone(), v.clone()))
             .ok_or_else(|| VoucherCoreError::VoucherNotFound(voucher_id_or_local_id.to_string()))?;
 
-        let Some(entry) = observed_entry else {
-            return Ok(VoucherReconciliationResult::UnspentSafe);
+        let entry = match observed_slot {
+            ObservedSlotState::ConfirmedEmpty {
+                responded_404,
+                total_servers,
+                threshold,
+            } => {
+                return match ObservedSlotState::verify_quorum_404_coverage(
+                    responded_404,
+                    total_servers,
+                    threshold,
+                ) {
+                    Ok(()) => Ok(VoucherReconciliationResult::UnspentSafe),
+                    Err(reason) => Ok(VoucherReconciliationResult::Inconclusive { reason }),
+                };
+            }
+            ObservedSlotState::Entry(e) => e,
         };
         let anchor_id = instance.voucher.layer2_anchor.ok_or_else(|| {
             VoucherCoreError::Validation(crate::error::ValidationError::SecurityViolation(

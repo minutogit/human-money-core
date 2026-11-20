@@ -52,6 +52,14 @@ pub(crate) const ACTIVE_GOSSIP_FILE_NAME: &str = "active_gossip.enc";
 pub(crate) const SEAL_FILE_NAME: &str = "seal.enc";
 pub(crate) const EVENTS_DIR_NAME: &str = "events";
 
+pub(crate) fn read_file_if_exists(path: &Path) -> Result<Option<Vec<u8>>, StorageError> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(StorageError::from(err)),
+    }
+}
+
 /// Private module to encapsulate Serde logic for Base64 encoding of vectors.
 pub(crate) mod base64_serde {
     use super::*;
@@ -206,10 +214,8 @@ impl FileStorage {
     /// Loads the `ProfileStorageContainer` to access the key metadata.
     pub(crate) fn load_profile_container(&self) -> Result<ProfileStorageContainer, StorageError> {
         let profile_path = self.user_storage_path.join(PROFILE_FILE_NAME);
-        if !profile_path.exists() {
-            return Err(StorageError::NotFound);
-        }
-        let container_bytes = fs::read(profile_path)?;
+        let container_bytes =
+            read_file_if_exists(&profile_path)?.ok_or(StorageError::NotFound)?;
         serde_json::from_slice(&container_bytes)
             .map_err(|e| StorageError::InvalidFormat(e.to_string()))
     }
@@ -217,10 +223,9 @@ impl FileStorage {
     /// Loads the optional `.secondary_auth.json` sidecar if present on disk.
     pub(crate) fn load_secondary_slot(&self) -> Result<Option<SecondaryKeySlot>, StorageError> {
         let slot_path = self.user_storage_path.join(SECONDARY_AUTH_FILE_NAME);
-        if !slot_path.exists() {
+        let Some(bytes) = read_file_if_exists(&slot_path)? else {
             return Ok(None);
-        }
-        let bytes = fs::read(slot_path)?;
+        };
         let slot: SecondaryKeySlot = serde_json::from_slice(&bytes)
             .map_err(|e| StorageError::InvalidFormat(e.to_string()))?;
         Ok(Some(slot))
@@ -561,10 +566,6 @@ impl FileStorage {
         &self,
         auth: &AuthMethod,
     ) -> Result<(UserProfile, VoucherStore, UserIdentity), StorageError> {
-        if !self.user_storage_path.exists() {
-            return Err(StorageError::NotFound);
-        }
-
         // Recovery is performed by the guarded AppService entry points before loading.
         // Reject malformed counters here as well; the counter does not select file versions.
         self.read_generation()?;
@@ -572,7 +573,8 @@ impl FileStorage {
         let profile_path = self.user_storage_path.join(PROFILE_FILE_NAME);
         let store_path = self.user_storage_path.join(VOUCHER_STORE_FILE_NAME);
 
-        let profile_container_bytes = fs::read(profile_path)?;
+        let profile_container_bytes =
+            read_file_if_exists(&profile_path)?.ok_or(StorageError::NotFound)?;
         let profile_container: ProfileStorageContainer =
             serde_json::from_slice(&profile_container_bytes)
                 .map_err(|e| StorageError::InvalidFormat(e.to_string()))?;
@@ -665,8 +667,7 @@ impl FileStorage {
         };
 
         // Load the VoucherStore.
-        let store = if store_path.exists() {
-            let store_container_bytes = fs::read(store_path)?;
+        let store = if let Some(store_container_bytes) = read_file_if_exists(&store_path)? {
 
             let expected_hash = profile_container
                 .store_binding_hash
@@ -749,7 +750,8 @@ impl FileStorage {
             signing_key_bytes: identity.signing_key.to_bytes().to_vec(),
         };
 
-        if !profile_path.exists() {
+        match read_file_if_exists(&profile_path)? {
+            None => {
             // Initial save: Generate all keys and salts.
             let mut new_file_key = [0u8; KEY_SIZE];
             OsRng.fill_bytes(&mut new_file_key);
@@ -846,10 +848,10 @@ impl FileStorage {
                 // Bound to the store generation below (HMSEC-SA05-04).
                 store_binding_hash: None,
             };
-        } else {
-            // Update an existing wallet: Load container, decrypt key, and encrypt new payload.
-            // Mnemonic vault fields remain untouched on disk so Secondary sessions never overwrite them.
-            let existing_container_bytes = fs::read(&profile_path)?;
+            }
+            Some(existing_container_bytes) => {
+                // Update an existing wallet: Load container, decrypt key, and encrypt new payload.
+                // Mnemonic vault fields remain untouched on disk so Secondary sessions never overwrite them.
             let mut existing_container: ProfileStorageContainer =
                 serde_json::from_slice(&existing_container_bytes)
                     .map_err(|e| StorageError::InvalidFormat(e.to_string()))?;
@@ -878,6 +880,7 @@ impl FileStorage {
                 reason: e.to_string(),
             })?;
             profile_container = existing_container;
+            }
         }
 
         // Save the VoucherStore.
@@ -936,11 +939,8 @@ impl FileStorage {
             return Err(StorageError::EmptyPassword);
         }
         let profile_path = self.user_storage_path.join(PROFILE_FILE_NAME);
-        if !profile_path.exists() {
-            return Err(StorageError::NotFound);
-        }
-
-        let container_bytes = fs::read(&profile_path)?;
+        let container_bytes =
+            read_file_if_exists(&profile_path)?.ok_or(StorageError::NotFound)?;
         let mut container: ProfileStorageContainer = serde_json::from_slice(&container_bytes)
             .map_err(|e| StorageError::InvalidFormat(e.to_string()))?;
 
@@ -1083,15 +1083,14 @@ impl FileStorage {
         &self,
         auth: &AuthMethod,
     ) -> Result<BundleMetadataStore, StorageError> {
-        let meta_path = self.user_storage_path.join(BUNDLE_META_FILE_NAME);
-        if !meta_path.exists() {
-            // Preserve NotFound when profile is missing (original checked profile first).
-            self.get_master_key_from_auth(auth)?;
-            return Ok(BundleMetadataStore::default());
+        match self.load_encrypted_payload::<BundleMetadataStore>(BUNDLE_META_FILE_NAME, auth)? {
+            Some(meta) => Ok(meta),
+            None => {
+                // Preserve NotFound / auth checks when profile is missing or credentials are wrong.
+                self.get_master_key_from_auth(auth)?;
+                Ok(BundleMetadataStore::default())
+            }
         }
-        Ok(self
-            .load_encrypted_payload::<BundleMetadataStore>(BUNDLE_META_FILE_NAME, auth)?
-            .unwrap_or_default())
     }
 
     pub fn save_bundle_metadata(
@@ -1103,14 +1102,13 @@ impl FileStorage {
     }
 
     pub fn load_proofs(&self, auth: &AuthMethod) -> Result<ProofStore, StorageError> {
-        let proof_path = self.user_storage_path.join(PROOF_STORE_FILE_NAME);
-        if !proof_path.exists() {
-            self.get_master_key_from_auth(auth)?;
-            return Ok(ProofStore::default());
+        match self.load_encrypted_payload::<ProofStore>(PROOF_STORE_FILE_NAME, auth)? {
+            Some(proofs) => Ok(proofs),
+            None => {
+                self.get_master_key_from_auth(auth)?;
+                Ok(ProofStore::default())
+            }
         }
-        Ok(self
-            .load_encrypted_payload::<ProofStore>(PROOF_STORE_FILE_NAME, auth)?
-            .unwrap_or_default())
     }
 
     pub fn save_proofs(
@@ -1121,7 +1119,7 @@ impl FileStorage {
         if proof_store.proofs.is_empty() {
             self.get_master_key_from_auth(auth)?;
             let proof_path = self.user_storage_path.join(PROOF_STORE_FILE_NAME);
-            if proof_path.exists() {
+            if proof_path.try_exists()? {
                 self.remove_durable(PROOF_STORE_FILE_NAME)?;
             }
             return Ok(());
@@ -1180,10 +1178,7 @@ impl FileStorage {
     ) -> Result<Vec<u8>, StorageError> {
         let master_key = self.get_master_key_from_auth(auth)?;
         let path = self.user_storage_path.join(filename);
-        if !path.exists() {
-            return Err(StorageError::NotFound);
-        }
-        let ciphertext = fs::read(&path).map_err(StorageError::from)?;
+        let ciphertext = read_file_if_exists(&path)?.ok_or(StorageError::NotFound)?;
         crypto::decrypt_data(&master_key, &ciphertext)
             .map_err(|_| StorageError::AuthenticationFailed)
     }
@@ -1260,10 +1255,11 @@ impl FileStorage {
 
     pub fn read_generation(&self) -> Result<u64, StorageError> {
         let path = self.user_storage_path.join(".wallet.generation");
-        if !path.exists() {
+        let Some(bytes) = read_file_if_exists(&path)? else {
             return Ok(0);
-        }
-        let content = fs::read_to_string(&path)?;
+        };
+        let content = String::from_utf8(bytes)
+            .map_err(|e| StorageError::InvalidFormat(format!("Invalid UTF-8 in generation counter: {}", e)))?;
         let gen_count = content.trim().parse::<u64>().map_err(|e| {
             StorageError::InvalidFormat(format!("Failed to parse generation counter: {}", e))
         })?;
@@ -1364,7 +1360,7 @@ impl FileStorage {
         // Proofs (may be empty → delete file if present, matching save_proofs semantics)
         if wallet.proof_store.proofs.is_empty() {
             let proof_path = self.user_storage_path.join(PROOF_STORE_FILE_NAME);
-            if proof_path.exists() {
+            if proof_path.try_exists()? {
                 self.remove_durable(PROOF_STORE_FILE_NAME)?;
             }
         } else {
@@ -1434,11 +1430,9 @@ impl FileStorage {
         let path = self
             .user_storage_path
             .join(crate::models::storage_integrity::INTEGRITY_FILE_NAME);
-        if !path.exists() {
+        let Some(json) = read_file_if_exists(&path)? else {
             return Ok(None);
-        }
-
-        let json = fs::read(path)?;
+        };
         let record = serde_json::from_slice(&json)
             .map_err(|e| StorageError::InvalidFormat(e.to_string()))?;
 

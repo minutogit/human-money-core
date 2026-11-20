@@ -7,7 +7,9 @@
 
 use ed25519_dalek::{Signer, SigningKey};
 use human_money_core::VoucherCoreError;
-use human_money_core::models::layer2_api::{L2ProcessingOutcome, VoucherReconciliationResult};
+use human_money_core::models::layer2_api::{
+    L2ProcessingOutcome, ObservedSlotState, VoucherReconciliationResult,
+};
 use human_money_core::models::profile::PublicProfile;
 use human_money_core::models::seal::calculate_voucher_merkle_root;
 use human_money_core::models::voucher::{NewVoucherData, ValueDefinition, Voucher};
@@ -265,7 +267,7 @@ fn test_wallet_backup_restore_reconciles_already_spent_voucher_via_status_query(
         .reconcile_voucher_state(
             &identity,
             &local_id,
-            Some(&successor_entry),
+            ObservedSlotState::Entry(&successor_entry),
             Some(&manifest),
             0,
         )
@@ -345,7 +347,7 @@ fn test_wallet_prevents_accidental_double_spend_after_status_detects_successor()
         .reconcile_voucher_state(
             &identity,
             &local_id,
-            Some(&successor_entry),
+            ObservedSlotState::Entry(&successor_entry),
             Some(&manifest),
             0,
         )

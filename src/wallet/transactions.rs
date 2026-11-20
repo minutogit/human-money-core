@@ -605,38 +605,11 @@ impl Wallet {
             );
 
             // Fungible currency units are summed; non-fungible items are counted as distinct certificates.
-            if standard.immutable.features.balances_are_summable {
-                let current_sum = transfer_summary
-                    .summable_amounts
-                    .entry(display_currency)
-                    .or_insert_with(|| "0.0".to_string());
-
-                let val1 = Decimal::from_str(current_sum).map_err(|e| {
-                    crate::Error::Wallet(crate::error::WalletError::InvalidAmount {
-                        reason: format!("Invalid decimal amount in summary: {}", e),
-                    })
-                })?;
-                let val2 = Decimal::from_str(&last_tx.amount).map_err(|e| {
-                    crate::Error::Wallet(crate::error::WalletError::InvalidAmount {
-                        reason: format!("Invalid decimal amount in transaction: {}", e),
-                    })
-                })?;
-
-                // SECURITY (HMC-SEC-04-01): checked_add to avoid panic on overflow.
-                let new_sum = val1.checked_add(val2).ok_or_else(|| {
-                    crate::Error::Wallet(crate::error::WalletError::AmountOverflow {
-                        details: "Amount overflow while aggregating received voucher amounts."
-                            .to_string(),
-                    })
-                })?;
-                *current_sum = new_sum.to_string();
-            } else {
-                let count = transfer_summary
-                    .countable_items
-                    .entry(display_currency)
-                    .or_insert(0);
-                *count += 1;
-            }
+            transfer_summary.add_voucher_entry(
+                display_currency,
+                &last_tx.amount,
+                standard.immutable.features.balances_are_summable,
+            )?;
 
             involved_vouchers_details.push(super::types::InvolvedVoucherInfo {
                 local_instance_id: local_id.clone(),
@@ -865,25 +838,247 @@ impl Wallet {
 
         // Propagate double-spend conflict to peers via quarantine_direct_queue (3x delivery)
         if fingerprints.len() >= 2 {
-            let p0 = fingerprints[0].clone();
-            let p1 = fingerprints[1].clone();
-            let already_enqueued = self.active_gossip.quarantine_direct_queue.iter().any(|q| {
-                (q.pair[0].t_id == p0.t_id && q.pair[1].t_id == p1.t_id)
-                    || (q.pair[0].t_id == p1.t_id && q.pair[1].t_id == p0.t_id)
-            });
-            if !already_enqueued {
-                const MAX_QUARANTINE_DIRECT_QUEUE: usize = 500;
-                if self.active_gossip.quarantine_direct_queue.len() >= MAX_QUARANTINE_DIRECT_QUEUE {
-                    self.active_gossip.quarantine_direct_queue.remove(0);
+            self.enqueue_quarantine_direct_pair(fingerprints[0].clone(), fingerprints[1].clone());
+        }
+    }
+
+    /// Enqueues a verified conflict pair into `quarantine_direct_queue` without duplicates.
+    pub(crate) fn enqueue_quarantine_direct_pair(
+        &mut self,
+        p0: crate::models::conflict::TransactionFingerprint,
+        p1: crate::models::conflict::TransactionFingerprint,
+    ) {
+        let already_enqueued = self.active_gossip.quarantine_direct_queue.iter().any(|q| {
+            (q.pair[0].t_id == p0.t_id && q.pair[1].t_id == p1.t_id)
+                || (q.pair[0].t_id == p1.t_id && q.pair[1].t_id == p0.t_id)
+        });
+        if !already_enqueued {
+            const MAX_QUARANTINE_DIRECT_QUEUE: usize = 500;
+            if self.active_gossip.quarantine_direct_queue.len() >= MAX_QUARANTINE_DIRECT_QUEUE {
+                self.active_gossip.quarantine_direct_queue.remove(0);
+            }
+            self.active_gossip
+                .quarantine_direct_queue
+                .push(crate::models::conflict::QuarantineEntry {
+                    pair: [p0, p1],
+                    sent_to: Vec::new(),
+                });
+        }
+    }
+
+    /// Canonical L2 upstream double-spend handler: records the competing fingerprint, quarantines
+    /// any matching local voucher instances deterministically (bypassing timestamp heuristics because
+    /// the Sync Lock committee already proved an upstream competing spend), stores the
+    /// `ProofOfDoubleSpend` with `ConflictRole::Victim`, and enqueues gossip propagation.
+    pub(crate) fn apply_l2_upstream_conflict_and_quarantine(
+        &mut self,
+        local_fp: crate::models::conflict::TransactionFingerprint,
+        competing_fp: crate::models::conflict::TransactionFingerprint,
+        hop_tx: &crate::models::voucher::Transaction,
+        voucher: &Voucher,
+        identity: &UserIdentity,
+    ) {
+        let ds_tag_str = competing_fp.ds_tag.clone();
+        let entry = self
+            .known_fingerprints
+            .foreign_fingerprints
+            .entry(ds_tag_str.clone())
+            .or_default();
+        if !entry
+            .iter()
+            .any(|existing| existing.t_id == competing_fp.t_id)
+        {
+            entry.push(competing_fp.clone());
+        }
+
+        // Deterministically quarantine all local voucher instances that descend from or share the
+        // conflicting hop (cannot be defeated by attacker-crafted timestamps).
+        let affected_local_ids: Vec<String> = self
+            .voucher_store
+            .vouchers
+            .iter()
+            .filter(|(_, inst)| {
+                !matches!(inst.status, VoucherStatus::Quarantined { .. })
+                    && inst.voucher.transactions.iter().any(|tx| {
+                        tx.t_id == hop_tx.t_id
+                            || tx
+                                .trap_data
+                                .as_ref()
+                                .is_some_and(|td| td.ds_tag == ds_tag_str)
+                    })
+            })
+            .map(|(lid, _)| lid.clone())
+            .collect();
+        for lid in affected_local_ids {
+            self.update_voucher_status(
+                &lid,
+                VoucherStatus::Quarantined {
+                    reason: format!(
+                        "Upstream double-spend detected via Sync Lock entry at transaction {}",
+                        hop_tx.t_id
+                    ),
+                },
+            );
+        }
+
+        // Attempt direct SST V4 offender attribution if both spends are present.
+        let eph_bytes = crate::services::crypto::decode_bs58_fixed::<32>(
+            &local_fp.sender_ephemeral_pub,
+            "eph",
+        );
+        let offender_id = if let Ok(eph) = eph_bytes
+            && let Ok(pt) = crate::services::trap_manager::extract_sst_identity(
+                &ds_tag_str,
+                &eph,
+                &local_fp,
+                &competing_fp,
+            )
+            && let Ok(pk) = ed25519_dalek::VerifyingKey::from_bytes(&pt.compress().to_bytes())
+            && let Ok(did) = crate::services::crypto::create_user_id(&pk, None)
+        {
+            did
+        } else {
+            format!("ephemeral:{}", local_fp.sender_ephemeral_pub)
+        };
+
+        let competing_tx = crate::models::voucher::Transaction {
+            t_id: competing_fp.t_id.clone(),
+            prev_hash: hop_tx.prev_hash.clone(),
+            t_type: if hop_tx.t_type == "init" {
+                "init".to_string()
+            } else {
+                "transfer".to_string()
+            },
+            sender_ephemeral_pub: Some(competing_fp.sender_ephemeral_pub.clone()),
+            layer2_signature: Some(competing_fp.layer2_signature.clone()),
+            trap_data: Some(crate::models::voucher::TrapData {
+                ds_tag: competing_fp.ds_tag.clone(),
+                trap_r: competing_fp.trap_r.clone(),
+                trap_s: competing_fp.trap_s.clone(),
+            }),
+            ..Default::default()
+        };
+        if let Ok(mut proof) = conflict_manager::create_proof_of_double_spend(
+            offender_id.clone(),
+            hop_tx.prev_hash.clone(),
+            vec![hop_tx.clone(), competing_tx],
+            voucher.valid_until.clone(),
+            identity,
+            voucher.non_redeemable_test_voucher,
+        ) {
+            proof.fingerprints = vec![local_fp.clone(), competing_fp.clone()];
+            proof.suspected_identity = if offender_id.starts_with("ephemeral:") {
+                None
+            } else {
+                Some(offender_id)
+            };
+            self.proof_store.proofs.insert(
+                proof.proof_id.clone(),
+                crate::models::conflict::ProofStoreEntry {
+                    proof,
+                    conflict_role: crate::models::conflict::ConflictRole::Victim,
+                    local_override: false,
+                    local_note: None,
+                },
+            );
+        }
+
+        self.enqueue_quarantine_direct_pair(local_fp, competing_fp);
+    }
+
+    /// Verifies a Sync Lock `LockEntry` against every anchored voucher hop in `bundle` and
+    /// applies the canonical upstream conflict + deterministic quarantine path on match.
+    pub(crate) fn verify_and_apply_competing_l2_entry_on_bundle(
+        &mut self,
+        identity: &UserIdentity,
+        bundle: &crate::models::profile::TransactionBundle,
+        conflicting_entry: &crate::models::layer2_api::LockEntry,
+        pow_base_bits: u32,
+    ) -> Result<bool, crate::Error> {
+        let creator_mig_pub = bundle
+            .anchor_manifest
+            .as_ref()
+            .map(|m| m.authority.creator_mig_pub);
+
+        for voucher in &bundle.vouchers {
+            let Some(anchor_id) = voucher.layer2_anchor else {
+                continue;
+            };
+            for hop_tx in &voucher.transactions {
+                let Ok(ds_tag) = crate::services::l2_gateway::derive_challenge_tag_bytes(hop_tx)
+                else {
+                    continue;
+                };
+                if humoco_proto::derive_slot(&anchor_id, &ds_tag) != conflicting_entry.slot {
+                    continue;
                 }
-                self.active_gossip.quarantine_direct_queue.push(
-                    crate::models::conflict::QuarantineEntry {
-                        pair: [p0, p1],
-                        sent_to: Vec::new(),
-                    },
+                let Ok(local_t_id) =
+                    crate::services::crypto::decode_bs58_fixed::<32>(&hop_tx.t_id, "hop.t_id")
+                else {
+                    continue;
+                };
+                if conflicting_entry.child_lock == local_t_id {
+                    continue;
+                }
+                let Ok(competing_fp) =
+                    crate::services::l2_gateway::verify_competing_entry_and_build_fingerprint(
+                        &anchor_id,
+                        &ds_tag,
+                        conflicting_entry,
+                        voucher,
+                        creator_mig_pub.as_ref(),
+                        pow_base_bits,
+                    )
+                else {
+                    continue;
+                };
+
+                let local_fp =
+                    conflict_manager::create_fingerprint_for_transaction(hop_tx, voucher)?;
+                self.apply_l2_upstream_conflict_and_quarantine(
+                    local_fp,
+                    competing_fp,
+                    hop_tx,
+                    voucher,
+                    identity,
                 );
+                return Ok(true);
             }
         }
+        Ok(false)
+    }
+
+    /// Defense-in-depth spend gate blocking outgoing transfers/claims when any hop in `voucher`
+    /// is referenced by an unresolved, non-overridden `Victim` double-spend proof.
+    pub fn assert_no_upstream_conflict(&self, voucher: &Voucher) -> Result<(), VoucherCoreError> {
+        let tx_ids: std::collections::HashSet<&str> = voucher
+            .transactions
+            .iter()
+            .map(|tx| tx.t_id.as_str())
+            .collect();
+        let has_blocking_victim_proof = self.proof_store.proofs.values().any(|entry| {
+            !entry.local_override
+                && entry.conflict_role == crate::models::conflict::ConflictRole::Victim
+                && entry
+                    .proof
+                    .resolutions
+                    .as_ref()
+                    .is_none_or(|resolutions| resolutions.is_empty())
+                && (entry
+                    .proof
+                    .conflicting_transactions
+                    .iter()
+                    .any(|tx| tx_ids.contains(tx.t_id.as_str()))
+                    || entry
+                        .proof
+                        .fingerprints
+                        .iter()
+                        .any(|fp| tx_ids.contains(fp.t_id.as_str())))
+        });
+        if has_blocking_victim_proof {
+            return Err(VoucherCoreError::VoucherInQuarantine);
+        }
+        Ok(())
     }
 
     /// Offline resolution helper that captures pre-statuses, runs the
@@ -965,6 +1160,7 @@ impl Wallet {
         if !matches!(instance.status, VoucherStatus::Active) {
             return Err(VoucherCoreError::VoucherNotActive(instance.status.clone()));
         }
+        self.assert_no_upstream_conflict(&instance.voucher)?;
 
         // --- Expiration Gate ---
         // Prevents spending vouchers whose validity period has elapsed.
@@ -1444,12 +1640,14 @@ impl Wallet {
         if !matches!(instance.status, VoucherStatus::Active) {
             return Err(VoucherCoreError::VoucherNotActive(instance.status.clone()));
         }
+        temp_wallet.assert_no_upstream_conflict(&instance.voucher)?;
         if instance.voucher.is_expired(None) {
             return Err(VoucherCoreError::VoucherNotActive(VoucherStatus::Expired));
         }
 
         let validated_guarantor = crate::services::crypto::ValidatedUserId::parse(guarantor_id)?;
         let guarantor_id = validated_guarantor.as_str();
+        temp_wallet.assert_not_known_offender(guarantor_id)?;
 
         let voucher_to_spend = instance.voucher.clone();
         if !voucher_to_spend.is_guarantor_user_id(guarantor_id) {

@@ -56,8 +56,8 @@ pub use error::{
 pub use hex;
 pub use humoco_proto;
 pub use models::layer2_api::{
-    CheckoutReleaseVerdict, DurablePurchaseBinding, L2ProcessingOutcome,
-    VoucherReconciliationResult,
+    CheckoutReleaseVerdict, DurablePurchaseBinding, L2ProcessingOutcome, ObservedSlotState,
+    ReceiveL2Evidence, VoucherReconciliationResult,
 };
 pub use models::profile::{UserIdentity, UserProfile, VoucherStore};
 pub use models::seal::{

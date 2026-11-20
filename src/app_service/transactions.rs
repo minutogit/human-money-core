@@ -299,6 +299,40 @@ impl AppService {
         l2_mode: crate::wallet::L2TransferMode,
         password: Option<&str>,
     ) -> Result<(CreateBundleResult, Option<crate::models::l2_intent::L2SendIntent>), Error> {
+        self.create_guarantor_claim_bundle_with_companions(
+            local_instance_id,
+            guarantor_id,
+            amount_to_claim,
+            standard_toml,
+            use_privacy_mode,
+            notes,
+            l2_mode,
+            password,
+            |_, _| Ok(Vec::new()),
+        )
+    }
+
+    /// Atomically commits a guarantor claim bundle, its durable L2 intent, and host-supplied
+    /// companion encrypted blobs in a single undo-journaled transaction.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_guarantor_claim_bundle_with_companions<F>(
+        &mut self,
+        local_instance_id: &str,
+        guarantor_id: &str,
+        amount_to_claim: &str,
+        standard_toml: &str,
+        use_privacy_mode: Option<bool>,
+        notes: Option<String>,
+        l2_mode: crate::wallet::L2TransferMode,
+        password: Option<&str>,
+        build_companions: F,
+    ) -> Result<(CreateBundleResult, Option<crate::models::l2_intent::L2SendIntent>), Error>
+    where
+        F: FnOnce(
+            &(CreateBundleResult, Option<crate::models::l2_intent::L2SendIntent>),
+            &crate::wallet::Wallet,
+        ) -> Result<Vec<(String, Vec<u8>)>, Error>,
+    {
         self.require_access_mode(AccessMode::DailyPay, password)?;
         let (verified_standard, _) = VoucherStandardDefinition::from_toml(standard_toml)?;
         self.with_transactional_mut(password, |temp_wallet, identity, _, _| {
@@ -312,7 +346,11 @@ impl AppService {
                 notes.clone(),
                 l2_mode,
             ) {
-                Ok(res) => TransactionOutcome::Commit(res),
+                Ok(res) => match build_companions(&res, temp_wallet) {
+                    Ok(companions) if companions.is_empty() => TransactionOutcome::Commit(res),
+                    Ok(companions) => TransactionOutcome::CommitWithCompanionBlobs(res, companions),
+                    Err(e) => TransactionOutcome::Rollback(e),
+                },
                 Err(e) => TransactionOutcome::Rollback(e),
             }
         })
@@ -400,6 +438,34 @@ impl AppService {
         password: Option<&str>,
         force_accept_tolerance_bundle: bool,
     ) -> Result<ProcessBundleResult, Error> {
+        self.receive_bundle_with_companions(
+            bundle_data,
+            standard_definitions_toml,
+            archive,
+            password,
+            force_accept_tolerance_bundle,
+            None,
+            |_, _| Ok(Vec::new()),
+        )
+    }
+
+    /// Atomically processes a received bundle together with optional verified L2 evidence
+    /// (quorum certificates and/or upstream conflict entries) and host-supplied companion blobs
+    /// inside a single undo-journaled transaction.
+    #[allow(clippy::too_many_arguments)]
+    pub fn receive_bundle_with_companions<F>(
+        &mut self,
+        bundle_data: &[u8],
+        standard_definitions_toml: &HashMap<String, String>,
+        archive: Option<&FileVoucherArchive>,
+        password: Option<&str>,
+        force_accept_tolerance_bundle: bool,
+        l2_evidence: Option<&crate::models::layer2_api::ReceiveL2Evidence<'_>>,
+        build_companions: F,
+    ) -> Result<ProcessBundleResult, Error>
+    where
+        F: FnOnce(&ProcessBundleResult, &crate::wallet::Wallet) -> Result<Vec<(String, Vec<u8>)>, Error>,
+    {
         let registry = StandardRegistry::from_toml_map(standard_definitions_toml)?;
         let epoch_info = self.get_epoch_info(password).ok().flatten();
         let (epoch_start_time, epoch) = match epoch_info {
@@ -408,7 +474,7 @@ impl AppService {
         };
 
         self.with_transactional_mut(password, |temp_wallet, identity, _, _| {
-            match temp_wallet.process_bundle_with_registry_inner(
+            let proc_result = match temp_wallet.process_bundle_with_registry_inner(
                 identity,
                 bundle_data,
                 archive,
@@ -417,7 +483,52 @@ impl AppService {
                 epoch,
                 force_accept_tolerance_bundle,
             ) {
-                Ok(proc_result) => TransactionOutcome::Commit(proc_result),
+                Ok(res) => res,
+                Err(e) => return TransactionOutcome::Rollback(e),
+            };
+
+            if let Some(ev) = l2_evidence {
+                for (init_t_id, qcs) in ev.quorum_certificates {
+                    let entry = temp_wallet
+                        .profile
+                        .l2_quorum_certificates
+                        .entry(init_t_id.clone())
+                        .or_default();
+                    for qc in qcs {
+                        if !entry
+                            .iter()
+                            .any(|e| e.slot == qc.slot && e.child_lock == qc.child_lock)
+                        {
+                            entry.push(qc.clone());
+                        }
+                    }
+                }
+                if !ev.competing_entries.is_empty() {
+                    let opened = match crate::services::bundle_processor::open_and_verify_bundle(
+                        identity,
+                        bundle_data,
+                    ) {
+                        Ok(b) => b,
+                        Err(e) => return TransactionOutcome::Rollback(e),
+                    };
+                    for competing_entry in ev.competing_entries {
+                        if let Err(e) = temp_wallet.verify_and_apply_competing_l2_entry_on_bundle(
+                            identity,
+                            &opened,
+                            competing_entry,
+                            ev.pow_base_bits,
+                        ) {
+                            return TransactionOutcome::Rollback(e);
+                        }
+                    }
+                }
+            }
+
+            match build_companions(&proc_result, temp_wallet) {
+                Ok(companions) if companions.is_empty() => TransactionOutcome::Commit(proc_result),
+                Ok(companions) => {
+                    TransactionOutcome::CommitWithCompanionBlobs(proc_result, companions)
+                }
                 Err(e) => TransactionOutcome::Rollback(e),
             }
         })
@@ -803,6 +914,45 @@ impl AppService {
         ),
         Error,
     > {
+        self.execute_dead_quorum_swap_with_companions(
+            offer,
+            standard_toml,
+            submissions,
+            now_secs,
+            l2_mode,
+            password,
+            |_, _| Ok(Vec::new()),
+        )
+    }
+
+    /// Atomically commits dead-quorum swap adjudication, replacement issuance, L2 intents,
+    /// discovered double-spend proofs, and host-supplied companion blobs in ONE undo-journaled transaction.
+    #[allow(clippy::too_many_arguments)]
+    pub fn execute_dead_quorum_swap_with_companions<F>(
+        &mut self,
+        offer: &crate::services::dead_quorum_swap::DeadQuorumSwapOffer,
+        standard_toml: &str,
+        submissions: &[crate::services::dead_quorum_swap::DeadQuorumClaimSubmission],
+        now_secs: u64,
+        l2_mode: crate::wallet::L2TransferMode,
+        password: Option<&str>,
+        build_companions: F,
+    ) -> Result<
+        (
+            crate::services::dead_quorum_swap::DeadQuorumAdjudication,
+            Vec<crate::models::l2_intent::L2SendIntent>,
+        ),
+        Error,
+    >
+    where
+        F: FnOnce(
+            &(
+                crate::services::dead_quorum_swap::DeadQuorumAdjudication,
+                Vec<crate::models::l2_intent::L2SendIntent>,
+            ),
+            &crate::wallet::Wallet,
+        ) -> Result<Vec<(String, Vec<u8>)>, Error>,
+    {
         self.require_access_mode(AccessMode::Full, password)?;
         let (std_def, std_hash) = VoucherStandardDefinition::from_toml(standard_toml)?;
         self.with_transactional_mut(password, |temp_wallet, identity, _, _| {
@@ -815,7 +965,18 @@ impl AppService {
                 now_secs,
                 l2_mode,
             ) {
-                Ok(res) => TransactionOutcome::Commit(res),
+                Ok(res) => {
+                    for proof in &res.0.double_spend_proofs {
+                        let _ = temp_wallet.import_proof(proof.clone());
+                    }
+                    match build_companions(&res, temp_wallet) {
+                        Ok(companions) if companions.is_empty() => TransactionOutcome::Commit(res),
+                        Ok(companions) => {
+                            TransactionOutcome::CommitWithCompanionBlobs(res, companions)
+                        }
+                        Err(e) => TransactionOutcome::Rollback(e),
+                    }
+                }
                 Err(e) => TransactionOutcome::Rollback(e),
             }
         })

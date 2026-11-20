@@ -13,7 +13,7 @@ use human_money_core::app_service::AppService;
 use human_money_core::app_service::checkout::CheckoutChallengeContext;
 use human_money_core::models::l2_intent::{IntentTerminalResolution, L2SendIntent};
 use human_money_core::models::layer2_api::{
-    AnchorManifest, GenesisTicket, LockPubKey, LockReceipt, LockReceiptKind,
+    AnchorManifest, GenesisTicket, LockPubKey, LockReceipt, LockReceiptKind, ObservedSlotState,
     VoucherReconciliationResult,
 };
 use human_money_core::models::profile::PublicProfile;
@@ -333,11 +333,21 @@ fn test_build_voucher_status_query_and_reconcile_state_by_deed_voucher_id_and_mu
         assert_ne!(t1.slot, t2_local.slot);
     }
 
-    // 3: Reconcile None -> UnspentSafe by deed voucher_id without disturbing siblings
+    // 3: Reconcile quorum-covering 404s -> UnspentSafe by deed voucher_id without disturbing siblings
     {
         let (wallet, identity) = alice_app.get_unlocked_mut_for_test();
         let res = wallet
-            .reconcile_voucher_state(identity, &v2.voucher_id, None, None, 0)
+            .reconcile_voucher_state(
+                identity,
+                &v2.voucher_id,
+                ObservedSlotState::ConfirmedEmpty {
+                    responded_404: fix.manifest.servers.len(),
+                    total_servers: fix.manifest.servers.len(),
+                    threshold: u16::from(fix.manifest.threshold),
+                },
+                None,
+                0,
+            )
             .unwrap();
         assert!(matches!(res, VoucherReconciliationResult::UnspentSafe));
         assert_eq!(
@@ -390,7 +400,7 @@ fn test_build_voucher_status_query_and_reconcile_state_by_deed_voucher_id_and_mu
             .reconcile_voucher_state(
                 identity,
                 &v2.voucher_id,
-                Some(&entry_t2),
+                ObservedSlotState::Entry(&entry_t2),
                 Some(&fix.manifest),
                 0,
             )
@@ -865,4 +875,106 @@ fn test_cleanup_terminal_intents_exact_boundary_and_retention() {
         .unwrap();
     assert!(!intents.contains_key("intent_expired"));
     assert!(intents.contains_key("intent_fresh"));
+}
+
+#[test]
+fn test_k1_observed_slot_state_quorum_404_coverage_and_geometry() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let pw = "k1-reconcile-pw";
+    let (mut app, _) =
+        test_utils::setup_service_with_profile(dir.path(), &ACTORS.alice, "Alice", pw);
+    let fix = setup_pos_fixture(&dir.path().join("f"));
+    let standard_str =
+        human_money_core::test_utils::generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+    let alice_id = app.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+
+    app.register_l2_anchor_template(fix.manifest.clone(), Vec::new(), Some(pw))
+        .unwrap();
+    let v = app
+        .create_new_voucher(
+            &standard_str,
+            NewVoucherData {
+                creator_profile: PublicProfile {
+                    id: Some(alice_id),
+                    ..Default::default()
+                },
+                nominal_value: ValueDefinition {
+                    amount: "25".into(),
+                    ..Default::default()
+                },
+                layer2_anchor: Some(fix.anchor_id),
+                ..Default::default()
+            },
+            Some(pw),
+        )
+        .unwrap();
+    let local_id = app
+        .with_wallet(|w| {
+            w.voucher_store
+                .vouchers
+                .iter()
+                .find(|(_, inst)| inst.voucher.voucher_id == v.voucher_id)
+                .map(|(k, _)| k.clone())
+                .unwrap()
+        })
+        .unwrap();
+
+    // N=3, Q=2 -> quorum intersection requires >= 2 404 responses. 1/3 must stay Inconclusive.
+    let res_1_of_3 = app
+        .reconcile_voucher_state(
+            &local_id,
+            ObservedSlotState::ConfirmedEmpty {
+                responded_404: 1,
+                total_servers: 3,
+                threshold: 2,
+            },
+            None,
+            0,
+            Some(pw),
+        )
+        .unwrap();
+    assert!(matches!(
+        res_1_of_3,
+        VoucherReconciliationResult::Inconclusive { .. }
+    ));
+
+    // Invalid geometry must also remain Inconclusive.
+    for invalid in [
+        ObservedSlotState::ConfirmedEmpty {
+            responded_404: 0,
+            total_servers: 0,
+            threshold: 1,
+        },
+        ObservedSlotState::ConfirmedEmpty {
+            responded_404: 3,
+            total_servers: 3,
+            threshold: 0,
+        },
+        ObservedSlotState::ConfirmedEmpty {
+            responded_404: 3,
+            total_servers: 3,
+            threshold: 4,
+        },
+    ] {
+        let res = app
+            .reconcile_voucher_state(&local_id, invalid, None, 0, Some(pw))
+            .unwrap();
+        assert!(matches!(res, VoucherReconciliationResult::Inconclusive { .. }));
+    }
+
+    // 2/3 and 3/3 cleanly verify UnspentSafe.
+    let res_2_of_3 = app
+        .reconcile_voucher_state(
+            &local_id,
+            ObservedSlotState::ConfirmedEmpty {
+                responded_404: 2,
+                total_servers: 3,
+                threshold: 2,
+            },
+            None,
+            0,
+            Some(pw),
+        )
+        .unwrap();
+    assert_eq!(res_2_of_3, VoucherReconciliationResult::UnspentSafe);
 }

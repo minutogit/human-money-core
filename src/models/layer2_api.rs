@@ -312,14 +312,60 @@ impl CheckoutReleaseVerdict {
     }
 }
 
+/// Observed committee state for one Sync Lock slot read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObservedSlotState<'a> {
+    /// A 605-byte `LockEntry` returned by a committee server.
+    Entry(&'a LockEntry),
+    /// Committee 404 responses observed with explicit coverage metadata.
+    ConfirmedEmpty {
+        responded_404: usize,
+        total_servers: usize,
+        threshold: u16,
+    },
+}
+
+impl ObservedSlotState<'_> {
+    /// Verifies that 404 coverage reaches the quorum-intersection threshold (`N - Q + 1`)
+    /// so no Q-quorum spend could exist on unreachable servers.
+    pub fn verify_quorum_404_coverage(
+        responded_404: usize,
+        total_servers: usize,
+        threshold: u16,
+    ) -> Result<(), String> {
+        if total_servers == 0 || threshold == 0 || (threshold as usize) > total_servers {
+            return Err(format!(
+                "invalid committee geometry (total_servers={total_servers}, threshold={threshold})"
+            ));
+        }
+        let required_404 = total_servers - (threshold as usize) + 1;
+        if responded_404 < required_404 {
+            return Err(format!(
+                "insufficient 404 coverage: {responded_404}/{total_servers} responded (need >= {required_404} for Q={threshold})"
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Outcome of reconciling an individual voucher output against stored 605-byte Sync Lock entries.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[allow(clippy::large_enum_variant)]
 pub enum VoucherReconciliationResult {
-    /// No child lock entry exists on the committee. Output is unspent and safe to use.
+    /// Quorum-covering 404 responses confirmed no child lock exists on the committee. Output is safe to use.
     UnspentSafe,
     /// A valid competing/successor 605-byte `LockEntry` exists on the committee; voucher marked `Archived`.
     AlreadySpent { successor_t_id: String },
     /// A conflicting spend was verified and quarantined.
     ConflictDetected { conflicting_entry: LockEntry },
+    /// Committee coverage was insufficient or ambiguous; keep spend locks active.
+    Inconclusive { reason: String },
+}
+
+/// Verified Layer-2 Sync Lock evidence supplied to an atomic bundle receive commit.
+#[derive(Debug, Default)]
+pub struct ReceiveL2Evidence<'a> {
+    pub quorum_certificates: &'a [(String, Vec<QuorumCertificate>)],
+    pub competing_entries: &'a [LockEntry],
+    pub pow_base_bits: u32,
 }

@@ -9,8 +9,8 @@ use crate::Error;
 use crate::app_service::orchestrator::{ReloadPolicy, TransactionOrchestrator};
 use crate::models::conflict::{ProofOfDoubleSpend, ResolutionEndorsement};
 use crate::models::layer2_api::{
-    AnchorManifest, CheckoutReleaseVerdict, L2ProcessingOutcome, LockEntry, LockPubKey,
-    LockReceipt, VoucherReconciliationResult,
+    AnchorManifest, CheckoutReleaseVerdict, L2ProcessingOutcome, LockPubKey, LockReceipt,
+    ObservedSlotState, VoucherReconciliationResult,
 };
 use crate::services::l2_gateway;
 use crate::wallet::CleanupReport;
@@ -281,12 +281,12 @@ impl AppService {
             .collect())
     }
 
-    /// Reconciles an individual voucher's status against an optional observed 605B `LockEntry`
+    /// Reconciles an individual voucher's status against an observed Sync Lock slot state
     /// read from its outgoing spend slot.
     pub fn reconcile_voucher_state(
         &mut self,
         local_instance_id: &str,
-        successor_entry: Option<&LockEntry>,
+        observed_slot: ObservedSlotState<'_>,
         anchor_manifest: Option<&AnchorManifest>,
         pow_base_bits: u32,
         password: Option<&str>,
@@ -299,7 +299,7 @@ impl AppService {
             move |temp_wallet, identity, _storage, _auth| match temp_wallet.reconcile_voucher_state(
                 identity,
                 &local_id,
-                successor_entry,
+                observed_slot,
                 anchor_manifest,
                 pow_base_bits,
             ) {
@@ -309,12 +309,12 @@ impl AppService {
         )
     }
 
-    /// Reconciles a historical hop against an observed 605B `LockEntry`.
+    /// Reconciles a historical hop against an observed Sync Lock slot state.
     pub fn reconcile_voucher_hop_entry(
         &mut self,
         local_instance_id: &str,
         hop_index: usize,
-        observed_entry: Option<&LockEntry>,
+        observed_slot: ObservedSlotState<'_>,
         anchor_manifest: Option<&AnchorManifest>,
         pow_base_bits: u32,
         password: Option<&str>,
@@ -328,7 +328,7 @@ impl AppService {
                 .reconcile_voucher_hop_entry(
                     &local_id,
                     hop_index,
-                    observed_entry,
+                    observed_slot,
                     anchor_manifest,
                     pow_base_bits,
                 ) {

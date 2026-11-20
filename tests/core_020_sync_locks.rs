@@ -11,7 +11,7 @@ use human_money_core::models::conflict::TrustStatus;
 use human_money_core::models::l2_intent::IntentTerminalResolution;
 use human_money_core::models::layer2_api::{
     AnchorManifest, GenesisTicket, L2ProcessingOutcome, LockEntry, LockPubKey, LockReceipt,
-    LockReceiptKind, QuorumCertificate, VoucherReconciliationResult,
+    LockReceiptKind, ObservedSlotState, QuorumCertificate, VoucherReconciliationResult,
 };
 use human_money_core::models::profile::PublicProfile;
 use human_money_core::models::voucher::{NewVoucherData, ValueDefinition, Voucher};
@@ -329,7 +329,13 @@ fn test_lucke04d_two_device_stale_backup_reconciliation_and_sst_v4_detection() {
     );
 
     let rec = dev_b
-        .reconcile_voucher_state(&local_id_a, Some(&charlie_spend_entry), None, 0, Some(pw_b))
+        .reconcile_voucher_state(
+            &local_id_a,
+            ObservedSlotState::Entry(&charlie_spend_entry),
+            None,
+            0,
+            Some(pw_b),
+        )
         .unwrap();
     assert!(matches!(
         rec,

@@ -6,7 +6,6 @@
 //! helpers are generic over any `Serialize`/`Deserialize` payload and perform
 //! the canonical `decrypt → deserialize` / `serialize → encrypt → write_atomic` cycle.
 
-use std::fs;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -33,11 +32,11 @@ where
     T: for<'de> Deserialize<'de>,
 {
     let abs_path = storage.user_storage_path.join(relative_path.as_ref());
-    if !abs_path.exists() {
+    let Some(container_bytes) = crate::storage::file_storage::read_file_if_exists(&abs_path)?
+    else {
         return Ok(None);
-    }
+    };
     let file_key = storage.get_master_key_from_auth(auth)?;
-    let container_bytes = fs::read(&abs_path)?;
     let container: EncryptedStorageContainer = serde_json::from_slice(&container_bytes)
         .map_err(|e| StorageError::InvalidFormat(e.to_string()))?;
     let plain =

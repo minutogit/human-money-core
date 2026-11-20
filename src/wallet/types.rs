@@ -89,6 +89,55 @@ pub struct TransferSummary {
     pub countable_items: HashMap<String, u32>,
 }
 
+impl TransferSummary {
+    /// Aggregates a single voucher amount or countable item into this summary using exact
+    /// decimal arithmetic (`rust_decimal::Decimal`) and checked overflow handling.
+    pub fn add_voucher_entry(
+        &mut self,
+        display_currency: String,
+        amount: &str,
+        balances_are_summable: bool,
+    ) -> Result<(), crate::Error> {
+        use rust_decimal::Decimal;
+        use std::str::FromStr;
+
+        if balances_are_summable {
+            let current_sum = self
+                .summable_amounts
+                .entry(display_currency)
+                .or_insert_with(|| "0.0".to_string());
+
+            let val1 = Decimal::from_str(current_sum).map_err(|e| {
+                crate::Error::Wallet(crate::error::WalletError::InvalidAmount {
+                    reason: format!("Invalid decimal amount in summary: {}", e),
+                })
+            })?;
+            let val2 = Decimal::from_str(amount).map_err(|e| {
+                crate::Error::Wallet(crate::error::WalletError::InvalidAmount {
+                    reason: format!("Invalid decimal amount in transaction: {}", e),
+                })
+            })?;
+
+            // SECURITY (HMC-SEC-04-01): checked_add to avoid panic on overflow.
+            let new_sum = val1.checked_add(val2).ok_or_else(|| {
+                crate::Error::Wallet(crate::error::WalletError::AmountOverflow {
+                    details: "Amount overflow while aggregating received voucher amounts."
+                        .to_string(),
+                })
+            })?;
+            *current_sum = new_sum.to_string();
+        } else {
+            let count = self.countable_items.entry(display_currency).or_insert(0);
+            *count = count.checked_add(1).ok_or_else(|| {
+                crate::Error::Wallet(crate::error::WalletError::AmountOverflow {
+                    details: "Count overflow while aggregating countable items.".to_string(),
+                })
+            })?;
+        }
+        Ok(())
+    }
+}
+
 /// The result of processing an incoming transaction bundle.
 #[derive(Serialize, Deserialize, Debug, Default)]
 pub struct ProcessBundleResult {
@@ -293,4 +342,32 @@ pub struct VoucherDetails {
     pub display_standard_name: String,
     /// Indicates if it is a test balance.
     pub is_test_voucher: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TransferSummary;
+
+    #[test]
+    fn test_h9_transfer_summary_add_voucher_entry_exact_decimals_and_counts() {
+        let mut summary = TransferSummary::default();
+        summary
+            .add_voucher_entry("Min".to_string(), "10.50", true)
+            .unwrap();
+        summary
+            .add_voucher_entry("Min".to_string(), "20.25", true)
+            .unwrap();
+        summary
+            .add_voucher_entry("Bread".to_string(), "1", false)
+            .unwrap();
+        summary
+            .add_voucher_entry("Bread".to_string(), "1", false)
+            .unwrap();
+
+        assert_eq!(
+            summary.summable_amounts.get("Min").map(String::as_str),
+            Some("30.75")
+        );
+        assert_eq!(summary.countable_items.get("Bread").copied(), Some(2));
+    }
 }

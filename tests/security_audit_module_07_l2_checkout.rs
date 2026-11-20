@@ -10,7 +10,7 @@ use human_money_core::models::backup::{BackupProtection, BackupRestoreCredential
 use human_money_core::models::l2_intent::IntentTerminalResolution;
 use human_money_core::models::layer2_api::{
     AnchorManifest, GenesisTicket, L2ProcessingOutcome, LockPubKey, LockReceipt, LockReceiptKind,
-    VoucherReconciliationResult,
+    ObservedSlotState, VoucherReconciliationResult,
 };
 use human_money_core::models::profile::PublicProfile;
 use human_money_core::models::voucher::{NewVoucherData, ValueDefinition};
@@ -306,7 +306,13 @@ fn audit_07_01_backup_restore_queries_outgoing_ds_tag_not_incoming_or_genesis_ta
     forged.encrypted_payload[30] ^= 0x01;
     assert!(
         wallet
-            .reconcile_voucher_state(identity, &lid, Some(&forged), Some(&pos.manifest), 0)
+            .reconcile_voucher_state(
+                identity,
+                &lid,
+                ObservedSlotState::Entry(&forged),
+                Some(&pos.manifest),
+                0
+            )
             .is_err()
     );
 
@@ -317,13 +323,25 @@ fn audit_07_01_backup_restore_queries_outgoing_ds_tag_not_incoming_or_genesis_ta
             .unwrap();
     assert!(
         wallet
-            .reconcile_voucher_state(identity, &lid, Some(&same_tid), Some(&pos.manifest), 0)
+            .reconcile_voucher_state(
+                identity,
+                &lid,
+                ObservedSlotState::Entry(&same_tid),
+                Some(&pos.manifest),
+                0
+            )
             .is_err()
     );
 
     // Valid successor marks Archived
     let res = wallet
-        .reconcile_voucher_state(identity, &lid, Some(&successor), Some(&pos.manifest), 0)
+        .reconcile_voucher_state(
+            identity,
+            &lid,
+            ObservedSlotState::Entry(&successor),
+            Some(&pos.manifest),
+            0,
+        )
         .unwrap();
     assert!(matches!(
         res,

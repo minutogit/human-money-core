@@ -978,14 +978,21 @@ impl AppService {
 
     // --- Generic Data Encryption (from data_encryption) ---
 
-    /// Saves an arbitrary byte slice encrypted on the disk.
-    #[allow(unused_variables)]
+    /// Saves an arbitrary byte slice encrypted on the disk atomically alongside the wallet seal.
+    ///
+    /// Regular blocks route through the undo-journaled [`Self::save_encrypted_batch`] transaction
+    /// so a seal failure cannot leave an orphaned or torn blob update on disk. The internal
+    /// `"__storage_session_anchor"` bootstrap marker is excluded from `WalletSeal` and uses the
+    /// direct write path.
     pub fn save_encrypted_data(
         &mut self,
         name: &str,
         data: &[u8],
         password: Option<&str>,
     ) -> Result<(), Error> {
+        if name != "__storage_session_anchor" {
+            return self.save_encrypted_batch(&[(name, data)], password);
+        }
         let mut session_auth_override: Option<AuthMethod<'static>> = None;
         if password.is_none() {
             session_auth_override = Some(self.get_session_auth_method()?);
@@ -1008,9 +1015,6 @@ impl AppService {
                 };
                 let _lock_guard = WalletLockGuard::new(storage)?;
                 storage.save_arbitrary_data(&auth_method, name, data)?;
-                if name != "__storage_session_anchor" {
-                    self.update_seal_after_state_change(password)?;
-                }
                 Ok(())
             }
             AppState::Locked => Err(Error::WalletLocked),
@@ -1028,6 +1032,9 @@ impl AppService {
     ) -> Result<(), Error> {
         self.require_access_mode(AccessMode::ReceiveOnly, password)?;
         if items.is_empty() {
+            if password.is_none() {
+                self.refresh_session_activity()?;
+            }
             return Ok(());
         }
         let owned_blobs: Vec<(String, Vec<u8>)> = items
@@ -1036,7 +1043,11 @@ impl AppService {
             .collect();
         self.with_transactional_mut(password, |_, _, _, _| {
             TransactionOutcome::CommitWithCompanionBlobs((), owned_blobs)
-        })
+        })?;
+        if password.is_none() {
+            self.refresh_session_activity()?;
+        }
+        Ok(())
     }
 
     /// Loads and decrypts a previously saved, arbitrary data block.
@@ -1811,6 +1822,24 @@ signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevgg
             Some("AtomicUpdated")
         );
         assert_eq!(app.load_encrypted_data("alpha", None).unwrap(), b"v2");
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_save_encrypted_data_rolls_back_on_seal_failure() {
+        let (mut app, temp_dir) = setup_test_app("test_save_encrypted_data_seal_rollback");
+        app.save_encrypted_data("alpha", b"v1", None).unwrap();
+
+        let profiles = app.list_profiles().unwrap();
+        let seal_tmp = temp_dir.join(&profiles[0].folder_name).join("seal.enc.tmp");
+        fs::create_dir_all(&seal_tmp).unwrap();
+
+        let err = app.save_encrypted_data("alpha", b"mutated", None).unwrap_err();
+        assert!(matches!(err, Error::Storage(_)));
+
+        let _ = fs::remove_dir(&seal_tmp);
+        assert_eq!(app.load_encrypted_data("alpha", None).unwrap(), b"v1");
 
         let _ = fs::remove_dir_all(&temp_dir);
     }
