@@ -743,12 +743,11 @@ impl AppService {
     pub fn process_and_attach_signature(
         &mut self,
         container_bytes: &[u8],
-        standard_toml_content: &str,
+        standard_definitions_toml: &HashMap<String, String>,
         container_password: Option<&str>,
         wallet_password: Option<&str>,
     ) -> Result<String, Error> {
         self.require_access_mode(AccessMode::DailyPay, wallet_password)?;
-        let (verified_standard, _) = VoucherStandardDefinition::from_toml(standard_toml_content)?;
 
         self.with_transactional_mut(wallet_password, |temp_wallet, identity, _, _| {
             // 1. Attach signature to temporary wallet instance.
@@ -761,7 +760,7 @@ impl AppService {
                 Err(e) => return TransactionOutcome::Rollback(e),
             };
 
-            // 2. Determine new status based on result.
+            // 2. Resolve the voucher's exact standard definition by its UUID.
             let instance = match temp_wallet
                 .get_voucher_instance(&updated_instance_id)
                 .cloned()
@@ -774,6 +773,19 @@ impl AppService {
                 }
             };
             let previous_status = instance.status.clone();
+            let standard_uuid = &instance.voucher.voucher_standard.uuid;
+            let Some(standard_toml_content) = standard_definitions_toml.get(standard_uuid) else {
+                return TransactionOutcome::Rollback(Error::Wallet(
+                    crate::error::WalletError::StandardNotFound {
+                        uuid: standard_uuid.clone(),
+                    },
+                ));
+            };
+            let verified_standard = match VoucherStandardDefinition::from_toml(standard_toml_content)
+            {
+                Ok((std_def, _)) => std_def,
+                Err(e) => return TransactionOutcome::Rollback(e),
+            };
 
             let validation_result = voucher_validation::validate_voucher_against_standard(
                 &instance.voucher,
@@ -785,25 +797,24 @@ impl AppService {
                     // Validation successful! The voucher is now Active.
                     (Ok(updated_instance_id.clone()), VoucherStatus::Active)
                 }
-                Err(Error::Validation(
-                    validation_err @ ValidationError::InvalidTimeOrder { .. },
-                )) => {
-                    // SECURITY (AUDIT-W4-WC-003 regression pin):
-                    // time-ordering violations are STRUCTURAL
-                    // chain corruption (unparseable/inconsistent
-                    // timestamps), not a benign "signatures still
-                    // missing" state. Fail closed into quarantine
-                    // like other fatal validation errors.
-                    (
-                        Err(Error::Validation(validation_err.clone())),
-                        VoucherStatus::Quarantined {
-                            reason: validation_err.to_string(),
-                        },
-                    )
+                Err(err @ Error::Validation(ValidationError::StandardUuidMismatch { .. }))
+                | Err(err @ Error::Standard(_)) => {
+                    // Standard definition input mismatch/corruption must abort cleanly without
+                    // mutating wallet status or leaving the signature attached.
+                    return TransactionOutcome::Rollback(err);
                 }
-                Err(Error::Validation(validation_err)) => {
-                    // This is NOT a fatal error. Operation succeeded,
-                    // voucher simply remains incomplete.
+                Err(Error::Validation(
+                    ref validation_err @ (ValidationError::MissingRequiredSignature { .. }
+                    | ValidationError::CountOutOfBounds { .. }
+                    | ValidationError::FieldValueCountOutOfBounds { .. }),
+                )) if !matches!(
+                    validation_err,
+                    ValidationError::CountOutOfBounds { found, min, .. } if *found >= (*min as usize)
+                ) && !matches!(
+                    validation_err,
+                    ValidationError::FieldValueCountOutOfBounds { found, min, .. } if *found >= *min
+                ) =>
+                {
                     let reasons = vec![crate::ValidationFailureReason::RequiredSignatureMissing {
                         role_description: validation_err.to_string(),
                     }];
@@ -812,8 +823,15 @@ impl AppService {
                         VoucherStatus::Incomplete { reasons },
                     )
                 }
+                Err(Error::Validation(ValidationError::BusinessRuleViolated(message))) => {
+                    let reasons = vec![crate::ValidationFailureReason::BusinessRule { message }];
+                    (
+                        Ok(updated_instance_id.clone()),
+                        VoucherStatus::Incomplete { reasons },
+                    )
+                }
                 Err(fatal_error) => {
-                    // THIS is a fatal error (e.g. standard mismatch, crypto error).
+                    // Structural corruption / cryptographic fraud / excess signatures -> quarantine.
                     (
                         Err(fatal_error.clone()),
                         VoucherStatus::Quarantined {

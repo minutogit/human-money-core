@@ -372,12 +372,22 @@ fn audit_00_wildcard_21_detached_signature_must_not_attach_to_arbitrary_instance
     let bytes = serde_json::to_vec(&container).unwrap();
 
     // Victim attaches — secure invariant: must land on Incomplete, not Archived
+    let freetaler_toml = human_money_core::test_utils::generate_signed_standard_toml(
+        "voucher_standards/freetaler_v1/standard.toml",
+    );
+    let standards_map = HashMap::from([(
+        human_money_core::test_utils::FREETALER_STANDARD
+            .0
+            .immutable
+            .identity
+            .uuid
+            .clone(),
+        freetaler_toml,
+    )]);
     let attached_local = service
         .process_and_attach_signature(
             &bytes,
-            &human_money_core::test_utils::generate_signed_standard_toml(
-                "voucher_standards/freetaler_v1/standard.toml",
-            ),
+            &standards_map,
             None,
             Some("pw-w21-12345"),
         )

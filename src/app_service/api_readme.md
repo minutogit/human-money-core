@@ -140,11 +140,11 @@ Methods for handling multi-role signatures (e.g., guarantors, notaries).
     * `password`: The password for authentication (Wallet Password).
 * **Auth:** Requires `password: Option<&str>`.
 
-#### `pub fn process_and_attach_signature(container_bytes: &[u8], standard_toml_content: &str, container_password: Option<&str>, wallet_password: Option<&str>) -> Result<String, String>`
-* **Description:** Receives a signature response bundle, validates it, and attaches it locally. Returns the local instance ID of the updated voucher.
+#### `pub fn process_and_attach_signature(container_bytes: &[u8], standard_definitions_toml: &HashMap<String, String>, container_password: Option<&str>, wallet_password: Option<&str>) -> Result<String, Error>`
+* **Description:** Receives a signature response bundle, matches the target voucher's exact standard UUID against `standard_definitions_toml`, validates it, and attaches it locally. Returns the local instance ID of the updated voucher.
 * **Parameters:**
     * `container_bytes`: The received encrypted signature bundle.
-    * `standard_toml_content`: The voucher's standard definition (TOML).
+    * `standard_definitions_toml`: Map of `standard_uuid -> standard_toml_content`.
     * `container_password`: Optional password to decrypt the response bundle.
     * `wallet_password`: Optional password to unlock the local wallet for saving.
 * **Status Behavior:** If this signature fulfills the last missing requirement, status transitions to `Active`.

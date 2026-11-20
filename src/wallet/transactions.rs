@@ -374,7 +374,7 @@ impl Wallet {
                 .profile
                 .l2_anchor_manifests
                 .get(&anchor_hex)
-                .map(|existing| manifest.revision >= existing.revision)
+                .map(|existing| manifest.revision > existing.revision)
                 .unwrap_or(true);
             if keep_new {
                 self.profile

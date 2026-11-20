@@ -544,9 +544,13 @@ fn stage2_attach_attacker_signature_raw(
     .expect("detached signature container");
     let bytes = serde_json::to_vec(&container).expect("serialize container");
 
+    let standards_map = HashMap::from([(
+        FREETALER_STANDARD.0.immutable.identity.uuid.clone(),
+        generate_signed_standard_toml(FREETALER_TOML_PATH),
+    )]);
     service.process_and_attach_signature(
         &bytes,
-        &generate_signed_standard_toml(FREETALER_TOML_PATH),
+        &standards_map,
         None,
         Some(PASSWORD),
     )

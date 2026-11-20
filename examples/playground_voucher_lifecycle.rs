@@ -278,10 +278,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(password),
     )?;
 
+    let mut standards_map = HashMap::new();
+    standards_map.insert(
+        standard.immutable.identity.uuid.clone(),
+        standard_toml.clone(),
+    );
+
     println!("  -> Ersteller empfängt die Signatur von Bürge 1 und fügt sie an...");
     service_creator.process_and_attach_signature(
         &response_bundle_from_g1,
-        &standard_toml,
+        &standards_map,
         None,
         Some(password),
     )?;
@@ -314,7 +320,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("  -> Ersteller empfängt die Signatur von Bürge 2 und fügt sie an...");
     service_creator.process_and_attach_signature(
         &response_bundle_from_g2,
-        &standard_toml,
+        &standards_map,
         None,
         Some(password),
     )?;
@@ -330,11 +336,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // --- 5. Partial transfer ---
     println!("\n--- SCHRITT 5: Ersteller sendet 25 Minuto an den Empfänger ---");
-    let mut standards_map = HashMap::new();
-    standards_map.insert(
-        standard.immutable.identity.uuid.clone(),
-        standard_toml.clone(),
-    );
 
     let request = human_money_core::wallet::MultiTransferRequest {
         recipient_id: recipient_id.clone(),

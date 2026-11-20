@@ -808,7 +808,7 @@ mod tests {
             )
             .unwrap();
         let updated_alice_lid = app
-            .process_and_attach_signature(&sig_bytes, &toml_str, None, Some("pw"))
+            .process_and_attach_signature(&sig_bytes, &standards, None, Some("pw"))
             .unwrap();
 
         // Alice transfers full 100.00 voucher to Bob using DurableIntent so we get causal proofs + entries [0, 1]

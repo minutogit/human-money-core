@@ -482,7 +482,7 @@ fn test_attach_signature_is_transactional_on_save_failure() {
     service_creator
         .process_and_attach_signature(
             &detached_sig1,
-            &freetaler_toml,
+            &standards_map,
             None,
             Some(correct_password),
         )
@@ -532,7 +532,7 @@ fn test_attach_signature_is_transactional_on_save_failure() {
     // 2. ACT: Attempt to add second signature with wrong password.
     let result = service_creator.process_and_attach_signature(
         &detached_sig2,
-        &freetaler_toml,
+        &standards_map,
         None,
         Some("WRONG_PASSWORD"),
     );
@@ -1023,4 +1023,110 @@ fn test_balances_are_summable_behavior() {
             .summable_amounts
             .contains_key("ITEM")
     );
+}
+
+#[test]
+fn test_process_and_attach_signature_selects_exact_standard_and_rolls_back_mismatch() {
+    use human_money_core::test_utils::MINUTO_STANDARD;
+
+    let creator = &ACTORS.alice;
+    let dir_creator = tempdir().unwrap();
+    let (mut service_creator, _) =
+        test_utils::setup_service_with_profile(dir_creator.path(), creator, "Creator", "pwd");
+    let creator_id = service_creator
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
+
+    let dir_g1 = tempdir().unwrap();
+    let (mut service_g1, _) =
+        test_utils::setup_service_with_profile(dir_g1.path(), &ACTORS.guarantor1, "G1", "pwd");
+
+    let minuto_toml = generate_signed_standard_toml("voucher_standards/minuto_v1/standard.toml");
+    let freetaler_toml =
+        generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+    let minuto_uuid = MINUTO_STANDARD.0.immutable.identity.uuid.clone();
+    let freetaler_uuid = FREETALER_STANDARD.0.immutable.identity.uuid.clone();
+
+    service_creator
+        .create_new_voucher(
+            &minuto_toml,
+            NewVoucherData {
+                creator_profile: PublicProfile {
+                    id: Some(creator_id.clone()),
+                    first_name: Some("Alice".to_string()),
+                    last_name: Some("Creator".to_string()),
+                    ..Default::default()
+                },
+                nominal_value: ValueDefinition {
+                    amount: "60".to_string(),
+                    unit: MINUTO_STANDARD.0.immutable.blueprint.unit.clone(),
+                    ..Default::default()
+                },
+                validity_duration: Some("P5Y".to_string()),
+                ..Default::default()
+            },
+            Some("pwd"),
+        )
+        .unwrap();
+
+    let (local_id, voucher) = service_creator
+        .with_wallet(|w| {
+            let (lid, inst) = w.voucher_store.vouchers.iter().next().unwrap();
+            (lid.clone(), inst.voucher.clone())
+        })
+        .unwrap();
+    assert!(matches!(
+        service_creator
+            .with_wallet(|w| w.voucher_store.vouchers[&local_id].status.clone())
+            .unwrap(),
+        VoucherStatus::Incomplete { .. }
+    ));
+
+    let sig_bytes = service_g1
+        .create_detached_signature_response_bundle(
+            &voucher,
+            "guarantor",
+            true,
+            ContainerConfig::TargetDid(creator_id, PrivacyMode::TrialDecryption),
+            Some("pwd"),
+        )
+        .unwrap();
+
+    // 1. Mismatched / missing standard in map must rollback cleanly without attaching signature
+    let wrong_map = HashMap::from([(freetaler_uuid.clone(), freetaler_toml.clone())]);
+    let missing_res =
+        service_creator.process_and_attach_signature(&sig_bytes, &wrong_map, None, Some("pwd"));
+    assert!(
+        missing_res.is_err(),
+        "missing standard UUID must fail with rollback"
+    );
+
+    let swapped_map = HashMap::from([(minuto_uuid.clone(), freetaler_toml.clone())]);
+    let mismatch_res =
+        service_creator.process_and_attach_signature(&sig_bytes, &swapped_map, None, Some("pwd"));
+    assert!(
+        mismatch_res.is_err(),
+        "mismatched standard UUID must fail with rollback"
+    );
+    let sig_count_after_rollback = service_creator
+        .with_wallet(|w| w.voucher_store.vouchers[&local_id].voucher.signatures.len())
+        .unwrap();
+    assert_eq!(
+        sig_count_after_rollback, 1,
+        "rollback must not leave detached signature attached"
+    );
+
+    // 2. Full map containing both standards (even with Freetaler present) selects Minuto cleanly
+    let full_map = HashMap::from([
+        (freetaler_uuid, freetaler_toml),
+        (minuto_uuid, minuto_toml),
+    ]);
+    let attached_id = service_creator
+        .process_and_attach_signature(&sig_bytes, &full_map, None, Some("pwd"))
+        .expect("retry with full standards map must succeed without already-attached error");
+    assert_eq!(attached_id, local_id);
+    let sig_count_after_ok = service_creator
+        .with_wallet(|w| w.voucher_store.vouchers[&local_id].voucher.signatures.len())
+        .unwrap();
+    assert_eq!(sig_count_after_ok, 2);
 }

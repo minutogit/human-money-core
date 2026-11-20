@@ -440,10 +440,14 @@ fn api_app_service_full_signature_workflow() {
         )
         .unwrap();
 
+    let freetaler_map = std::collections::HashMap::from([(
+        FREETALER_STANDARD.0.immutable.identity.uuid.clone(),
+        freetaler_standard_toml.clone(),
+    )]);
     service_creator
         .process_and_attach_signature(
             &response_bytes,
-            &freetaler_standard_toml,
+            &freetaler_map,
             None,
             Some(password),
         )
@@ -691,10 +695,14 @@ fn test_full_guarantor_workflow_via_app_service() {
             Some(password),
         )
         .expect("Failed to create signature response from G1");
+    let minuto_map = std::collections::HashMap::from([(
+        MINUTO_STANDARD.0.immutable.identity.uuid.clone(),
+        minuto_standard_toml.clone(),
+    )]);
     service_creator
         .process_and_attach_signature(
             &response_bundle_1,
-            &minuto_standard_toml,
+            &minuto_map,
             None,
             Some(password),
         )
@@ -747,7 +755,7 @@ fn test_full_guarantor_workflow_via_app_service() {
     service_creator
         .process_and_attach_signature(
             &response_bundle_2,
-            &minuto_standard_toml,
+            &minuto_map,
             None,
             Some(password),
         )
@@ -966,10 +974,14 @@ fn api_app_service_symmetric_signature_workflow() {
         .unwrap();
 
     // 5. Creator attaches response using PASSWORD for decryption
+    let freetaler_map = std::collections::HashMap::from([(
+        FREETALER_STANDARD.0.immutable.identity.uuid.clone(),
+        freetaler_standard_toml.clone(),
+    )]);
     service_creator
         .process_and_attach_signature(
             &response_bytes,
-            &freetaler_standard_toml,
+            &freetaler_map,
             Some(container_password),
             Some(wallet_password),
         )

@@ -1972,7 +1972,7 @@ fn dead_quorum_swap_minuto_resumes_and_rejects_known_offender_claimant() {
             )
             .unwrap();
         app_issuer
-            .process_and_attach_signature(&sig_bytes, &minuto_toml, None, Some("pw"))
+            .process_and_attach_signature(&sig_bytes, &standards, None, Some("pw"))
             .unwrap();
     }
 
@@ -2077,7 +2077,7 @@ fn dead_quorum_swap_minuto_resumes_and_rejects_known_offender_claimant() {
             )
             .unwrap();
         app_issuer
-            .process_and_attach_signature(&sig_bytes, &minuto_toml, None, Some("pw"))
+            .process_and_attach_signature(&sig_bytes, &standards, None, Some("pw"))
             .unwrap();
     }
 

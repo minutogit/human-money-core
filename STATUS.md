@@ -1,12 +1,18 @@
 ---
 project: human-money-core
-version: "0.5.5"
+version: "0.5.6"
 phase: "active-development"
 health: "green"
 last_updated: "2026-11-20"
 blocks: []
 blocked_by: []
 priority_tasks:
+  - id: "CORE-023"
+    title: "Strict Manifest Revision Guard (K1) & Multi-Standard Exact-UUID Signature Attachment (H3)"
+    status: "completed"
+    priority: "high"
+    depends_on: ["CORE-022"]
+    description: "Tightened `wallet/transactions.rs` L2 anchor manifest ingestion from `>=` to `>` so bundles cannot overwrite same-revision authenticated locator state (K1), and updated `AppService::process_and_attach_signature` to accept `&HashMap<String, String>` standard definitions, select the exact matching `voucher_standard.uuid`, and fail closed with `Rollback` on standard/validation mismatch without `Incomplete` masking (H3). Verified with `cargo test --offline` (`966` passed, `0` failed, `6` pre-existing ignored) and `cargo clippy --all-targets --offline -- -D warnings` (`0` warnings)."
   - id: "CORE-022"
     title: "Pubkey-Only Relocation-Safe Sync-Lock Anchors (`humoco-proto v0.1.1` Integration)"
     status: "completed"

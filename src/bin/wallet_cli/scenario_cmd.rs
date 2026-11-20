@@ -555,32 +555,18 @@ fn execute_step(
             };
 
             // 5. Creator attaches detached signature
-            let standard_toml = match standard {
-                Some(s) => ctx.resolve_standard(&s, &[])?.toml_content,
-                None => {
-                    let uuid = {
-                        let creator_actor =
-                            get_or_unlock_actor(actors, known_actors, ctx, &creator)?;
-                        creator_actor
-                            .app
-                            .with_wallet(|w| {
-                                w.voucher_store
-                                    .vouchers
-                                    .get(&local_id)
-                                    .map(|inst| inst.voucher.voucher_standard.uuid.clone())
-                            })?
-                            .ok_or_else(|| {
-                                anyhow!("Voucher '{}' not found in creator wallet", local_id)
-                            })?
-                    };
-                    ctx.resolve_standard(&uuid, &[])?.toml_content
+            let standards_map = match standard {
+                Some(s) => {
+                    let std_def = ctx.resolve_standard(&s, &[])?;
+                    HashMap::from([(std_def.uuid, std_def.toml_content)])
                 }
+                None => ctx.load_standards_toml_map(&[])?,
             };
 
             let creator_actor = get_or_unlock_actor(actors, known_actors, ctx, &creator)?;
             let updated_id = creator_actor.app.process_and_attach_signature(
                 &response_bytes,
-                &standard_toml,
+                &standards_map,
                 None,
                 Some(&creator_actor.password),
             )?;

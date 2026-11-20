@@ -1526,7 +1526,7 @@ async fn g3_06_total_quorum_death_dead_quorum_swap_deepest_chain_sst_exposure_an
         )
         .unwrap();
     alice
-        .process_and_attach_signature(&detached, &ft_toml, None, Some(pw))
+        .process_and_attach_signature(&detached, &standards, None, Some(pw))
         .unwrap();
 
     // Transfer v_clean Alice -> Charlie (depth 1), then Charlie -> David (depth 2) AND test partial Tx_claim!

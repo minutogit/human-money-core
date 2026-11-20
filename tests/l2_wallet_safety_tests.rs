@@ -378,3 +378,95 @@ fn test_wallet_prevents_accidental_double_spend_after_status_detects_successor()
         other => panic!("Expected VoucherNotActive(Archived), got {:?}", other),
     }
 }
+
+#[test]
+fn test_incoming_bundle_same_revision_does_not_overwrite_cached_manifest() {
+    human_money_core::set_signature_bypass(false);
+
+    let (manifest, _s1, _s2, _s3, _creator_mig) = make_manifest();
+    let anchor_id = manifest.rev1_anchor_id().unwrap();
+    let anchor_hex = hex::encode(anchor_id);
+    let (std_def, std_hash) = (*FREETALER_STANDARD).clone();
+
+    let (mut alice_wallet, alice_id) =
+        test_utils::create_test_wallet("k1-alice-seed", "alice-dev".to_string()).unwrap();
+    let (mut bob_wallet, bob_id) =
+        test_utils::create_test_wallet("k1-bob-seed", "bob-dev".to_string()).unwrap();
+
+    // Bob already trusts/cached the original rev-1 manifest for this anchor.
+    bob_wallet
+        .profile
+        .l2_anchor_manifests
+        .insert(anchor_hex.clone(), manifest.clone());
+
+    // Alice creates an anchored voucher and tampers with read_url on the same revision.
+    let v0 = Voucher::create_with_key(
+        NewVoucherData {
+            creator_profile: PublicProfile {
+                id: Some(alice_id.user_id.clone()),
+                ..Default::default()
+            },
+            nominal_value: ValueDefinition {
+                amount: "100.00".into(),
+                ..Default::default()
+            },
+            validity_duration: Some("P2Y".into()),
+            layer2_anchor: Some(anchor_id),
+            ..Default::default()
+        },
+        &std_def,
+        &std_hash,
+        &alice_id.signing_key,
+    )
+    .unwrap();
+    let local_id =
+        human_money_core::wallet::Wallet::calculate_local_instance_id(&v0, &alice_id.user_id)
+            .unwrap();
+    alice_wallet.add_voucher_instance(local_id.clone(), v0.clone(), VoucherStatus::Active);
+
+    let mut evil_manifest = manifest.clone();
+    evil_manifest.servers[0].read_url = "https://evil-404.example/locks".into();
+    assert_eq!(evil_manifest.rev1_anchor_id().unwrap(), anchor_id);
+    alice_wallet
+        .profile
+        .l2_anchor_manifests
+        .insert(anchor_hex.clone(), evil_manifest);
+
+    let spent = alice_wallet
+        ._execute_single_transfer(
+            &alice_id,
+            &std_def,
+            &local_id,
+            &bob_id.user_id,
+            "100.00",
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    let (bundle_bytes, _) = alice_wallet
+        .create_and_encrypt_transaction_bundle(
+            &alice_id,
+            vec![spent],
+            &bob_id.user_id,
+            None,
+            vec![],
+            vec![],
+            None,
+        )
+        .unwrap();
+
+    let standards = std::collections::HashMap::from([(
+        std_def.immutable.identity.uuid.clone(),
+        std_def.clone(),
+    )]);
+    bob_wallet
+        .process_encrypted_transaction_bundle(&bob_id, &bundle_bytes, None, &standards)
+        .unwrap();
+
+    assert_eq!(
+        bob_wallet.profile.l2_anchor_manifests[&anchor_hex].servers[0].read_url,
+        "https://s1.example/locks",
+        "incoming bundle at same revision must never overwrite cached manifest URLs"
+    );
+}
