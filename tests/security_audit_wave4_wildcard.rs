@@ -745,16 +745,13 @@ fn w4_wc_004_swallowed_seal_failure_in_persisting_commands_must_keep_integrity_c
         baseline
     );
 
-    // --- FAULT INJECTION: block ONLY the seal temp-file write path ----------
-    let seal_tmp_path = dir.path().join(&profile.folder_name).join("seal.enc.tmp");
-    std::fs::create_dir_all(&seal_tmp_path).expect("shadow seal temp path");
+    // --- FAULT INJECTION: block ONLY the seal write path via test-utils hook ---
+    human_money_core::storage::file_storage::inject_write_fault_once("seal.enc");
 
     // Persisting command OUTSIDE the transactional discipline.
     let outcome =
         service.save_encrypted_data("wave4_audit_settings", b"top-secret", Some(PASSWORD));
     let reported_ok = outcome.is_ok();
-
-    std::fs::remove_dir(&seal_tmp_path).expect("remove seal shadow");
 
     // Fresh login WITH cleanup-on-login (the degraded path under attack).
     service.logout();

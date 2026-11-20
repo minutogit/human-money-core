@@ -995,15 +995,23 @@ impl Wallet {
         conflicting_entry: &crate::models::layer2_api::LockEntry,
         pow_base_bits: u32,
     ) -> Result<bool, crate::Error> {
-        let creator_mig_pub = bundle
-            .anchor_manifest
-            .as_ref()
-            .map(|m| m.authority.creator_mig_pub);
-
         for voucher in &bundle.vouchers {
             let Some(anchor_id) = voucher.layer2_anchor else {
                 continue;
             };
+            let anchor_hex = hex::encode(anchor_id);
+            let creator_mig_pub = bundle
+                .anchor_manifest
+                .as_ref()
+                .filter(|m| m.verify_anchor_id(&anchor_id).is_ok())
+                .map(|m| m.authority.creator_mig_pub)
+                .or_else(|| {
+                    self.profile
+                        .l2_anchor_manifests
+                        .get(&anchor_hex)
+                        .filter(|m| m.verify_anchor_id(&anchor_id).is_ok())
+                        .map(|m| m.authority.creator_mig_pub)
+                });
             for hop_tx in &voucher.transactions {
                 let Ok(ds_tag) = crate::services::l2_gateway::derive_challenge_tag_bytes(hop_tx)
                 else {

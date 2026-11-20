@@ -511,14 +511,20 @@ impl AppService {
                         Ok(b) => b,
                         Err(e) => return TransactionOutcome::Rollback(e),
                     };
-                    for competing_entry in ev.competing_entries {
-                        if let Err(e) = temp_wallet.verify_and_apply_competing_l2_entry_on_bundle(
+                    for (competing_entry, entry_pow_bits) in ev.competing_entries {
+                        match temp_wallet.verify_and_apply_competing_l2_entry_on_bundle(
                             identity,
                             &opened,
                             competing_entry,
-                            ev.pow_base_bits,
+                            *entry_pow_bits,
                         ) {
-                            return TransactionOutcome::Rollback(e);
+                            Ok(true) => {}
+                            Ok(false) => {
+                                return TransactionOutcome::Rollback(Error::Validation(
+                                    crate::error::ValidationError::InvalidL2Proof,
+                                ));
+                            }
+                            Err(e) => return TransactionOutcome::Rollback(e),
                         }
                     }
                 }

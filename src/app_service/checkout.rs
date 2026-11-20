@@ -1478,12 +1478,47 @@ mod tests {
                 .unwrap()
         );
 
+        // 1b. K1: Unmatched / bogus competing L2 evidence (Ok(false)) must NEVER be swallowed;
+        // it must roll back both the voucher and companion writes.
+        let mut bogus_entry = competing_entry.clone();
+        bogus_entry.slot = [0xAA; 32];
+        let bogus_competing = [(bogus_entry, 0)];
+        let bogus_ev = crate::models::layer2_api::ReceiveL2Evidence {
+            quorum_certificates: &[],
+            competing_entries: &bogus_competing,
+        };
+        let bogus_err = fix
+            .receiver
+            .receive_bundle_with_companions(
+                &bundle_bob,
+                &fix.standards,
+                None,
+                Some(fix.receiver_pw),
+                false,
+                Some(&bogus_ev),
+                |res, _| Ok(vec![("recv_hist".to_string(), res.header.bundle_id.as_bytes().to_vec())]),
+            )
+            .unwrap_err();
+        assert!(matches!(
+            bogus_err,
+            Error::Validation(crate::error::ValidationError::InvalidL2Proof)
+        ));
+        assert!(
+            fix.receiver
+                .with_wallet(|w| w.voucher_store.vouchers.is_empty())
+                .unwrap()
+        );
+        assert!(
+            fix.receiver
+                .load_encrypted_data("recv_hist", Some(fix.receiver_pw))
+                .is_err()
+        );
+
         // 2. Receive with competing L2 evidence commits Quarantined + Proof + Companion atomically (never Active).
-        let competing = [competing_entry];
+        let competing = [(competing_entry, 0)];
         let ev = crate::models::layer2_api::ReceiveL2Evidence {
             quorum_certificates: &[],
             competing_entries: &competing,
-            pow_base_bits: 0,
         };
         let proc = fix
             .receiver

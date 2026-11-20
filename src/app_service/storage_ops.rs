@@ -1831,15 +1831,20 @@ signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevgg
         let (mut app, temp_dir) = setup_test_app("test_save_encrypted_data_seal_rollback");
         app.save_encrypted_data("alpha", b"v1", None).unwrap();
 
+        // F1 regression: orphaned legacy `.tmp` directory/file must NEVER block atomic writes.
         let profiles = app.list_profiles().unwrap();
-        let seal_tmp = temp_dir.join(&profiles[0].folder_name).join("seal.enc.tmp");
-        fs::create_dir_all(&seal_tmp).unwrap();
+        let legacy_seal_tmp = temp_dir.join(&profiles[0].folder_name).join("seal.enc.tmp");
+        fs::create_dir_all(&legacy_seal_tmp).unwrap();
+        app.save_encrypted_data("alpha", b"v1b", None).unwrap();
+        assert_eq!(app.load_encrypted_data("alpha", None).unwrap(), b"v1b");
+        let _ = fs::remove_dir(&legacy_seal_tmp);
+
+        crate::storage::file_storage::inject_write_fault_once("seal.enc");
 
         let err = app.save_encrypted_data("alpha", b"mutated", None).unwrap_err();
         assert!(matches!(err, Error::Storage(_)));
 
-        let _ = fs::remove_dir(&seal_tmp);
-        assert_eq!(app.load_encrypted_data("alpha", None).unwrap(), b"v1");
+        assert_eq!(app.load_encrypted_data("alpha", None).unwrap(), b"v1b");
 
         let _ = fs::remove_dir_all(&temp_dir);
     }

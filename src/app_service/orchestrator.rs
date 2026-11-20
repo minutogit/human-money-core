@@ -57,6 +57,20 @@ impl StateMergeHook {
     }
 }
 
+/// RAII guard restoring `AppState::Unlocked` if a pre-mutation preamble exits via `?` or early error.
+struct StateRestoreGuard<'a> {
+    slot: &'a mut AppState,
+    saved: Option<AppState>,
+}
+
+impl Drop for StateRestoreGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(state) = self.saved.take() {
+            *self.slot = state;
+        }
+    }
+}
+
 /// Stateless orchestrator for the 7-stage transactional lifecycle.
 ///
 /// The orchestrator enforces the following invariants 1:1 as the original
@@ -79,155 +93,120 @@ impl TransactionOrchestrator {
         let old_state = std::mem::replace(&mut service.state, AppState::Locked);
 
         match old_state {
-            AppState::Unlocked {
-                storage,
-                wallet,
-                identity,
-                session_cache,
-                base_access_mode,
-            } => {
-                // 3. Physical File Locking (RAII)
-                let _guard = match WalletLockGuard::new(&storage) {
-                    Ok(g) => g,
-                    Err(e) => {
-                        service.state = AppState::Unlocked {
+            AppState::Unlocked { .. } => {
+                let mut restore = StateRestoreGuard {
+                    slot: &mut service.state,
+                    saved: Some(old_state),
+                };
+                let (storage, wallet, session_cache, base_access_mode) =
+                    match restore.saved.as_ref() {
+                        Some(AppState::Unlocked {
                             storage,
                             wallet,
-                            identity,
                             session_cache,
                             base_access_mode,
-                        };
-                        return Err(crate::Error::from(e));
-                    }
-                };
+                            ..
+                        }) => (storage, wallet, session_cache, *base_access_mode),
+                        _ => unreachable!(),
+                    };
+
+                // 3. Physical File Locking (RAII)
+                let _guard = WalletLockGuard::new(storage)?;
 
                 // 4. Authentication
-                let auth = match AppService::resolve_auth_method_for_state(
+                let auth = AppService::resolve_auth_method_for_state(
                     password,
-                    &session_cache,
+                    session_cache,
                     base_access_mode,
-                    &storage,
-                ) {
-                    Ok(a) => a,
-                    Err(e) => {
-                        service.state = AppState::Unlocked {
-                            storage,
-                            wallet,
-                            identity,
-                            session_cache,
-                            base_access_mode,
-                        };
-                        return Err(e);
-                    }
-                };
+                    storage,
+                )?;
 
                 // Recovery precedes every disk gate while the OS lock is held.
                 let recovered = storage.recover_wallet_transaction(&auth)?;
-                if let Some(record) = storage.load_seal(&auth)? {
-                    if let Some(reason) = record.lock_reason {
-                        service.state = AppState::Unlocked {
-                            storage,
-                            wallet,
-                            identity,
-                            session_cache,
-                            base_access_mode,
-                        };
-                        match reason {
-                            crate::models::seal::SealLockReason::SupersededByHandover {
+                if let Some(record) = storage.load_seal(&auth)?
+                    && let Some(reason) = record.lock_reason
+                {
+                    match reason {
+                        crate::models::seal::SealLockReason::SupersededByHandover {
+                            target_epoch,
+                            ..
+                        } => {
+                            return Err(crate::Error::WalletSupersededByHandover {
                                 target_epoch,
-                                ..
-                            } => {
-                                return Err(crate::Error::WalletSupersededByHandover {
-                                    target_epoch,
-                                    is_seed_recovery: false,
-                                });
-                            }
-                            crate::models::seal::SealLockReason::ConcurrentCloneDetected {
-                                ..
-                            } => {
-                                return Err(crate::Error::WalletConcurrentCloneDetected);
-                            }
-                            crate::models::seal::SealLockReason::ForkDetected => {
-                                return Err(crate::Error::WalletLockedDueToFork);
-                            }
+                                is_seed_recovery: false,
+                            });
+                        }
+                        crate::models::seal::SealLockReason::ConcurrentCloneDetected { .. } => {
+                            return Err(crate::Error::WalletConcurrentCloneDetected);
+                        }
+                        crate::models::seal::SealLockReason::ForkDetected => {
+                            return Err(crate::Error::WalletLockedDueToFork);
                         }
                     }
                 }
 
                 // Reload-Before-Write with policy
-                let mut current_wallet = wallet;
                 let should_reload = recovered
                     || match policy {
-                        ReloadPolicy::IfGenerationMismatch => match storage.read_generation() {
-                            Ok(disk_gen) => disk_gen != current_wallet.loaded_generation,
-                            Err(e) => {
-                                service.state = AppState::Unlocked {
-                                    storage,
-                                    wallet: current_wallet,
-                                    identity,
-                                    session_cache,
-                                    base_access_mode,
-                                };
-                                return Err(crate::Error::from(e));
-                            }
-                        },
+                        ReloadPolicy::IfGenerationMismatch => {
+                            let disk_gen = storage.read_generation()?;
+                            disk_gen != wallet.loaded_generation
+                        }
                         ReloadPolicy::Always | ReloadPolicy::ReconcileReload => true,
                     };
 
-                if should_reload {
-                    let local_instance_id = current_wallet.local_instance_id.clone();
-                    match Wallet::load(&storage, &auth, local_instance_id) {
+                let reloaded_wallet = if should_reload {
+                    let local_instance_id = wallet.local_instance_id.clone();
+                    match Wallet::load(storage, &auth, local_instance_id) {
                         Ok((mut fresh_wallet, _)) => {
                             if policy != ReloadPolicy::ReconcileReload {
-                                if let Err(gate_err) = SealService::verify_state_matches_seal(
-                                    &storage,
+                                SealService::verify_state_matches_seal(
+                                    storage,
                                     &auth,
                                     &fresh_wallet,
-                                ) {
-                                    service.state = AppState::Unlocked {
-                                        storage,
-                                        wallet: current_wallet,
-                                        identity,
-                                        session_cache,
-                                        base_access_mode,
-                                    };
-                                    return Err(gate_err);
-                                }
+                                )?;
                             }
-                            StateMergeHook::apply(&current_wallet, &mut fresh_wallet);
-                            current_wallet = fresh_wallet;
+                            StateMergeHook::apply(wallet, &mut fresh_wallet);
+                            Some(fresh_wallet)
                         }
                         Err(e) => {
-                            service.state = AppState::Unlocked {
-                                storage,
-                                wallet: current_wallet,
-                                identity,
-                                session_cache,
-                                base_access_mode,
-                            };
-                            match policy {
+                            return Err(match policy {
                                 ReloadPolicy::Always | ReloadPolicy::ReconcileReload => {
-                                    return Err(crate::Error::App(
+                                    crate::Error::App(
                                         crate::error::AppError::ReloadFailedBeforeL2Write {
                                             reason: e.to_string(),
                                         },
-                                    ));
+                                    )
                                 }
                                 ReloadPolicy::IfGenerationMismatch => {
-                                    return Err(crate::Error::App(
-                                        crate::error::AppError::ReloadFailed {
-                                            reason: e.to_string(),
-                                        },
-                                    ));
+                                    crate::Error::App(crate::error::AppError::ReloadFailed {
+                                        reason: e.to_string(),
+                                    })
                                 }
-                            }
+                            });
                         }
                     }
+                } else {
+                    None
+                };
+
+                let Some(AppState::Unlocked {
+                    storage,
+                    mut wallet,
+                    identity,
+                    session_cache,
+                    base_access_mode,
+                }) = restore.saved.take()
+                else {
+                    unreachable!()
+                };
+                if let Some(fresh_wallet) = reloaded_wallet {
+                    wallet = fresh_wallet;
                 }
 
                 Ok(TxPreamble {
                     storage,
-                    wallet: current_wallet,
+                    wallet,
                     identity,
                     auth,
                     _guard,
@@ -467,7 +446,19 @@ impl TransactionOrchestrator {
             base_access_mode,
         } = Self::prepare(service, password, policy)?;
 
-        let initial_gen = storage.read_generation()?;
+        let initial_gen = match storage.read_generation() {
+            Ok(g) => g,
+            Err(e) => {
+                service.state = AppState::Unlocked {
+                    storage,
+                    wallet: current_wallet,
+                    identity,
+                    session_cache,
+                    base_access_mode,
+                };
+                return Err(e.into());
+            }
+        };
         let res = f(&mut storage, &auth, &current_wallet, &identity);
 
         match res {
@@ -623,5 +614,42 @@ impl TransactionOrchestrator {
                 Err(error)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::test_utils::{ACTORS, setup_service_with_profile};
+    use tempfile::tempdir;
+
+    #[test]
+    fn test_h9_prepare_restores_unlocked_state_on_seal_load_error() {
+        let dir = tempdir().unwrap();
+        let pw = "pw-orchestrator-h9";
+        let (mut service, profile) =
+            setup_service_with_profile(dir.path(), &ACTORS.alice, "OrchH9", pw);
+        assert!(service.is_wallet_unlocked());
+
+        // Corrupt seal.enc so load_seal(&auth)? returns Err at the previously unguarded `?`.
+        let seal_path = dir.path().join(&profile.folder_name).join("seal.enc");
+        let original_seal = std::fs::read(&seal_path).unwrap();
+        std::fs::write(&seal_path, b"corrupted-seal-bytes").unwrap();
+
+        let err = service
+            .save_encrypted_data("h9_test_key", b"value", Some(pw))
+            .unwrap_err();
+        assert!(matches!(err, crate::Error::Storage(_)));
+        // H9 invariant: pre-mutation prepare() failure MUST restore AppState::Unlocked.
+        assert!(service.is_wallet_unlocked());
+
+        // Restore valid seal bytes and confirm session remains usable without re-login.
+        std::fs::write(&seal_path, &original_seal).unwrap();
+        service
+            .save_encrypted_data("h9_test_key", b"value", Some(pw))
+            .unwrap();
+        assert_eq!(
+            service.load_encrypted_data("h9_test_key", Some(pw)).unwrap(),
+            b"value"
+        );
     }
 }

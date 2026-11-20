@@ -366,6 +366,6 @@ pub enum VoucherReconciliationResult {
 #[derive(Debug, Default)]
 pub struct ReceiveL2Evidence<'a> {
     pub quorum_certificates: &'a [(String, Vec<QuorumCertificate>)],
-    pub competing_entries: &'a [LockEntry],
-    pub pow_base_bits: u32,
+    /// Verified competing `LockEntry` items paired with the corresponding committee's `pow_base_bits`.
+    pub competing_entries: &'a [(LockEntry, u32)],
 }

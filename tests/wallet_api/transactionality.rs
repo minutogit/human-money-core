@@ -340,9 +340,15 @@ fn test_receive_bundle_is_transactional_on_save_failure() {
         error_msg
     );
 
-    // Authentication rejection deliberately locks the live wallet. Reopen the
-    // authenticated durable snapshot before asserting that no mutation escaped.
-    assert!(service_recipient.with_wallet(|_| ()).is_err());
+    // H9: Pre-mutation auth failure preserves live unlocked wallet and leaves both RAM & disk untouched.
+    let live_summaries = service_recipient
+        .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
+        .unwrap();
+    assert!(
+        live_summaries.is_empty(),
+        "Recipient's live wallet should remain empty after a failed receive"
+    );
+    service_recipient.logout();
     let profile = service_recipient.list_profiles().unwrap().remove(0);
     service_recipient
         .login(
@@ -636,9 +642,11 @@ fn test_import_endorsement_is_transactional_on_save_failure() {
     // 3. ASSERT: Operation fails, conflict remains unresolved.
     assert!(result.is_err(), "Endorsement import should fail");
 
-    // Authentication rejection deliberately locks the live wallet. Reopen the
-    // authenticated durable snapshot before asserting that no mutation escaped.
-    assert!(service_reporter.with_wallet(|_| ()).is_err());
+    // H9: Pre-mutation auth failure preserves live unlocked wallet and leaves both RAM & disk untouched.
+    let live_conflicts = service_reporter.list_conflicts().unwrap();
+    assert_eq!(live_conflicts.len(), 1);
+    assert!(!live_conflicts[0].is_resolved);
+    service_reporter.logout();
     let profile = service_reporter.list_profiles().unwrap().remove(0);
     service_reporter
         .login(
@@ -827,9 +835,14 @@ fn test_receive_bundle_is_transactional_on_conflict_and_save_failure() {
         "Receive should fail on conflict + save error"
     );
 
-    // Authentication rejection deliberately locks the live wallet. Reopen the
-    // authenticated durable snapshot before asserting that no mutation escaped.
-    assert!(service_david.with_wallet(|_| ()).is_err());
+    // H9: Pre-mutation auth failure preserves live unlocked wallet and leaves both RAM & disk untouched.
+    let live_summaries = service_david
+        .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
+        .unwrap();
+    assert_eq!(live_summaries.len(), 1);
+    assert_eq!(live_summaries[0].status, VoucherStatus::Active);
+    assert!(service_david.list_conflicts().unwrap().is_empty());
+    service_david.logout();
     let profile = service_david.list_profiles().unwrap().remove(0);
     service_david
         .login(

@@ -52,6 +52,19 @@ pub(crate) const ACTIVE_GOSSIP_FILE_NAME: &str = "active_gossip.enc";
 pub(crate) const SEAL_FILE_NAME: &str = "seal.enc";
 pub(crate) const EVENTS_DIR_NAME: &str = "events";
 
+#[cfg(any(test, feature = "test-utils"))]
+static WRITE_FAULT_ONCE: std::sync::Mutex<Option<(std::thread::ThreadId, String)>> =
+    std::sync::Mutex::new(None);
+
+/// Test-only fault injection hook: causes the next `FileStorage::write_atomic` call on the
+/// current thread matching `relative_path` to fail once with `StorageError::Io`.
+#[cfg(any(test, feature = "test-utils"))]
+pub fn inject_write_fault_once(relative_path: &str) {
+    if let Ok(mut guard) = WRITE_FAULT_ONCE.lock() {
+        *guard = Some((std::thread::current().id(), relative_path.to_string()));
+    }
+}
+
 pub(crate) fn read_file_if_exists(path: &Path) -> Result<Option<Vec<u8>>, StorageError> {
     match fs::read(path) {
         Ok(bytes) => Ok(Some(bytes)),
@@ -276,16 +289,21 @@ impl FileStorage {
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent)?;
         }
-        // Test-fault injection compatibility (wildcard_01, w4_wc_004): if the
-        // legacy deterministic `*.tmp` path is shadowed by a directory/file,
-        // fail fast so directory-shadowing tests still trigger seal failures
-        // after the hardening to random-nonce tmp names.
-        let legacy_tmp = PathBuf::from(format!("{}.tmp", dest.display()));
-        if legacy_tmp.exists() {
-            return Err(StorageError::Io(format!(
-                "legacy tmp shadow exists at {} (fault injection)",
-                legacy_tmp.display()
-            )));
+        #[cfg(any(test, feature = "test-utils"))]
+        {
+            let rel_str = relative_path.as_ref().to_string_lossy();
+            let tid = std::thread::current().id();
+            if let Ok(mut guard) = WRITE_FAULT_ONCE.lock()
+                && guard
+                    .as_ref()
+                    .is_some_and(|(target_tid, target_rel)| *target_tid == tid && *target_rel == rel_str)
+            {
+                *guard = None;
+                return Err(StorageError::Io(format!(
+                    "Injected write fault for {} (test-utils)",
+                    rel_str
+                )));
+            }
         }
         // Random nonce for tmp file to prevent deterministic races (AUDIT-00-WILDCARD-07)
         let mut nonce_bytes = [0u8; 16];

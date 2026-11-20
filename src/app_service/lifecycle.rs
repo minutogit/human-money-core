@@ -11,13 +11,35 @@ use crate::models::seal::{LocalSealRecord, SyncStatus, WalletSeal};
 use crate::models::storage_integrity::StorageIntegrityRecord;
 use crate::services::crypto::{generate_mnemonic, validate_mnemonic_phrase};
 use crate::services::mnemonic::MnemonicLanguage;
-use crate::storage::{AccessMode, AuthMethod, FileStorage, SecondaryScope};
+use crate::storage::{AccessMode, AuthMethod, FileStorage, SecondaryScope, WalletLockGuard};
 use crate::wallet::Wallet;
-use std::fs;
+use rand_core::{OsRng, RngCore};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 const PROFILES_INDEX_FILE: &str = "profiles.json";
+
+fn write_profiles_index_atomic(base_dir: &Path, json: &str) -> Result<(), Error> {
+    let index_path = base_dir.join(PROFILES_INDEX_FILE);
+    let mut nonce_bytes = [0u8; 16];
+    OsRng.fill_bytes(&mut nonce_bytes);
+    let tmp_path = base_dir.join(format!("{}.tmp.{}", PROFILES_INDEX_FILE, hex::encode(nonce_bytes)));
+    {
+        let mut tmp_file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)?;
+        tmp_file.write_all(json.as_bytes())?;
+        #[cfg(not(target_arch = "wasm32"))]
+        tmp_file.sync_all()?;
+    }
+    fs::rename(&tmp_path, &index_path)?;
+    #[cfg(unix)]
+    fs::File::open(base_dir)?.sync_all()?;
+    Ok(())
+}
 
 impl AppService {
     // --- Lifecycle Management ---
@@ -38,6 +60,23 @@ impl AppService {
     /// Returns true if the service is in the `Unlocked` state.
     pub fn is_wallet_unlocked(&self) -> bool {
         matches!(self.state, AppState::Unlocked { .. })
+    }
+
+    /// Returns true if the currently unlocked session belongs to `folder_name`.
+    pub fn is_active_profile(&self, folder_name: &str) -> bool {
+        let target = self.base_storage_path.join(folder_name);
+        match &self.state {
+            AppState::Unlocked { storage, .. } => {
+                if storage.user_storage_path == target {
+                    return true;
+                }
+                match (storage.user_storage_path.canonicalize(), target.canonicalize()) {
+                    (Ok(a), Ok(b)) => a == b,
+                    _ => false,
+                }
+            }
+            AppState::Locked => false,
+        }
     }
 
     /// Lists all available profiles configured in the base directory.
@@ -176,9 +215,8 @@ impl AppService {
             profile_name: profile_name.to_string(),
             folder_name,
         });
-        let index_path = self.base_storage_path.join(PROFILES_INDEX_FILE);
         let updated_index = serde_json::to_string_pretty(&profiles)?;
-        fs::write(index_path, updated_index)?;
+        write_profiles_index_atomic(&self.base_storage_path, &updated_index)?;
 
         self.state = AppState::Unlocked {
             storage,
@@ -911,7 +949,7 @@ impl AppService {
     }
 
     /// Permanently deletes a user profile from the device.
-    /// Requires password confirmation.
+    /// Requires password confirmation and holds `WalletLockGuard` across the entire operation.
     pub fn delete_profile(&mut self, folder_name: &str, password: &str) -> Result<(), Error> {
         let profile_path = self.base_storage_path.join(folder_name);
         if !profile_path.exists() {
@@ -920,15 +958,14 @@ impl AppService {
             ));
         }
 
-        // 1. Verify password
-        // We use a temporary instance of FileStorage to check if we can load the wallet.
+        let was_active = self.is_active_profile(folder_name);
+
+        // 1. Acquire exclusive wallet lock before password verification, index update, or deletion.
         let storage = FileStorage::new(profile_path.clone());
+        let wallet_lock = WalletLockGuard::new(&storage)?;
         let auth = AuthMethod::Password(password);
 
-        // Try to load the wallet to check the password.
-        // The instance_id is of secondary importance here for the mere password check,
-        // we use a placeholder to bypass DeviceMismatch checks if possible,
-        // but Wallet::load() itself does not perform a seal check (only AppService::login does).
+        // 2. Verify password against encrypted wallet files on disk.
         let _ = Wallet::load(&storage, &auth, "password_check".to_string()).map_err(|e| {
             Error::Crypto(format!(
                 "Password verification failed (check password): {}",
@@ -936,7 +973,7 @@ impl AppService {
             ))
         })?;
 
-        // 2. Remove profile from the index (profiles.json)
+        // 3. Remove profile from the index (profiles.json) atomically.
         let mut profiles = self.list_profiles()?;
         let original_len = profiles.len();
         profiles.retain(|p| p.folder_name != folder_name);
@@ -947,12 +984,36 @@ impl AppService {
             ));
         }
 
-        let index_path = self.base_storage_path.join(PROFILES_INDEX_FILE);
         let updated_index = serde_json::to_string_pretty(&profiles)?;
-        fs::write(index_path, updated_index)?;
+        write_profiles_index_atomic(&self.base_storage_path, &updated_index)?;
 
-        // 3. Physically delete directory
-        fs::remove_dir_all(profile_path).map_err(Error::from)?;
+        // 4. Physically delete directory while holding lock (Windows drops handle before dir removal).
+        #[cfg(not(windows))]
+        {
+            fs::remove_dir_all(&profile_path).map_err(Error::from)?;
+            drop(wallet_lock);
+        }
+        #[cfg(windows)]
+        {
+            for entry in fs::read_dir(&profile_path).map_err(Error::from)? {
+                let entry = entry.map_err(Error::from)?;
+                if entry.file_name() == ".wallet.transaction.lock" {
+                    continue;
+                }
+                let path = entry.path();
+                if path.is_dir() {
+                    fs::remove_dir_all(&path).map_err(Error::from)?;
+                } else {
+                    fs::remove_file(&path).map_err(Error::from)?;
+                }
+            }
+            drop(wallet_lock);
+            fs::remove_dir_all(&profile_path).map_err(Error::from)?;
+        }
+
+        if was_active {
+            self.state = AppState::Locked;
+        }
 
         Ok(())
     }
@@ -1101,5 +1162,48 @@ impl AppService {
             }
             _ => Ok(None),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_utils::{ACTORS, setup_service_with_profile};
+    use tempfile::tempdir;
+
+    #[test]
+    fn test_k2_and_h2_delete_profile_locks_and_resets_active_session() {
+        let dir = tempdir().unwrap();
+        let (mut app, profile) =
+            setup_service_with_profile(dir.path(), &ACTORS.alice, "DelActive", "pw123");
+        assert!(app.is_wallet_unlocked());
+        assert!(app.is_active_profile(&profile.folder_name));
+
+        // 1. K2: Contended transaction lock on target folder blocks delete_profile.
+        let tx_lock_path = dir
+            .path()
+            .join(&profile.folder_name)
+            .join(".wallet.transaction.lock");
+        let held_file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&tx_lock_path)
+            .unwrap();
+        held_file.try_lock().unwrap();
+
+        let lock_err = app.delete_profile(&profile.folder_name, "pw123").unwrap_err();
+        assert!(matches!(lock_err, Error::Storage(_)));
+        assert!(dir.path().join(&profile.folder_name).exists());
+        assert!(app.is_wallet_unlocked());
+        drop(held_file);
+
+        // 2. H2: Deleting the active profile removes dir/index and transitions Core to Locked.
+        app.delete_profile(&profile.folder_name, "pw123").unwrap();
+        assert!(!dir.path().join(&profile.folder_name).exists());
+        assert!(app.list_profiles().unwrap().is_empty());
+        assert!(!app.is_wallet_unlocked());
+        assert!(!app.is_active_profile(&profile.folder_name));
     }
 }
