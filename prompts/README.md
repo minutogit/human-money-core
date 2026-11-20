@@ -1,54 +1,69 @@
-# 🤖 HuMoCo Core Universal Quality & Conformance Loop
+# 🤖 HuMoCo Core Universal Audit & Improvement Loop
 
 > **Credo:** *"Trust people, verify math."*  
-> **Doctrine:** *"Subtraction before Construction – One Single Review Loop, 100% Module Coverage."*
+> **Doctrine:** *"Open-minded review, root-cause fixes, zero blind deletions — 100% coverage with persistent memory."*
 
-This directory contains the self-orchestrating AI quality, cryptographic-invariant, and specification-conformance review system for `human-money-core` — built on the exact closed-loop ledger architecture proven in `human-money-node`, enriched with Core's deep cryptographic checklists and offline-cash Design-Intent filter.
+This directory contains the self-orchestrating AI quality and security review system for `human-money-core`. It combines an open-ended adversarial/hygiene audit, an active falsifier gate, root-cause KISS plan refinement, and two explicit operating modes (`INTERACTIVE` and `AUTONOMOUS`) backed by a persistent coverage ledger.
 
 ---
 
 ## 🗂️ Structure
 
-* **[`AUDIT_LOOP.md`](AUDIT_LOOP.md)**: **The ONE prompt.** Self-orchestrating, framed for first-party specification conformance, guarded against coverage drift and false positives, and outputs either a 3-line clean-streak confirmation or a single ready-to-run Fail-First TDD Maintenance Task Prompt.
-* **[`AUDIT_STATE.md`](AUDIT_STATE.md)**: **The coverage ledger.** Partitions 100% of workspace Rust files (`src/`, `bindings/wasm/src/`, `fuzz/fuzz_targets/`) into 12 balanced slices (`S01`–`S12`, ~3k–6k LOC each) and tracks `Clean_Streak`, `Total_Finds`, `Last_Run`, and `Status` (`⚪ Pending`, `🟢 Clean`, `🔴 Fix_Open`, `🟡 ReCheck`).
-* **[`../docs/security/ai-audits/`](../docs/security/ai-audits/)**: **Deep domain checklists (`00`–`07`) & [`DESIGN_INTENT_TRIAGE.md`](../docs/security/ai-audits/DESIGN_INTENT_TRIAGE.md).** Linked per slice from `AUDIT_STATE.md` so deep SST V4, CEL, storage-atomicity, privacy, and L2 quorum invariants are checked on every pass without maintaining separate standalone workflows.
-* **[`reports/`](reports/)**: Optional directory for parallel batch summaries or remediation notes.
+* **[`AUDIT_LOOP.md`](AUDIT_LOOP.md)**: **The ONE prompt.** Compact, open-ended review prompt supporting `INTERACTIVE` *(default)* and `AUTONOMOUS` modes, bidirectional drift detection, falsifier + design-intent filtering, root-cause KISS planning (`plan-improver` + `kiss`), circuit-breaker safety, and fail-first verification.
+* **[`AUDIT_STATE.md`](AUDIT_STATE.md)**: **The audit memory (coverage ledger).** Maps 100% of workspace Rust files (`src/`, `bindings/wasm/src/`, `fuzz/fuzz_targets/`) across `S01`–`S12` plus cross-slice E2E & test-blindspot slice `S13`, tracking `Clean_Streak`, `Total_Finds`, `Last_Run`, `Status`, and `Notes`.
+* **[`../docs/security/ai-audits/DESIGN_INTENT_TRIAGE.md`](../docs/security/ai-audits/DESIGN_INTENT_TRIAGE.md)**: **Active false-positive filter.** Documents intentional offline-cash, L1-sovereignty, Sync-Lock, and vault-isolation invariants so audits never break core architecture. *(Older module checklists `00`–`07` and pre-loop `reports/` remain archived in `../docs/security/ai-audits/` as optional reference.)*
+* **[`reports/`](reports/)**: Compact reports written by `AUTONOMOUS` runs whenever uncertainties, circuit-breaker deferrals, or planned removals require human review.
 
 ---
 
-## 🚀 How to Run the Review Loop
+## 🚀 How to Run the Loop
 
-### Option 1: In AI Chat (Antigravity, Claude, ChatGPT)
-Reference or paste [`prompts/AUDIT_LOOP.md`](AUDIT_LOOP.md):
-> *"Run the quality review loop: @prompts/AUDIT_LOOP.md"*
+### Mode A — `INTERACTIVE` *(Default: Plan & Approval Gate)*
+Stops after findings, root-cause clustering, and `plan-improver` + `kiss` refinement with a compact summary, a dedicated **Planned Removals** list, and any open questions before touching code:
+> *"Run the audit loop: @prompts/AUDIT_LOOP.md"*
 
-The agent will:
-1. Verify 100% `.rs` file mapping in [`prompts/AUDIT_STATE.md`](AUDIT_STATE.md) and pick the next slice (`1. ⚪ Pending` -> `2. 🟡 ReCheck` -> `3. Lowest Clean_Streak`).
-2. Read the slice's linked `Deep_Checklist` and [`DESIGN_INTENT_TRIAGE.md`](../docs/security/ai-audits/DESIGN_INTENT_TRIAGE.md), then inspect every file in the slice line-by-line.
-3. Update [`prompts/AUDIT_STATE.md`](AUDIT_STATE.md).
-4. Output either a 3-line `🟢 Clean` confirmation or **one copy-pasteable Maintenance Task Prompt** for a coding agent.
-
-### Option 2: Automated via OpenCode or Model-Router (Multi-Model Scanning)
-Running different models sequentially against the same ledger builds multi-detector `Clean_Streak` confidence across all 12 slices:
+Also works cleanly for non-interactive CLI runs (the output acts as a self-contained review & fix plan):
 ```bash
-# Run via OpenCode
 opencode run --file prompts/AUDIT_LOOP.md
-
-# Or via KI-Model-Router
 model-router run "$(cat prompts/AUDIT_LOOP.md)"
 ```
 
+### Mode B — `AUTONOMOUS` *(End-to-End Safe Fixes, Deferred Uncertainties)*
+Executes unambiguous fixes on one slice without pausing (requires a clean `git` tree, uses a max-3-attempt circuit breaker per fix cluster, never executes unapproved deletions, and collects any uncertainties/removals into `prompts/reports/`):
+> *"Run @prompts/AUDIT_LOOP.md in AUTONOMOUS mode"*
+
+*(Optionally target a specific slice: `"Run @prompts/AUDIT_LOOP.md on S08"`.)*
+
 ---
 
-## 🔄 The Closed-Loop Lifecycle
+## 🔄 Two-Mode Closed-Loop Lifecycle
 
 ```mermaid
-flowchart LR
-    A["1. Run AUDIT_LOOP.md"] --> B{"Selects next slice\n(1. ⚪ Pending Sweep\n2. 🟡 ReCheck\n3. Lowest Clean_Streak)"}
-    B --> T["Inspects Slice + Deep_Checklist\n& filters via DESIGN_INTENT_TRIAGE.md"]
-    T -- "0 Verified Defects" --> C["Clean_Streak + 1\n(🟢 Clean)"]
-    T -- "Defects Found" --> D["Clean_Streak = 0\n(🔴 Fix_Open)\nOutputs 1 Fail-First Fix Prompt"]
-    D --> E["2. Run Fix Prompt\n(Fail-First Test + Fix + WASM/Clippy)"]
-    E --> F["Updates status to\n🟡 ReCheck in AUDIT_STATE.md"]
-    F --> A
+flowchart TD
+    Start(["1. Start AUDIT_LOOP.md\nMode: INTERACTIVE (default) or AUTONOMOUS"]) --> Pre["Pre-Flight & Slice Selection (AUDIT_STATE.md)\n1. Pending · 2. ReCheck · 3. Lowest Clean_Streak & Highest Total_Finds\n+ Bidirectional Drift Guard · AUTONOMOUS falls back if git tree is dirty"]
+    Pre --> Review["2. Open Read-Only Audit + Tool Signals\nAdversarial + Engineering Hygiene + clippy/test signals"]
+    Review --> Falsify["2.5 Falsifier & Design-Intent Gate\nTry to disprove each candidate + check DESIGN_INTENT_TRIAGE.md"]
+
+    Falsify --> Found{"Verified\ndefects?"}
+    Found -- "No (0)" --> Clean["AUDIT_STATE.md:\nClean_Streak + 1, Status = Clean"]
+
+    Found -- "Yes (>= 1)" --> MarkOpen["AUDIT_STATE.md:\nClean_Streak = 0, Total_Finds + N, Status = Fix_Open"]
+    MarkOpen --> PlanLoop["3. Root-Cause Clustering & KISS Plan\n- zero-compat without silent deletions\n- Separate Safe Fixes / Uncertainties / Planned Removals\n- Trivial: 1 check · Complex: 2-3x plan-improver + kiss"]
+
+    PlanLoop --> Mode{"Selected\nmode?"}
+
+    Mode -- "INTERACTIVE" --> AskHuman["4a. STOP & Compact Review Summary\nFindings + KISS Plan + Uncertainties + Planned Removals"]
+    AskHuman --> Approved{"Approved?"}
+    Approved -- "Refine" --> PlanLoop
+    Approved -- "Yes" --> ImplA["5a. Fail-First TDD Implementation\n+ approved removals only"]
+    ImplA --> VerifyA["6a. Immediate Self-Audit & Full Verification\nnextest/cargo test, --doc, clippy, wasm32"]
+    VerifyA --> ReCheckA["AUDIT_STATE.md: Status = ReCheck"]
+
+    Mode -- "AUTONOMOUS" --> Split["4b. Safety Filter\nSafe fixes only · Defer uncertainties & all removals"]
+    Split --> ImplB["5b. Sequential Fail-First Fixes + Circuit Breaker\nStart each cluster on green tests · Max 3 retries -> revert & defer"]
+    ImplB --> VerifyB["6b. Immediate Self-Audit & Full Verification\nnextest/cargo test, --doc, clippy, wasm32"]
+    VerifyB --> ReportB["7b. Compact Final Report (Chat + prompts/reports/)\nFixed items + deferred uncertainties & Planned Removals"]
+    ReportB --> StateB{"At least 1 fix\nverified?"}
+    StateB -- "Yes" --> ReCheckB["AUDIT_STATE.md: Status = ReCheck\n(link open items in Notes if any)"]
+    StateB -- "No" --> KeepOpen["AUDIT_STATE.md: Status = Fix_Open\n(link report in Notes)"]
 ```

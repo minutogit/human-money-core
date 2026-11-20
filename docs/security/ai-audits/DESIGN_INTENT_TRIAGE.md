@@ -29,13 +29,13 @@ Before triaging findings, the auditor MUST inspect:
 
 ---
 
-## 🏛️ Key Intentional Architectural Invariants (v0.5.1+)
+## 🏛️ Key Intentional Architectural Invariants (v0.5.6+)
 
 Auditors must evaluate findings against these non-negotiable architectural invariants:
 
-### 1. Layer-1 Sovereignty vs. Blind L2 Lock Registry (Non-Negotiable)
-- **Invariant:** The Layer-1 Voucher Deed (`ProofChain`) is the sovereign cryptographic bedrock. Layer 2 is strictly an auxiliary, blind collision lock registry.
-- **Rule:** NEVER alter L1 transaction schemas, cryptographic hashes, or fraud-trap commitments to accommodate Layer 2 or external specifications. Layer 2 must always adapt to Core via DTO adapters, never vice versa. Findings demanding changes to L1 schemas for L2 convenience are `[FALSE POSITIVE / MISINTERPRETATION]`.
+### 1. Layer-1 Sovereignty & Opaque `layer2_anchor` (`CORE-019`, Non-Negotiable)
+- **Invariant:** The Layer-1 Voucher Deed (`ProofChain`) is the sovereign cryptographic bedrock. Layer 2 (`humoco-sync` Sync-Lock committees) is strictly an auxiliary, blind collision lock registry. `Voucher.layer2_anchor: Option<[u8; 32]>` commits immutably into `voucher_id` and guarantor signatures without any Core L1 interpretation of L2 contents.
+- **Rule:** NEVER alter L1 transaction schemas, cryptographic hashes, or fraud-trap commitments to accommodate Layer 2 or external specifications. Layer 2 must always adapt to Core via DTO adapters, never vice versa. Findings demanding L1 schema changes for L2 convenience or L1 parsing of `layer2_anchor` are `[FALSE POSITIVE / MISINTERPRETATION]`.
 
 ### 2. L2 Idempotent Conflict Retries (`existing_lock.t_id == local_t_id`)
 - **Invariant:** When handling an L2 Conflict verdict, if the conflict transaction ID matches the local transaction ID, it represents an idempotent retry (Success), NOT a double-spend attempt.
@@ -46,8 +46,8 @@ Auditors must evaluate findings against these non-negotiable architectural invar
 - **Rule:** This data is stored strictly in local encrypted files (`wallet.events`) and is NEVER serialized into transit bundles or voucher chains. Flagging this as CWE-359 or information leakage is an `[INTENTIONAL DESIGN REQUIREMENT]`.
 
 ### 4. Z01 Fail-Closed Checkout Observation vs. Automatic Goods Release
-- **Invariant:** A `Confirmed` live-proof verification (`L2ProcessingOutcome::Confirmed`) is purely a mathematical observation (14/20 BFT quorum + recipient challenge).
-- **Rule:** Automatic goods release strictly requires the unforgeable crate-internal `DurablePurchaseBinding` capability token (Z08 durable purchase state). Caller-supplied context or proof verification alone can never authorize goods release. Flagging the denial of automatic release on caller-supplied `Confirmed` outcomes as a bug is a `[FALSE POSITIVE / MISINTERPRETATION]`.
+- **Invariant:** A verified Sync-Lock L2 observation (quorum-signed `LockReceipt` / `AnchorManifest` Green-Rule verification) is purely a mathematical observation of lock state.
+- **Rule:** Automatic goods release strictly requires the unforgeable crate-internal `DurablePurchaseBinding` capability token (Z08 durable purchase state). Caller-supplied context or proof verification alone can never authorize goods release. Flagging the denial of automatic release without `DurablePurchaseBinding` as a bug is a `[FALSE POSITIVE / MISINTERPRETATION]`.
 
 ### 5. SST V4 Computational Single-Shard Anonymity & Victim Disclosure
 - **Invariant:** Public shards remain exactly 64 bytes (32-byte point $R_i$ + 32-byte scalar $s_i$). Self-verifying masks provide computational hiding. General ZK proofs and historical validity certificates are deliberately excluded from Layer 1.
@@ -57,9 +57,9 @@ Auditors must evaluate findings against these non-negotiable architectural invar
 - **Invariant:** Core functions perform zero network I/O. Differential backup operations (`create_differential_backup`, `inspect_backup`, `restore_backup`) are transport-independent.
 - **Rule:** Applications provide external storage and network transport. Restored wallets bind fresh device recovery epochs and generate L2 reconciliation queries for the application layer to execute out-of-band. Flagging core for not performing automatic cloud sync or network lookups is a `[FALSE POSITIVE / MISINTERPRETATION]`.
 
-### 7. Optional Encrypted Mnemonic Entropy Retention (`CORE-015`)
-- **Invariant:** When `retain_mnemonic == true` (Standard Mode), `ProfilePayload` stores encrypted `(mnemonic_entropy, mnemonic_language, has_bip39_passphrase)` inside `profile.enc` (`ZeroizeOnDrop` in RAM, never storing external 25th-word BIP-39 passphrases, preserved across `wallet.save()`, `MnemonicOnly` backups, and `restore_backup`), and exposes strictly password-verified `AppService::export_mnemonic` for progressive security and social recovery setup.
-- **Rule:** Flagging encrypted `mnemonic_entropy` inside `profile.enc` or `MnemonicOnly` backup preservation as "plaintext/unintended seed persistence" is an `[INTENTIONAL DESIGN REQUIREMENT]` (only unauthenticated export, plaintext persistence, or missing zeroization is a defect).
+### 7. Optional Encrypted Mnemonic Vault & Secondary Key Slot (`CORE-015` / `CORE-017`)
+- **Invariant:** When `retain_mnemonic == true` (Standard Mode), encrypted BIP-39 mnemonic entropy is isolated in `MnemonicVaultPayload` under a master-password-derived `vault_key` (`ZeroizeOnDrop` in RAM, never storing external 25th-word BIP-39 passphrases, preserved across `wallet.save()`, `MnemonicOnly` backups, and `restore_backup`) and only exposed via strictly password-verified `AppService::export_mnemonic`. Device-local secondary access uses the hidden sidecar `.secondary_auth.json` (`SecondaryKeySlot` with AEAD-bound `SecondaryScope::{DailyPay, ReceiveOnly}`), intentionally excluded from `StorageIntegrityRecord` manifests and cross-device backups so secondary credentials can never unwrap recovery secrets or leak across devices.
+- **Rule:** Flagging encrypted mnemonic vault retention, `MnemonicOnly` backup preservation, or the intentional exclusion of `.secondary_auth.json` from integrity manifests/backups as a defect is an `[INTENTIONAL DESIGN REQUIREMENT]` (only unauthenticated export, secondary-session vault unwrap, plaintext persistence, or missing zeroization is a defect).
 
 ### 8. Opaque Contact-Card & Encrypted WoT Sync Piggybacking (`CORE-010` / `CORE-014`)
 - **Invariant:** `TransactionBundle` supports optional integrity-signed `wot_sync_json` (`<= 64 KiB`, E2E-encrypted by the caller) and `contact_card_json` (`<= 8 KiB` enforced on send). On receive, `bundle_id` and `sender_signature` are verified over the received payload *first*, and an oversized `contact_card_json` (`> 8192` bytes) is intentionally discarded (`None`) post-verification so valid payments never fail due to contact-card bloat.
