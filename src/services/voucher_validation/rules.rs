@@ -8,12 +8,15 @@ pub fn validate_transaction_types(
 ) -> Result<(), VoucherCoreError> {
     let allowed = &standard.immutable.features.allowed_t_types;
     for tx in &voucher.transactions {
-        if !tx.t_type.is_empty() && !allowed.contains(&tx.t_type) {
+        if !allowed.contains(&tx.t_type) {
             return Err(ValidationError::TransactionTypeNotAllowed {
                 t_type: tx.t_type.clone(),
                 allowed: allowed.clone(),
             }
             .into());
+        }
+        if tx.t_type == "split" && !standard.immutable.features.allow_partial_transfers {
+            return Err(ValidationError::VoucherPartialTransferNotAllowed.into());
         }
     }
     Ok(())
@@ -29,9 +32,13 @@ pub fn get_failing_custom_rules(
         let tx_json = voucher
             .transactions
             .last()
-            .map(|tx| serde_json::to_value(tx).unwrap());
+            .map(serde_json::to_value)
+            .transpose()?;
 
-        for (rule_name, rule) in &standard.immutable.custom_rules {
+        let mut sorted_rules: Vec<_> = standard.immutable.custom_rules.iter().collect();
+        sorted_rules.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+
+        for (rule_name, rule) in sorted_rules {
             match crate::services::dynamic_policy_engine::DynamicPolicyEngine::evaluate_rule(
                 &rule.expression,
                 &voucher_json,

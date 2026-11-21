@@ -16,7 +16,9 @@ pub fn verify_standard_identity(
         .into());
     }
 
-    let expected_hash = get_hash(to_canonical_json(&standard.immutable)?);
+    standard.validate_invariants()?;
+
+    let expected_hash = standard.compute_logic_hash()?;
 
     if voucher.voucher_standard.standard_definition_hash != expected_hash {
         return Err(VoucherCoreError::Standard(
@@ -40,6 +42,21 @@ pub fn verify_standard_identity(
     Ok(())
 }
 
+pub fn verify_standard_name(
+    voucher: &Voucher,
+    standard: &VoucherStandardDefinition,
+) -> Result<(), VoucherCoreError> {
+    if voucher.voucher_standard.name != standard.immutable.identity.name {
+        return Err(ValidationError::FieldValueMismatch {
+            field: "voucher_standard.name".to_string(),
+            expected: serde_json::Value::String(standard.immutable.identity.name.clone()),
+            found: serde_json::Value::String(voucher.voucher_standard.name.clone()),
+        }
+        .into());
+    }
+    Ok(())
+}
+
 pub fn verify_voucher_hash(voucher: &Voucher) -> Result<(), VoucherCoreError> {
     let mut voucher_to_hash = voucher.clone();
     voucher_to_hash.voucher_id = "".to_string();
@@ -57,8 +74,8 @@ pub fn verify_voucher_hash(voucher: &Voucher) -> Result<(), VoucherCoreError> {
 
 pub fn verify_anti_spoofing(voucher: &Voucher) -> Result<(), VoucherCoreError> {
     if !voucher.non_redeemable_test_voucher {
-        let currency_upper = voucher.nominal_value.unit.to_uppercase();
-        let standard_upper = voucher.voucher_standard.name.to_uppercase();
+        let currency_upper = voucher.nominal_value.unit.trim_start().to_uppercase();
+        let standard_upper = voucher.voucher_standard.name.trim_start().to_uppercase();
 
         if currency_upper.starts_with("TEST") {
             return Err(ValidationError::DeceptiveNaming {

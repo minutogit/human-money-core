@@ -36,7 +36,7 @@ const MAX_RULE_EXPRESSION_CHARS: usize = 4096;
 const MAX_RULE_NESTING_DEPTH: usize = 8;
 
 /// Maximum recursion depth of the project-owned strict AST pre-check.
-const MAX_AST_RECURSION_DEPTH: usize = 512;
+const MAX_AST_RECURSION_DEPTH: usize = 64;
 
 /// Maximum total comprehension iterations per rule evaluation.
 /// Real-world standards comprehend over tiny lists (signature roles);
@@ -48,6 +48,13 @@ const MAX_REGEX_PATTERN_CHARS: usize = 128;
 
 /// Maximum compiled size in bytes for a regex in CEL `matches` (memory exhaustion prevention).
 const MAX_REGEX_COMPILED_SIZE_BYTES: usize = 2048;
+
+#[derive(Clone, Copy)]
+enum CelNum {
+    Int(i64),
+    UInt(u64),
+    Float(f64),
+}
 
 /// Lightweight, zero-heap lexical environment for AST pre-checks.
 /// Eliminates HashMap allocations and cloning of voucher/transaction trees.
@@ -107,10 +114,15 @@ impl DynamicPolicyEngine {
         let program = Program::compile(expression)
             .map_err(|e| PolicyEngineError::CompilationError(format!("{:?}", e)))?;
 
-        // Parse AST with cel_parser to perform strict path-existence and fail-closed pre-checks
+        // Parse AST with cel_parser to perform static validation and fail-closed parity evaluation
         let ast = cel_parser::Parser::new()
             .parse(expression)
             .map_err(|e| PolicyEngineError::CompilationError(format!("{:?}", e)))?;
+
+        // S03-F3: statically validate the entire AST (including short-circuited
+        // branches) before execution so unsupported syntax/types cannot hide
+        // behind dead branches.
+        Self::validate_ast_static(&ast, 0)?;
 
         let env = AstEnv::Root {
             voucher: voucher_state,
@@ -118,9 +130,15 @@ impl DynamicPolicyEngine {
         };
 
         // Run AST strict pre-check (validates missing keys, OOB indices,
-        // short-circuit paths) under a hard comprehension-iteration budget.
+        // short-circuit paths, and exact type/numeric parity) under a hard
+        // comprehension-iteration budget.
         let mut iteration_budget = MAX_COMPREHENSION_ITERATIONS;
-        Self::eval_and_check_ast(&ast, &env, 0, &mut iteration_budget)?;
+        let pre_val = Self::eval_and_check_ast(&ast, &env, 0, &mut iteration_budget)?;
+        let JsonValue::Bool(pre_bool) = pre_val else {
+            return Err(PolicyEngineError::TypeMismatch(
+                "Expression did not evaluate to a boolean".into(),
+            ));
+        };
 
         let mut context = Context::default();
 
@@ -140,61 +158,256 @@ impl DynamicPolicyEngine {
             .map_err(|e| PolicyEngineError::EvaluationError(format!("{:?}", e)))?;
 
         match result {
-            Value::Bool(b) => Ok(b),
+            Value::Bool(b) if b == pre_bool => Ok(b),
+            Value::Bool(_) => Err(PolicyEngineError::EvaluationError(
+                "Policy evaluator divergence detected".into(),
+            )),
             _ => Err(PolicyEngineError::TypeMismatch(
                 "Expression did not evaluate to a boolean".into(),
             )),
         }
     }
 
-    /// AUDIT-M03-005: cheap static budget scan over the raw expression string,
-    /// executed in a single pass BEFORE `Program::compile`. Bounds expression
-    /// length and structural bracket nesting so that neither the third-party
-    /// parser nor the interpreter can recurse into an uncatchable stack overflow.
-    /// String literals are skipped (quote-aware, with escape handling) to
-    /// avoid false rejections; worst-case over-counting still only fails closed.
+    /// AUDIT-M03-005 / S03-F1: cheap lexer-accurate static budget scan over the raw
+    /// expression string, executed in a single pass BEFORE `Program::compile`.
+    /// Bounds expression length, structural bracket nesting, and ternary depth while
+    /// accurately skipping `//` comments, raw strings (`r'...'`, `r"..."`, `br'...'`),
+    /// triple-quoted strings (`'''...'''`, `"""..."""`), and standard escaped strings
+    /// so that neither the third-party parser nor the interpreter can recurse into
+    /// an uncatchable stack overflow.
     fn check_expression_budget(expression: &str) -> Result<(), PolicyEngineError> {
-        let mut char_count = 0;
-        let mut depth: usize = 0;
-        let mut open_quote: Option<char> = None;
-        let mut escaped = false;
+        if expression.chars().count() > MAX_RULE_EXPRESSION_CHARS {
+            return Err(PolicyEngineError::CompilationError(format!(
+                "Rule expression exceeds maximum length of {MAX_RULE_EXPRESSION_CHARS} characters"
+            )));
+        }
 
-        for ch in expression.chars() {
-            char_count += 1;
-            if char_count > MAX_RULE_EXPRESSION_CHARS {
-                return Err(PolicyEngineError::CompilationError(format!(
-                    "Rule expression exceeds maximum length of {MAX_RULE_EXPRESSION_CHARS} characters"
-                )));
-            }
+        let bytes = expression.as_bytes();
+        let mut i = 0usize;
+        let mut depth = 0usize;
+        let mut ternary_count = 0usize;
 
-            if let Some(q) = open_quote {
-                if escaped {
-                    escaped = false;
-                } else if ch == '\\' {
-                    escaped = true;
-                } else if ch == q {
-                    open_quote = None;
+        while i < bytes.len() {
+            // Skip CEL line comments (`// ... \n`) without altering quote state.
+            if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
+                i += 2;
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
                 }
                 continue;
             }
 
-            match ch {
-                '\'' | '"' => open_quote = Some(ch),
-                '(' | '[' | '{' => {
+            if bytes[i] == b'\'' || bytes[i] == b'"' {
+                let q = bytes[i];
+                let is_raw = if i >= 1 && matches!(bytes[i - 1], b'r' | b'R') {
+                    i == 1
+                        || (!bytes[i - 2].is_ascii_alphanumeric() && bytes[i - 2] != b'_')
+                        || (matches!(bytes[i - 2], b'b' | b'B')
+                            && (i == 2
+                                || (!bytes[i - 3].is_ascii_alphanumeric() && bytes[i - 3] != b'_')))
+                } else {
+                    false
+                };
+                let is_triple = bytes.get(i..i + 3) == Some(&[q, q, q]);
+
+                if is_triple {
+                    i += 3;
+                    let mut closed = false;
+                    while i < bytes.len() {
+                        if !is_raw && bytes[i] == b'\\' {
+                            i += 1;
+                            if i >= bytes.len() {
+                                return Err(PolicyEngineError::CompilationError(
+                                    "Unterminated escape in string literal".into(),
+                                ));
+                            }
+                            let ch_len = expression[i..].chars().next().map_or(1, char::len_utf8);
+                            i += ch_len;
+                            continue;
+                        }
+                        if bytes.get(i..i + 3) == Some(&[q, q, q]) {
+                            i += 3;
+                            closed = true;
+                            break;
+                        }
+                        i += 1;
+                    }
+                    if !closed {
+                        return Err(PolicyEngineError::CompilationError(
+                            "Unterminated triple-quoted string literal".into(),
+                        ));
+                    }
+                } else {
+                    i += 1;
+                    let mut closed = false;
+                    while i < bytes.len() {
+                        if !is_raw && bytes[i] == b'\\' {
+                            i += 1;
+                            if i >= bytes.len() {
+                                return Err(PolicyEngineError::CompilationError(
+                                    "Unterminated escape in string literal".into(),
+                                ));
+                            }
+                            if bytes[i] == b'\n' || bytes[i] == b'\r' {
+                                return Err(PolicyEngineError::CompilationError(
+                                    "Unescaped newline in single-line string literal".into(),
+                                ));
+                            }
+                            let ch_len = expression[i..].chars().next().map_or(1, char::len_utf8);
+                            i += ch_len;
+                            continue;
+                        }
+                        if bytes[i] == b'\n' || bytes[i] == b'\r' {
+                            return Err(PolicyEngineError::CompilationError(
+                                "Unterminated single-line string literal".into(),
+                            ));
+                        }
+                        if bytes[i] == q {
+                            i += 1;
+                            closed = true;
+                            break;
+                        }
+                        i += 1;
+                    }
+                    if !closed {
+                        return Err(PolicyEngineError::CompilationError(
+                            "Unterminated string literal".into(),
+                        ));
+                    }
+                }
+                continue;
+            }
+
+            match bytes[i] {
+                b'(' | b'[' | b'{' => {
                     depth += 1;
-                    if depth > MAX_RULE_NESTING_DEPTH {
+                    if depth + ternary_count > MAX_RULE_NESTING_DEPTH {
                         return Err(PolicyEngineError::CompilationError(format!(
                             "Rule expression exceeds maximum nesting depth of \
                              {MAX_RULE_NESTING_DEPTH}"
                         )));
                     }
                 }
-                ')' | ']' | '}' => depth = depth.saturating_sub(1),
+                b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+                b'?' => {
+                    ternary_count += 1;
+                    if depth + ternary_count > MAX_RULE_NESTING_DEPTH {
+                        return Err(PolicyEngineError::CompilationError(format!(
+                            "Rule expression exceeds maximum nesting depth of \
+                             {MAX_RULE_NESTING_DEPTH}"
+                        )));
+                    }
+                }
                 _ => {}
             }
+            i += 1;
         }
 
         Ok(())
+    }
+
+    /// S03-F3: unconditional whole-AST static validation executed BEFORE
+    /// `eval_and_check_ast`. Rejects unsupported AST nodes, literals, operators,
+    /// and invalid arities even inside dead short-circuit branches.
+    fn validate_ast_static(
+        ided_expr: &cel_parser::ast::IdedExpr,
+        depth: usize,
+    ) -> Result<(), PolicyEngineError> {
+        use cel_parser::ast::{EntryExpr, Expr};
+        use cel_parser::reference::Val;
+
+        if depth > MAX_AST_RECURSION_DEPTH {
+            return Err(PolicyEngineError::EvaluationError(format!(
+                "AST recursion depth exceeds evaluation budget ({MAX_AST_RECURSION_DEPTH})"
+            )));
+        }
+
+        match &ided_expr.expr {
+            Expr::Unspecified => Err(PolicyEngineError::EvaluationError(
+                "Unspecified expression is not supported".into(),
+            )),
+            Expr::Struct(_) => Err(PolicyEngineError::EvaluationError(
+                "Message/struct literals are not supported by the policy engine".into(),
+            )),
+            Expr::Ident(_) => Ok(()),
+            Expr::Literal(val) => match val {
+                Val::Bytes(_) => Err(PolicyEngineError::EvaluationError(
+                    "Bytes literals are not supported by the policy engine".into(),
+                )),
+                Val::Double(d) if !d.is_finite() => Err(PolicyEngineError::EvaluationError(
+                    "Non-finite float literals are not supported".into(),
+                )),
+                _ => Ok(()),
+            },
+            Expr::Select(select) => Self::validate_ast_static(&select.operand, depth + 1),
+            Expr::List(list) => {
+                for elem in &list.elements {
+                    Self::validate_ast_static(elem, depth + 1)?;
+                }
+                Ok(())
+            }
+            Expr::Map(map) => {
+                for entry in &map.entries {
+                    match &entry.expr {
+                        EntryExpr::MapEntry(me) => {
+                            Self::validate_ast_static(&me.key, depth + 1)?;
+                            Self::validate_ast_static(&me.value, depth + 1)?;
+                        }
+                        EntryExpr::StructField(_) => {
+                            return Err(PolicyEngineError::EvaluationError(
+                                "Struct field entries are not supported in map literals".into(),
+                            ));
+                        }
+                    }
+                }
+                Ok(())
+            }
+            Expr::Comprehension(comp) => {
+                Self::validate_ast_static(&comp.iter_range, depth + 1)?;
+                Self::validate_ast_static(&comp.accu_init, depth + 1)?;
+                Self::validate_ast_static(&comp.loop_cond, depth + 1)?;
+                Self::validate_ast_static(&comp.loop_step, depth + 1)?;
+                Self::validate_ast_static(&comp.result, depth + 1)
+            }
+            Expr::Call(call) => {
+                let name = call.func_name.as_str();
+                let valid_arity = match name {
+                    "_[_]" | "_&&_" | "_||_" | "_==_" | "_!=_" | "_<_" | "_<=_" | "_>_"
+                    | "_>=_" | "_+_" | "_-_" | "_*_" | "_/_" | "_%_" | "@in" | "check_decimals" => {
+                        call.target.is_none() && call.args.len() == 2
+                    }
+                    "!_" | "@not_strictly_false" => call.target.is_none() && call.args.len() == 1,
+                    "_?_:_" => call.target.is_none() && call.args.len() == 3,
+                    "matches" | "contains" | "startsWith" | "endsWith" => {
+                        (call.target.is_some() && call.args.len() == 1)
+                            || (call.target.is_none() && call.args.len() == 2)
+                    }
+                    "size" => {
+                        (call.target.is_some() && call.args.is_empty())
+                            || (call.target.is_none() && call.args.len() == 1)
+                    }
+                    _ => {
+                        return Err(PolicyEngineError::EvaluationError(format!(
+                            "unknown or unsupported CEL function: '{}'",
+                            name
+                        )));
+                    }
+                };
+                if !valid_arity {
+                    return Err(PolicyEngineError::CompilationError(format!(
+                        "Invalid argument count or target for CEL function '{}'",
+                        name
+                    )));
+                }
+                if let Some(target) = &call.target {
+                    Self::validate_ast_static(target, depth + 1)?;
+                }
+                for arg in &call.args {
+                    Self::validate_ast_static(arg, depth + 1)?;
+                }
+                Ok(())
+            }
+        }
     }
 
     /// Evaluates the parsed AST strictly against JSON environment to enforce fail-closed semantics
@@ -217,7 +430,9 @@ impl DynamicPolicyEngine {
         }
 
         match &ided_expr.expr {
-            Expr::Unspecified => Ok(JsonValue::Null),
+            Expr::Unspecified => Err(PolicyEngineError::EvaluationError(
+                "Unspecified expression is not supported".into(),
+            )),
             Expr::Literal(val) => match val {
                 Val::String(s) => Ok(JsonValue::String(s.clone())),
                 Val::Boolean(b) => Ok(JsonValue::Bool(*b)),
@@ -227,16 +442,14 @@ impl DynamicPolicyEngine {
                     if let Some(n) = serde_json::Number::from_f64(*d) {
                         Ok(JsonValue::Number(n))
                     } else {
-                        Ok(JsonValue::Null)
+                        Err(PolicyEngineError::EvaluationError(
+                            "Non-finite float literals are not supported".into(),
+                        ))
                     }
                 }
-                Val::Bytes(b) => {
-                    let elems = b
-                        .iter()
-                        .map(|byte| JsonValue::Number((*byte).into()))
-                        .collect();
-                    Ok(JsonValue::Array(elems))
-                }
+                Val::Bytes(_) => Err(PolicyEngineError::EvaluationError(
+                    "Bytes literals are not supported by the policy engine".into(),
+                )),
                 Val::Null => Ok(JsonValue::Null),
             },
             Expr::Ident(name) => {
@@ -339,129 +552,103 @@ impl DynamicPolicyEngine {
                         )),
                     }
                 } else if func_name == "_&&_" {
-                    if call.args.len() != 2 {
-                        return Err(PolicyEngineError::CompilationError(
-                            "Invalid && call args length".into(),
-                        ));
-                    }
                     let lhs = Self::eval_and_check_ast(&call.args[0], env, depth + 1, iter_budget)?;
-                    if lhs == JsonValue::Bool(false) {
-                        Ok(JsonValue::Bool(false))
-                    } else if lhs == JsonValue::Bool(true) {
-                        let rhs =
-                            Self::eval_and_check_ast(&call.args[1], env, depth + 1, iter_budget)?;
-                        if let JsonValue::Bool(b) = rhs {
-                            Ok(JsonValue::Bool(b))
-                        } else {
-                            Ok(rhs)
+                    match lhs {
+                        JsonValue::Bool(false) => Ok(JsonValue::Bool(false)),
+                        JsonValue::Bool(true) => {
+                            let rhs = Self::eval_and_check_ast(
+                                &call.args[1],
+                                env,
+                                depth + 1,
+                                iter_budget,
+                            )?;
+                            match rhs {
+                                JsonValue::Bool(b) => Ok(JsonValue::Bool(b)),
+                                _ => Err(PolicyEngineError::TypeMismatch(
+                                    "Logical '&&' operands must evaluate to booleans".into(),
+                                )),
+                            }
                         }
-                    } else {
-                        let _ =
-                            Self::eval_and_check_ast(&call.args[1], env, depth + 1, iter_budget)?;
-                        Ok(JsonValue::Bool(false))
+                        _ => Err(PolicyEngineError::TypeMismatch(
+                            "Logical '&&' operands must evaluate to booleans".into(),
+                        )),
                     }
                 } else if func_name == "_||_" {
-                    if call.args.len() != 2 {
-                        return Err(PolicyEngineError::CompilationError(
-                            "Invalid || call args length".into(),
-                        ));
-                    }
                     let lhs = Self::eval_and_check_ast(&call.args[0], env, depth + 1, iter_budget)?;
-                    if lhs == JsonValue::Bool(true) {
-                        Ok(JsonValue::Bool(true))
-                    } else if lhs == JsonValue::Bool(false) {
-                        let rhs =
-                            Self::eval_and_check_ast(&call.args[1], env, depth + 1, iter_budget)?;
-                        if let JsonValue::Bool(b) = rhs {
-                            Ok(JsonValue::Bool(b))
-                        } else {
-                            Ok(rhs)
+                    match lhs {
+                        JsonValue::Bool(true) => Ok(JsonValue::Bool(true)),
+                        JsonValue::Bool(false) => {
+                            let rhs = Self::eval_and_check_ast(
+                                &call.args[1],
+                                env,
+                                depth + 1,
+                                iter_budget,
+                            )?;
+                            match rhs {
+                                JsonValue::Bool(b) => Ok(JsonValue::Bool(b)),
+                                _ => Err(PolicyEngineError::TypeMismatch(
+                                    "Logical '||' operands must evaluate to booleans".into(),
+                                )),
+                            }
                         }
-                    } else {
-                        let _ =
-                            Self::eval_and_check_ast(&call.args[1], env, depth + 1, iter_budget)?;
-                        Ok(JsonValue::Bool(true))
+                        _ => Err(PolicyEngineError::TypeMismatch(
+                            "Logical '||' operands must evaluate to booleans".into(),
+                        )),
                     }
                 } else if func_name == "!_" {
-                    if call.args.len() != 1 {
-                        return Err(PolicyEngineError::CompilationError(
-                            "Invalid ! call args length".into(),
-                        ));
-                    }
                     let arg = Self::eval_and_check_ast(&call.args[0], env, depth + 1, iter_budget)?;
-                    if let JsonValue::Bool(b) = arg {
-                        Ok(JsonValue::Bool(!b))
-                    } else {
-                        Ok(JsonValue::Null)
+                    match arg {
+                        JsonValue::Bool(b) => Ok(JsonValue::Bool(!b)),
+                        _ => Err(PolicyEngineError::TypeMismatch(
+                            "Logical '!' operand must evaluate to a boolean".into(),
+                        )),
                     }
                 } else if func_name == "_?_:_" {
-                    if call.args.len() != 3 {
-                        return Err(PolicyEngineError::CompilationError(
-                            "Invalid ternary call args length".into(),
-                        ));
-                    }
                     let cond =
                         Self::eval_and_check_ast(&call.args[0], env, depth + 1, iter_budget)?;
-                    if cond == JsonValue::Bool(true) {
-                        Self::eval_and_check_ast(&call.args[1], env, depth + 1, iter_budget)
-                    } else if cond == JsonValue::Bool(false) {
-                        Self::eval_and_check_ast(&call.args[2], env, depth + 1, iter_budget)
-                    } else {
-                        let _ =
-                            Self::eval_and_check_ast(&call.args[1], env, depth + 1, iter_budget)?;
-                        let _ =
-                            Self::eval_and_check_ast(&call.args[2], env, depth + 1, iter_budget)?;
-                        Ok(JsonValue::Null)
+                    match cond {
+                        JsonValue::Bool(true) => {
+                            Self::eval_and_check_ast(&call.args[1], env, depth + 1, iter_budget)
+                        }
+                        JsonValue::Bool(false) => {
+                            Self::eval_and_check_ast(&call.args[2], env, depth + 1, iter_budget)
+                        }
+                        _ => Err(PolicyEngineError::TypeMismatch(
+                            "Ternary '?:' condition must evaluate to a boolean".into(),
+                        )),
                     }
                 } else if func_name == "_==_" {
-                    if call.args.len() != 2 {
-                        return Err(PolicyEngineError::CompilationError(
-                            "Invalid == call args length".into(),
-                        ));
-                    }
                     let lhs = Self::eval_and_check_ast(&call.args[0], env, depth + 1, iter_budget)?;
                     let rhs = Self::eval_and_check_ast(&call.args[1], env, depth + 1, iter_budget)?;
-                    Ok(JsonValue::Bool(lhs == rhs))
+                    Ok(JsonValue::Bool(Self::cel_values_equal(&lhs, &rhs)))
                 } else if func_name == "_!=_" {
-                    if call.args.len() != 2 {
-                        return Err(PolicyEngineError::CompilationError(
-                            "Invalid != call args length".into(),
-                        ));
-                    }
                     let lhs = Self::eval_and_check_ast(&call.args[0], env, depth + 1, iter_budget)?;
                     let rhs = Self::eval_and_check_ast(&call.args[1], env, depth + 1, iter_budget)?;
-                    Ok(JsonValue::Bool(lhs != rhs))
+                    Ok(JsonValue::Bool(!Self::cel_values_equal(&lhs, &rhs)))
                 } else if matches!(func_name, "_<_" | "_<=_" | "_>_" | "_>=_") {
-                    if call.args.len() != 2 {
-                        return Err(PolicyEngineError::CompilationError(
-                            "Invalid ordering operator args length".into(),
-                        ));
-                    }
                     let lhs = Self::eval_and_check_ast(&call.args[0], env, depth + 1, iter_budget)?;
                     let rhs = Self::eval_and_check_ast(&call.args[1], env, depth + 1, iter_budget)?;
                     match (&lhs, &rhs) {
                         (JsonValue::Number(n1), JsonValue::Number(n2)) => {
-                            if let (Some(i1), Some(i2)) = (n1.as_i64(), n2.as_i64()) {
-                                let res = match func_name {
-                                    "_<_" => i1 < i2,
-                                    "_<=_" => i1 <= i2,
-                                    "_>_" => i1 > i2,
-                                    "_>=_" => i1 >= i2,
-                                    _ => false,
-                                };
-                                Ok(JsonValue::Bool(res))
-                            } else if let (Some(f1), Some(f2)) = (n1.as_f64(), n2.as_f64()) {
-                                let res = match func_name {
-                                    "_<_" => f1 < f2,
-                                    "_<=_" => f1 <= f2,
-                                    "_>_" => f1 > f2,
-                                    "_>=_" => f1 >= f2,
-                                    _ => false,
-                                };
-                                Ok(JsonValue::Bool(res))
-                            } else {
-                                Ok(JsonValue::Null)
-                            }
+                            let c1 = Self::cel_num_from_json(n1).ok_or_else(|| {
+                                PolicyEngineError::TypeMismatch("Unsupported number type".into())
+                            })?;
+                            let c2 = Self::cel_num_from_json(n2).ok_or_else(|| {
+                                PolicyEngineError::TypeMismatch("Unsupported number type".into())
+                            })?;
+                            let ord = Self::cel_numbers_cmp(c1, c2).ok_or_else(|| {
+                                PolicyEngineError::EvaluationError(
+                                    "Numeric values are not comparable".into(),
+                                )
+                            })?;
+                            let res = match func_name {
+                                "_<_" => ord == std::cmp::Ordering::Less,
+                                "_<=_" => ord != std::cmp::Ordering::Greater,
+                                "_>_" => ord == std::cmp::Ordering::Greater,
+                                "_>=_" => ord != std::cmp::Ordering::Less,
+                                _ => false,
+                            };
+                            Ok(JsonValue::Bool(res))
                         }
                         _ => Err(PolicyEngineError::EvaluationError(format!(
                             "Ordering comparison '{func_name}' requires numeric operands \
@@ -469,85 +656,131 @@ impl DynamicPolicyEngine {
                         ))),
                     }
                 } else if matches!(func_name, "_+_" | "_-_" | "_*_" | "_/_" | "_%_") {
-                    if call.args.len() != 2 {
-                        return Err(PolicyEngineError::CompilationError(format!(
-                            "Arithmetic operator '{func_name}' requires 2 arguments"
-                        )));
-                    }
                     let lhs = Self::eval_and_check_ast(&call.args[0], env, depth + 1, iter_budget)?;
                     let rhs = Self::eval_and_check_ast(&call.args[1], env, depth + 1, iter_budget)?;
                     match (&lhs, &rhs) {
                         (JsonValue::Number(n1), JsonValue::Number(n2)) => {
-                            if let (Some(i1), Some(i2)) = (n1.as_i64(), n2.as_i64()) {
-                                let res = match func_name {
-                                    "_+_" => i1.checked_add(i2).ok_or_else(|| {
-                                        PolicyEngineError::EvaluationError(
-                                            "Integer addition overflow".into(),
-                                        )
-                                    })?,
-                                    "_-_" => i1.checked_sub(i2).ok_or_else(|| {
-                                        PolicyEngineError::EvaluationError(
-                                            "Integer subtraction underflow".into(),
-                                        )
-                                    })?,
-                                    "_*_" => i1.checked_mul(i2).ok_or_else(|| {
-                                        PolicyEngineError::EvaluationError(
-                                            "Integer multiplication overflow".into(),
-                                        )
-                                    })?,
-                                    "_/_" => {
-                                        if i2 == 0 {
+                            let c1 = Self::cel_num_from_json(n1).ok_or_else(|| {
+                                PolicyEngineError::TypeMismatch("Unsupported number type".into())
+                            })?;
+                            let c2 = Self::cel_num_from_json(n2).ok_or_else(|| {
+                                PolicyEngineError::TypeMismatch("Unsupported number type".into())
+                            })?;
+                            match (c1, c2) {
+                                (CelNum::Int(i1), CelNum::Int(i2)) => {
+                                    let res = match func_name {
+                                        "_+_" => i1.checked_add(i2).ok_or_else(|| {
+                                            PolicyEngineError::EvaluationError(
+                                                "Integer addition overflow".into(),
+                                            )
+                                        })?,
+                                        "_-_" => i1.checked_sub(i2).ok_or_else(|| {
+                                            PolicyEngineError::EvaluationError(
+                                                "Integer subtraction underflow".into(),
+                                            )
+                                        })?,
+                                        "_*_" => i1.checked_mul(i2).ok_or_else(|| {
+                                            PolicyEngineError::EvaluationError(
+                                                "Integer multiplication overflow".into(),
+                                            )
+                                        })?,
+                                        "_/_" => {
+                                            if i2 == 0 {
+                                                return Err(PolicyEngineError::EvaluationError(
+                                                    "Division by zero".into(),
+                                                ));
+                                            }
+                                            i1.checked_div(i2).ok_or_else(|| {
+                                                PolicyEngineError::EvaluationError(
+                                                    "Integer division overflow".into(),
+                                                )
+                                            })?
+                                        }
+                                        "_%_" => {
+                                            if i2 == 0 {
+                                                return Err(PolicyEngineError::EvaluationError(
+                                                    "Modulo by zero".into(),
+                                                ));
+                                            }
+                                            i1.checked_rem(i2).ok_or_else(|| {
+                                                PolicyEngineError::EvaluationError(
+                                                    "Integer modulo overflow".into(),
+                                                )
+                                            })?
+                                        }
+                                        _ => unreachable!(),
+                                    };
+                                    Ok(JsonValue::Number(res.into()))
+                                }
+                                (CelNum::UInt(u1), CelNum::UInt(u2)) => {
+                                    let res = match func_name {
+                                        "_+_" => u1.checked_add(u2).ok_or_else(|| {
+                                            PolicyEngineError::EvaluationError(
+                                                "Unsigned integer addition overflow".into(),
+                                            )
+                                        })?,
+                                        "_-_" => u1.checked_sub(u2).ok_or_else(|| {
+                                            PolicyEngineError::EvaluationError(
+                                                "Unsigned integer subtraction underflow".into(),
+                                            )
+                                        })?,
+                                        "_*_" => u1.checked_mul(u2).ok_or_else(|| {
+                                            PolicyEngineError::EvaluationError(
+                                                "Unsigned integer multiplication overflow".into(),
+                                            )
+                                        })?,
+                                        "_/_" => {
+                                            if u2 == 0 {
+                                                return Err(PolicyEngineError::EvaluationError(
+                                                    "Division by zero".into(),
+                                                ));
+                                            }
+                                            u1 / u2
+                                        }
+                                        "_%_" => {
+                                            if u2 == 0 {
+                                                return Err(PolicyEngineError::EvaluationError(
+                                                    "Modulo by zero".into(),
+                                                ));
+                                            }
+                                            u1 % u2
+                                        }
+                                        _ => unreachable!(),
+                                    };
+                                    Ok(JsonValue::Number(res.into()))
+                                }
+                                (CelNum::Float(f1), CelNum::Float(f2)) => {
+                                    let res = match func_name {
+                                        "_+_" => f1 + f2,
+                                        "_-_" => f1 - f2,
+                                        "_*_" => f1 * f2,
+                                        "_/_" => {
+                                            if f2 == 0.0 {
+                                                return Err(PolicyEngineError::EvaluationError(
+                                                    "Division by zero".into(),
+                                                ));
+                                            }
+                                            f1 / f2
+                                        }
+                                        "_%_" => {
                                             return Err(PolicyEngineError::EvaluationError(
-                                                "Division by zero".into(),
+                                                "Modulo operator '%' is not supported for floats"
+                                                    .into(),
                                             ));
                                         }
-                                        i1 / i2
-                                    }
-                                    "_%_" => {
-                                        if i2 == 0 {
-                                            return Err(PolicyEngineError::EvaluationError(
-                                                "Modulo by zero".into(),
-                                            ));
-                                        }
-                                        i1 % i2
-                                    }
-                                    _ => unreachable!(),
-                                };
-                                Ok(JsonValue::Number(res.into()))
-                            } else if let (Some(f1), Some(f2)) = (n1.as_f64(), n2.as_f64()) {
-                                let res = match func_name {
-                                    "_+_" => f1 + f2,
-                                    "_-_" => f1 - f2,
-                                    "_*_" => f1 * f2,
-                                    "_/_" => {
-                                        if f2 == 0.0 {
-                                            return Err(PolicyEngineError::EvaluationError(
-                                                "Division by zero".into(),
-                                            ));
-                                        }
-                                        f1 / f2
-                                    }
-                                    "_%_" => {
-                                        if f2 == 0.0 {
-                                            return Err(PolicyEngineError::EvaluationError(
-                                                "Modulo by zero".into(),
-                                            ));
-                                        }
-                                        f1 % f2
-                                    }
-                                    _ => unreachable!(),
-                                };
-                                serde_json::Number::from_f64(res)
-                                    .map(JsonValue::Number)
-                                    .ok_or_else(|| {
-                                        PolicyEngineError::EvaluationError(
-                                            "Float calculation resulted in NaN/Infinite".into(),
-                                        )
-                                    })
-                            } else {
-                                Err(PolicyEngineError::EvaluationError(format!(
+                                        _ => unreachable!(),
+                                    };
+                                    serde_json::Number::from_f64(res)
+                                        .map(JsonValue::Number)
+                                        .ok_or_else(|| {
+                                            PolicyEngineError::EvaluationError(
+                                                "Float calculation resulted in NaN/Infinite".into(),
+                                            )
+                                        })
+                                }
+                                _ => Err(PolicyEngineError::EvaluationError(format!(
                                     "Arithmetic operator '{func_name}' unsupported numeric types: {lhs:?} vs {rhs:?}"
-                                )))
+                                ))),
                             }
                         }
                         (JsonValue::String(s1), JsonValue::String(s2)) if func_name == "_+_" => {
@@ -568,16 +801,12 @@ impl DynamicPolicyEngine {
                         let p_val =
                             Self::eval_and_check_ast(&call.args[0], env, depth + 1, iter_budget)?;
                         (t_val, p_val)
-                    } else if call.args.len() == 2 {
+                    } else {
                         let t_val =
                             Self::eval_and_check_ast(&call.args[0], env, depth + 1, iter_budget)?;
                         let p_val =
                             Self::eval_and_check_ast(&call.args[1], env, depth + 1, iter_budget)?;
                         (t_val, p_val)
-                    } else {
-                        return Err(PolicyEngineError::CompilationError(
-                            "matches requires 2 arguments".into(),
-                        ));
                     };
                     if let (JsonValue::String(s), JsonValue::String(pat)) = (target, pattern) {
                         if pat.len() > MAX_REGEX_PATTERN_CHARS {
@@ -599,7 +828,9 @@ impl DynamicPolicyEngine {
                             })?;
                         Ok(JsonValue::Bool(re.is_match(&s)))
                     } else {
-                        Ok(JsonValue::Bool(false))
+                        Err(PolicyEngineError::TypeMismatch(
+                            "matches requires string arguments".into(),
+                        ))
                     }
                 } else if func_name == "contains" {
                     let (target, search) = if let Some(t) = &call.target {
@@ -607,23 +838,34 @@ impl DynamicPolicyEngine {
                         let s_val =
                             Self::eval_and_check_ast(&call.args[0], env, depth + 1, iter_budget)?;
                         (t_val, s_val)
-                    } else if call.args.len() == 2 {
+                    } else {
                         let t_val =
                             Self::eval_and_check_ast(&call.args[0], env, depth + 1, iter_budget)?;
                         let s_val =
                             Self::eval_and_check_ast(&call.args[1], env, depth + 1, iter_budget)?;
                         (t_val, s_val)
-                    } else {
-                        return Err(PolicyEngineError::CompilationError(
-                            "contains requires 2 arguments".into(),
-                        ));
                     };
                     match (target, search) {
                         (JsonValue::String(s), JsonValue::String(sub)) => {
                             Ok(JsonValue::Bool(s.contains(&sub)))
                         }
-                        (JsonValue::Array(arr), elem) => Ok(JsonValue::Bool(arr.contains(&elem))),
-                        _ => Ok(JsonValue::Bool(false)),
+                        (JsonValue::String(_), _) => Ok(JsonValue::Bool(false)),
+                        (JsonValue::Array(arr), elem) => Ok(JsonValue::Bool(
+                            arr.iter().any(|x| Self::cel_values_equal(x, &elem)),
+                        )),
+                        (JsonValue::Object(map), key) => match key {
+                            JsonValue::String(k) => Ok(JsonValue::Bool(map.contains_key(&k))),
+                            JsonValue::Bool(_) => Ok(JsonValue::Bool(false)),
+                            JsonValue::Number(n) if n.is_i64() || n.is_u64() => {
+                                Ok(JsonValue::Bool(false))
+                            }
+                            _ => Err(PolicyEngineError::EvaluationError(
+                                "Unsupported map key type in contains".into(),
+                            )),
+                        },
+                        _ => Err(PolicyEngineError::TypeMismatch(
+                            "contains target must be a string, array, or map".into(),
+                        )),
                     }
                 } else if func_name == "startsWith" {
                     let (target, prefix) = if let Some(t) = &call.target {
@@ -631,21 +873,19 @@ impl DynamicPolicyEngine {
                         let p_val =
                             Self::eval_and_check_ast(&call.args[0], env, depth + 1, iter_budget)?;
                         (t_val, p_val)
-                    } else if call.args.len() == 2 {
+                    } else {
                         let t_val =
                             Self::eval_and_check_ast(&call.args[0], env, depth + 1, iter_budget)?;
                         let p_val =
                             Self::eval_and_check_ast(&call.args[1], env, depth + 1, iter_budget)?;
                         (t_val, p_val)
-                    } else {
-                        return Err(PolicyEngineError::CompilationError(
-                            "startsWith requires 2 arguments".into(),
-                        ));
                     };
                     if let (JsonValue::String(s), JsonValue::String(pre)) = (target, prefix) {
                         Ok(JsonValue::Bool(s.starts_with(&pre)))
                     } else {
-                        Ok(JsonValue::Bool(false))
+                        Err(PolicyEngineError::TypeMismatch(
+                            "startsWith requires string arguments".into(),
+                        ))
                     }
                 } else if func_name == "endsWith" {
                     let (target, suffix) = if let Some(t) = &call.target {
@@ -653,66 +893,64 @@ impl DynamicPolicyEngine {
                         let s_val =
                             Self::eval_and_check_ast(&call.args[0], env, depth + 1, iter_budget)?;
                         (t_val, s_val)
-                    } else if call.args.len() == 2 {
+                    } else {
                         let t_val =
                             Self::eval_and_check_ast(&call.args[0], env, depth + 1, iter_budget)?;
                         let p_val =
                             Self::eval_and_check_ast(&call.args[1], env, depth + 1, iter_budget)?;
                         (t_val, p_val)
-                    } else {
-                        return Err(PolicyEngineError::CompilationError(
-                            "endsWith requires 2 arguments".into(),
-                        ));
                     };
                     if let (JsonValue::String(s), JsonValue::String(suf)) = (target, suffix) {
                         Ok(JsonValue::Bool(s.ends_with(&suf)))
                     } else {
-                        Ok(JsonValue::Bool(false))
+                        Err(PolicyEngineError::TypeMismatch(
+                            "endsWith requires string arguments".into(),
+                        ))
                     }
-                } else if func_name == "_in_" {
-                    if call.args.len() != 2 {
-                        return Err(PolicyEngineError::CompilationError(
-                            "Invalid in call args length".into(),
-                        ));
-                    }
+                } else if func_name == "@in" {
                     let item =
                         Self::eval_and_check_ast(&call.args[0], env, depth + 1, iter_budget)?;
                     let container =
                         Self::eval_and_check_ast(&call.args[1], env, depth + 1, iter_budget)?;
-                    match container {
-                        JsonValue::Array(arr) => Ok(JsonValue::Bool(arr.contains(&item))),
-                        JsonValue::Object(map) => {
+                    match (item, container) {
+                        (item, JsonValue::Array(arr)) => Ok(JsonValue::Bool(
+                            arr.iter().any(|x| Self::cel_values_equal(x, &item)),
+                        )),
+                        (JsonValue::String(needle), JsonValue::String(haystack)) => {
+                            Ok(JsonValue::Bool(haystack.contains(&needle)))
+                        }
+                        (item, JsonValue::Object(map)) => {
                             if let JsonValue::String(k) = item {
                                 Ok(JsonValue::Bool(map.contains_key(&k)))
                             } else {
                                 Ok(JsonValue::Bool(false))
                             }
                         }
-                        _ => Ok(JsonValue::Bool(false)),
+                        _ => Err(PolicyEngineError::EvaluationError(
+                            "Operator 'in' requires an array, map, or string container".into(),
+                        )),
                     }
                 } else if func_name == "size" {
                     let target = if let Some(t) = &call.target {
                         Self::eval_and_check_ast(t, env, depth + 1, iter_budget)?
-                    } else if !call.args.is_empty() {
-                        Self::eval_and_check_ast(&call.args[0], env, depth + 1, iter_budget)?
                     } else {
-                        return Err(PolicyEngineError::CompilationError(
-                            "size requires an argument".into(),
-                        ));
+                        Self::eval_and_check_ast(&call.args[0], env, depth + 1, iter_budget)?
                     };
                     let len = match target {
-                        JsonValue::Array(arr) => arr.len() as i64,
-                        JsonValue::String(s) => s.len() as i64,
-                        JsonValue::Object(map) => map.len() as i64,
-                        _ => 0,
+                        JsonValue::Array(arr) => arr.len(),
+                        JsonValue::String(s) => s.len(),
+                        JsonValue::Object(map) => map.len(),
+                        _ => {
+                            return Err(PolicyEngineError::TypeMismatch(
+                                "size requires an array, string, or map".into(),
+                            ));
+                        }
                     };
-                    Ok(JsonValue::Number(len.into()))
+                    let len_i64 = i64::try_from(len).map_err(|_| {
+                        PolicyEngineError::EvaluationError("Container size exceeds i64".into())
+                    })?;
+                    Ok(JsonValue::Number(len_i64.into()))
                 } else if func_name == "check_decimals" {
-                    if call.args.len() != 2 {
-                        return Err(PolicyEngineError::CompilationError(
-                            "check_decimals requires 2 arguments".into(),
-                        ));
-                    }
                     let amt = Self::eval_and_check_ast(&call.args[0], env, depth + 1, iter_budget)?;
                     let places =
                         Self::eval_and_check_ast(&call.args[1], env, depth + 1, iter_budget)?;
@@ -724,18 +962,17 @@ impl DynamicPolicyEngine {
                         {
                             return Ok(JsonValue::Bool(dec.scale() <= p as u32));
                         }
+                        Ok(JsonValue::Bool(false))
+                    } else {
+                        Err(PolicyEngineError::TypeMismatch(
+                            "check_decimals requires (string, int) arguments".into(),
+                        ))
                     }
-                    Ok(JsonValue::Bool(false))
                 } else if func_name == "@not_strictly_false" {
-                    if call.args.len() != 1 {
-                        return Err(PolicyEngineError::CompilationError(
-                            "@not_strictly_false requires 1 argument".into(),
-                        ));
-                    }
                     let val = Self::eval_and_check_ast(&call.args[0], env, depth + 1, iter_budget)?;
                     match val {
                         JsonValue::Bool(b) => Ok(JsonValue::Bool(b)),
-                        _ => Ok(val),
+                        _ => Ok(JsonValue::Bool(true)),
                     }
                 } else {
                     return Err(PolicyEngineError::EvaluationError(format!(
@@ -754,12 +991,24 @@ impl DynamicPolicyEngine {
             Expr::Map(map) => {
                 let mut obj = serde_json::Map::with_capacity(map.entries.len());
                 for entry in &map.entries {
-                    if let EntryExpr::MapEntry(me) = &entry.expr {
-                        let key_val =
-                            Self::eval_and_check_ast(&me.key, env, depth + 1, iter_budget)?;
-                        let val = Self::eval_and_check_ast(&me.value, env, depth + 1, iter_budget)?;
-                        if let JsonValue::String(k) = key_val {
-                            obj.insert(k, val);
+                    match &entry.expr {
+                        EntryExpr::MapEntry(me) => {
+                            let key_val =
+                                Self::eval_and_check_ast(&me.key, env, depth + 1, iter_budget)?;
+                            let val =
+                                Self::eval_and_check_ast(&me.value, env, depth + 1, iter_budget)?;
+                            if let JsonValue::String(k) = key_val {
+                                obj.insert(k, val);
+                            } else {
+                                return Err(PolicyEngineError::EvaluationError(
+                                    "Map literals require string keys".into(),
+                                ));
+                            }
+                        }
+                        EntryExpr::StructField(_) => {
+                            return Err(PolicyEngineError::EvaluationError(
+                                "Struct field entries are not supported in map literals".into(),
+                            ));
                         }
                     }
                 }
@@ -827,8 +1076,15 @@ impl DynamicPolicyEngine {
                         depth + 1,
                         iter_budget,
                     )?;
-                    if cond == JsonValue::Bool(false) {
-                        break;
+                    match cond {
+                        JsonValue::Bool(false) => break,
+                        JsonValue::Bool(true) => {}
+                        _ => {
+                            return Err(PolicyEngineError::TypeMismatch(
+                                "CEL comprehension loop condition must evaluate to a boolean"
+                                    .into(),
+                            ));
+                        }
                     }
 
                     accu = Self::eval_and_check_ast(
@@ -871,9 +1127,15 @@ impl DynamicPolicyEngine {
                             "IndexOutOfBounds({i})"
                         )));
                     }
-                    Ok(i as usize)
+                    usize::try_from(i).map_err(|_| {
+                        PolicyEngineError::EvaluationError(format!("IndexOutOfBounds({i})"))
+                    })
                 } else if let Some(u) = n.as_u64() {
-                    Ok(u as usize)
+                    // Reject huge/uint indices fail-closed without 32-bit `as usize` truncation;
+                    // cel-interpreter only permits signed `Int` indices for lists/strings anyway.
+                    Err(PolicyEngineError::EvaluationError(format!(
+                        "IndexOutOfBounds({u})"
+                    )))
                 } else {
                     Err(PolicyEngineError::CompilationError(format!(
                         "{container_type} index must be an integer"
@@ -883,6 +1145,74 @@ impl DynamicPolicyEngine {
             _ => Err(PolicyEngineError::CompilationError(format!(
                 "{container_type} index must be an integer"
             ))),
+        }
+    }
+
+    fn cel_num_from_json(n: &serde_json::Number) -> Option<CelNum> {
+        if let Some(i) = n.as_i64() {
+            Some(CelNum::Int(i))
+        } else if let Some(u) = n.as_u64() {
+            Some(CelNum::UInt(u))
+        } else {
+            n.as_f64().map(CelNum::Float)
+        }
+    }
+
+    fn cel_numbers_cmp(lhs: CelNum, rhs: CelNum) -> Option<std::cmp::Ordering> {
+        use std::cmp::Ordering;
+        match (lhs, rhs) {
+            (CelNum::Int(a), CelNum::Int(b)) => Some(a.cmp(&b)),
+            (CelNum::UInt(a), CelNum::UInt(b)) => Some(a.cmp(&b)),
+            (CelNum::Float(a), CelNum::Float(b)) => a.partial_cmp(&b),
+            (CelNum::Int(a), CelNum::UInt(b)) => Some(
+                u64::try_from(a)
+                    .map(|x| x.cmp(&b))
+                    .unwrap_or(Ordering::Less),
+            ),
+            (CelNum::UInt(a), CelNum::Int(b)) => Some(
+                i64::try_from(a)
+                    .map(|x| x.cmp(&b))
+                    .unwrap_or(Ordering::Greater),
+            ),
+            (CelNum::Int(a), CelNum::Float(b)) => (a as f64).partial_cmp(&b),
+            (CelNum::UInt(a), CelNum::Float(b)) => (a as f64).partial_cmp(&b),
+            (CelNum::Float(a), CelNum::Int(b)) => a.partial_cmp(&(b as f64)),
+            (CelNum::Float(a), CelNum::UInt(b)) => a.partial_cmp(&(b as f64)),
+        }
+    }
+
+    fn cel_values_equal(lhs: &JsonValue, rhs: &JsonValue) -> bool {
+        match (lhs, rhs) {
+            (JsonValue::Null, JsonValue::Null) => true,
+            (JsonValue::Bool(a), JsonValue::Bool(b)) => a == b,
+            (JsonValue::String(a), JsonValue::String(b)) => a == b,
+            (JsonValue::Number(n1), JsonValue::Number(n2)) => {
+                match (Self::cel_num_from_json(n1), Self::cel_num_from_json(n2)) {
+                    (Some(CelNum::Int(a)), Some(CelNum::Int(b))) => a == b,
+                    (Some(CelNum::UInt(a)), Some(CelNum::UInt(b))) => a == b,
+                    (Some(CelNum::Float(a)), Some(CelNum::Float(b))) => a == b,
+                    (Some(CelNum::Int(a)), Some(CelNum::UInt(b))) => {
+                        u64::try_from(a).is_ok_and(|x| x == b)
+                    }
+                    (Some(CelNum::UInt(a)), Some(CelNum::Int(b))) => {
+                        i64::try_from(a).is_ok_and(|x| x == b)
+                    }
+                    (Some(CelNum::Int(a)), Some(CelNum::Float(b))) => (a as f64) == b,
+                    (Some(CelNum::UInt(a)), Some(CelNum::Float(b))) => (a as f64) == b,
+                    (Some(CelNum::Float(a)), Some(CelNum::Int(b))) => a == (b as f64),
+                    (Some(CelNum::Float(a)), Some(CelNum::UInt(b))) => a == (b as f64),
+                    _ => false,
+                }
+            }
+            (JsonValue::Array(a), JsonValue::Array(b)) => {
+                a.len() == b.len() && a.iter().zip(b).all(|(x, y)| Self::cel_values_equal(x, y))
+            }
+            (JsonValue::Object(a), JsonValue::Object(b)) => {
+                a.len() == b.len()
+                    && a.iter()
+                        .all(|(k, vx)| b.get(k).is_some_and(|vy| Self::cel_values_equal(vx, vy)))
+            }
+            _ => false,
         }
     }
 

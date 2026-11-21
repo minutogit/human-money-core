@@ -16,7 +16,9 @@
 //!   renewing the issuer signature in the `[signature]` block.
 
 use crate::error::{StandardDefinitionError, VoucherCoreError};
-use crate::services::crypto::{get_hash, get_pubkey_from_user_id, verify_ed25519};
+use crate::services::crypto::{
+    ValidatedUserId, decode_bs58_fixed, get_hash, get_pubkey_from_user_id, verify_ed25519,
+};
 use crate::services::utils::to_canonical_json;
 use ed25519_dalek::Signature;
 use rust_decimal::Decimal;
@@ -264,17 +266,13 @@ impl VoucherStandardDefinition {
         let canonical_json_all = to_canonical_json(&body)?;
         let signature_hash = get_hash(canonical_json_all.as_bytes());
 
-        let signature_bytes = bs58::decode(&signature_block.signature)
-            .into_vec()
+        let signature_array = decode_bs58_fixed::<64>(&signature_block.signature, "signature")
             .map_err(|e| {
                 VoucherCoreError::Standard(StandardDefinitionError::SignatureDecode(e.to_string()))
             })?;
+        let signature = Signature::from_bytes(&signature_array);
 
-        let signature = Signature::from_slice(&signature_bytes).map_err(|e| {
-            VoucherCoreError::Standard(StandardDefinitionError::SignatureDecode(e.to_string()))
-        })?;
-
-        let public_key = get_pubkey_from_user_id(&signature_block.issuer_id)?;
+        let public_key = *ValidatedUserId::parse_exact(&signature_block.issuer_id)?.public_key();
 
         #[cfg(feature = "test-utils")]
         {
@@ -327,18 +325,26 @@ impl VoucherStandardDefinition {
             }
         }
 
+        standard.validate_invariants()?;
+
+        let logic_hash = standard.compute_logic_hash()?;
+        Ok((standard, logic_hash))
+    }
+
+    /// Validates structural bounds and numeric invariants of the standard definition.
+    pub fn validate_invariants(&self) -> Result<(), VoucherCoreError> {
         // Fail-Fast validation for amount_decimal_places (AUDIT-W5-HARDEN)
-        if standard.immutable.features.amount_decimal_places > 18 {
+        if self.immutable.features.amount_decimal_places > 18 {
             return Err(VoucherCoreError::Standard(
                 StandardDefinitionError::InvalidFormat(format!(
                     "amount_decimal_places must be between 0 and 18, got {}",
-                    standard.immutable.features.amount_decimal_places
+                    self.immutable.features.amount_decimal_places
                 )),
             ));
         }
 
         // Fail-Fast validation for standard UUID delimiter injection (AUDIT-W5-HARDEN)
-        if standard.immutable.identity.uuid.contains("::") {
+        if self.immutable.identity.uuid.contains("::") {
             return Err(VoucherCoreError::Standard(
                 StandardDefinitionError::InvalidFormat(
                     "standard uuid must not contain '::'".to_string(),
@@ -347,7 +353,7 @@ impl VoucherStandardDefinition {
         }
 
         // Fail-Fast validation for min_transfer_amount (AUDIT-WC-EABA-02)
-        if let Some(min_str) = &standard.immutable.features.min_transfer_amount {
+        if let Some(min_str) = &self.immutable.features.min_transfer_amount {
             let min_val = Decimal::from_str(min_str).map_err(|e| {
                 VoucherCoreError::Standard(StandardDefinitionError::InvalidMinTransferAmount(
                     format!("Cannot parse min_transfer_amount '{}': {}", min_str, e),
@@ -361,7 +367,7 @@ impl VoucherStandardDefinition {
                     )),
                 ));
             }
-            let max_decimals = standard.immutable.features.amount_decimal_places as u32;
+            let max_decimals = self.immutable.features.amount_decimal_places as u32;
             if min_val.scale() > max_decimals {
                 return Err(VoucherCoreError::Standard(
                     StandardDefinitionError::InvalidMinTransferAmount(format!(
@@ -374,8 +380,7 @@ impl VoucherStandardDefinition {
             }
         }
 
-        let logic_hash = standard.compute_logic_hash()?;
-        Ok((standard, logic_hash))
+        Ok(())
     }
 
     /// Resolves localized text according to fallback logic defined in the specification.

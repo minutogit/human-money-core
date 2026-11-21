@@ -14,14 +14,14 @@
 //! 3. Privacy-Modus & Empfänger-Identität (`validate_privacy_mode` + `verify_incoming_voucher_security` recipient/privacy-guard checks)
 //! 4. SST-Witness & Shard-Struktur (`verify_sst_witness` & `validate_shard_structure`)
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::error::{StandardDefinitionError, ValidationError, VoucherCoreError};
 use crate::models::profile::{TransactionBundle, UserIdentity};
 use crate::models::voucher::ANONYMOUS_ID;
 use crate::models::voucher_standard_definition::VoucherStandardDefinition;
-use crate::services::crypto::{decrypt_recipient_payload, get_hash};
-use crate::services::utils::{to_canonical_json, verify_not_far_in_future};
+use crate::services::crypto::decrypt_recipient_payload;
+use crate::services::utils::verify_not_far_in_future;
 
 // ---------------------------------------------------------------------------
 // StandardRegistry
@@ -43,6 +43,7 @@ use crate::services::utils::{to_canonical_json, verify_not_far_in_future};
 #[derive(Debug, Clone, Default)]
 pub struct StandardRegistry {
     verified: HashMap<String, VoucherStandardDefinition>,
+    verified_on_ingest: bool,
 }
 
 impl StandardRegistry {
@@ -50,6 +51,7 @@ impl StandardRegistry {
     pub fn new() -> Self {
         Self {
             verified: HashMap::new(),
+            verified_on_ingest: false,
         }
     }
 
@@ -70,18 +72,27 @@ impl StandardRegistry {
             }
             verified.insert(uuid.clone(), def);
         }
-        Ok(Self { verified })
+        Ok(Self {
+            verified,
+            verified_on_ingest: true,
+        })
     }
 
-    /// Wraps an already-verified map (cloned) without re-verification.
+    /// Wraps an already-verified map (cloned) without re-parsing; usage-time
+    /// signature and invariant verification is still enforced once per used UUID.
     pub fn from_verified_map(map: HashMap<String, VoucherStandardDefinition>) -> Self {
-        Self { verified: map }
+        Self {
+            verified: map,
+            verified_on_ingest: false,
+        }
     }
 
-    /// Wraps a reference to an already-verified map (cloned) without re-verification.
+    /// Wraps a reference to an already-verified map (cloned) without re-parsing;
+    /// usage-time signature and invariant verification is still enforced once per used UUID.
     pub fn from_verified_ref(map: &HashMap<String, VoucherStandardDefinition>) -> Self {
         Self {
             verified: map.clone(),
+            verified_on_ingest: false,
         }
     }
 
@@ -90,9 +101,10 @@ impl StandardRegistry {
         self.verified.get(uuid)
     }
 
-    /// Inserts a pre-verified definition.
+    /// Inserts a definition and marks the registry for usage-time verification.
     pub fn insert(&mut self, uuid: String, def: VoucherStandardDefinition) {
         self.verified.insert(uuid, def);
+        self.verified_on_ingest = false;
     }
 
     /// Number of cached standards.
@@ -147,8 +159,8 @@ impl ValidationPipeline {
     ) -> Result<(), VoucherCoreError> {
         Self::step1_standard_and_nominal(bundle, registry)?;
         Self::step2_time_and_epoch(bundle, epoch_start_time, epoch, force_accept)?;
-        Self::step3_privacy_and_recipient(bundle, identity, registry)?;
-        Self::step4_sst_witness_and_shard(bundle, identity, registry)?;
+        let decrypted_payloads = Self::step3_privacy_and_recipient(bundle, identity, registry)?;
+        Self::step4_sst_witness_and_shard(bundle, &decrypted_payloads)?;
         Ok(())
     }
 
@@ -165,6 +177,7 @@ impl ValidationPipeline {
         bundle: &TransactionBundle,
         registry: &StandardRegistry,
     ) -> Result<(), VoucherCoreError> {
+        let mut verified_uuids: HashSet<&str> = HashSet::new();
         for voucher in &bundle.vouchers {
             let uuid = &voucher.voucher_standard.uuid;
             let std = registry.get(uuid).ok_or_else(|| {
@@ -173,8 +186,16 @@ impl ValidationPipeline {
                 })
             })?;
 
-            // Standard identity (without re-verifying issuer signature — registry
-            // already verified it once per uuid)
+            if !registry.verified_on_ingest && verified_uuids.insert(uuid.as_str()) {
+                std.validate_invariants()?;
+                if !std.verify_signature()? {
+                    return Err(VoucherCoreError::Standard(
+                        StandardDefinitionError::InvalidSignature,
+                    ));
+                }
+            }
+
+            // Standard identity (signature verified on ingest or once per UUID above)
             if voucher.voucher_standard.uuid != std.immutable.identity.uuid {
                 return Err(ValidationError::StandardUuidMismatch {
                     expected: std.immutable.identity.uuid.clone(),
@@ -182,7 +203,7 @@ impl ValidationPipeline {
                 }
                 .into());
             }
-            let expected_hash = get_hash(to_canonical_json(&std.immutable)?);
+            let expected_hash = std.compute_logic_hash()?;
             if voucher.voucher_standard.standard_definition_hash != expected_hash {
                 return Err(VoucherCoreError::Standard(
                     StandardDefinitionError::StandardHashMismatch,
@@ -226,25 +247,21 @@ impl ValidationPipeline {
         // enforcement, allowing pre-epoch replays.
         if let Some(epoch_start) = epoch_start_time {
             if epoch > 0 {
-                // Per-voucher future check + epoch zone (no bundle_max shortcut)
+                let epoch_dt = chrono::DateTime::parse_from_rfc3339(epoch_start)
+                    .map(|dt| dt.with_timezone(&chrono::Utc))
+                    .map_err(|e| {
+                        crate::Error::Wallet(crate::error::WalletError::InvalidTimestamp {
+                            reason: format!("Malformed epoch_start_time '{}': {}", epoch_start, e),
+                        })
+                    })?;
+
                 for voucher in &bundle.vouchers {
                     if let Some(last_tx) = voucher.transactions.last() {
-                        verify_not_far_in_future(&last_tx.t_time, "Transaction", &last_tx.t_id)?;
                         let tx_dt = chrono::DateTime::parse_from_rfc3339(&last_tx.t_time)
                             .map(|dt| dt.with_timezone(&chrono::Utc))
                             .map_err(|e| {
                                 crate::Error::Wallet(crate::error::WalletError::InvalidTimestamp {
                                     reason: format!("Failed to parse transaction time: {}", e),
-                                })
-                            })?;
-                        let epoch_dt = chrono::DateTime::parse_from_rfc3339(epoch_start)
-                            .map(|dt| dt.with_timezone(&chrono::Utc))
-                            .map_err(|e| {
-                                crate::Error::Wallet(crate::error::WalletError::InvalidTimestamp {
-                                    reason: format!(
-                                        "Malformed epoch_start_time '{}': {}",
-                                        epoch_start, e
-                                    ),
                                 })
                             })?;
                         if tx_dt < epoch_dt {
@@ -275,20 +292,22 @@ impl ValidationPipeline {
         Ok(())
     }
 
-    /// Step 3: Privacy-Modus & Empfänger-Identität.
+    /// Step 3: Empfänger-Identität, Privacy-Guard & Role/Consolidation Gates.
     ///
-    /// - `validate_privacy_mode` per voucher.
     /// - Recipient match (including `ANONYMOUS_ID` with mandatory successful
-    ///   privacy-guard decryption).
+    ///   privacy-guard decryption — decrypted once with zeroization).
     /// - R5 fail-closed: `trap_data` without `privacy_guard` is rejected.
-    /// - Privacy-guard strict decryption & `sender_permanent_did` binding.
+    /// - Privacy-guard strict decryption, `sender_permanent_did` binding &
+    ///   mandatory `receiver_ephemeral_pub_hash` stealth key seed verification.
+    /// - `claim`, `redeem`, creator-consolidation/expired-issuance &
+    ///   issuer-recirculation checks for both transparent and anonymous hops.
     fn step3_privacy_and_recipient(
         bundle: &TransactionBundle,
         identity: &UserIdentity,
         registry: &StandardRegistry,
-    ) -> Result<(), VoucherCoreError> {
+    ) -> Result<Vec<Option<crate::models::voucher::RecipientPayload>>, VoucherCoreError> {
+        let mut payloads = Vec::with_capacity(bundle.vouchers.len());
         for voucher in &bundle.vouchers {
-            // Privacy mode gate
             let std = registry
                 .get(&voucher.voucher_standard.uuid)
                 .ok_or_else(|| {
@@ -296,10 +315,6 @@ impl ValidationPipeline {
                         uuid: voucher.voucher_standard.uuid.clone(),
                     })
                 })?;
-            crate::services::voucher_validation::chain::validate_privacy_mode(
-                voucher,
-                &std.immutable.features.privacy_mode,
-            )?;
 
             let last_tx = voucher.transactions.last().ok_or_else(|| {
                 VoucherCoreError::Validation(ValidationError::ReceivedVoucherHasNoTransactions)
@@ -314,43 +329,28 @@ impl ValidationPipeline {
                 });
             }
 
-            if last_tx.recipient_id == ANONYMOUS_ID {
-                let owns = if let Some(guard_base64) = &last_tx.privacy_guard {
-                    decrypt_recipient_payload(
-                        guard_base64,
-                        &identity.signing_key,
-                        &identity.user_id,
-                    )
-                    .is_ok()
-                } else {
-                    false
-                };
-                if !owns {
-                    return Err(VoucherCoreError::BundleRecipientMismatch {
-                        expected: own_user_id.clone(),
-                        found: "anonymous_but_payload_decryption_failed".to_string(),
-                    });
-                }
-            }
-
-            // R5: trap without guard is fail-closed
-            if last_tx.trap_data.is_some() && last_tx.privacy_guard.is_none() {
-                return Err(VoucherCoreError::Validation(
-                    ValidationError::TrapWithoutPrivacyGuard,
-                ));
-            }
-
-            if let Some(guard_base64) = &last_tx.privacy_guard {
-                let decrypted_payload_bytes = decrypt_recipient_payload(
+            let decoded_payload = if let Some(guard_base64) = &last_tx.privacy_guard {
+                let decrypted_payload_bytes = match decrypt_recipient_payload(
                     guard_base64,
                     &identity.signing_key,
                     &identity.user_id,
-                )
-                .map_err(|e| {
-                    VoucherCoreError::Validation(ValidationError::PrivacyGuardDecryptionFailed(
-                        format!("Decryption failed: {}", e),
-                    ))
-                })?;
+                ) {
+                    Ok(bytes) => zeroize::Zeroizing::new(bytes),
+                    Err(e) => {
+                        if last_tx.recipient_id == ANONYMOUS_ID {
+                            return Err(VoucherCoreError::BundleRecipientMismatch {
+                                expected: own_user_id.clone(),
+                                found: "anonymous_but_payload_decryption_failed".to_string(),
+                            });
+                        }
+                        return Err(VoucherCoreError::Validation(
+                            ValidationError::PrivacyGuardDecryptionFailed(format!(
+                                "Decryption failed: {}",
+                                e
+                            )),
+                        ));
+                    }
+                };
 
                 let payload = serde_json::from_slice::<crate::models::voucher::RecipientPayload>(
                     &decrypted_payload_bytes,
@@ -361,6 +361,7 @@ impl ValidationPipeline {
                     ))
                 })?;
 
+                // Must precede receiver_ephemeral_pub_hash check (`privacy_traceability` test)
                 if payload.sender_permanent_did != bundle.sender_id {
                     return Err(ValidationError::MismatchedPrivacySenderId {
                         declared: payload.sender_permanent_did,
@@ -369,7 +370,12 @@ impl ValidationPipeline {
                     .into());
                 }
 
-                if let Some(expected_recv_hash) = &last_tx.receiver_ephemeral_pub_hash {
+                #[cfg(feature = "test-utils")]
+                let bypass_missing_anchor = crate::is_signature_bypass_active();
+                #[cfg(not(feature = "test-utils"))]
+                let bypass_missing_anchor = false;
+
+                if let Some(expected_recv_hash) = last_tx.receiver_ephemeral_pub_hash.as_deref() {
                     let seed_arr = crate::services::crypto::decode_bs58_fixed::<32>(
                         &payload.next_key_seed,
                         "next_key_seed",
@@ -381,106 +387,124 @@ impl ValidationPipeline {
                     ) {
                         let candidate_hash =
                             crate::services::crypto::get_hash(p_eph.compress().as_bytes());
-                        if candidate_hash == *expected_recv_hash {
+                        if candidate_hash == expected_recv_hash {
                             matched = true;
                         }
                     }
                     if !matched {
-                        return Err(VoucherCoreError::Validation(ValidationError::SecurityViolation(
-                            "Decrypted recipient key seed does not match receiver_ephemeral_pub_hash".to_string(),
-                        )));
+                        return Err(VoucherCoreError::Validation(
+                            ValidationError::SecurityViolation(
+                                "Decrypted recipient key seed does not match receiver_ephemeral_pub_hash"
+                                    .to_string(),
+                            ),
+                        ));
                     }
+                } else if !bypass_missing_anchor {
+                    return Err(VoucherCoreError::Validation(
+                        ValidationError::SecurityViolation(
+                            "Missing receiver_ephemeral_pub_hash for encrypted privacy_guard handover"
+                                .to_string(),
+                        ),
+                    ));
                 }
-            }
+
+                Some(payload)
+            } else {
+                if last_tx.recipient_id == ANONYMOUS_ID {
+                    return Err(VoucherCoreError::BundleRecipientMismatch {
+                        expected: own_user_id.clone(),
+                        found: "anonymous_but_payload_decryption_failed".to_string(),
+                    });
+                }
+                // R5: trap without guard is fail-closed
+                if last_tx.trap_data.is_some() {
+                    return Err(VoucherCoreError::Validation(
+                        ValidationError::TrapWithoutPrivacyGuard,
+                    ));
+                }
+                None
+            };
+
             if last_tx.t_type == "claim" && !voucher.is_guarantor_user_id(own_user_id) {
                 return Err(ValidationError::InvalidClaimRecipient {
                     recipient: own_user_id.clone(),
                 }
                 .into());
             }
-        }
-        Ok(())
-    }
 
-    /// Step 4: SST-Witness & Shard-Struktur.
-    ///
-    /// - `validate_shard_structure` for every non-init transaction carrying `trap_data`.
-    /// - `verify_sst_witness` for the private handover witness (decrypted
-    ///   `RecipientPayload`) against the public trap shard.
-    /// - Full transaction chain validation (`verify_transactions`) — funds,
-    ///   prev_hash, time-order, anchor separation, etc. Placed here (after
-    ///   privacy) to preserve the original `validate_privacy_mode` → `verify_transactions`
-    ///   ordering while keeping the audited 4-step linearization.
-    fn step4_sst_witness_and_shard(
-        bundle: &TransactionBundle,
-        identity: &UserIdentity,
-        registry: &StandardRegistry,
-    ) -> Result<(), VoucherCoreError> {
-        for voucher in &bundle.vouchers {
-            // Full chain validation (includes time-order, funds, prev_hash, P2PKH anchors,
-            // split separation and — via `verify_transactions` — shard pre-checks).
-            // Performed here after privacy (step 3) and before the explicit
-            // witness gate, matching the original validate_voucher_against_standard order.
-            let std = registry
-                .get(&voucher.voucher_standard.uuid)
-                .ok_or_else(|| {
-                    crate::Error::Wallet(crate::error::WalletError::StandardNotFound {
-                        uuid: voucher.voucher_standard.uuid.clone(),
-                    })
-                })?;
-            crate::services::voucher_validation::chain::verify_transactions(voucher, std)?;
-            // Shard structure gate for non-init transactions
-            for (idx, tx) in voucher.transactions.iter().enumerate() {
-                if let Some(trap) = &tx.trap_data {
-                    // Init may carry trivial placeholder "none"/"none" — that case
-                    // fails validate_shard_structure by design and is skipped here
-                    // only for the genesis row (idx == 0 with trivial shards).
-                    let is_init_row = idx == 0 && tx.t_type == "init";
-                    if is_init_row {
-                        let is_trivial = (trap.trap_r.is_empty() || trap.trap_r == "none")
-                            && (trap.trap_s.is_empty() || trap.trap_s == "none")
-                            && (trap.ds_tag.is_empty() || trap.ds_tag == "none");
-                        if is_trivial {
-                            continue;
-                        }
+            if last_tx.t_type == "redeem" && !voucher.is_to_creator(own_user_id) {
+                return Err(ValidationError::InvalidRedeemRecipient {
+                    recipient: own_user_id.clone(),
+                    creator: voucher.creator_profile.id.clone().unwrap_or_default(),
+                }
+                .into());
+            }
+
+            let last_tx_idx = voucher.transactions.len() - 1;
+            if last_tx.t_type == "transfer" && voucher.is_to_creator(own_user_id) {
+                if last_tx_idx >= crate::models::voucher::CONSOLIDATION_ZONE_THRESHOLD {
+                    return Err(ValidationError::RedeemRequiredInConsolidationZone {
+                        depth: last_tx_idx,
+                        threshold: crate::models::voucher::CONSOLIDATION_ZONE_THRESHOLD,
                     }
-                    crate::services::trap_manager::validate_shard_structure(
-                        &trap.trap_r,
-                        &trap.trap_s,
-                    )?;
+                    .into());
+                }
+                let min_duration_str = &std.immutable.issuance.issuance_minimum_validity_duration;
+                if !min_duration_str.is_empty() {
+                    let tx_time_dt =
+                        crate::services::voucher_validation::chain::parse_rfc3339_instant(
+                            &last_tx.t_time,
+                            "Transaction",
+                            &last_tx.t_id,
+                        )?
+                        .with_timezone(&chrono::Utc);
+                    let min_required_dt =
+                        crate::services::utils::add_iso8601_duration(tx_time_dt, min_duration_str)?;
+                    let valid_until_dt = chrono::DateTime::parse_from_rfc3339(&voucher.valid_until)
+                        .map_err(|_| ValidationError::InvalidDateLogic {
+                            creation: voucher.creation_date.clone(),
+                            valid_until: voucher.valid_until.clone(),
+                        })?
+                        .with_timezone(&chrono::Utc);
+                    if valid_until_dt < min_required_dt {
+                        return Err(ValidationError::RedeemRequiredForExpiredIssuance {
+                            valid_until: voucher.valid_until.clone(),
+                            min_required: min_required_dt.to_rfc3339(),
+                        }
+                        .into());
+                    }
                 }
             }
 
+            if last_tx_idx >= crate::models::voucher::CONSOLIDATION_ZONE_THRESHOLD
+                && voucher.is_to_creator(&bundle.sender_id)
+            {
+                return Err(ValidationError::IssuerRecirculationForbidden {
+                    depth: last_tx_idx,
+                    threshold: crate::models::voucher::CONSOLIDATION_ZONE_THRESHOLD,
+                }
+                .into());
+            }
+
+            payloads.push(decoded_payload);
+        }
+        Ok(payloads)
+    }
+
+    /// Step 4: SST-Witness Verification.
+    ///
+    /// Reuses the `RecipientPayload` decrypted in Step 3 (`verify_transactions`
+    /// and `validate_shard_structure` already ran inside Step 1 via
+    /// `validate_voucher_structure`).
+    fn step4_sst_witness_and_shard(
+        bundle: &TransactionBundle,
+        decrypted_payloads: &[Option<crate::models::voucher::RecipientPayload>],
+    ) -> Result<(), VoucherCoreError> {
+        for (voucher, maybe_payload) in bundle.vouchers.iter().zip(decrypted_payloads.iter()) {
             // SST witness verification for the handover (last transaction)
             if let Some(last_tx) = voucher.transactions.last() {
                 if let Some(trap) = &last_tx.trap_data {
-                    if let Some(guard_base64) = &last_tx.privacy_guard {
-                        let decrypted_payload_bytes = decrypt_recipient_payload(
-                            guard_base64,
-                            &identity.signing_key,
-                            &identity.user_id,
-                        )
-                        .map_err(|e| {
-                            VoucherCoreError::Validation(
-                                ValidationError::PrivacyGuardDecryptionFailed(format!(
-                                    "Decryption failed: {}",
-                                    e
-                                )),
-                            )
-                        })?;
-
-                        let payload = serde_json::from_slice::<
-                            crate::models::voucher::RecipientPayload,
-                        >(&decrypted_payload_bytes)
-                        .map_err(|e| {
-                            VoucherCoreError::Validation(
-                                ValidationError::PrivacyGuardDecryptionFailed(format!(
-                                    "JSON parsing failed: {}",
-                                    e
-                                )),
-                            )
-                        })?;
-
+                    if let Some(payload) = maybe_payload {
                         // Witness completeness gate
                         let missing_witness = || ValidationError::IncompleteSstWitness;
                         let witness = crate::services::trap_manager::TrapWitness {

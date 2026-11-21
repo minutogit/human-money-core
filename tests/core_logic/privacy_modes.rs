@@ -249,7 +249,7 @@ fn test_privacy_mode_flexible_requires_anonymous_recipient() {
         t_time: get_current_timestamp(),
         t_type: "transfer".to_string(),
         amount: "10.00".to_string(),
-        sender_id: Some("did:example:sender".to_string()),
+        sender_id: Some(ACTORS.issuer.user_id.clone()),
         recipient_id: "did:example:recipient".to_string(),
         ..Default::default()
     };
@@ -273,7 +273,7 @@ fn test_privacy_mode_flexible_success_with_anonymous_recipient() {
         t_time: get_current_timestamp(),
         t_type: "transfer".to_string(),
         amount: "10.00".to_string(),
-        sender_id: Some("did:example:sender".to_string()),
+        sender_id: Some(ACTORS.issuer.user_id.clone()),
         recipient_id: human_money_core::models::voucher::ANONYMOUS_ID.to_string(),
         ..Default::default()
     };

@@ -28,6 +28,7 @@ pub fn validate_voucher_structure(
     standard: &VoucherStandardDefinition,
 ) -> Result<(), VoucherCoreError> {
     identity::verify_nominal_value(voucher, standard)?;
+    identity::verify_standard_name(voucher, standard)?;
     identity::verify_voucher_hash(voucher)?;
     identity::verify_anti_spoofing(voucher)?;
 

@@ -50,10 +50,6 @@ pub fn validate_privacy_mode(
             continue;
         }
 
-        if tx.t_type == "init" {
-            continue;
-        }
-
         if tx.recipient_id.trim() != tx.recipient_id {
             return Err(ValidationError::InvalidTransaction(
                 format!("Transaction {} has recipient_id with leading/trailing whitespace (obfuscation attempt).", tx.t_id)
@@ -146,6 +142,24 @@ pub fn validate_privacy_mode(
                     }
                     .into());
                 }
+                match &tx.sender_id {
+                    None => {}
+                    Some(id) if id == crate::models::voucher::ANONYMOUS_ID => {
+                        return Err(ValidationError::PrivacyModeViolation {
+                            t_id: tx.t_id.clone(),
+                            reason: "Explicit anonymous sender_id in 'flexible' mode.".to_string(),
+                        }
+                        .into());
+                    }
+                    Some(id) => {
+                        crate::services::crypto::ValidatedUserId::parse_exact(id).map_err(|e| {
+                            ValidationError::InvalidTransaction(format!(
+                                "Transaction {} has invalid sender_id '{}' in 'flexible' mode: {}",
+                                tx.t_id, id, e
+                            ))
+                        })?;
+                    }
+                }
                 if tx.sender_id.is_none() && tx.sender_identity_signature.is_some() {
                     return Err(ValidationError::FlexibleModeIdentityInconsistency {
                         t_id: tx.t_id.clone(),
@@ -216,6 +230,7 @@ pub fn verify_transactions(
 
     verify_transaction_basics(init_tx, voucher, true)?;
     verify_transaction_integrity_and_signature(init_tx, &layer2_voucher_id)?;
+    verify_transaction_output_anchors(init_tx)?;
 
     let mut last_tx_hash = get_hash(to_canonical_json(init_tx)?);
     let mut last_tx_time = init_tx.t_time.clone();
@@ -273,17 +288,18 @@ pub fn verify_transactions(
                     .with_timezone(&chrono::Utc);
                 let min_required_dt =
                     crate::services::utils::add_iso8601_duration(tx_time_dt, min_duration_str)?;
-                if let Ok(valid_until_parsed) =
-                    chrono::DateTime::parse_from_rfc3339(&voucher.valid_until)
-                {
-                    let valid_until_dt = valid_until_parsed.with_timezone(&chrono::Utc);
-                    if valid_until_dt < min_required_dt {
-                        return Err(ValidationError::RedeemRequiredForExpiredIssuance {
-                            valid_until: voucher.valid_until.clone(),
-                            min_required: min_required_dt.to_rfc3339(),
-                        }
-                        .into());
+                let valid_until_dt = chrono::DateTime::parse_from_rfc3339(&voucher.valid_until)
+                    .map_err(|_| ValidationError::InvalidDateLogic {
+                        creation: voucher.creation_date.clone(),
+                        valid_until: voucher.valid_until.clone(),
+                    })?
+                    .with_timezone(&chrono::Utc);
+                if valid_until_dt < min_required_dt {
+                    return Err(ValidationError::RedeemRequiredForExpiredIssuance {
+                        valid_until: voucher.valid_until.clone(),
+                        min_required: min_required_dt.to_rfc3339(),
                     }
+                    .into());
                 }
             }
         }
@@ -309,8 +325,13 @@ pub fn verify_transactions(
                 if sid == cid {
                     true
                 } else if sid.contains(':') && cid.contains(':') {
-                    crate::services::crypto::get_pubkey_from_user_id(sid).ok()
-                        == crate::services::crypto::get_pubkey_from_user_id(cid).ok()
+                    matches!(
+                        (
+                            crate::services::crypto::get_pubkey_from_user_id(sid),
+                            crate::services::crypto::get_pubkey_from_user_id(cid),
+                        ),
+                        (Ok(a), Ok(b)) if a == b
+                    )
                 } else {
                     false
                 }
@@ -351,6 +372,7 @@ pub fn verify_transactions(
 
         verify_transaction_basics(tx, voucher, false)?;
         verify_transaction_integrity_and_signature(tx, &layer2_voucher_id)?;
+        verify_transaction_output_anchors(tx)?;
 
         if tx.prev_hash != last_tx_hash {
             return Err(ValidationError::InvalidTransaction(
@@ -647,6 +669,16 @@ pub fn verify_transaction_basics(
             )
             .into());
         }
+        if voucher.voucher_nonce.len() > 64 {
+            return Err(VoucherCoreError::Validation(
+                ValidationError::InvalidTransaction("Invalid voucher_nonce format".to_string()),
+            ));
+        }
+        if voucher.voucher_id.len() > 64 {
+            return Err(VoucherCoreError::Validation(
+                ValidationError::InvalidTransaction("Invalid voucher_id format".to_string()),
+            ));
+        }
         let nonce_bytes = bs58::decode(&voucher.voucher_nonce)
             .into_vec()
             .map_err(|_| {
@@ -759,20 +791,29 @@ pub fn verify_transaction_basics(
             )
             .into());
         }
-        if let Some(creator_id) = &voucher.creator_profile.id {
-            if tx.recipient_id != crate::models::voucher::ANONYMOUS_ID {
-                let is_creator = tx.recipient_id == *creator_id
-                    || (tx.recipient_id.contains(':')
-                        && creator_id.contains(':')
-                        && crate::services::crypto::get_pubkey_from_user_id(&tx.recipient_id).ok()
-                            == crate::services::crypto::get_pubkey_from_user_id(creator_id).ok());
-                if !is_creator {
-                    return Err(ValidationError::InvalidRedeemRecipient {
-                        recipient: tx.recipient_id.clone(),
-                        creator: creator_id.clone(),
-                    }
-                    .into());
+        let creator_id = voucher.creator_profile.id.as_deref().ok_or_else(|| {
+            ValidationError::InvalidRedeemRecipient {
+                recipient: tx.recipient_id.clone(),
+                creator: String::new(),
+            }
+        })?;
+        if tx.recipient_id != crate::models::voucher::ANONYMOUS_ID {
+            let is_creator = tx.recipient_id == creator_id
+                || (tx.recipient_id.contains(':')
+                    && creator_id.contains(':')
+                    && matches!(
+                        (
+                            crate::services::crypto::get_pubkey_from_user_id(&tx.recipient_id),
+                            crate::services::crypto::get_pubkey_from_user_id(creator_id),
+                        ),
+                        (Ok(a), Ok(b)) if a == b
+                    ));
+            if !is_creator {
+                return Err(ValidationError::InvalidRedeemRecipient {
+                    recipient: tx.recipient_id.clone(),
+                    creator: creator_id.to_string(),
                 }
+                .into());
             }
         }
     } else if tx.t_type == "claim" {
@@ -818,6 +859,61 @@ pub fn verify_transaction_basics(
             }
             .into());
         }
+    }
+
+    Ok(())
+}
+
+fn verify_transaction_output_anchors(transaction: &Transaction) -> Result<(), VoucherCoreError> {
+    #[cfg(feature = "test-utils")]
+    if crate::is_signature_bypass_active() {
+        return Ok(());
+    }
+
+    match &transaction.receiver_ephemeral_pub_hash {
+        Some(hash) => {
+            crate::services::crypto::decode_bs58_fixed::<32>(hash, "receiver_ephemeral_pub_hash")
+                .map_err(|e| {
+                ValidationError::InvalidTransaction(format!(
+                    "Transaction {} has invalid receiver_ephemeral_pub_hash: {}",
+                    transaction.t_id, e
+                ))
+            })?;
+        }
+        None => {
+            return Err(ValidationError::InvalidTransaction(format!(
+                "Transaction {} is missing required receiver_ephemeral_pub_hash anchor",
+                transaction.t_id
+            ))
+            .into());
+        }
+    }
+
+    if transaction.t_type == "split" {
+        match &transaction.change_ephemeral_pub_hash {
+            Some(hash) => {
+                crate::services::crypto::decode_bs58_fixed::<32>(hash, "change_ephemeral_pub_hash")
+                    .map_err(|e| {
+                        ValidationError::InvalidTransaction(format!(
+                            "Split transaction {} has invalid change_ephemeral_pub_hash: {}",
+                            transaction.t_id, e
+                        ))
+                    })?;
+            }
+            None => {
+                return Err(ValidationError::InvalidTransaction(format!(
+                    "Split transaction {} is missing required change_ephemeral_pub_hash anchor",
+                    transaction.t_id
+                ))
+                .into());
+            }
+        }
+    } else if transaction.change_ephemeral_pub_hash.is_some() {
+        return Err(ValidationError::InvalidTransaction(format!(
+            "Non-split transaction {} ('{}') must not carry change_ephemeral_pub_hash",
+            transaction.t_id, transaction.t_type
+        ))
+        .into());
     }
 
     Ok(())
