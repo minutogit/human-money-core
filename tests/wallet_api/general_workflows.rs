@@ -1520,7 +1520,7 @@ fn test_app_service_receive_oversized_contact_card_succeeds_and_drops_field() {
         .with_wallet_and_identity(|_w, alice_id| {
             let open_container: SecureContainer =
                 serde_json::from_slice(&create_res.bundle_bytes).unwrap();
-            let decrypted_bytes = open_container.open(alice_id, None).unwrap();
+            let decrypted_bytes = open_container.open(Some(alice_id), None).unwrap();
             let mut bundle: human_money_core::models::profile::TransactionBundle =
                 serde_json::from_slice(&decrypted_bytes).unwrap();
 

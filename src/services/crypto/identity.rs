@@ -389,7 +389,11 @@ impl std::str::FromStr for ValidatedUserId {
     }
 }
 
-/// Extracts the Ed25519 public key from a user ID string.
+/// Extracts the Ed25519 public key from a user ID string after canonical validation.
+///
+/// Trims outer whitespace while rejecting internal whitespace, multiple `@` separators,
+/// invalid prefixes, bad prefix checksums, non-canonical Base58 encodings, and
+/// non-prime-order public keys.
 ///
 /// # Arguments
 ///
@@ -399,25 +403,7 @@ impl std::str::FromStr for ValidatedUserId {
 ///
 /// A `Result` containing the `EdPublicKey` or a `GetPubkeyError`.
 pub fn get_pubkey_from_user_id(user_id: &str) -> Result<EdPublicKey, GetPubkeyError> {
-    if user_id.len() > MAX_USER_ID_INPUT_BYTES {
-        return Err(GetPubkeyError::InvalidLength(user_id.len()));
-    }
-    let sanitized = sanitize_user_id(user_id);
-    let user_id = &sanitized;
-
-    // Isolate the did:key part of the user ID
-    let did_key_part = if let Some(pos) = user_id.rfind('@') {
-        let (prefix, did_part) = user_id.split_at(pos);
-        // An empty prefix like in "@did:key:..." is invalid.
-        if prefix.is_empty() {
-            return Err(GetPubkeyError::InvalidPrefix);
-        }
-        &did_part[1..] // Skip the '@'
-    } else {
-        user_id
-    };
-
-    parse_canonical_did_key(did_key_part).map(|(_, pk)| pk)
+    ValidatedUserId::parse(user_id).map(|validated| *validated.public_key())
 }
 
 #[cfg(test)]

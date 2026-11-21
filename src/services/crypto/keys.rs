@@ -12,7 +12,7 @@ use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
 #[cfg(any(test, feature = "test-utils"))]
 use rand_core::{OsRng, RngCore};
-#[allow(unused_imports)]
+#[cfg(any(test, feature = "test-utils"))]
 use sha2::Digest;
 use sha2::{Sha256, Sha512};
 use std::convert::TryInto;

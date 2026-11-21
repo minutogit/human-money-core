@@ -2124,7 +2124,7 @@ impl Wallet {
             ));
         }
         let container: SecureContainer = serde_json::from_slice(container_bytes)?;
-        let payload = container.open(identity, password)?;
+        let payload = container.open(Some(identity), password)?;
 
         // HMSEC-SA06-09: Rebind the integrity id `i` to the received bytes
         // before acting on the payload. Placed AFTER decryption so AEAD

@@ -252,27 +252,22 @@ pub fn evaluate_signature_impact(
         }
     }
 
-    // gentle_hints: Scan the raw CEL expressions of the rules in List B for known profile attributes
+    // gentle_hints: Scan the raw CEL expressions of the rules in List B for known PublicProfile fields.
     let mut gentle_hints = Vec::new();
-    let keywords = vec![
-        ".gender",
-        "gender",
-        ".location",
-        "location",
-        ".age",
-        "age",
-        ".first_name",
+    const PROFILE_FIELDS: &[&str] = &[
         "first_name",
-        ".last_name",
         "last_name",
-        ".email",
-        "email",
-        ".phone",
-        "phone",
-        ".organization",
         "organization",
-        ".community",
         "community",
+        "address",
+        "gender",
+        "email",
+        "phone",
+        "coordinates",
+        "url",
+        "service_offer",
+        "needs",
+        "picture_url",
     ];
 
     for rule_msg in &failing_hyp {
@@ -281,17 +276,12 @@ pub fn evaluate_signature_impact(
             if rule_def.message == *rule_msg {
                 let expr = &rule_def.expression;
                 // Add a specific hint based on what field is missing or checked
-                for kw in &keywords {
-                    if expr.contains(kw)
-                        && !gentle_hints.contains(&format!(
-                            "Note: An open rule checks for your {}",
-                            kw.trim_start_matches('.')
-                        ))
-                    {
-                        gentle_hints.push(format!(
-                            "Note: An open rule checks for your {}",
-                            kw.trim_start_matches('.')
-                        ));
+                for &field in PROFILE_FIELDS {
+                    if cel_references_profile_field(expr, field) {
+                        let hint = format!("Note: An open rule checks for your {}", field);
+                        if !gentle_hints.contains(&hint) {
+                            gentle_hints.push(hint);
+                        }
                     }
                 }
             }
@@ -304,6 +294,27 @@ pub fn evaluate_signature_impact(
         resolved_rules,
         gentle_hints,
     })
+}
+
+fn cel_references_profile_field(expr: &str, field: &str) -> bool {
+    let double_bracket = format!("[\"{}\"]", field);
+    let single_bracket = format!("['{}']", field);
+    if expr.contains(&double_bracket) || expr.contains(&single_bracket) {
+        return true;
+    }
+
+    let dot_pattern = format!(".{}", field);
+    let mut offset = 0;
+    while let Some(pos) = expr[offset..].find(&dot_pattern) {
+        let after_idx = offset + pos + dot_pattern.len();
+        let next_char = expr[after_idx..].chars().next();
+        if !matches!(next_char, Some(c) if c.is_ascii_alphanumeric() || c == '_') {
+            return true;
+        }
+        offset += pos + 1;
+    }
+
+    false
 }
 
 #[cfg(test)]
@@ -335,11 +346,11 @@ mod tests {
             },
         );
         custom_rules.insert(
-            "require_location".to_string(),
+            "require_coordinates".to_string(),
             DynamicRule {
-                expression: "Voucher.signatures.exists(s, s.details.location == 'Berlin')"
+                expression: "Voucher.signatures.exists(s, s.details.coordinates == 'Berlin')"
                     .to_string(),
-                message: "Location must be Berlin.".to_string(),
+                message: "Coordinates must be Berlin.".to_string(),
             },
         );
 

@@ -861,7 +861,7 @@ fn sa04_06_forged_bundle_and_foreign_container_signatures_must_fail_end_to_end()
     let original_container: SecureContainer =
         serde_json::from_slice(&bundle_bytes).expect("parse alice's container");
     let authentic_payload = original_container
-        .open(bob, None)
+        .open(Some(bob), None)
         .expect("recipient-shaped payload must decrypt");
     let mut bundle: TransactionBundle =
         serde_json::from_slice(&authentic_payload).expect("parse alice's bundle");

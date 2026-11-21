@@ -473,7 +473,7 @@ fn audit_00_wildcard_22_trial_decryption_recipient_loop_must_be_bounded() {
         container.recipients.push(fake_recipient.clone());
     }
     let start = std::time::Instant::now();
-    let _ = container.open(&victim_identity, None);
+    let _ = container.open(Some(&victim_identity), None);
     let elapsed = start.elapsed();
     // Secure invariant: bounded work -> < 500ms even with 501 recipients
     // (remediation caps recipients, so only ~16 trials). On unpatched code,

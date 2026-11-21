@@ -494,14 +494,15 @@ impl SecureContainer {
     /// Signature verification is the caller's responsibility (e.g. `bundle_processor`).
     ///
     /// # Arguments
-    /// * `recipient_identity` - The identity of the recipient (the current user).
+    /// * `recipient_identity` - The identity of the recipient (required for `EncryptionType::Asymmetric`,
+    ///   optional `None` for `EncryptionType::Symmetric` or `EncryptionType::None`).
     /// * `password` - Optional password for symmetric encryption.
     ///
     /// # Returns
     /// A `Result` containing the decrypted payload data or a `VoucherCoreError`.
     pub fn open(
         &self,
-        recipient_identity: &UserIdentity,
+        recipient_identity: Option<&UserIdentity>,
         password: Option<&str>,
     ) -> Result<Vec<u8>, VoucherCoreError> {
         if self.recipients.len() > MAX_RECIPIENT_SLOTS {
@@ -513,6 +514,13 @@ impl SecureContainer {
         }
         match self.et {
             EncryptionType::Asymmetric => {
+                let recipient_identity = recipient_identity.ok_or_else(|| {
+                    VoucherCoreError::Crypto(
+                        "Recipient identity is required to open an asymmetric container"
+                            .to_string(),
+                    )
+                })?;
+
                 // JWE format for asymmetric encryption
                 let recipient_x25519_sk = ed25519_sk_to_x25519_sk(&recipient_identity.signing_key);
 
@@ -844,7 +852,7 @@ mod tests {
         }
 
         // 3. A container with MAX_RECIPIENT_SLOTS + 1 (258) recipients must be rejected by open().
-        let open_res = inflated_container.open(&sender, None);
+        let open_res = inflated_container.open(Some(&sender), None);
         match open_res {
             Err(VoucherCoreError::ContainerValidation(msg)) => {
                 assert!(
@@ -935,7 +943,7 @@ mod tests {
         // Verify that multiple recipients (including first, middle, last) can open and decrypt
         for idx in [0, 1, 15, 16, 30, 31] {
             let decrypted = container
-                .open(&recipients[idx], None)
+                .open(Some(&recipients[idx]), None)
                 .unwrap_or_else(|e| panic!("Recipient {} failed to open container: {:?}", idx, e));
             assert_eq!(
                 decrypted, secret_trust_assertion_payload,
@@ -946,12 +954,12 @@ mod tests {
 
         // Verify that the sender can re-open their own container (Double Key Wrapping)
         let sender_decrypted = container
-            .open(&sender, None)
+            .open(Some(&sender), None)
             .expect("Sender must be able to reopen container via Double Key Wrapping");
         assert_eq!(sender_decrypted, secret_trust_assertion_payload);
 
         // Verify that an unauthorized party cannot decrypt
-        let unauth_result = container.open(&unauth, None);
+        let unauth_result = container.open(Some(&unauth), None);
         assert!(matches!(
             unauth_result,
             Err(VoucherCoreError::NotAnIntendedRecipient)
@@ -995,7 +1003,7 @@ mod tests {
         // Verify recipient at index 0, index 127, and index 255 (first, middle, last)
         for idx in [0, 127, 255] {
             let decrypted = container_256
-                .open(&dunbar_recipients[idx], None)
+                .open(Some(&dunbar_recipients[idx]), None)
                 .unwrap_or_else(|e| {
                     panic!("Dunbar recipient {} failed to open container: {:?}", idx, e)
                 });
@@ -1003,14 +1011,14 @@ mod tests {
         }
 
         // Verify sender can reopen the 256-recipient container
-        let sender_decrypted_256 = container_256.open(&sender, None).expect(
+        let sender_decrypted_256 = container_256.open(Some(&sender), None).expect(
             "Sender must be able to reopen 256-recipient container via Double Key Wrapping",
         );
         assert_eq!(sender_decrypted_256, secret_trust_assertion_payload);
 
         // Verify unauthorized party cannot decrypt 256-recipient container
         assert!(matches!(
-            container_256.open(&unauth, None),
+            container_256.open(Some(&unauth), None),
             Err(VoucherCoreError::NotAnIntendedRecipient)
         ));
     }

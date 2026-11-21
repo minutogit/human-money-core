@@ -169,7 +169,7 @@ mod security_audit_wave4_crypto {
         )
         .expect("Positive control failed: a non-empty password must remain usable");
         let reopened = control
-            .open(&sender, Some("pin1234"))
+            .open(Some(&sender), Some("pin1234"))
             .expect("Positive control failed: PIN-sealed payload must reopen");
         assert_eq!(
             reopened,
@@ -213,7 +213,7 @@ mod security_audit_wave4_crypto {
         .expect("Honest container creation must succeed");
         assert_eq!(
             honest
-                .open(&victim, None)
+                .open(Some(&victim), None)
                 .expect("Honest decryption for the intended recipient must succeed"),
             honest_payload.to_vec(),
             "Honest round-trip broke while the forgery scenario is exercised"
@@ -277,7 +277,7 @@ mod security_audit_wave4_crypto {
         forged.signature = encode_base64(&attacker_sig.to_bytes());
 
         // --- SOLL-VERHALTEN: the forged low-order-epk container MUST be rejected ---
-        match forged.open(&victim, None) {
+        match forged.open(Some(&victim), None) {
             Ok(opened) => panic!(
                 "SECURITY VIOLATION AUDIT-W4-CRY-301: open_secure_container accepted a \
                  container forged under a NON-CONTRIBUTORY (low-order) epk. The DH \

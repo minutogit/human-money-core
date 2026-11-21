@@ -1,17 +1,24 @@
 //! # Security Audit Loop — Slice `S02` (Crypto, Signatures, Mnemonic & Profile Models)
 //!
-//! Fail-First TDD regression tests for Slice `S02` findings (`S02-F1`–`S02-F7`).
+//! Fail-First TDD regression tests for Slice `S02` findings (`S02-F1`–`S02-F10`).
 
 use curve25519_dalek::constants::ED25519_BASEPOINT_POINT;
 use curve25519_dalek::scalar::Scalar;
-use ed25519_dalek::VerifyingKey as EdPublicKey;
+use ed25519_dalek::{SigningKey, VerifyingKey as EdPublicKey};
 use human_money_core::error::ValidationError;
 use human_money_core::models::profile::{
     BundleMetadataStore, MAX_BUNDLE_HISTORY, PublicProfile, TransactionBundleHeader,
     TransactionDirection,
 };
+use human_money_core::models::secure_container::{
+    ContainerConfig, EncryptionType, PayloadType, PrivacyMode, SecureContainer,
+};
 use human_money_core::models::signature::DetachedSignature;
-use human_money_core::models::voucher::{ValueDefinition, VoucherSignature};
+use human_money_core::models::voucher::{ValueDefinition, Voucher, VoucherSignature};
+use human_money_core::models::voucher_standard_definition::{
+    DynamicRule, ImmutableBlueprint, ImmutableFeatures, ImmutableIdentity, ImmutableIssuance,
+    ImmutableZone, VoucherStandardDefinition,
+};
 use human_money_core::services::crypto::{
     EphemeralKey, ValidatedUserId, create_user_id, decrypt_recipient_payload,
     decrypt_symmetric_password, derive_ed25519_keypair, derive_owned_ephemeral_key,
@@ -21,7 +28,7 @@ use human_money_core::services::crypto::{
 };
 use human_money_core::services::mnemonic::{MnemonicLanguage, MnemonicProcessor};
 use human_money_core::services::voucher_validation::{
-    validate_voucher_against_standard, verify_signatures,
+    evaluate_signature_impact, validate_voucher_against_standard, verify_signatures,
 };
 use human_money_core::test_utils::{ACTORS, FREETALER_STANDARD, create_voucher_for_manipulation};
 use human_money_core::{NewVoucherData, VoucherCoreError};
@@ -644,4 +651,159 @@ fn s02_f7_bundle_metadata_store_evicts_by_chronological_instant_and_enforces_cap
         "S02-F7: equal-timestamp tie must deterministically evict smaller bundle_id ('tie_a')"
     );
     assert!(tie_store.history.contains_key("tie_b"));
+}
+
+#[test]
+fn s02_f8_secure_container_open_optional_identity_enforces_asymmetric_guard() {
+    let alice = &ACTORS.alice.identity;
+    let payload = b"s02-f8 standard container payload";
+
+    // 1. Symmetric containers open with None identity when valid password is provided.
+    let sym = SecureContainer::seal(
+        alice,
+        &ContainerConfig::Password("secret-pass".to_string()),
+        payload,
+        PayloadType::VoucherStandardDefinition,
+    )
+    .expect("Symmetric container seal must succeed");
+    assert_eq!(sym.et, EncryptionType::Symmetric);
+    let sym_opened = sym
+        .open(None, Some("secret-pass"))
+        .expect("S02-F8: symmetric container must open with None identity");
+    assert_eq!(sym_opened, payload);
+
+    // 2. Cleartext containers open with None identity and None password.
+    let clear = SecureContainer::seal(
+        alice,
+        &ContainerConfig::Cleartext,
+        payload,
+        PayloadType::VoucherForSigning,
+    )
+    .expect("Cleartext container seal must succeed");
+    assert_eq!(clear.et, EncryptionType::None);
+    let clear_opened = clear
+        .open(None, None)
+        .expect("S02-F8: cleartext container must open with None identity");
+    assert_eq!(clear_opened, payload);
+
+    // 3. Asymmetric containers addressed to the former `[0u8; 32]` dummy key
+    //    must fail closed when opened without an unlocked identity (`None`).
+    let zero_seed_sk = SigningKey::from_bytes(&[0u8; 32]);
+    let zero_seed_uid =
+        create_user_id(&zero_seed_sk.verifying_key(), None).expect("Zero-seed DID must build");
+    let asym = SecureContainer::seal(
+        alice,
+        &ContainerConfig::TargetDid(zero_seed_uid, PrivacyMode::TrialDecryption),
+        payload,
+        PayloadType::VoucherStandardDefinition,
+    )
+    .expect("Asymmetric seal to zero-seed DID must succeed");
+    assert!(
+        asym.open(None, None).is_err(),
+        "S02-F8: locked container open must fail closed for asymmetric payloads instead of falling back to [0u8; 32]"
+    );
+}
+
+#[test]
+fn s02_f9_get_pubkey_from_user_id_enforces_strict_canonical_validation() {
+    let (pk, _) = generate_ed25519_keypair_for_tests(Some("s02-f9-key"));
+    let root_id = create_user_id(&pk, None).expect("Root DID creation must succeed");
+    let sai_id = create_user_id(&pk, Some("alice-phone")).expect("SAI creation must succeed");
+
+    // 1. Canonical root and prefixed SAIs (including outer paste whitespace) resolve cleanly.
+    assert_eq!(
+        get_pubkey_from_user_id(&format!("  {}\t\n", root_id)).unwrap(),
+        pk
+    );
+    assert_eq!(
+        get_pubkey_from_user_id(&format!("\n {} ", sai_id)).unwrap(),
+        pk
+    );
+
+    // 2. Hostile / non-canonical encodings must all be rejected.
+    let malformed = [
+        format!("evil@evil@{}", root_id),
+        format!("alice@{}", root_id),
+        format!("alice:BAD@{}", root_id),
+        format!("{}\n{}", &root_id[..12], &root_id[12..]),
+        format!("alice-phone:BAD {}", sai_id),
+    ];
+    for candidate in &malformed {
+        assert!(
+            get_pubkey_from_user_id(candidate).is_err(),
+            "S02-F9: non-canonical user ID '{}' must be rejected by get_pubkey_from_user_id",
+            candidate
+        );
+    }
+}
+
+#[test]
+fn s02_f10_evaluate_signature_impact_matches_real_profile_fields_without_false_positives() {
+    let mut custom_rules = std::collections::HashMap::new();
+    custom_rules.insert(
+        "coords_and_address".to_string(),
+        DynamicRule {
+            expression:
+                "Voucher.signatures.exists(s, has(s.details) && has(s.details.coordinates) && s.details.coordinates == 'Berlin' && s.details['address'] == 'Berlin')"
+                    .to_string(),
+            message: "Coordinates and address required.".to_string(),
+        },
+    );
+    custom_rules.insert(
+        "age_and_gender_trap".to_string(),
+        DynamicRule {
+            expression:
+                "Voucher.signatures.exists(s, has(s.details) && has(s.details.message) && has(s.details.gender_extra) && s.details.message == 'storage')"
+                    .to_string(),
+            message: "Synthetic field names should not trigger unrelated hints.".to_string(),
+        },
+    );
+
+    let mut issuance = ImmutableIssuance::default();
+    issuance.allowed_signature_roles = vec!["guarantor".to_string()];
+
+    let standard = VoucherStandardDefinition {
+        immutable: ImmutableZone {
+            identity: ImmutableIdentity {
+                uuid: "s02-f10-uuid".to_string(),
+                ..Default::default()
+            },
+            blueprint: ImmutableBlueprint::default(),
+            features: ImmutableFeatures::default(),
+            issuance,
+            custom_rules,
+        },
+        ..Default::default()
+    };
+
+    let voucher = Voucher {
+        voucher_id: "s02-f10-vid".to_string(),
+        ..Default::default()
+    };
+
+    let impact =
+        evaluate_signature_impact(&voucher, &standard, "guarantor", &PublicProfile::default())
+            .expect("evaluate_signature_impact must succeed");
+
+    assert!(
+        impact
+            .gentle_hints
+            .iter()
+            .any(|h| h.contains("coordinates")),
+        "S02-F10: expected hint for real field 'coordinates', got {:?}",
+        impact.gentle_hints
+    );
+    assert!(
+        impact.gentle_hints.iter().any(|h| h.contains("address")),
+        "S02-F10: expected hint for bracket-accessed real field 'address', got {:?}",
+        impact.gentle_hints
+    );
+    assert!(
+        !impact
+            .gentle_hints
+            .iter()
+            .any(|h| h.contains("age") || h.contains("location") || h.contains("gender")),
+        "S02-F10: unexpected false-positive hints in {:?}",
+        impact.gentle_hints
+    );
 }

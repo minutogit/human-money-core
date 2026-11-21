@@ -27,9 +27,10 @@ fuzz_target!(|data: &[u8]| {
         let _ = container.verify_container_signature("did:key:invalid_or_corrupt_id_structure");
 
         // Invariant 3: Decryption / open must never panic or allocate unbounded memory
-        let _ = container.open(alice, None);
-        let _ = container.open(bob, None);
-        let _ = container.open(alice, Some("correct_or_wrong_password"));
-        let _ = container.open(bob, Some(""));
+        let _ = container.open(Some(alice), None);
+        let _ = container.open(Some(bob), None);
+        let _ = container.open(Some(alice), Some("correct_or_wrong_password"));
+        let _ = container.open(Some(bob), Some(""));
+        let _ = container.open(None, Some("correct_or_wrong_password"));
     }
 });

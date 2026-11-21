@@ -107,7 +107,7 @@ fn api_wallet_full_signature_workflow() {
 
     let received_request_bytes = fs::read(&request_file_path).unwrap();
     let container: SecureContainer = serde_json::from_slice(&received_request_bytes).unwrap();
-    let decrypted_payload = container.open(&bob.identity, None).unwrap();
+    let decrypted_payload = container.open(Some(&bob.identity), None).unwrap();
     let voucher_from_alice: Voucher = serde_json::from_slice(&decrypted_payload).unwrap();
 
     let guarantor_metadata = VoucherSignature {
@@ -179,7 +179,7 @@ fn api_wallet_signature_fail_wrong_recipient() {
         .unwrap();
 
     let container: SecureContainer = serde_json::from_slice(&request_bytes).unwrap();
-    let result = container.open(&eve.identity, None);
+    let result = container.open(Some(&eve.identity), None);
 
     assert!(matches!(
         result.unwrap_err(),
@@ -941,7 +941,7 @@ fn api_app_service_symmetric_signature_workflow() {
 
     let request_container: SecureContainer = serde_json::from_slice(&request_bytes).unwrap();
     let opened_payload = request_container
-        .open(guarantor_identity, Some(container_password))
+        .open(Some(guarantor_identity), Some(container_password))
         .expect("Symmetric container opening failed");
 
     let voucher_to_sign: human_money_core::models::voucher::Voucher =

@@ -590,11 +590,6 @@ impl MnemonicProcessor {
     fn german_to_entropy(phrase: &str) -> Result<Vec<u8>, VoucherCoreError> {
         Self::parse_german_words(phrase).map(|(entropy, _)| entropy)
     }
-
-    #[allow(dead_code)]
-    fn validate_german(phrase: &str) -> Result<(), VoucherCoreError> {
-        Self::german_to_entropy(phrase).map(|_| ())
-    }
 }
 
 #[cfg(test)]

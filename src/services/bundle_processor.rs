@@ -334,7 +334,7 @@ pub fn open_and_verify_bundle(
     // `(i, signature)` pair can graft it onto different container content.
     container.verify_integrity()?;
 
-    let decrypted_bundle_bytes = container.open(identity, None)?;
+    let decrypted_bundle_bytes = container.open(Some(identity), None)?;
     const MAX_DECRYPTED_BUNDLE_BYTES: usize = 1024 * 1024;
     if decrypted_bundle_bytes.len() > MAX_DECRYPTED_BUNDLE_BYTES {
         return Err(VoucherCoreError::InvalidPayload(

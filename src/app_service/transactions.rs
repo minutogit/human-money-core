@@ -644,7 +644,7 @@ impl AppService {
             // HMSEC-SA06-09: Strict envelope validation BEFORE payload processing.
             container.verify_integrity()?;
 
-            let payload = container.open(identity, password)?;
+            let payload = container.open(Some(identity), password)?;
 
             let voucher: Voucher = serde_json::from_slice(&payload).map_err(Error::from)?;
 

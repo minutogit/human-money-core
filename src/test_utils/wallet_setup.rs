@@ -217,7 +217,7 @@ pub fn debug_open_container(
 ) -> Result<Voucher, VoucherCoreError> {
     let container: crate::models::secure_container::SecureContainer =
         serde_json::from_slice(container_bytes)?;
-    let payload = container.open(recipient_identity, None)?;
+    let payload = container.open(Some(recipient_identity), None)?;
     let voucher: Voucher = serde_json::from_slice(&payload)?;
     Ok(voucher)
 }

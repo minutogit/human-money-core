@@ -66,7 +66,7 @@ impl DetachedSignature {
             ));
         }
 
-        let signer_id = match &mut self {
+        match &mut self {
             DetachedSignature::Signature(sig) => {
                 sig.signer_id = signer_identity.user_id.clone();
                 sig.voucher_id = voucher_id.to_string();
@@ -159,15 +159,7 @@ impl DetachedSignature {
                         sig.details = None;
                     }
                 }
-
-                sig.signer_id.clone()
             }
-        };
-
-        if signer_identity.user_id != signer_id {
-            return Err(VoucherCoreError::MismatchedSignatureData(
-                "Signer ID in signature does not match signer identity".to_string(),
-            ));
         }
 
         // Reset cryptographic fields and determine timestamp uniformly

@@ -145,7 +145,9 @@ fn test_symmetric_encryption() {
     assert_eq!(container.et, EncryptionType::Symmetric);
     assert!(container.salt.is_some());
 
-    let decrypted = container.open(&alice_identity, Some(password)).unwrap();
+    let decrypted = container
+        .open(Some(&alice_identity), Some(password))
+        .unwrap();
 
     assert_eq!(decrypted, payload);
 }

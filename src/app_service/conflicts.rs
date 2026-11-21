@@ -206,7 +206,7 @@ impl AppService {
                 container.verify_integrity()?;
 
                 // Wallet identity is required to open the container
-                let decrypted_payload = container.open(identity, None)?;
+                let decrypted_payload = container.open(Some(identity), None)?;
 
                 let parsed_proof: ProofOfDoubleSpend =
                     serde_json::from_slice(&decrypted_payload).map_err(Error::from)?;

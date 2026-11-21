@@ -9,7 +9,6 @@
 use super::{AppService, AppState, TransactionOutcome};
 use crate::Error;
 use crate::app_service::orchestrator::TransactionOrchestrator;
-use crate::models::profile::UserIdentity;
 use crate::models::seal::{LocalSealRecord, SealSyncState, SyncStatus, WalletSeal};
 use crate::models::secure_container::{ContainerConfig, PayloadType, SecureContainer};
 use crate::models::storage_integrity::StorageIntegrityRecord;
@@ -788,10 +787,9 @@ impl AppService {
                     ));
                 }
 
-                let dummy_identity = UserIdentity::default();
                 let identity = match &self.state {
-                    AppState::Unlocked { identity, .. } => identity,
-                    AppState::Locked => &dummy_identity,
+                    AppState::Unlocked { identity, .. } => Some(identity),
+                    AppState::Locked => None,
                 };
 
                 let payload_bytes = container.open(identity, password)?;
@@ -844,10 +842,9 @@ impl AppService {
                     ));
                 }
 
-                let dummy_identity = UserIdentity::default();
                 let identity = match &self.state {
-                    AppState::Unlocked { identity, .. } => identity,
-                    AppState::Locked => &dummy_identity,
+                    AppState::Unlocked { identity, .. } => Some(identity),
+                    AppState::Locked => None,
                 };
 
                 let payload_bytes = container.open(identity, password)?;
@@ -1214,7 +1211,7 @@ impl AppService {
 
         container.verify_integrity()?;
 
-        let plaintext = container.open(identity, password)?;
+        let plaintext = container.open(Some(identity), password)?;
 
         let sender_id = extract_sender_id(&plaintext)?;
 

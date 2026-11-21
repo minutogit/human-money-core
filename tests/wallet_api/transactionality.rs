@@ -454,7 +454,9 @@ fn test_attach_signature_is_transactional_on_save_failure() {
     let (_, signer_identity_ref) = service_signer.get_unlocked_mut_for_test();
     let signer_identity = signer_identity_ref.clone();
     let request_container: SecureContainer = serde_json::from_slice(&bundle_req).unwrap();
-    let payload = request_container.open(&signer_identity, None).unwrap();
+    let payload = request_container
+        .open(Some(&signer_identity), None)
+        .unwrap();
     let voucher_from_request: human_money_core::models::voucher::Voucher =
         serde_json::from_slice(&payload).unwrap();
 
@@ -504,7 +506,9 @@ fn test_attach_signature_is_transactional_on_save_failure() {
     let (_, signer_identity_ref2) = service_signer.get_unlocked_mut_for_test();
     let signer_identity2 = signer_identity_ref2.clone();
     let request_container2: SecureContainer = serde_json::from_slice(&bundle_req2).unwrap();
-    let payload2 = request_container2.open(&signer_identity2, None).unwrap();
+    let payload2 = request_container2
+        .open(Some(&signer_identity2), None)
+        .unwrap();
     let voucher_from_request2: human_money_core::models::voucher::Voucher =
         serde_json::from_slice(&payload2).unwrap();
 

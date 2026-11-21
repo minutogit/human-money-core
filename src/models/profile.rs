@@ -50,21 +50,6 @@ impl UserIdentity {
     }
 }
 
-impl Default for UserIdentity {
-    fn default() -> Self {
-        let signing_key = SigningKey::from_bytes(&[0u8; 32]);
-        let public_key = signing_key.verifying_key();
-        Self {
-            signing_key,
-            public_key,
-            user_id: String::new(),
-            mnemonic_entropy: None,
-            mnemonic_language: None,
-            has_bip39_passphrase: false,
-        }
-    }
-}
-
 /// An enum indicating the direction of a transaction from the profile holder's perspective.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 pub enum TransactionDirection {

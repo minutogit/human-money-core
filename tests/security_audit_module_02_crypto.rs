@@ -266,10 +266,12 @@ mod security_audit_module_02 {
             !validate_user_id(&malformed_signer_id),
             "Precondition broken: test alias unexpectedly passes validate_user_id"
         );
-        // ...but which the lenient parser still resolves to the attacker's key.
+        // Double-'@' aliases are now also rejected directly by `get_pubkey_from_user_id`
+        // (hardened in S02-Q2 onto `ValidatedUserId::parse`), and must remain rejected
+        // by voucher signature validation.
         assert!(
             human_money_core::services::crypto::get_pubkey_from_user_id(&malformed_signer_id)
-                .is_ok()
+                .is_err()
         );
 
         // Build a fully VALID detached-style signature bound to the alias string.

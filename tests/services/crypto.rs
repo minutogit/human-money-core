@@ -40,7 +40,7 @@ fn test_multi_recipient_secure_container() {
     // --- 3. VERIFICATION BY RECIPIENTS ---
 
     // Bob attempts to open the container.
-    let bob_payload = container.open(bob_identity, None).unwrap();
+    let bob_payload = container.open(Some(bob_identity), None).unwrap();
     assert_eq!(bob_payload, secret_payload);
     assert_eq!(
         container.c,
@@ -49,7 +49,7 @@ fn test_multi_recipient_secure_container() {
     println!("SUCCESS: Bob successfully opened the container.");
 
     // Carol attempts to open the same container.
-    let carol_payload = container.open(carol_identity, None).unwrap();
+    let carol_payload = container.open(Some(carol_identity), None).unwrap();
     assert_eq!(carol_payload, secret_payload);
     assert_eq!(
         container.c,
@@ -60,7 +60,7 @@ fn test_multi_recipient_secure_container() {
     // --- 4. VERIFICATION BY UNAUTHORIZED THIRD PARTY ---
 
     // Dave attempts to open the container. This MUST fail.
-    let david_result = container.open(david_identity, None);
+    let david_result = container.open(Some(david_identity), None);
     assert!(david_result.is_err());
     assert!(matches!(
         david_result.unwrap_err(),
@@ -93,7 +93,7 @@ fn test_sender_can_reopen_container() {
 
     // --- 3. VERIFICATION BY RECIPIENT (Standard Case) ---
     // The recipient can open the container.
-    let recipient_payload = container.open(recipient, None).unwrap();
+    let recipient_payload = container.open(Some(recipient), None).unwrap();
     assert_eq!(
         recipient_payload, payload,
         "Recipient should be able to open the container"
@@ -101,7 +101,7 @@ fn test_sender_can_reopen_container() {
 
     // --- 4. VERIFICATION BY SENDER (Critical Test Case) ---
     // The sender must also be able to open the same container.
-    let sender_payload = container.open(sender, None).unwrap();
+    let sender_payload = container.open(Some(sender), None).unwrap();
     assert_eq!(
         sender_payload, payload,
         "Sender should be able to re-open their own container"

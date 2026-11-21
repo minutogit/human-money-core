@@ -678,8 +678,11 @@ fn sa06_06_jws_must_reject_tampered_typ_and_noncanonical_did() {
     );
 
     // INVARIANT 3 (interop): prefixed SAI user ids must import successfully.
+    let prefixed_user_id =
+        human_money_core::services::crypto::create_user_id(&public_key, Some("community"))
+            .expect("valid prefixed SAI");
     let prefixed_profile = PublicProfile {
-        id: Some(format!("community:fY7@{}", did_key)),
+        id: Some(prefixed_user_id),
         first_name: Some("Prefixed".to_string()),
         ..Default::default()
     };
