@@ -66,7 +66,7 @@ fn test_full_creation_and_validation_cycle() {
     // independent of the state of the global MINUTO_STANDARD variable.
     let (minuto_standard_with_rounding, standard_hash) =
         create_custom_standard(&MINUTO_STANDARD.0, |s| {
-            s.mutable.app_config.round_up_validity_to = Some("P1Y".to_string());
+            s.immutable.issuance.round_up_validity_to = Some("P1Y".to_string());
         });
 
     // 2. Creation

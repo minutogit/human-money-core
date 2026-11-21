@@ -170,21 +170,6 @@ export const MutableZoneForm: React.FC<MutableZoneFormProps> = ({
               <span className="help-text">{t.fieldDefaultValidityDuration.helpText}</span>
             </div>
 
-            {/* Round Up Validity To */}
-            <div className="form-group">
-              <label>
-                <span>{t.fieldRoundUpValidityTo.label}</span>
-                <FieldTooltip explanation={t.fieldRoundUpValidityTo} zone="mutable" />
-              </label>
-              <input
-                type="text"
-                value={app_config.round_up_validity_to || ''}
-                onChange={(e) => updateAppConfig('round_up_validity_to', e.target.value || undefined)}
-                placeholder={t.fieldRoundUpValidityTo.placeholder}
-              />
-              <span className="help-text">{t.fieldRoundUpValidityTo.helpText}</span>
-            </div>
-
             {/* Server History Retention */}
             <div className="form-group">
               <label>

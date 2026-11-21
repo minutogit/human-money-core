@@ -485,7 +485,7 @@ impl Voucher {
         }
 
         let final_valid_until_dt = if let Some(rounding_str) =
-            &verified_standard.mutable.app_config.round_up_validity_to
+            &verified_standard.immutable.issuance.round_up_validity_to
         {
             crate::services::utils::round_up_date(initial_valid_until_dt, rounding_str)?
         } else {

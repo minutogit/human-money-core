@@ -17,6 +17,7 @@ export interface ImmutableIdentity {
   uuid: string;
   name: string;
   abbreviation: string;
+  issuer_id?: string;
 }
 
 export interface ImmutableBlueprint {
@@ -38,6 +39,7 @@ export interface ImmutableIssuance {
   issuance_minimum_validity_duration: string;
   additional_signatures_range: number[];
   allowed_signature_roles: string[];
+  round_up_validity_to?: string;
 }
 
 export interface ImmutableZone {
@@ -57,7 +59,6 @@ export interface MutableMetadata {
 
 export interface MutableAppConfig {
   default_validity_duration?: string;
-  round_up_validity_to?: string;
   server_history_retention?: string;
 }
 
@@ -74,7 +75,6 @@ export interface MutableZone {
 }
 
 export interface SignatureBlock {
-  issuer_id: string;
   signature: string;
 }
 
@@ -171,10 +171,11 @@ export const DEFAULT_STANDARD: VoucherStandardDefinition = {
       issuance_minimum_validity_duration: 'P3Y',
       additional_signatures_range: [2, 2],
       allowed_signature_roles: ['guarantor'],
+      round_up_validity_to: 'P1Y',
     },
     custom_rules: {
       max_transfer_amount: {
-        expression: 'Transaction.amount <= 5000',
+        expression: "Voucher.transactions.all(t, t.t_type == 'init' || double(t.amount) <= 5000.0)",
         message: 'Ein einzelner Transfer darf 5000 Minuten nicht überschreiten.',
       },
     },
@@ -188,7 +189,6 @@ export const DEFAULT_STANDARD: VoucherStandardDefinition = {
     },
     app_config: {
       default_validity_duration: 'P5Y',
-      round_up_validity_to: 'P1Y',
       server_history_retention: 'P6M',
     },
     i18n: {
@@ -244,9 +244,10 @@ validity_duration_range = ["P1Y", "P10Y"]
 issuance_minimum_validity_duration = "P3Y"
 additional_signatures_range = [2, 2]
 allowed_signature_roles = ["guarantor"]
+round_up_validity_to = "P1Y"
 
 [immutable.custom_rules.max_single_transfer]
-expression = "Transaction.amount <= 5000"
+expression = "Voucher.transactions.all(t, t.t_type == 'init' || double(t.amount) <= 5000.0)"
 message = "Ein einzelner Transfer darf 5000 Minuten nicht überschreiten."
 
 [mutable.metadata]
@@ -257,7 +258,6 @@ keywords = ["zeitgutschein", "minuto", "nachbarschaftshilfe"]
 
 [mutable.app_config]
 default_validity_duration = "P5Y"
-round_up_validity_to = "P1Y"
 server_history_retention = "P6M"
 
 [mutable.i18n.descriptions]
@@ -299,6 +299,7 @@ validity_duration_range = ["P1Y", "P3Y"]
 issuance_minimum_validity_duration = "P6M"
 additional_signatures_range = [0, 0]
 allowed_signature_roles = []
+round_up_validity_to = "P1Y"
 
 [mutable.metadata]
 issuer_name = "Regiogeld Vereinigung e.V."
@@ -307,7 +308,6 @@ keywords = ["regionalwaehrung", "lokalwirtschaft", "nachhaltig"]
 
 [mutable.app_config]
 default_validity_duration = "P2Y"
-round_up_validity_to = "P1Y"
 server_history_retention = "P1Y"
 
 [mutable.i18n.descriptions]
@@ -349,9 +349,10 @@ validity_duration_range = ["P1Y", "P5Y"]
 issuance_minimum_validity_duration = "P1Y"
 additional_signatures_range = [0, 1]
 allowed_signature_roles = ["auditor"]
+round_up_validity_to = "P1Y"
 
 [immutable.custom_rules.transfer_limit]
-expression = "Transaction.amount <= 50000.0"
+expression = "Voucher.transactions.all(t, t.t_type == 'init' || double(t.amount) <= 50000.0)"
 message = "Maximales Transaktionsvolumen pro Einzelbuchung: 50.000 Credit."
 
 [mutable.metadata]
@@ -361,7 +362,6 @@ keywords = ["b2b", "mutual-credit", "clearing", "wir-system"]
 
 [mutable.app_config]
 default_validity_duration = "P3Y"
-round_up_validity_to = "P1Y"
 server_history_retention = "P2Y"
 
 [mutable.i18n.descriptions]
@@ -403,6 +403,7 @@ validity_duration_range = ["P1Y", "P10Y"]
 issuance_minimum_validity_duration = "P2Y"
 additional_signatures_range = [1, 2]
 allowed_signature_roles = ["auditor", "guarantor"]
+round_up_validity_to = "P1Y"
 
 [mutable.metadata]
 issuer_name = "Edelmetall Verwahrgenossenschaft"
@@ -411,7 +412,6 @@ keywords = ["rohstoff", "silber", "sachwert", "tresor"]
 
 [mutable.app_config]
 default_validity_duration = "P5Y"
-round_up_validity_to = "P1Y"
 server_history_retention = "P5Y"
 
 [mutable.i18n.descriptions]

@@ -3,6 +3,7 @@
 uuid = "TEST-NO-SPLIT-V1"
 name = "No Split Standard"
 abbreviation = "NST"
+issuer_id = "issuer:3iQ@did:key:z6Mkis9kjqMUCyP1nM6MmyTgN6JGpG9XyUYYCfQSwr9CVPox"
 
 [immutable.blueprint]
 unit = "Unit"
@@ -35,8 +36,5 @@ default_validity_duration = "P1Y"
 descriptions = { en = "No Split Test" }
 
 [signature]
-# The issuer `did:key` containing their public key.
-issuer_id = "0:7kX@did:key:z6Mkfd3mnXvq9vH3mETbYy5yBtefWpjpVNcxi63nFEjZH1td"
-
-# The final Base58-encoded Ed25519 signature of the canonicalized content (without this block).
-signature = "4vN9AJuFoKtLsqZ9WwMtQnKaZcxEy1wETpP6bKZFhwHsShn63ti47fm1xKzoXbJEn7LEpCKy42EhHCfmN7dMeYEy"
+# The final Base58-encoded Ed25519 signature bound to immutable.identity.issuer_id.
+signature = "Ym2hp7H9ZdGYrF4QYiEJsEjbtMigZKayGKnq1n16KrCuZ3YAoMcLVRSa6LDU7TQueDnL3JkvhF8nN5GNodau3PD"

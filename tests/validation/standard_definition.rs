@@ -66,7 +66,6 @@ mod parsing_and_verification {
 
         standard.signature = Some(
             human_money_core::models::voucher_standard_definition::SignatureBlock {
-                issuer_id: TEST_ISSUER.user_id.clone(),
                 signature: bs58::encode(hacker_signature.to_bytes()).into_string(),
             },
         );
@@ -99,7 +98,6 @@ mod parsing_and_verification {
         let sig = TEST_ISSUER.signing_key.sign(hash_to_sign.as_bytes());
         standard.signature = Some(
             human_money_core::models::voucher_standard_definition::SignatureBlock {
-                issuer_id: TEST_ISSUER.user_id.clone(),
                 signature: bs58::encode(sig.to_bytes()).into_string(),
             },
         );
@@ -117,7 +115,6 @@ mod parsing_and_verification {
         let sig = TEST_ISSUER.signing_key.sign(hash_to_sign.as_bytes());
         standard.signature = Some(
             human_money_core::models::voucher_standard_definition::SignatureBlock {
-                issuer_id: TEST_ISSUER.user_id.clone(),
                 signature: bs58::encode(sig.to_bytes()).into_string(),
             },
         );
@@ -139,7 +136,6 @@ mod parsing_and_verification {
             let sig = TEST_ISSUER.signing_key.sign(hash_to_sign.as_bytes());
             standard.signature = Some(
                 human_money_core::models::voucher_standard_definition::SignatureBlock {
-                    issuer_id: TEST_ISSUER.user_id.clone(),
                     signature: bs58::encode(sig.to_bytes()).into_string(),
                 },
             );
@@ -162,7 +158,6 @@ mod parsing_and_verification {
         let sig = TEST_ISSUER.signing_key.sign(hash_to_sign.as_bytes());
         standard.signature = Some(
             human_money_core::models::voucher_standard_definition::SignatureBlock {
-                issuer_id: TEST_ISSUER.user_id.clone(),
                 signature: bs58::encode(sig.to_bytes()).into_string(),
             },
         );
@@ -216,7 +211,6 @@ mod parsing_and_verification {
         let sig = TEST_ISSUER.signing_key.sign(hash_to_sign.as_bytes());
         standard.signature = Some(
             human_money_core::models::voucher_standard_definition::SignatureBlock {
-                issuer_id: TEST_ISSUER.user_id.clone(),
                 signature: bs58::encode(sig.to_bytes()).into_string(),
             },
         );
@@ -237,7 +231,6 @@ mod parsing_and_verification {
         let sig = TEST_ISSUER.signing_key.sign(hash_to_sign.as_bytes());
         standard.signature = Some(
             human_money_core::models::voucher_standard_definition::SignatureBlock {
-                issuer_id: TEST_ISSUER.user_id.clone(),
                 signature: bs58::encode(sig.to_bytes()).into_string(),
             },
         );

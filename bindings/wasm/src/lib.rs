@@ -260,11 +260,17 @@ pub fn parse_and_diagnose_standard(raw_input: &str) -> Result<String, JsError> {
 
         // 4. Check Signature if present
         let is_signed = standard.signature.is_some();
-        let (signature_valid, issuer_id) = if let Some(ref sig_block) = standard.signature {
+        let (signature_valid, issuer_id) = if standard.signature.is_some() {
             let is_valid = VoucherStandardDefinition::from_toml(&clean_toml).is_ok();
-            (Some(is_valid), Some(sig_block.issuer_id.clone()))
+            let id_opt = (!standard.immutable.identity.issuer_id.is_empty())
+                .then(|| standard.immutable.identity.issuer_id.clone());
+            (Some(is_valid), id_opt)
         } else {
-            (None, None)
+            (
+                None,
+                (!standard.immutable.identity.issuer_id.is_empty())
+                    .then(|| standard.immutable.identity.issuer_id.clone()),
+            )
         };
 
         if is_signed && signature_valid == Some(false) {
@@ -330,7 +336,7 @@ pub fn parse_and_diagnose_standard(raw_input: &str) -> Result<String, JsError> {
                 .app_config
                 .default_validity_duration
                 .clone(),
-            round_up_validity_to: standard.mutable.app_config.round_up_validity_to.clone(),
+            round_up_validity_to: standard.immutable.issuance.round_up_validity_to.clone(),
             server_history_retention: standard.mutable.app_config.server_history_retention.clone(),
             i18n_languages,
         };
@@ -404,7 +410,8 @@ pub fn sign_standard(
     let issuer_id = crypto::create_user_id(&public_key, Some(&pref))
         .map_err(|e| JsError::new(&format!("Issuer ID generation error: {}", e)))?;
 
-    // 3. Clear existing signature block for canonical hash calculation
+    // 3. Bind issuer_id inside [immutable.identity] and clear signature block for canonical hash calculation
+    standard.immutable.identity.issuer_id = issuer_id.clone();
     standard.signature = None;
 
     // 4. Create canonical JSON representation of entire standard
@@ -420,7 +427,6 @@ pub fn sign_standard(
 
     // 7. Attach signature block
     let sig_block = SignatureBlock {
-        issuer_id: issuer_id.clone(),
         signature: signature_b58.clone(),
     };
     standard.signature = Some(sig_block);
@@ -457,7 +463,7 @@ pub fn verify_standard(toml_content: &str) -> Result<String, JsError> {
     let result = VerifyStandardResult {
         valid: true,
         logic_hash,
-        issuer_id: sig_block.issuer_id,
+        issuer_id: standard.immutable.identity.issuer_id,
         signature: sig_block.signature,
     };
 
@@ -519,8 +525,8 @@ additional_signatures_range = [2, 2]
 allowed_signature_roles = ["guarantor"]
 
 [immutable.custom_rules.max_transfer]
-expression = "Transaction.amount <= 5000"
-message = "Max transfer is 5000"
+expression = "Voucher.transactions.all(t, t.t_type == 'init' || t.amount != '0')"
+message = "Transactions must have positive amount"
 
 [mutable.metadata]
 issuer_name = "Minuto Association"
@@ -571,7 +577,7 @@ additional_signatures_range = [2, 2]
 allowed_signature_roles = ["guarantor"]
 
 [immutable.custom_rules.broken_rule]
-expression = "Transaction.amount <<<<< 5000"
+expression = "Voucher.nominal_value.amount <<<<< '5000'"
 message = "Invalid"
 
 [mutable.metadata]

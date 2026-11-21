@@ -24,6 +24,9 @@ uuid = "STANDARD-NAME-V1-YYYY-MM"
 name = "Name of the standard (e.g. Regional-Taler)"
 # (String) A common abbreviation for the nominal unit of the voucher.
 abbreviation = "RT"
+# (String) The canonical `did:key` of the authoritative standard issuer.
+# Bound into [immutable] so only this issuer key can sign updates to [mutable].
+issuer_id = "did:key:z...PublicKeyDesHerausgebers..."
 
 [immutable.blueprint]
 # (String) The unit of nominal value mandatory for this standard.
@@ -93,8 +96,6 @@ keywords = ["keyword1", "keyword2", "community-currency"]
 [mutable.app_config]
 # (String, Optional) The default validity duration in ISO 8601 format.
 default_validity_duration = "P5Y"
-# (String, Optional) Rule for rounding up the expiration date ("P1D", "P1M", "P1Y").
-round_up_validity_to = "P1M"
 # (String) Defines the period how long a voucher is retained on the server after `valid_until` expires.
 server_history_retention = "P3M"
 
@@ -121,12 +122,7 @@ en = "This voucher is backed by the trust of the community. Not applicable upon 
 # authenticity and integrity of this entire standard file.
 #
 [signature]
-# (String) The `did:key` of the issuer. It contains the public
-# key used to verify the signature.
-# Format: "did:key:z..."
-issuer_id = "did:key:z...PublicKeyDesHerausgebers..."
-
 # (String) The final Base58-encoded Ed25519 signature.
-# It signs the SHA3-256 hash of the canonicalized content of this file
-# (excluding the [signature] block itself).
+# It signs the SHA-256 hash of the canonicalized content of this file
+# (excluding the [signature] block itself) under immutable.identity.issuer_id.
 signature = "Base58EncodedSignature..."

@@ -57,11 +57,10 @@ enum CelNum {
 }
 
 /// Lightweight, zero-heap lexical environment for AST pre-checks.
-/// Eliminates HashMap allocations and cloning of voucher/transaction trees.
+/// Eliminates HashMap allocations and cloning of voucher trees.
 enum AstEnv<'a> {
     Root {
         voucher: &'a JsonValue,
-        transaction: Option<&'a JsonValue>,
     },
     Scope {
         parent: &'a AstEnv<'a>,
@@ -73,12 +72,8 @@ enum AstEnv<'a> {
 impl<'a> AstEnv<'a> {
     fn get(&self, name: &str) -> Option<&'a JsonValue> {
         match self {
-            AstEnv::Root {
-                voucher,
-                transaction,
-            } => match name {
+            AstEnv::Root { voucher } => match name {
                 "Voucher" => Some(voucher),
-                "Transaction" => *transaction,
                 _ => None,
             },
             AstEnv::Scope {
@@ -100,11 +95,10 @@ impl<'a> AstEnv<'a> {
 pub struct DynamicPolicyEngine;
 
 impl DynamicPolicyEngine {
-    /// Evaluates a single CEL expression against the provided voucher and transaction JSON states.
+    /// Evaluates a single CEL expression against the provided voucher JSON state.
     pub fn evaluate_rule(
         expression: &str,
         voucher_state: &JsonValue,
-        transaction_state: Option<&JsonValue>,
     ) -> Result<bool, PolicyEngineError> {
         // AUDIT-M03-005: static budget check BEFORE any parsing — the
         // third-party parser aborts the process on deeply nested input, so it
@@ -126,7 +120,6 @@ impl DynamicPolicyEngine {
 
         let env = AstEnv::Root {
             voucher: voucher_state,
-            transaction: transaction_state,
         };
 
         // Run AST strict pre-check (validates missing keys, OOB indices,
@@ -144,11 +137,6 @@ impl DynamicPolicyEngine {
 
         let v_val = Self::json_to_cel(voucher_state)?;
         let _ = context.add_variable("Voucher", v_val);
-
-        if let Some(t_state) = transaction_state {
-            let t_val = Self::json_to_cel(t_state)?;
-            let _ = context.add_variable("Transaction", t_val);
-        }
 
         // Register custom functions
         Self::register_custom_functions(&mut context);
@@ -1294,8 +1282,7 @@ mod tests {
         assert_eq!(
             DynamicPolicyEngine::evaluate_rule(
                 "Voucher.nominal_value.unit == 'Minuto'",
-                &voucher_json,
-                None
+                &voucher_json
             ),
             Ok(true)
         );
@@ -1305,16 +1292,14 @@ mod tests {
         assert_eq!(
             DynamicPolicyEngine::evaluate_rule(
                 "check_decimals(Voucher.nominal_value.amount, 3)",
-                &voucher_json,
-                None
+                &voucher_json
             ),
             Ok(true)
         );
         assert_eq!(
             DynamicPolicyEngine::evaluate_rule(
                 "check_decimals(Voucher.nominal_value.amount, 2)",
-                &voucher_json,
-                None
+                &voucher_json
             ),
             Ok(false) // Fails correctly because 3 > 2
         );

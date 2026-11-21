@@ -2,6 +2,7 @@
 uuid = "FGR-TEST-V1"
 name = "Field Group Rules Standard"
 abbreviation = "FGR"
+issuer_id = "issuer:3iQ@did:key:z6Mkis9kjqMUCyP1nM6MmyTgN6JGpG9XyUYYCfQSwr9CVPox"
 
 [immutable.blueprint]
 unit = "Unit"
@@ -40,8 +41,5 @@ default_validity_duration = "P1Y"
 descriptions = { en = "Field Group Rules Test" }
 
 [signature]
-# The issuer `did:key` containing their public key.
-issuer_id = "0:7kX@did:key:z6Mkfd3mnXvq9vH3mETbYy5yBtefWpjpVNcxi63nFEjZH1td"
-
-# The final Base58-encoded Ed25519 signature of the canonicalized content (without this block).
-signature = "3HaUoy131DXH7krs7zS6ykauDrVVGkrQBcmgfhhUegeqnQADdyCfAW3rEagA3WnQgRJVU5FjGamjuMpDnVmmDNsg"
+# The final Base58-encoded Ed25519 signature bound to immutable.identity.issuer_id.
+signature = "3CmtU3PuaNShtX2QnbQFmrGpBcbtGECyu59sVhgNtmssqhJF2jNHDJBZfBXdDm8RscBGpUsrAacoxP5bXWLeDjNK"

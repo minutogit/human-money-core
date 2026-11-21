@@ -360,6 +360,8 @@ mod tests {
         let immutable = ImmutableZone {
             identity: ImmutableIdentity {
                 uuid: "test-uuid".to_string(),
+                issuer_id: "0:test@did:key:z6Mki8QqVMb66hjtTwcceVXbZuSHTk61jqiprRvEhuotZmSA"
+                    .to_string(),
                 ..Default::default()
             },
             blueprint: ImmutableBlueprint::default(),

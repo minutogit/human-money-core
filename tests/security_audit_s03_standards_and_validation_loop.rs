@@ -1,6 +1,6 @@
 //! # Security Audit Loop — Slice `S03` (Voucher Standards, CEL Policy Engine & Validation)
 //!
-//! Fail-First TDD regression tests for Slice `S03` findings (`S03-F1`–`S03-F5`).
+//! Fail-First TDD regression tests for Slice `S03` findings (`S03-F1`–`S03-F8`).
 
 use chrono::{DateTime, Duration, Utc};
 use ed25519_dalek::{SigningKey, VerifyingKey as EdPublicKey};
@@ -52,7 +52,7 @@ fn s03_f1_budget_scan_blocks_comment_raw_triple_string_and_ternary_nesting_bypas
     //    scanner into string-literal mode until EOF, skipping all bracket checks.
     //    Use depth 10 (> MAX_RULE_NESTING_DEPTH = 8, safely below parser crash cliff).
     let comment_bypass = format!("// '\n{}true{}", "(".repeat(10), ")".repeat(10));
-    let res_comment = DynamicPolicyEngine::evaluate_rule(&comment_bypass, &voucher, None);
+    let res_comment = DynamicPolicyEngine::evaluate_rule(&comment_bypass, &voucher);
     assert!(
         matches!(&res_comment, Err(PolicyEngineError::CompilationError(msg)) if msg.contains("maximum nesting depth")),
         "S03-F1 FAIL: line comment with unmatched quote bypassed nesting budget; got {:?}",
@@ -62,7 +62,7 @@ fn s03_f1_budget_scan_blocks_comment_raw_triple_string_and_ternary_nesting_bypas
     // 2. Raw string ending with backslash (`r'\'`) is valid CEL for a 1-backslash
     //    string; naive escape handling treated `\'` as escaped and stayed in string mode.
     let raw_backslash_bypass = format!(r#"r'\' == '' || {}true{}"#, "(".repeat(10), ")".repeat(10));
-    let res_raw = DynamicPolicyEngine::evaluate_rule(&raw_backslash_bypass, &voucher, None);
+    let res_raw = DynamicPolicyEngine::evaluate_rule(&raw_backslash_bypass, &voucher);
     assert!(
         matches!(&res_raw, Err(PolicyEngineError::CompilationError(msg)) if msg.contains("maximum nesting depth")),
         "S03-F1 FAIL: raw string ending in backslash bypassed nesting budget; got {:?}",
@@ -76,7 +76,7 @@ fn s03_f1_budget_scan_blocks_comment_raw_triple_string_and_ternary_nesting_bypas
         "(".repeat(10),
         ")".repeat(10)
     );
-    let res_triple = DynamicPolicyEngine::evaluate_rule(&triple_quote_bypass, &voucher, None);
+    let res_triple = DynamicPolicyEngine::evaluate_rule(&triple_quote_bypass, &voucher);
     assert!(
         matches!(&res_triple, Err(PolicyEngineError::CompilationError(msg)) if msg.contains("maximum nesting depth")),
         "S03-F1 FAIL: triple-quoted string bypassed nesting budget; got {:?}",
@@ -85,7 +85,7 @@ fn s03_f1_budget_scan_blocks_comment_raw_triple_string_and_ternary_nesting_bypas
 
     // 4. Unparenthesized ternary chain builds deep AST without brackets.
     let ternary_bypass = format!("{}true", "true ? true : ".repeat(10));
-    let res_ternary = DynamicPolicyEngine::evaluate_rule(&ternary_bypass, &voucher, None);
+    let res_ternary = DynamicPolicyEngine::evaluate_rule(&ternary_bypass, &voucher);
     assert!(
         matches!(&res_ternary, Err(PolicyEngineError::CompilationError(msg)) if msg.contains("maximum nesting depth")),
         "S03-F1 FAIL: unparenthesized ternary chain bypassed nesting budget; got {:?}",
@@ -94,7 +94,7 @@ fn s03_f1_budget_scan_blocks_comment_raw_triple_string_and_ternary_nesting_bypas
 
     // 5. Left-skewed binary operator chain exceeding tightened MAX_AST_RECURSION_DEPTH (64).
     let deep_arith = format!("{}1 == 81", "1 + ".repeat(80));
-    let res_arith = DynamicPolicyEngine::evaluate_rule(&deep_arith, &voucher, None);
+    let res_arith = DynamicPolicyEngine::evaluate_rule(&deep_arith, &voucher);
     assert!(
         matches!(
             res_arith,
@@ -110,20 +110,15 @@ fn s03_f1_budget_scan_blocks_comment_raw_triple_string_and_ternary_nesting_bypas
         DynamicPolicyEngine::evaluate_rule(
             "'hello? (world) // \\'test\\'' != '' && Voucher.nominal_value.unit == 'Minuto'",
             &voucher,
-            None
         ),
         Ok(true)
     );
     assert_eq!(
-        DynamicPolicyEngine::evaluate_rule(r#"r'a\b' == 'a\\b'"#, &voucher, None),
+        DynamicPolicyEngine::evaluate_rule(r#"r'a\b' == 'a\\b'"#, &voucher),
         Ok(true)
     );
     assert_eq!(
-        DynamicPolicyEngine::evaluate_rule(
-            "\"\"\"multi\nline\"\"\" == 'multi\\nline'",
-            &voucher,
-            None
-        ),
+        DynamicPolicyEngine::evaluate_rule("\"\"\"multi\nline\"\"\" == 'multi\\nline'", &voucher,),
         Ok(true)
     );
     // `cel-parser` lexes `// ...` on the default channel as an extraneous token and recovers
@@ -134,7 +129,6 @@ fn s03_f1_budget_scan_blocks_comment_raw_triple_string_and_ternary_nesting_bypas
         DynamicPolicyEngine::evaluate_rule(
             "// comment with ' ? ( [ {\nVoucher.nominal_value.unit == 'Minuto'",
             &voucher,
-            None
         ),
         Err(PolicyEngineError::CompilationError(_))
     ));
@@ -165,7 +159,7 @@ fn s03_f2_cel_arithmetic_overflow_and_zero_arg_method_calls_must_not_panic() {
 
     for expr in cases {
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            DynamicPolicyEngine::evaluate_rule(expr, &voucher, None)
+            DynamicPolicyEngine::evaluate_rule(expr, &voucher)
         }));
         match res {
             Err(payload) => panic!(
@@ -187,7 +181,7 @@ fn s03_f2_cel_arithmetic_overflow_and_zero_arg_method_calls_must_not_panic() {
 
     // Also test huge u64 array index (on 32-bit targets `u as usize` truncates 2^32 to 0).
     let res_oob_idx =
-        DynamicPolicyEngine::evaluate_rule("Voucher.arr[4294967296u] != ''", &voucher, None);
+        DynamicPolicyEngine::evaluate_rule("Voucher.arr[4294967296u] != ''", &voucher);
     assert!(
         matches!(res_oob_idx, Err(PolicyEngineError::EvaluationError(_))),
         "S03-F2 FAIL: huge u64 index must fail closed with EvaluationError, got {:?}",
@@ -196,14 +190,13 @@ fn s03_f2_cel_arithmetic_overflow_and_zero_arg_method_calls_must_not_panic() {
 
     // Controls: normal division, modulo, and arity-valid calls continue to work.
     assert_eq!(
-        DynamicPolicyEngine::evaluate_rule("10 / -2 == -5 && 10 % 3 == 1", &voucher, None),
+        DynamicPolicyEngine::evaluate_rule("10 / -2 == -5 && 10 % 3 == 1", &voucher),
         Ok(true)
     );
     assert_eq!(
         DynamicPolicyEngine::evaluate_rule(
             "'abc'.matches('^a') && 'abc'.contains('b') && 'abc'.startsWith('a') && 'abc'.endsWith('c') && 'abc'.size() == 3 && check_decimals(Voucher.nominal_value.amount, 2)",
             &voucher,
-            None
         ),
         Ok(true)
     );
@@ -217,15 +210,15 @@ fn s03_f2_cel_arithmetic_overflow_and_zero_arg_method_calls_must_not_panic() {
 fn s03_f3_short_circuit_divergences_must_not_bypass_security_guards() {
     let voucher = json!({
         "nominal_value": { "amount": "50.00", "unit": "Minuto" },
+        "transactions": [{
+            "t_type": "transfer",
+            "amount": "15"
+        }],
         "signatures": [
             { "role": "creator" },
             { "role": "guarantor", "details": { "gender": "1" } },
             { "role": "guarantor", "details": { "gender": "2" } }
         ]
-    });
-    let tx = json!({
-        "t_type": "transfer",
-        "amount": "15"
     });
 
     let bypass_cases = [
@@ -234,7 +227,7 @@ fn s03_f3_short_circuit_divergences_must_not_bypass_security_guards() {
         // 2. Same divergence reaching dead-branch `todo!("Support structs!")` panic in cel-interpreter
         "(1 != 1.0) || Foo{a: 'x'} == Foo{a: 'x'}",
         // 3. Same divergence bypassing AUDIT-M03-003 string ordering guard
-        "(1 != 1.0) || Transaction.amount < '9'",
+        "(1 != 1.0) || Voucher.transactions[0].amount < '9'",
         // 4. `_in_` String substring divergence
         "!('a' in 'abc') || Voucher['valid_until'] != ''",
         // 5. `contains` Map key divergence
@@ -252,13 +245,8 @@ fn s03_f3_short_circuit_divergences_must_not_bypass_security_guards() {
     ];
 
     for expr in bypass_cases {
-        let tx_ref = if expr.contains("Transaction") {
-            Some(&tx)
-        } else {
-            None
-        };
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            DynamicPolicyEngine::evaluate_rule(expr, &voucher, tx_ref)
+            DynamicPolicyEngine::evaluate_rule(expr, &voucher)
         }));
         match res {
             Err(payload) => panic!(
@@ -287,7 +275,7 @@ fn s03_f3_short_circuit_divergences_must_not_bypass_security_guards() {
         "Voucher.signatures.filter(s, s.role != 'creator' && has(s.details.gender) && s.details.gender == '1').size() == 1",
     ] {
         assert_eq!(
-            DynamicPolicyEngine::evaluate_rule(ok_expr, &voucher, None),
+            DynamicPolicyEngine::evaluate_rule(ok_expr, &voucher),
             Ok(true),
             "Control expression failed: {}",
             ok_expr
@@ -301,7 +289,7 @@ fn s03_f3_short_circuit_divergences_must_not_bypass_security_guards() {
 // ===========================================================================
 
 #[test]
-fn s03_f4_standard_registry_from_verified_and_insert_enforce_signature_and_invariants() {
+fn s03_f4_standard_registry_from_definitions_and_insert_enforce_signature_and_invariants() {
     let (_standard, _hash, creator, recipient, voucher, _secrets) = setup_voucher_with_one_tx();
     let bundle = TransactionBundle {
         sender_id: creator.user_id.clone(),
@@ -310,56 +298,58 @@ fn s03_f4_standard_registry_from_verified_and_insert_enforce_signature_and_invar
         ..Default::default()
     };
 
-    // 1. StandardRegistry::from_verified_ref with stripped signature must fail closed
+    // 1. StandardRegistry::from_definitions with stripped signature must fail closed
     let mut unsigned_std = FREETALER_STANDARD.0.clone();
     unsigned_std.signature = None;
     let mut map = HashMap::new();
     map.insert(unsigned_std.immutable.identity.uuid.clone(), unsigned_std);
-    let registry_unsigned = StandardRegistry::from_verified_ref(&map);
-    let res_unsigned = ValidationPipeline::validate_incoming_bundle(
-        &bundle,
-        recipient,
-        &registry_unsigned,
-        None,
-        0,
-        false,
-    );
+    let res_from_defs = StandardRegistry::from_definitions(&map);
     assert!(
         matches!(
-            res_unsigned,
+            res_from_defs,
             Err(VoucherCoreError::Standard(
                 StandardDefinitionError::MissingSignatureBlock
             ))
         ),
-        "S03-F4 FAIL: StandardRegistry::from_verified_ref skipped signature verification; got {:?}",
-        res_unsigned
+        "S03-F4 FAIL: StandardRegistry::from_definitions skipped signature verification; got {:?}",
+        res_from_defs
     );
 
     // 2. StandardRegistry::insert with tampered [mutable] zone must fail closed
     let mut tampered_mutable = FREETALER_STANDARD.0.clone();
     tampered_mutable.mutable.metadata.issuer_name = "Phishing Issuer".to_string();
     let mut registry_inserted = StandardRegistry::new();
-    registry_inserted.insert(
+    let res_insert = registry_inserted.insert(
         tampered_mutable.immutable.identity.uuid.clone(),
         tampered_mutable,
     );
-    let res_tampered = ValidationPipeline::validate_incoming_bundle(
-        &bundle,
-        recipient,
-        &registry_inserted,
-        None,
-        0,
-        false,
-    );
     assert!(
         matches!(
-            res_tampered,
+            res_insert,
             Err(VoucherCoreError::Standard(
                 StandardDefinitionError::InvalidSignature
             ))
         ),
         "S03-F4 FAIL: StandardRegistry::insert bypassed mutable-zone signature check; got {:?}",
-        res_tampered
+        res_insert
+    );
+
+    // Unused bundle guard stays ready for direct pipeline control check:
+    let valid_registry = StandardRegistry::from_definitions(&HashMap::from([(
+        FREETALER_STANDARD.0.immutable.identity.uuid.clone(),
+        FREETALER_STANDARD.0.clone(),
+    )]))
+    .expect("signed standard should load into registry");
+    assert!(
+        ValidationPipeline::validate_incoming_bundle(
+            &bundle,
+            recipient,
+            &valid_registry,
+            None,
+            0,
+            false,
+        )
+        .is_ok()
     );
 
     // 3. Direct validate_voucher_against_standard must enforce standard invariants
@@ -432,8 +422,8 @@ fn s03_f4_standard_registry_from_verified_and_insert_enforce_signature_and_invar
 #[test]
 fn s03_f4_standard_verify_signature_rejects_whitespace_issuer_id_and_oversized_signature() {
     let mut ws_std = FREETALER_STANDARD.0.clone();
-    let orig_issuer = ws_std.signature.as_ref().unwrap().issuer_id.clone();
-    ws_std.signature.as_mut().unwrap().issuer_id = format!(" {} ", orig_issuer);
+    let orig_issuer = ws_std.immutable.identity.issuer_id.clone();
+    ws_std.immutable.identity.issuer_id = format!(" {} ", orig_issuer);
     let res_ws = ws_std.verify_signature();
     assert!(
         res_ws.is_err(),
@@ -797,7 +787,9 @@ fn s03_f5_missing_p2pkh_output_anchors_and_unexpected_change_anchor_rejected() {
     let holder_key = derive_holder_key(&base_voucher, &creator.signing_key);
 
     let mut registry = StandardRegistry::new();
-    registry.insert(standard.immutable.identity.uuid.clone(), standard.clone());
+    registry
+        .insert(standard.immutable.identity.uuid.clone(), standard.clone())
+        .unwrap();
 
     // 1. Genuinely signed transfer with `receiver_ephemeral_pub_hash: None`
     let mut v_missing_recv = base_voucher.clone();
@@ -901,7 +893,9 @@ fn s03_f5_pipeline_rejects_anonymous_redeem_to_non_creator() {
     let bob_eph = derive_recipient_holder_key(bob, &secrets.recipient_seed);
 
     let mut registry = StandardRegistry::new();
-    registry.insert(standard.immutable.identity.uuid.clone(), standard.clone());
+    registry
+        .insert(standard.immutable.identity.uuid.clone(), standard.clone())
+        .unwrap();
 
     // Bob creates a Flexible-mode (anonymous) `redeem` addressed to Charlie (non-creator!).
     let (spoofed_redeem_voucher, _) = voucher_at_bob
@@ -1127,5 +1121,192 @@ fn s03_f5_pipeline_step2_rejects_malformed_epoch_start_time_even_on_empty_bundle
         ),
         "S03-F5 FAIL: malformed epoch_start_time ignored on empty bundle; got {:?}",
         res
+    );
+}
+
+// ===========================================================================
+// S03-F6 / S03-F7 / S03-F8: Single-root CEL, immutable issuer/rounding & issuance invariants
+// ===========================================================================
+
+#[test]
+fn s03_f6_cel_engine_has_single_voucher_root_only() {
+    let voucher = json!({
+        "nominal_value": { "amount": "50.00", "unit": "Minuto" },
+        "transactions": [
+            { "t_type": "init", "amount": "50.00" },
+            { "t_type": "transfer", "amount": "15" }
+        ]
+    });
+
+    assert_eq!(
+        DynamicPolicyEngine::evaluate_rule(
+            "Voucher.transactions.exists(t, t.amount == '15')",
+            &voucher,
+        ),
+        Ok(true)
+    );
+
+    let unbound_tx = DynamicPolicyEngine::evaluate_rule("Transaction.amount == '15'", &voucher);
+    assert!(
+        matches!(unbound_tx, Err(PolicyEngineError::EvaluationError(_))),
+        "S03-F6 FAIL: Transaction root must no longer be bound in CEL; got {:?}",
+        unbound_tx
+    );
+}
+
+#[test]
+fn s03_f7_standard_issuer_id_and_rounding_bound_to_immutable_hash() {
+    let (orig_std, orig_hash, alice, _bob, voucher, _secrets) = setup_voucher_with_one_tx();
+
+    // 1. Re-signing mutable zone under foreign key while keeping immutable.identity.issuer_id fails.
+    let mut forged = orig_std.clone();
+    forged.mutable.metadata.issuer_name = "Forged Name".to_string();
+    forged.signature = None;
+    let hash_to_sign = get_hash(to_canonical_json(&forged).unwrap());
+    let foreign_sig = sign_ed25519(&alice.signing_key, hash_to_sign.as_bytes());
+    forged.signature = Some(
+        human_money_core::models::voucher_standard_definition::SignatureBlock {
+            signature: bs58::encode(foreign_sig.to_bytes()).into_string(),
+        },
+    );
+    assert_eq!(
+        forged.verify_signature().ok(),
+        Some(false),
+        "S03-F7 FAIL: foreign signature accepted without altering immutable.identity.issuer_id"
+    );
+    let forged_toml = toml::to_string(&forged).unwrap();
+    assert!(
+        matches!(
+            human_money_core::models::voucher_standard_definition::VoucherStandardDefinition::from_toml(&forged_toml),
+            Err(VoucherCoreError::Standard(
+                StandardDefinitionError::InvalidSignature
+            ))
+        ),
+        "S03-F7 FAIL: from_toml accepted foreign signature"
+    );
+
+    // 2. Replacing immutable.identity.issuer_id or round_up_validity_to changes logic_hash.
+    let mut swapped_issuer = orig_std.clone();
+    swapped_issuer.immutable.identity.issuer_id = alice.user_id.clone();
+    swapped_issuer.signature = None;
+    let swapped_sign_hash = get_hash(to_canonical_json(&swapped_issuer).unwrap());
+    let alice_sig = sign_ed25519(&alice.signing_key, swapped_sign_hash.as_bytes());
+    swapped_issuer.signature = Some(
+        human_money_core::models::voucher_standard_definition::SignatureBlock {
+            signature: bs58::encode(alice_sig.to_bytes()).into_string(),
+        },
+    );
+    let swapped_hash = swapped_issuer.compute_logic_hash().unwrap();
+    assert_ne!(swapped_hash, orig_hash);
+    assert!(
+        matches!(
+            human_money_core::services::voucher_validation::verify_standard_identity(
+                &voucher,
+                &swapped_issuer,
+            ),
+            Err(VoucherCoreError::Standard(
+                StandardDefinitionError::StandardHashMismatch
+            ))
+        ),
+        "S03-F7 FAIL: swapped immutable.identity.issuer_id matched original voucher logic_hash"
+    );
+
+    let (_rounded_std, rounded_hash) = create_custom_standard(orig_std, |s| {
+        s.immutable.issuance.round_up_validity_to = Some("P1Y".to_string());
+    });
+    assert_ne!(
+        rounded_hash, orig_hash,
+        "S03-F7 FAIL: round_up_validity_to must participate in immutable logic_hash"
+    );
+
+    // 3. Explicit issuer pin rejects foreign issuer_id on TOML import and accepts matching pin.
+    let swapped_toml = toml::to_string(&swapped_issuer).unwrap();
+    let pin_res = human_money_core::models::voucher_standard_definition::VoucherStandardDefinition::from_toml_with_issuer_pin(
+        &swapped_toml,
+        Some(&orig_std.immutable.identity.issuer_id),
+    );
+    assert!(
+        matches!(
+            pin_res,
+            Err(VoucherCoreError::Standard(
+                StandardDefinitionError::IssuerPinViolation
+            ))
+        ),
+        "S03-F7 FAIL: issuer pin did not reject mismatched issuer_id; got {:?}",
+        pin_res
+    );
+    assert!(
+        human_money_core::models::voucher_standard_definition::VoucherStandardDefinition::from_toml_with_issuer_pin(
+            &swapped_toml,
+            Some(&alice.user_id),
+        )
+        .is_ok(),
+        "S03-F7 FAIL: explicit issuer pin rejected matching signer"
+    );
+}
+
+#[test]
+fn s03_f8_standard_validate_invariants_rejects_malformed_issuance_config() {
+    type StandardMutator =
+        fn(&mut human_money_core::models::voucher_standard_definition::VoucherStandardDefinition);
+    let base = FREETALER_STANDARD.0.clone();
+
+    let invalid_cases: Vec<(&str, StandardMutator)> = vec![
+        ("reversed validity_duration_range", |s| {
+            s.immutable.issuance.validity_duration_range =
+                vec!["P5Y".to_string(), "P1Y".to_string()];
+        }),
+        ("single-element validity_duration_range", |s| {
+            s.immutable.issuance.validity_duration_range = vec!["P1Y".to_string()];
+        }),
+        ("malformed issuance_minimum_validity_duration", |s| {
+            s.immutable.issuance.issuance_minimum_validity_duration = "NOT-ISO".to_string();
+        }),
+        ("unsupported round_up_validity_to", |s| {
+            s.immutable.issuance.round_up_validity_to = Some("P99D".to_string());
+        }),
+        ("reversed additional_signatures_range", |s| {
+            s.immutable.issuance.additional_signatures_range = vec![3, 1];
+        }),
+        ("single-element additional_signatures_range", |s| {
+            s.immutable.issuance.additional_signatures_range = vec![1];
+        }),
+        ("whitespace role in allowed_signature_roles", |s| {
+            s.immutable.issuance.allowed_signature_roles = vec![" guarantor ".to_string()];
+        }),
+        ("reserved creator role in allowed_signature_roles", |s| {
+            s.immutable.issuance.allowed_signature_roles = vec!["Creator".to_string()];
+        }),
+        ("empty allowed_signature_roles when sigs required", |s| {
+            s.immutable.issuance.additional_signatures_range = vec![1, 2];
+            s.immutable.issuance.allowed_signature_roles.clear();
+        }),
+    ];
+
+    for (label, mutate) in invalid_cases {
+        let mut candidate = base.clone();
+        mutate(&mut candidate);
+        let res = candidate.validate_invariants();
+        assert!(
+            res.is_err(),
+            "S03-F8 FAIL: validate_invariants accepted invalid config ({label})"
+        );
+    }
+
+    // Even when properly signed, StandardRegistry::insert must reject invalid invariants fail-closed.
+    let (bad_signed, _) = create_custom_standard(&base, |s| {
+        s.immutable.issuance.additional_signatures_range = vec![4, 2];
+    });
+    let mut registry = StandardRegistry::new();
+    let res_insert = registry.insert(bad_signed.immutable.identity.uuid.clone(), bad_signed);
+    assert!(
+        matches!(
+            res_insert,
+            Err(VoucherCoreError::Standard(
+                StandardDefinitionError::InvalidFormat(_)
+            ))
+        ),
+        "S03-F8 FAIL: StandardRegistry::insert accepted signed invalid issuance config; got {:?}",
+        res_insert
     );
 }

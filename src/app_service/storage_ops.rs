@@ -1263,6 +1263,7 @@ mod tests {
 uuid = "test-standard-uuid-12345"
 name = "Test Currency Standard"
 abbreviation = "TCS"
+issuer_id = "0:riw@did:key:z6Mki8QqVMb66hjtTwcceVXbZuSHTk61jqiprRvEhuotZmSA"
 
 [immutable.blueprint]
 unit = "TestUnit"
@@ -1286,7 +1287,6 @@ allowed_signature_roles = ["issuer"]
 issuer_name = "Test Issuer"
 
 [signature]
-issuer_id = "0:riw@did:key:z6Mki8QqVMb66hjtTwcceVXbZuSHTk61jqiprRvEhuotZmSA"
 signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevggafJeJuzhgYV4rvhLgMs5m"
 "#;
 

@@ -256,8 +256,8 @@ impl Wallet {
         archive: Option<&FileVoucherArchive>,
         standard_definitions: &HashMap<String, VoucherStandardDefinition>,
     ) -> Result<ProcessBundleResult, VoucherCoreError> {
-        // Build registry once from the already-verified map (no re-parsing, no re-verification).
-        let registry = StandardRegistry::from_verified_ref(standard_definitions);
+        // Build registry from definitions, verifying UUIDs, invariants & signatures once per standard.
+        let registry = StandardRegistry::from_definitions(standard_definitions)?;
         self.process_bundle_with_registry_inner(
             identity,
             container_bytes,

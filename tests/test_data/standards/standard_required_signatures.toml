@@ -2,6 +2,7 @@
 uuid = "REQSIG-TEST-V1"
 name = "Required Signatures Standard"
 abbreviation = "RSG"
+issuer_id = "issuer:3iQ@did:key:z6Mkis9kjqMUCyP1nM6MmyTgN6JGpG9XyUYYCfQSwr9CVPox"
 
 [immutable.blueprint]
 unit = "RSGUnit"
@@ -34,8 +35,5 @@ default_validity_duration = "P1Y"
 descriptions = { en = "Required Signatures Test" }
 
 [signature]
-# The issuer `did:key` containing their public key.
-issuer_id = "0:7kX@did:key:z6Mkfd3mnXvq9vH3mETbYy5yBtefWpjpVNcxi63nFEjZH1td"
-
-# The final Base58-encoded Ed25519 signature of the canonicalized content (without this block).
-signature = "WL4mXoKRhqZrffqmJzEVraDj2nrmGFQzWqs1tfnJswn3FD1MfkAnZMrp1uuJQhH51hNEWjULPiB2HofMnJUoWFF"
+# The final Base58-encoded Ed25519 signature bound to immutable.identity.issuer_id.
+signature = "5KhJ85qsQhEQxfdJ2YXZAZ2CPCcJnQPr9L1fWd1PAkY2ZzCydG2QfTKTMHAbbBCjz8SVx9Y65AdFMLtyYVSRxrbw"

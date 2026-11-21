@@ -145,15 +145,27 @@ fn sign_standard(key_path: &Path, prefix: &str, standard_path: &Path) -> Result<
         )
     })?;
 
-    // 3. Remove old signature block and prepare canonical content for signing
+    // 3. Create Issuer ID and bind it into [immutable.identity] before canonical signing
+    let issuer_id = crypto::create_user_id(&public_key, Some(prefix))
+        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+
     let mut toml_value: toml::Value = toml::from_str(&toml_content)?;
     if let Some(table) = toml_value.as_table_mut() {
         table.remove("signature");
+        if let Some(toml::Value::Table(immutable)) = table.get_mut("immutable")
+            && let Some(toml::Value::Table(identity)) = immutable.get_mut("identity")
+        {
+            identity.insert(
+                "issuer_id".to_string(),
+                toml::Value::String(issuer_id.clone()),
+            );
+        }
     }
 
     // 4. Create canonical form for signature
     let mut standard_def: VoucherStandardDefinition =
         toml::from_str(&toml::to_string(&toml_value)?)?;
+    standard_def.immutable.identity.issuer_id = issuer_id.clone();
     standard_def.signature = None; // Ensure signature is empty for canonicalization
     let canonical_json = to_canonical_json(&standard_def)
         .context("Kanonisches JSON konnte nicht erstellt werden")?;
@@ -163,20 +175,17 @@ fn sign_standard(key_path: &Path, prefix: &str, standard_path: &Path) -> Result<
     let signature = crypto::sign_ed25519(&signing_key, hash_to_sign.as_bytes());
     let signature_b58 = bs58::encode(signature.to_bytes()).into_string();
 
-    // 6. Create Issuer ID
-    let issuer_id = crypto::create_user_id(&public_key, Some(prefix))
-        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
-
-    // 7. Create new signature block
+    // 6. Create new signature block
     let signature_block = format!(
-        "\n[signature]\n# The issuer `did:key` containing their public key.\nissuer_id = \"{}\"\n\n# The final Base58-encoded Ed25519 signature of the canonicalized content (without this block).\nsignature = \"{}\"\n",
-        issuer_id, signature_b58
+        "\n[signature]\n# The final Base58-encoded Ed25519 signature bound to immutable.identity.issuer_id.\nsignature = \"{}\"\n",
+        signature_b58
     );
 
-    // 8. Insert signature into original file without modifying formatting
-    let final_toml_content = update_signature_in_toml(&toml_content, &signature_block);
+    // 7. Insert issuer_id & signature into original file without modifying formatting
+    let toml_with_issuer = update_issuer_id_in_toml(&toml_content, &issuer_id)?;
+    let final_toml_content = update_signature_in_toml(&toml_with_issuer, &signature_block);
 
-    // 9. Overwrite file
+    // 8. Overwrite file
     fs::write(standard_path, final_toml_content).with_context(|| {
         format!(
             "Konnte signierten Standard nicht in {} schreiben",
@@ -186,6 +195,49 @@ fn sign_standard(key_path: &Path, prefix: &str, standard_path: &Path) -> Result<
 
     println!("✅ Standard erfolgreich signiert.");
     Ok(())
+}
+
+/// Inserts or replaces `issuer_id = "..."` inside `[immutable.identity]` while preserving comments.
+fn update_issuer_id_in_toml(original_content: &str, issuer_id: &str) -> Result<String> {
+    let section_header = "[immutable.identity]";
+    let Some(section_pos) = original_content.find(section_header) else {
+        anyhow::bail!("Sektion [immutable.identity] in Standard-TOML nicht gefunden");
+    };
+    let after_header = section_pos + section_header.len();
+    let rest = &original_content[after_header..];
+    let section_end_rel = rest.find("\n[").unwrap_or(rest.len());
+    let section_body = &rest[..section_end_rel];
+    let issuer_line = format!("issuer_id = \"{}\"", issuer_id);
+
+    let mut new_section_lines = Vec::new();
+    let mut replaced = false;
+    for line in section_body.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("issuer_id") && trimmed[9..].trim_start().starts_with('=') {
+            new_section_lines.push(issuer_line.clone());
+            replaced = true;
+        } else {
+            new_section_lines.push(line.to_string());
+        }
+    }
+    if !replaced {
+        // Insert before trailing blank lines of the section
+        let insert_idx = new_section_lines
+            .iter()
+            .rposition(|l| !l.trim().is_empty())
+            .map(|i| i + 1)
+            .unwrap_or(new_section_lines.len());
+        new_section_lines.insert(insert_idx, issuer_line);
+    }
+
+    let mut out = String::with_capacity(original_content.len() + issuer_id.len() + 32);
+    out.push_str(&original_content[..after_header]);
+    out.push_str(&new_section_lines.join("\n"));
+    if section_body.ends_with('\n') && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str(&rest[section_end_rel..]);
+    Ok(out)
 }
 
 /// Helper function to update the signature block in a TOML file

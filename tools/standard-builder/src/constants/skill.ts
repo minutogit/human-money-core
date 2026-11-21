@@ -32,6 +32,7 @@ Every \`standard.toml\` is strictly divided into two zones:
 * \`uuid\` *(String, Required)*: Standardized UUID v4 (e.g. \`"123e4567-e89b-12d3-a456-426614174000"\`). Serves wallets as an economic anchor across standard versions.
 * \`name\` *(String, Required)*: Official name of the standard (e.g. \`"Minuto Regional"\`).
 * \`abbreviation\` *(String, Required)*: Currency abbreviation (e.g. \`"MIN"\`, max 5 characters recommended).
+* \`issuer_id\` *(String, Required when signed)*: Canonical \`did:key\` of the standard issuer, binding all \`[mutable]\` updates to this key.
 
 ### 2.2 \`[immutable.blueprint]\`
 * \`unit\` *(String, Required)*: Face value unit (e.g. \`"Minutes"\`, \`"Thaler"\`, \`"Grams of Silver"\`, \`"Credit"\`).
@@ -60,6 +61,7 @@ Every \`standard.toml\` is strictly divided into two zones:
 * \`issuance_minimum_validity_duration\` *(String, Required)*: Circulation firewall. Minimum remaining validity upon creation/initial issue, e.g. \`"P1Y"\`.
 * \`additional_signatures_range\` *(Array[Integer], Required)*: \`[Min, Max]\` Required additional signatures (e.g. guarantors, auditors, witnesses), e.g. \`[2, 2]\` or \`[0, 0]\`.
 * \`allowed_signature_roles\` *(Array[String], Required)*: Roles for additional signatures, e.g. \`["guarantor"]\`, \`["auditor"]\`.
+* \`round_up_validity_to\` *(String ISO 8601, Optional)*: Target date anchor (\`"P1D"\`, \`"P1M"\`, \`"P3M"\`, \`"P6M"\`, \`"P1Y"\`). E.g. \`"P1Y"\` (rounding to end of year).
 
 ### 2.5 \`[immutable.custom_rules.<rule_name>]\` (CEL Deep-Inspection)
 Dynamic rules evaluated via the **Common Expression Language (CEL)**:
@@ -67,9 +69,8 @@ Dynamic rules evaluated via the **Common Expression Language (CEL)**:
 * \`message\` *(String, Required)*: Error message upon failure.
 
 **Available CEL Variables:**
-* \`Transaction\`: \`Transaction.amount\`, \`Transaction.t_type\`, \`Transaction.recipient_id\`, \`Transaction.valid_until\`, \`Transaction.created_at\`
-* \`Voucher\`: \`Voucher.amount\`, \`Voucher.issuer_pubkey\`, \`Voucher.signatures\`, \`Voucher.history\`, \`Voucher.expires_at\`
-* \`Signature\`: \`sig.pubkey\`, \`sig.role\`, \`sig.created_at\`, \`sig.details\`
+* \`Voucher\`: \`Voucher.nominal_value\`, \`Voucher.signatures\`, \`Voucher.transactions\`, \`Voucher.valid_until\`, \`Voucher.collateral\`
+* \`Signature\`: \`sig.pubkey\`, \`sig.role\`, \`sig.signature_time\`, \`sig.details\`
 
 ### 2.6 \`[mutable.metadata]\`
 * \`issuer_name\` *(String, Required)*: Name of issuing organization / person.
@@ -79,7 +80,6 @@ Dynamic rules evaluated via the **Common Expression Language (CEL)**:
 
 ### 2.7 \`[mutable.app_config]\`
 * \`default_validity_duration\` *(String ISO 8601, Optional)*: e.g. \`"P5Y"\`.
-* \`round_up_validity_to\` *(String ISO 8601, Optional)*: Target date anchor (\`"P1D"\`, \`"P1M"\`, \`"P3M"\`, \`"P6M"\`, \`"P1Y"\`). E.g. \`"P1Y"\` (rounding to end of year).
 * \`server_history_retention\` *(String ISO 8601, Optional)*: Retention period for L2 nodes after voucher expiry, e.g. \`"P6M"\`.
 
 ### 2.8 \`[mutable.i18n]\` (Bilingual Embedding)
@@ -116,9 +116,10 @@ validity_duration_range = ["P1Y", "P10Y"]
 issuance_minimum_validity_duration = "P3Y"
 additional_signatures_range = [2, 2]
 allowed_signature_roles = ["guarantor"]
+round_up_validity_to = "P1Y"
 
 [immutable.custom_rules.max_single_transfer]
-expression = "Transaction.amount <= 5000"
+expression = "Voucher.transactions.all(t, t.t_type == 'init' || double(t.amount) <= 5000.0)"
 message = "A single transfer may not exceed 5000 minutes."
 
 [mutable.metadata]
@@ -129,7 +130,6 @@ keywords = ["timevoucher", "minuto", "mutualaid"]
 
 [mutable.app_config]
 default_validity_duration = "P5Y"
-round_up_validity_to = "P1Y"
 server_history_retention = "P6M"
 
 [mutable.i18n.descriptions]
@@ -169,6 +169,7 @@ validity_duration_range = ["P1Y", "P3Y"]
 issuance_minimum_validity_duration = "P6M"
 additional_signatures_range = [0, 0]
 allowed_signature_roles = []
+round_up_validity_to = "P1Y"
 
 [mutable.metadata]
 issuer_name = "Regiogeld Vereinigung e.V."
@@ -177,7 +178,6 @@ keywords = ["regionalcurrency", "localeconomy", "sustainable"]
 
 [mutable.app_config]
 default_validity_duration = "P2Y"
-round_up_validity_to = "P1Y"
 server_history_retention = "P1Y"
 
 [mutable.i18n.descriptions]
@@ -217,9 +217,10 @@ validity_duration_range = ["P1Y", "P5Y"]
 issuance_minimum_validity_duration = "P1Y"
 additional_signatures_range = [0, 1]
 allowed_signature_roles = ["auditor"]
+round_up_validity_to = "P1Y"
 
 [immutable.custom_rules.transfer_limit]
-expression = "Transaction.amount <= 50000.0"
+expression = "Voucher.transactions.all(t, t.t_type == 'init' || double(t.amount) <= 50000.0)"
 message = "Maximales Transaktionsvolumen pro Einzelbuchung: 50.000 Credit."
 
 [mutable.metadata]
@@ -229,7 +230,6 @@ keywords = ["b2b", "mutual-credit", "clearing", "wir-system"]
 
 [mutable.app_config]
 default_validity_duration = "P3Y"
-round_up_validity_to = "P1Y"
 server_history_retention = "P2Y"
 
 [mutable.i18n.descriptions]
@@ -269,6 +269,7 @@ validity_duration_range = ["P1Y", "P10Y"]
 issuance_minimum_validity_duration = "P2Y"
 additional_signatures_range = [1, 2]
 allowed_signature_roles = ["auditor", "guarantor"]
+round_up_validity_to = "P1Y"
 
 [mutable.metadata]
 issuer_name = "Edelmetall Verwahrgenossenschaft"
@@ -277,7 +278,6 @@ keywords = ["commodity", "silver", "physicalasset", "vault"]
 
 [mutable.app_config]
 default_validity_duration = "P5Y"
-round_up_validity_to = "P1Y"
 server_history_retention = "P5Y"
 
 [mutable.i18n.descriptions]

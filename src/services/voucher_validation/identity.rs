@@ -189,7 +189,7 @@ pub fn verify_validity_duration(
         let mut max_valid_until_dt =
             crate::services::utils::add_iso8601_duration(creation_dt, &standard_max_duration)?;
 
-        if let Some(rounding_str) = &standard.mutable.app_config.round_up_validity_to {
+        if let Some(rounding_str) = &standard.immutable.issuance.round_up_validity_to {
             max_valid_until_dt =
                 crate::services::utils::round_up_date(max_valid_until_dt, rounding_str)?;
         }

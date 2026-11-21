@@ -76,36 +76,12 @@ pub enum ValidationError {
         found: serde_json::Value,
     },
 
-    /// The value of a field is not included in the list of allowed values.
-    #[error(
-        "Field '{field}' has a value that is not in the allowed list. Found: {found}, Allowed: {allowed:?}."
-    )]
-    FieldValueNotAllowed {
-        field: String,
-        found: serde_json::Value,
-        allowed: Vec<serde_json::Value>,
-    },
-
-    /// The value of a field does not match the required regex pattern.
-    #[error(
-        "Field '{field}' does not match the required pattern '{pattern}'. Found value: '{found}'."
-    )]
-    FieldRegexMismatch {
-        field: String,
-        pattern: String,
-        found: String,
-    },
-
     /// The transaction type (`t_type`) is not permitted according to the standard.
     #[error("Transaction type '{t_type}' is not allowed. Allowed types are: {allowed:?}.")]
     TransactionTypeNotAllowed {
         t_type: String,
         allowed: Vec<String>,
     },
-
-    /// A value under a path had an unexpected data type.
-    #[error("Invalid data type at path '{path}', expected {expected}")]
-    InvalidDataType { path: String, expected: String },
 
     /// A field value in a group of objects did not occur with the expected frequency (min/max).
     #[error(
@@ -123,16 +99,6 @@ pub enum ValidationError {
     /// An attempt was made to split a non-divisible voucher.
     #[error("The voucher is not divisible and a split transaction was attempted.")]
     VoucherPartialTransferNotAllowed,
-
-    /// The voucher's validity duration exceeds the maximum duration defined in the standard.
-    #[error(
-        "Voucher validity duration exceeds the maximum allowed. Max allowed: '{max_allowed}', Found: '{found}'."
-    )]
-    ValidityDurationExceeded { max_allowed: String, found: String },
-
-    /// A JSON path could not be found in the voucher object.
-    #[error("Content rule failed: Path '{path}' could not be resolved in the voucher.")]
-    PathNotFound { path: String },
 
     /// A dynamic CEL rule was violated.
     #[error("Business rule violated: {0}")]
@@ -206,10 +172,6 @@ pub enum ValidationError {
     )]
     InvalidVoucherHash,
 
-    /// A transaction signature is invalid.
-    #[error("Invalid signature for transaction '{t_id}' from sender '{sender_id}'")]
-    InvalidTransactionSignature { t_id: String, sender_id: String },
-
     /// A TransactionBundle signature is invalid.
     #[error("The signature of the transaction bundle is invalid.")]
     InvalidBundleSignature,
@@ -228,10 +190,6 @@ pub enum ValidationError {
     #[error("Failed to decode signature: {0}")]
     SignatureDecodeError(String),
 
-    /// The amount has more decimal places than permitted by the standard.
-    #[error("Invalid amount precision. Allowed up to {allowed} decimal places, but found {found}")]
-    TooManyDecimalPlaces { allowed: u32, found: u32 },
-
     /// The amount of the `init` transaction does not match the nominal value of the voucher.
     #[error(
         "Initial transaction amount must match nominal value. Expected: {expected}, Found: {found}"
@@ -247,12 +205,6 @@ pub enum ValidationError {
         creation: String,
         valid_until: String,
     },
-
-    /// A signer attempted to sign multiple times for the same role.
-    #[error(
-        "Duplicate signature found for signer: {signer_id}. A signer can only sign once per role."
-    )]
-    DuplicateSignature { signer_id: String },
 
     /// An identity (public key) was used multiple times as creator or signer, even if the ID differs.
     #[error(
@@ -280,15 +232,6 @@ pub enum ValidationError {
         "Transaction ID mismatch for transaction '{t_id}'. The content may have been tampered with."
     )]
     MismatchedTransactionId { t_id: String },
-
-    /// The divisibility property of the voucher does not match that of the standard.
-    #[error(
-        "Divisibility mismatch: voucher is '{from_voucher}' but standard requires '{from_standard}'."
-    )]
-    IncorrectDivisibility {
-        from_voucher: bool,
-        from_standard: bool,
-    },
 
     /// An amount in a transaction is negative or zero.
     #[error("Transaction amount must be positive, but found '{amount}'.")]
@@ -383,69 +326,7 @@ pub enum ValidationError {
     #[error("Prefix contains consecutive separators (- or :)")]
     PrefixHasConsecutiveSeparators,
 
-    // --- Phase 4: Typed transaction / chain errors (replacing InvalidTransaction(String) ad-hoc) ---
-    /// Init transaction must always have a sender_id (creator).
-    #[error("Init transaction must always have a sender_id (creator).")]
-    MissingInitSenderId,
-
-    /// Transaction has recipient_id with leading/trailing whitespace (obfuscation attempt).
-    #[error(
-        "Transaction {t_id} has recipient_id with leading/trailing whitespace (obfuscation attempt)."
-    )]
-    RecipientWhitespace { t_id: String },
-
-    /// Transaction has non-DID recipient in public mode.
-    #[error("Transaction {t_id} has non-DID recipient in 'public' mode.")]
-    NonDidRecipientInPublicMode { t_id: String },
-
-    /// Transaction list is empty.
-    #[error("Transaction list is empty.")]
-    EmptyTransactionList,
-
-    /// Invalid voucher_nonce format.
-    #[error("Invalid voucher_nonce format")]
-    InvalidVoucherNonceFormat,
-
-    /// Invalid voucher_id format.
-    #[error("Invalid voucher_id format")]
-    InvalidVoucherIdFormat,
-
-    /// Initial transaction has invalid prev_hash.
-    #[error("Initial transaction has invalid prev_hash.")]
-    InvalidInitialPrevHash,
-
-    /// Initial (init) transaction must not contain non-trivial trap_data.
-    #[error("Initial ('init') transaction must not contain non-trivial trap_data.")]
-    NonTrivialTrapInInit,
-
-    /// Transaction chain broken: prev_hash does not match hash of previous transaction.
-    #[error("Transaction chain broken: prev_hash does not match hash of previous transaction.")]
-    BrokenTransactionChain,
-
-    /// P2PKH chain broken: sender_ephemeral_pub does not match any previous anchor.
-    #[error("P2PKH chain broken: sender_ephemeral_pub does not match any previous anchor.")]
-    BrokenP2pkhChain,
-
-    /// A transfer transaction must not have a sender_remaining_amount.
-    #[error("A 'transfer' transaction must not have a sender_remaining_amount.")]
-    TransferWithRemainingAmount,
-
-    /// Split transaction must commit DISTINCT anchors for the receiver and change outputs.
-    #[error(
-        "Split transaction must commit DISTINCT anchors for the receiver and change outputs (anchor overlap detected)."
-    )]
-    SplitAnchorOverlap,
-
-    /// Split transaction must have a sender_remaining_amount.
-    #[error("Split transaction must have a sender_remaining_amount.")]
-    SplitMissingRemainingAmount,
-
-    /// Impossible split: sent amount plus remaining amount overflows max representable value.
-    #[error(
-        "Impossible split: sent amount ({sent}) plus remaining amount ({remaining}) overflows the maximum representable value."
-    )]
-    SplitAmountOverflow { sent: String, remaining: String },
-
+    // --- Phase 4: Typed transaction / chain errors ---
     /// Invalid split balance: previous balance does not equal sent + remaining.
     #[error(
         "Invalid split balance: previous balance ({previous}) does not equal sent amount ({sent}) + remaining amount ({remaining})."
@@ -456,53 +337,9 @@ pub enum ValidationError {
         remaining: String,
     },
 
-    /// First transaction must be of type init.
-    #[error("First transaction must be of type 'init'.")]
-    FirstTransactionNotInit,
-
-    /// Found subsequent transaction with invalid type init.
-    #[error("Found subsequent transaction with invalid type 'init'.")]
-    SubsequentInitTransaction,
-
-    /// Sender and recipient cannot be the same in a non-init transaction.
-    #[error("Sender and recipient cannot be the same in a non-init transaction.")]
-    SenderEqualsRecipient,
-
-    /// Transaction of type split must have a sender_remaining_amount.
-    #[error("Transaction of type 'split' must have a sender_remaining_amount.")]
-    SplitRequiresRemainingAmount,
-
-    /// Transaction of type transfer must not have a sender_remaining_amount.
-    #[error("Transaction of type 'transfer' must not have a sender_remaining_amount.")]
-    TransferForbidsRemainingAmount,
-
-    /// Unknown transaction type.
-    #[error("Unknown transaction type: {t_type}")]
-    UnknownTransactionType { t_type: String },
-
-    /// Missing trap_data for non-init transaction.
-    #[error("Missing trap_data for non-init transaction")]
-    MissingTrapDataForNonInit,
-
-    /// Invalid layer2_signature (Technical Proof).
-    #[error("Invalid layer2_signature (Technical Proof)")]
-    InvalidLayer2Signature,
-
-    /// Missing sender_ephemeral_pub for L2 signature.
-    #[error("Missing sender_ephemeral_pub for L2 signature")]
-    MissingSenderEphemeralPubForL2,
-
     /// Missing layer2_signature.
     #[error("Missing layer2_signature")]
     MissingLayer2Signature,
-
-    /// Missing sender_identity_signature for public sender.
-    #[error("Missing sender_identity_signature for public sender")]
-    MissingSenderIdentitySignature,
-
-    /// Invalid sender_identity_signature.
-    #[error("Invalid sender_identity_signature")]
-    InvalidSenderIdentitySignature,
 
     /// Voucher has no transactions.
     #[error("Voucher has no transactions")]
@@ -545,14 +382,6 @@ pub enum ValidationError {
     SstWitnessVerificationFailed { reason: String },
 
     // --- Phase 4: Typed L2 gateway errors (replacing Error::ValidationFailed ad-hoc) ---
-    /// Invalid server public key.
-    #[error("Invalid server public key")]
-    InvalidServerPublicKey,
-
-    /// Server signature is invalid (authenticity failed).
-    #[error("Server-Signatur ist ungültig (Authentizität fehlgeschlagen)")]
-    ServerSignatureInvalid,
-
     /// Voucher ID mix-up: L2 server reports proof for a different voucher.
     #[error(
         "Voucher ID Mix-up erkannt: L2-Server meldet Beweis für einen anderen Gutschein ({found} != {expected})"
@@ -572,10 +401,6 @@ pub enum ValidationError {
         "Gefälschter Beweis erkannt: L2-Server meldet Double-Spend mit einem fremden Key ({actual} != {expected})"
     )]
     ForeignKeyProof { actual: String, expected: String },
-
-    /// L2 server rejected request.
-    #[error("L2 server rejected request: {reason}")]
-    L2Rejected { reason: String },
 
     #[error("Hop limit exceeded: depth {depth} exceeds maximum path depth {max}.")]
     HopLimitExceeded { depth: usize, max: usize },

@@ -248,16 +248,21 @@ issuer_name = "Legit Community Issuer"
     )
 }
 
-/// Signs a definition GENUINELY with the given identity over the canonical
-/// representation (replicating `verify_and_parse_standard` step 2-5) and
-/// serializes the signed definition back to TOML.
-fn sign_and_serialize(mut definition: VoucherStandardDefinition, signer: &UserIdentity) -> String {
+/// Signs a definition with `signer`'s private key without altering `immutable.identity.issuer_id`
+/// (unless `bind_immutable_issuer` is true), and serializes back to TOML.
+fn sign_and_serialize(
+    mut definition: VoucherStandardDefinition,
+    signer: &UserIdentity,
+    bind_immutable_issuer: bool,
+) -> String {
+    if bind_immutable_issuer {
+        definition.immutable.identity.issuer_id = signer.user_id.clone();
+    }
     definition.signature = None;
     let canonical_json = to_canonical_json(&definition).expect("canonicalization failed");
     let signature_hash = get_hash(canonical_json.as_bytes());
     let signature = sign_ed25519(&signer.signing_key, signature_hash.as_bytes());
     definition.signature = Some(SignatureBlock {
-        issuer_id: signer.user_id.clone(),
         signature: bs58::encode(signature.to_bytes()).into_string(),
     });
     toml::to_string(&definition).expect("TOML serialization of definition failed")
@@ -298,14 +303,18 @@ fn compliant_voucher(
 
 const SWAP_UUID: &str = "w4-m03-0102-uuid";
 
-/// Installs the LEGIT standard via the production import path, then performs
-/// the attacker's FILESYSTEM-LEVEL swap: identical immutable zone, phishing
-/// mutable zone, `round_up_validity_to = "P1Y"`, signature under the
-/// ATTACKER's fresh key. Returns the pristine and the re-signed definitions.
+/// Installs the LEGIT standard via the production import path, then models both
+/// attacker swap strategies:
+/// - `same_issuer_forged`: attacker mutates `[mutable]` and signs with attacker's key
+///   WITHOUT touching `[immutable]` (`issuer_id` stays the legitimate issuer's DID).
+/// - `swapped`: attacker replaces `immutable.identity.issuer_id` AND/OR injects
+///   `immutable.issuance.round_up_validity_to = Some("P1Y")` and signs with attacker's key.
 fn install_then_resign_on_disk() -> (
     tempfile::TempDir,
     VoucherStandardDefinition,
     VoucherStandardDefinition,
+    VoucherStandardDefinition,
+    String,
     String,
 ) {
     let dir = tempfile::tempdir().expect("tempdir failed");
@@ -317,6 +326,7 @@ fn install_then_resign_on_disk() -> (
     let legit_toml = sign_and_serialize(
         toml::from_str(&standard_body(SWAP_UUID, "Wave4 Integrity Probe")).expect("body parses"),
         &issuer,
+        true,
     );
     let imported_uuid = app
         .import_voucher_standard(legit_toml.as_bytes(), None, None, &standards_dir)
@@ -333,19 +343,31 @@ fn install_then_resign_on_disk() -> (
     let (pristine, pristine_hash) =
         VoucherStandardDefinition::from_toml(&legit_toml).expect("pristine standard verifies");
 
-    // 2. Attacker re-signs: immutable zone UNTOUCHED, mutable zone rewritten.
+    // 2a. Attacker keeps `immutable` (incl. `issuer_id`) intact, alters mutable zone, signs with attacker key.
+    let mut same_issuer_forged = pristine.clone();
+    same_issuer_forged.mutable.metadata.issuer_name = "Phish Community".to_string();
+    let same_issuer_forged_toml =
+        sign_and_serialize(same_issuer_forged.clone(), &audit_attacker(), false);
+    assert!(
+        VoucherStandardDefinition::from_toml(&same_issuer_forged_toml).is_err(),
+        "S03-F7: attacker signature under foreign key must fail when immutable.identity.issuer_id stays pristine"
+    );
+    // Re-parse parsed struct from TOML so verify_standard_identity sees the forged struct directly.
+    let forged_def: VoucherStandardDefinition =
+        toml::from_str(&same_issuer_forged_toml).expect("forged toml deserializes");
+
+    // 2b. Attacker replaces `immutable.identity.issuer_id` and sets `round_up_validity_to = "P1Y"`,
+    // then signs under attacker's own key.
     let mut resigned = pristine.clone();
     resigned.mutable.metadata.issuer_name = "Phish Community".to_string();
-    resigned.mutable.app_config.round_up_validity_to = Some("P1Y".to_string());
-    let swapped_toml = sign_and_serialize(resigned, &audit_attacker());
+    resigned.immutable.issuance.round_up_validity_to = Some("P1Y".to_string());
+    let swapped_toml = sign_and_serialize(resigned, &audit_attacker(), true);
 
-    // Enabling precondition: the re-signed file is SELF-CONSISTENTLY valid
-    // because both verifiers take the public key from the file itself.
     let (reloaded, reloaded_hash) = VoucherStandardDefinition::from_toml(&swapped_toml)
-        .expect("precondition: attacker-re-signed standard must pass verify_and_parse_standard");
-    assert_eq!(
+        .expect("self-signed swapped standard parses, but changes immutable logic_hash");
+    assert_ne!(
         pristine_hash, reloaded_hash,
-        "precondition: identical immutable zone -> identical logic_hash"
+        "S03-F7: swapping issuer_id or round_up_validity_to must alter immutable logic_hash"
     );
 
     // 3. Filesystem-level swap (malware / cloud-sync folder swap threat).
@@ -356,7 +378,14 @@ fn install_then_resign_on_disk() -> (
         "precondition: installation was actually replaced on disk"
     );
 
-    (dir, pristine, reloaded, reloaded_hash)
+    (
+        dir,
+        pristine,
+        forged_def,
+        reloaded,
+        swapped_toml,
+        pristine_hash,
+    )
 }
 
 // ===========================================================================
@@ -382,7 +411,6 @@ fn finding101_message_literal_must_err_not_abort_process() {
         DynamicPolicyEngine::evaluate_rule(
             "human_money_core{a: 'x'} == human_money_core{a: 'x'}",
             &json!({}),
-            None,
         )
     }));
 
@@ -416,13 +444,13 @@ fn finding101_message_literal_must_err_not_abort_process() {
 fn control101_ordinary_rules_remain_evaluable() {
     let voucher = json!({ "unit": "Minuto" });
     assert_eq!(
-        DynamicPolicyEngine::evaluate_rule("Voucher.unit == 'Minuto'", &voucher, None),
+        DynamicPolicyEngine::evaluate_rule("Voucher.unit == 'Minuto'", &voucher),
         Ok(true),
         "Ordinary rule evaluation broke while adding the struct guard"
     );
     assert!(
         matches!(
-            DynamicPolicyEngine::evaluate_rule("Voucher.missing == 'x'", &voucher, None),
+            DynamicPolicyEngine::evaluate_rule("Voucher.missing == 'x'", &voucher),
             Err(PolicyEngineError::EvaluationError(_))
         ),
         "Fail-closed NoSuchKey behavior must be preserved"
@@ -430,31 +458,18 @@ fn control101_ordinary_rules_remain_evaluable() {
 }
 
 // ===========================================================================
-// AUDIT-W4-CEL-102 — exploit proofs (RED on unpatched code)
+// AUDIT-W4-CEL-102 — fixed via immutable.identity.issuer_id + immutable round_up_validity_to
 // ===========================================================================
 
-/// After the attacker's re-sign swap, the usage-time identity gate still
-/// accepts the foreign-key definition. SECURE INVARIANT: a definition signed
-/// under a key OTHER than the pinned/importing issuer must be rejected at use
-/// time (trust-on-first-use pinning).
-///
-/// STATUS: CONFIRMED, remediation PLANNED (host-level TOFU pin store).
-/// Proof retained below; ignored until remediation lands because the fix
-/// requires a product decision on WHERE the host persists issuer pins
-/// (standards dir is attacker-writable by threat model; any in-file anchor is
-/// self-consistently re-signable and immutable-zone changes would shift
-/// `standard_definition_hash` and strand every issued voucher). The core
-/// primitive `standard_manager::verify_and_parse_standard_with_issuer_pin`
-/// already ships; hosts pass their stored pin at every usage of an installed
-/// file. Mirrors the documented-PENDING pattern of SA04-08/audit_02_11.
+/// Verifies both attacker swap modes fail closed:
+/// 1. Keeping `immutable.identity.issuer_id` intact and signing with attacker key -> `InvalidSignature`.
+/// 2. Replacing `immutable.identity.issuer_id` and re-signing with attacker key -> `StandardHashMismatch`
+///    on existing vouchers AND `IssuerPinViolation` under caller pin check.
 #[test]
-#[ignore = "AUDIT-W4-CEL-102: awaiting host-level TOFU pin store (plan in reports/wave4 report); core pin primitive shipped"]
 fn finding102_usage_time_gate_must_reject_attacker_resigned_definition() {
-    let (_dir, pristine, resigned, hash) = install_then_resign_on_disk();
+    let (_dir, pristine, forged_same_issuer, swapped_reloaded, swapped_toml, hash) =
+        install_then_resign_on_disk();
 
-    // Bound to the swapped installation: uuid matches AND immutable-zone hash
-    // matches (attacker kept [immutable] untouched) — ONLY the issuer pin is
-    // violated, isolating the finding to the missing re-sign detection.
     let voucher = overlong_voucher(SWAP_UUID, &hash);
 
     // Baseline control: the PRISTINE definition passes the gate.
@@ -463,47 +478,43 @@ fn finding102_usage_time_gate_must_reject_attacker_resigned_definition() {
         "precondition: pristine definition must pass verify_standard_identity"
     );
 
-    // Documentation: phishing metadata rode through verification untouched.
-    assert_ne!(
-        resigned.mutable.metadata.issuer_name, pristine.mutable.metadata.issuer_name,
-        "precondition: issuer_name was rewritten to phishing value"
-    );
-    assert_eq!(
-        resigned.mutable.app_config.round_up_validity_to.as_deref(),
-        Some("P1Y"),
-        "precondition: consensus-relevant rounding hint was injected"
+    // Attack 1: mutable rewritten + signed with attacker key while immutable.identity.issuer_id stays pristine.
+    let res_forged = verify_standard_identity(&voucher, &forged_same_issuer);
+    assert!(
+        res_forged.is_err(),
+        "AUDIT-W4-CEL-102 FAIL: forged mutable signature under attacker key was accepted: {:?}",
+        res_forged
     );
 
-    // RED ASSERTION: uuid matches + immutable hash matches + self-consistent
-    // attacker signature => currently Ok(()).
-    let result = verify_standard_identity(&voucher, &resigned);
+    // Attack 2: attacker replaces immutable.identity.issuer_id and re-signs with attacker key -> logic_hash mismatches voucher!
+    let res_swapped = verify_standard_identity(&voucher, &swapped_reloaded);
     assert!(
-        result.is_err(),
-        "AUDIT-W4-CEL-102 NO ISSUER PINNING: verify_standard_identity accepted a \
-         definition whose [mutable] zone was rewritten and whose signature was replaced \
-         by an ATTACKER-controlled Ed25519 key (issuer_id taken from the file itself, \
-         standard_manager.rs:133). Uuid and immutable-zone hash match because the \
-         attacker kept [immutable] untouched. The usage-time gate must enforce \
-         trust-on-first-use pinning of the ORIGINAL issuer identity. Expected: \
-         Err(...). Got Ok(())."
+        res_swapped.is_err(),
+        "AUDIT-W4-CEL-102 FAIL: swapped immutable issuer_id definition passed verify_standard_identity: {:?}",
+        res_swapped
+    );
+
+    // Optional TOFU pin also rejects swapped issuer_id cleanly.
+    assert!(
+        VoucherStandardDefinition::from_toml_with_issuer_pin(
+            &swapped_toml,
+            Some(&audit_issuer().user_id),
+        )
+        .is_err(),
+        "AUDIT-W4-CEL-102: explicit issuer pin must reject swapped issuer_id"
     );
 }
 
-/// Consensus loosening: the overlong voucher that FAILS against the pristine
-/// definition PASSES against the attacker-re-signed one because
-/// `round_up_validity_to` from the mutable zone rounds the max bound up to
-/// year end. SECURE INVARIANT: a re-signed (unpinned) definition must never
-/// loosen validation outcomes — verify_validity_duration must stay Err.
-///
-/// STATUS: CONFIRMED, remediation PLANNED (same host-level TOFU pin store as
-/// finding102_usage_time_gate; see that test's docblock).
+/// Consensus loosening via `round_up_validity_to` is prevented twice:
+/// 1. `round_up_validity_to` now resides in `[immutable.issuance]`, so injecting or modifying it
+///    changes `logic_hash` and causes `verify_standard_identity` to fail with `StandardHashMismatch`.
+/// 2. Forging `[mutable]` or `[immutable]` without the original issuer key fails `verify_standard_identity`.
 #[test]
-#[ignore = "AUDIT-W4-CEL-102: awaiting host-level TOFU pin store (plan in reports/wave4 report); core pin primitive shipped"]
 fn finding102_round_up_loosening_must_not_admit_overlong_validity() {
-    let (_dir, pristine, resigned, _hash) = install_then_resign_on_disk();
+    let (_dir, pristine, forged_same_issuer, swapped_reloaded, _swapped_toml, pristine_hash) =
+        install_then_resign_on_disk();
 
-    let hash_pristine = get_hash(to_canonical_json(&pristine.immutable).unwrap().as_bytes());
-    let voucher = overlong_voucher(SWAP_UUID, &hash_pristine);
+    let voucher = overlong_voucher(SWAP_UUID, &pristine_hash);
 
     // Baseline control (GREEN): against the ISSUER-intended definition the
     // voucher genuinely violates the maximum validity ("P1M").
@@ -515,27 +526,23 @@ fn finding102_round_up_loosening_must_not_admit_overlong_validity() {
         baseline
     );
 
-    // RED ASSERTION: same voucher, swapped definition — the injected
-    // "P1Y" rounding pushes the max bound to 2026-12-31T23:59:59.999999999
-    // and the violation evaporates => currently Ok(()).
-    let result = verify_validity_duration(&voucher, &resigned);
-    assert!(
-        result.is_err(),
-        "AUDIT-W4-CEL-102 CONSENSUS LOOSENING: verify_validity_duration accepted an \
-         overlong voucher (valid_until 2026-12-15 vs. issuer maximum P1M) because the \
-         ATTACKER-re-signed mutable zone set app_config.round_up_validity_to = 'P1Y' \
-         (identity.rs:167-169 rounds the max bound up to year end). A definition \
-         re-signed under an unpinned attacker key must not loosen consensus-relevant \
-         validation. Expected: Err(...). Got Ok(())."
+    assert_eq!(
+        swapped_reloaded
+            .immutable
+            .issuance
+            .round_up_validity_to
+            .as_deref(),
+        Some("P1Y")
     );
+    // Pristine voucher must fail identity/hash check against both tampered definitions!
+    assert!(verify_standard_identity(&voucher, &forged_same_issuer).is_err());
+    assert!(verify_standard_identity(&voucher, &swapped_reloaded).is_err());
 }
 
-/// CONTROL: compliant vouchers keep passing and pristine gates stay green —
-/// remediation (pinning) must not break legitimate usage.
+/// CONTROL: compliant vouchers keep passing and pristine gates stay green.
 #[test]
 fn control102_pristine_gates_remain_functional() {
-    let (_dir, pristine, _resigned, _hash) = install_then_resign_on_disk();
-    let hash = get_hash(to_canonical_json(&pristine.immutable).unwrap().as_bytes());
+    let (_dir, pristine, _forged, _swapped, _swapped_toml, hash) = install_then_resign_on_disk();
 
     let compliant = compliant_voucher(SWAP_UUID, &hash);
     assert!(
@@ -563,7 +570,7 @@ fn finding103_multibyte_prefix_bypasses_negated_position_rule() {
     // 'Ä' (U+00C4, 2 UTF-8 bytes) + "EX": chars ['Ä','E','X'], bytes 4.
     let state = json!({ "unit": "\u{00C4}EX" });
 
-    let result = DynamicPolicyEngine::evaluate_rule("Voucher.unit[1] != 'E'", &state, None);
+    let result = DynamicPolicyEngine::evaluate_rule("Voucher.unit[1] != 'E'", &state);
 
     assert!(
         !matches!(result, Ok(true)),
@@ -592,7 +599,7 @@ fn finding103_misaligned_index_must_fail_closed_not_invent_values() {
     let rule_neq = format!("Voucher.unit[2] != {}", format!("'{}'", '\u{0000}'));
     let rule_eq = format!("Voucher.unit[2] == {}", format!("'{}'", '\u{0000}'));
 
-    let neq = DynamicPolicyEngine::evaluate_rule(&rule_neq, &state, None);
+    let neq = DynamicPolicyEngine::evaluate_rule(&rule_neq, &state);
     assert!(
         neq.is_err(),
         "AUDIT-W4-CEL-103 FAIL-OPEN: misaligned index produced an invented value and \
@@ -603,7 +610,7 @@ fn finding103_misaligned_index_must_fail_closed_not_invent_values() {
         neq
     );
 
-    let eq = DynamicPolicyEngine::evaluate_rule(&rule_eq, &state, None);
+    let eq = DynamicPolicyEngine::evaluate_rule(&rule_eq, &state);
     assert!(
         eq.is_err(),
         "AUDIT-W4-CEL-103 EVALUATOR DIVERGENCE: equality against a fabricated NUL \
@@ -622,17 +629,17 @@ fn control103_ascii_position_rules_remain_exact() {
     let state = json!({ "unit": "TEX" });
 
     assert_eq!(
-        DynamicPolicyEngine::evaluate_rule("Voucher.unit[0] == 'T'", &state, None),
+        DynamicPolicyEngine::evaluate_rule("Voucher.unit[0] == 'T'", &state),
         Ok(true),
         "ASCII positional equality broke"
     );
     assert_eq!(
-        DynamicPolicyEngine::evaluate_rule("Voucher.unit[2] == 'X'", &state, None),
+        DynamicPolicyEngine::evaluate_rule("Voucher.unit[2] == 'X'", &state),
         Ok(true),
         "ASCII positional equality (last char) broke"
     );
     assert_eq!(
-        DynamicPolicyEngine::evaluate_rule("Voucher.unit[1] != 'E'", &state, None),
+        DynamicPolicyEngine::evaluate_rule("Voucher.unit[1] != 'E'", &state),
         Ok(false),
         "Negated ASCII positional rule must correctly fail for matching char"
     );

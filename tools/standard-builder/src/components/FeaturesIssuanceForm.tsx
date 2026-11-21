@@ -262,6 +262,21 @@ export const FeaturesIssuanceForm: React.FC<FeaturesIssuanceFormProps> = ({
               />
               <span className="help-text">{t.fieldAllowedSignatureRoles.helpText}</span>
             </div>
+
+            {/* Round Up Validity To */}
+            <div className="form-group">
+              <label>
+                <span>{t.fieldRoundUpValidityTo.label}</span>
+                <FieldTooltip explanation={t.fieldRoundUpValidityTo} zone="immutable" />
+              </label>
+              <input
+                type="text"
+                value={issuance.round_up_validity_to || ''}
+                onChange={(e) => updateIssuance('round_up_validity_to', e.target.value || undefined)}
+                placeholder={t.fieldRoundUpValidityTo.placeholder}
+              />
+              <span className="help-text">{t.fieldRoundUpValidityTo.helpText}</span>
+            </div>
           </div>
         </div>
       </div>

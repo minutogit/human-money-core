@@ -32,7 +32,7 @@ use std::str::FromStr;
 /// that goes beyond the declarative fast path.
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 pub struct DynamicRule {
-    /// The CEL expression to execute (e.g. `Transaction.amount <= 5000` or `Voucher.signatures.exists(...)`).
+    /// The CEL expression to execute (e.g. `Voucher.signatures.exists(...)` or `Voucher.transactions.all(...)`).
     pub expression: String,
     /// The error message returned when the CEL expression evaluates to `false`.
     pub message: String,
@@ -50,6 +50,10 @@ pub struct ImmutableIdentity {
     pub name: String,
     /// The official currency abbreviation (e.g. `"MIN"`). Recommended: Max. 5 characters.
     pub abbreviation: String,
+    /// The canonical `did:key` identity of the authoritative standard issuer.
+    /// Bound into `[immutable]` so only this issuer key can sign updates to `[mutable]`.
+    #[serde(default)]
+    pub issuer_id: String,
 }
 
 /// The primary redemption type of a voucher.
@@ -144,6 +148,9 @@ pub struct ImmutableIssuance {
     pub additional_signatures_range: Vec<u32>,
     /// Allowed signature roles for additional signatures (e.g. `["guarantor"]`, `["auditor"]`, `["witness"]`).
     pub allowed_signature_roles: Vec<String>,
+    /// Consensus rule for rounding up the expiration date (`"P1D"`, `"P1M"`, `"P3M"`, `"P6M"`, `"P1Y"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round_up_validity_to: Option<String>,
 }
 
 /// The unratifiable consensus zone (`[immutable]`).
@@ -186,9 +193,6 @@ pub struct MutableAppConfig {
     /// Recommended default value for the validity duration in the creation form (ISO 8601, e.g. `"P5Y"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_validity_duration: Option<String>,
-    /// UI hint for rounding up the expiration date (e.g. `"P1Y"` for the end of the target year).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub round_up_validity_to: Option<String>,
     /// Requirement for L2 nodes regarding history retention after voucher expiration (ISO 8601, e.g. `"P6M"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_history_retention: Option<String>,
@@ -227,10 +231,9 @@ pub struct MutableZone {
 }
 
 /// Contains the cryptographic signature proving the authenticity of the standard.
+/// The signing key is bound to `immutable.identity.issuer_id`.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 pub struct SignatureBlock {
-    /// The `did:key` of the issuer (contains the public key).
-    pub issuer_id: String,
     /// The Base58-encoded Ed25519 signature over the canonical content of the standard file.
     pub signature: String,
 }
@@ -255,7 +258,8 @@ impl VoucherStandardDefinition {
     }
 
     /// Verifies the Ed25519 issuer signature against the canonical JSON representation
-    /// of the entire standard (excluding the signature block itself).
+    /// of the entire standard (excluding the signature block itself), using
+    /// `immutable.identity.issuer_id` as the sole authoritative signing identity.
     pub fn verify_signature(&self) -> Result<bool, VoucherCoreError> {
         let signature_block = self.signature.as_ref().ok_or({
             VoucherCoreError::Standard(StandardDefinitionError::MissingSignatureBlock)
@@ -272,7 +276,8 @@ impl VoucherStandardDefinition {
             })?;
         let signature = Signature::from_bytes(&signature_array);
 
-        let public_key = *ValidatedUserId::parse_exact(&signature_block.issuer_id)?.public_key();
+        let public_key =
+            *ValidatedUserId::parse_exact(&self.immutable.identity.issuer_id)?.public_key();
 
         #[cfg(feature = "test-utils")]
         {
@@ -295,9 +300,8 @@ impl VoucherStandardDefinition {
 
     /// Parses and verifies a TOML string with optional trust-on-first-use issuer pinning.
     ///
-    /// SECURITY (AUDIT-W4-CEL-102): trust-on-first-use issuer pinning.
-    /// When a pin is supplied, additionally enforces that the signature block's
-    /// issuer resolves to the SAME public key as the pinned identity.
+    /// Enforces that `immutable.identity.issuer_id` matches the caller-supplied
+    /// pinned issuer key when present.
     pub fn from_toml_with_issuer_pin(
         toml_str: &str,
         pinned_issuer_id: Option<&str>,
@@ -311,12 +315,9 @@ impl VoucherStandardDefinition {
         }
 
         if let Some(expected_issuer_id) = pinned_issuer_id {
-            let signature_block = standard.signature.as_ref().ok_or({
-                VoucherCoreError::Standard(StandardDefinitionError::MissingSignatureBlock)
-            })?;
             let expected_pk = get_pubkey_from_user_id(expected_issuer_id)
                 .map_err(|e| crate::error::ValidationError::InvalidCreatorId(e.to_string()))?;
-            let actual_pk = get_pubkey_from_user_id(&signature_block.issuer_id)
+            let actual_pk = get_pubkey_from_user_id(&standard.immutable.identity.issuer_id)
                 .map_err(|e| crate::error::ValidationError::InvalidCreatorId(e.to_string()))?;
             if expected_pk.to_bytes() != actual_pk.to_bytes() {
                 return Err(VoucherCoreError::Standard(
@@ -333,6 +334,9 @@ impl VoucherStandardDefinition {
 
     /// Validates structural bounds and numeric invariants of the standard definition.
     pub fn validate_invariants(&self) -> Result<(), VoucherCoreError> {
+        // Authoritative issuer identity must always be present and strictly canonical.
+        ValidatedUserId::parse_exact(&self.immutable.identity.issuer_id)?;
+
         // Fail-Fast validation for amount_decimal_places (AUDIT-W5-HARDEN)
         if self.immutable.features.amount_decimal_places > 18 {
             return Err(VoucherCoreError::Standard(
@@ -378,6 +382,125 @@ impl VoucherStandardDefinition {
                     )),
                 ));
             }
+        }
+
+        // S03-F8: Fail-Fast validation for [immutable.issuance] ranges, durations, and roles.
+        let epoch_ref = chrono::DateTime::<chrono::Utc>::from_timestamp(0, 0)
+            .expect("UNIX epoch is always a valid DateTime");
+        let issuance = &self.immutable.issuance;
+
+        if !issuance.validity_duration_range.is_empty() {
+            if issuance.validity_duration_range.len() != 2 {
+                return Err(VoucherCoreError::Standard(
+                    StandardDefinitionError::InvalidFormat(format!(
+                        "validity_duration_range must be empty or contain [min, max], got {} elements",
+                        issuance.validity_duration_range.len()
+                    )),
+                ));
+            }
+            let min_dt = crate::services::utils::add_iso8601_duration(
+                epoch_ref,
+                &issuance.validity_duration_range[0],
+            )
+            .map_err(|e| {
+                VoucherCoreError::Standard(StandardDefinitionError::InvalidFormat(format!(
+                    "invalid min duration in validity_duration_range: {}",
+                    e
+                )))
+            })?;
+            let max_dt = crate::services::utils::add_iso8601_duration(
+                epoch_ref,
+                &issuance.validity_duration_range[1],
+            )
+            .map_err(|e| {
+                VoucherCoreError::Standard(StandardDefinitionError::InvalidFormat(format!(
+                    "invalid max duration in validity_duration_range: {}",
+                    e
+                )))
+            })?;
+            if min_dt > max_dt {
+                return Err(VoucherCoreError::Standard(
+                    StandardDefinitionError::InvalidFormat(format!(
+                        "validity_duration_range min ('{}') exceeds max ('{}')",
+                        issuance.validity_duration_range[0], issuance.validity_duration_range[1]
+                    )),
+                ));
+            }
+        }
+
+        if !issuance.issuance_minimum_validity_duration.is_empty() {
+            crate::services::utils::add_iso8601_duration(
+                epoch_ref,
+                &issuance.issuance_minimum_validity_duration,
+            )
+            .map_err(|e| {
+                VoucherCoreError::Standard(StandardDefinitionError::InvalidFormat(format!(
+                    "invalid issuance_minimum_validity_duration: {}",
+                    e
+                )))
+            })?;
+        }
+
+        if let Some(rounding) = &issuance.round_up_validity_to {
+            crate::services::utils::round_up_date(epoch_ref, rounding).map_err(|e| {
+                VoucherCoreError::Standard(StandardDefinitionError::InvalidFormat(format!(
+                    "invalid round_up_validity_to: {}",
+                    e
+                )))
+            })?;
+        }
+
+        if !issuance.additional_signatures_range.is_empty() {
+            if issuance.additional_signatures_range.len() != 2 {
+                return Err(VoucherCoreError::Standard(
+                    StandardDefinitionError::InvalidFormat(format!(
+                        "additional_signatures_range must be empty or contain [min, max], got {} elements",
+                        issuance.additional_signatures_range.len()
+                    )),
+                ));
+            }
+            if issuance.additional_signatures_range[0] > issuance.additional_signatures_range[1] {
+                return Err(VoucherCoreError::Standard(
+                    StandardDefinitionError::InvalidFormat(format!(
+                        "additional_signatures_range min ({}) exceeds max ({})",
+                        issuance.additional_signatures_range[0],
+                        issuance.additional_signatures_range[1]
+                    )),
+                ));
+            }
+        }
+
+        for role in &issuance.allowed_signature_roles {
+            if role.is_empty() || role.trim() != role {
+                return Err(VoucherCoreError::Standard(
+                    StandardDefinitionError::InvalidFormat(format!(
+                        "allowed_signature_roles entry '{}' must be non-empty and trimmed",
+                        role
+                    )),
+                ));
+            }
+            if role.eq_ignore_ascii_case("creator") {
+                return Err(VoucherCoreError::Standard(
+                    StandardDefinitionError::InvalidFormat(
+                        "allowed_signature_roles must not include reserved role 'creator'"
+                            .to_string(),
+                    ),
+                ));
+            }
+        }
+
+        let min_sigs = issuance
+            .additional_signatures_range
+            .first()
+            .copied()
+            .unwrap_or(0);
+        if min_sigs > 0 && issuance.allowed_signature_roles.is_empty() {
+            return Err(VoucherCoreError::Standard(
+                StandardDefinitionError::InvalidFormat(
+                    "allowed_signature_roles must not be empty when additional_signatures_range requires >= 1 signature"
+                        .to_string(),
+                ),
+            ));
         }
 
         Ok(())

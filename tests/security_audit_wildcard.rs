@@ -547,7 +547,7 @@ fn audit_00_wildcard_33_cel_regex_length_and_redos_protection() {
         oversized_pattern
     );
 
-    let res = DynamicPolicyEngine::evaluate_rule(&rule, &voucher, None);
+    let res = DynamicPolicyEngine::evaluate_rule(&rule, &voucher);
     assert!(
         res.is_err(),
         "AUDIT-00-WILDCARD-33: Oversized regex pattern (>128 chars) must be rejected with error"
@@ -555,7 +555,7 @@ fn audit_00_wildcard_33_cel_regex_length_and_redos_protection() {
 
     // 2. Normal pattern within limits must evaluate correctly
     let valid_rule = "Voucher.nominal_value.unit.matches('^[a-z!]+$')";
-    let res = DynamicPolicyEngine::evaluate_rule(valid_rule, &voucher, None);
+    let res = DynamicPolicyEngine::evaluate_rule(valid_rule, &voucher);
     assert!(
         res.is_ok(),
         "Valid regex under limit must evaluate successfully"
@@ -1064,6 +1064,7 @@ fn audit_00_wildcard_39_target_dir_traversal_must_be_rejected_or_contained() {
 uuid = "traversal-uuid-1"
 name = "Evil Standard"
 abbreviation = "EVL"
+issuer_id = "0:riw@did:key:z6Mki8QqVMb66hjtTwcceVXbZuSHTk61jqiprRvEhuotZmSA"
 [immutable.blueprint]
 unit = "EVL"
 primary_redemption_type = "goods_or_services"
@@ -1082,7 +1083,6 @@ allowed_signature_roles = []
 [mutable.metadata]
 issuer_name = "Evil"
 [signature]
-issuer_id = "0:riw@did:key:z6Mki8QqVMb66hjtTwcceVXbZuSHTk61jqiprRvEhuotZmSA"
 signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevggafJeJuzhgYV4rvhLgMs5m"
 "#;
     let res = app.import_voucher_standard(toml_bytes, None, None, &evil_target);

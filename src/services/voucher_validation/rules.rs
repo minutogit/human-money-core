@@ -29,11 +29,6 @@ pub fn get_failing_custom_rules(
     let mut failing = Vec::new();
     if !standard.immutable.custom_rules.is_empty() {
         let voucher_json = serde_json::to_value(voucher)?;
-        let tx_json = voucher
-            .transactions
-            .last()
-            .map(serde_json::to_value)
-            .transpose()?;
 
         let mut sorted_rules: Vec<_> = standard.immutable.custom_rules.iter().collect();
         sorted_rules.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
@@ -42,7 +37,6 @@ pub fn get_failing_custom_rules(
             match crate::services::dynamic_policy_engine::DynamicPolicyEngine::evaluate_rule(
                 &rule.expression,
                 &voucher_json,
-                tx_json.as_ref(),
             ) {
                 Ok(true) => {}
                 Ok(false) => failing.push(rule.message.clone()),

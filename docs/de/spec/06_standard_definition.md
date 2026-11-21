@@ -75,6 +75,7 @@ Diese Variablen werden vom `human_money_core` direkt in performante Rust-Structs
 | `uuid` | String | Eindeutige Kennung (v4 UUID). Zwingend erforderlich. |
 | `name` | String | Der primäre Anzeigename (z.B. "Minuto"). |
 | `abbreviation` | String | Das offizielle Währungskürzel (z.B. "MIN"). Max 5 Zeichen empfohlen. |
+| `issuer_id` | String | Kanonische `did:key` Identität des maßgeblichen Standard-Herausgebers (verbindet alle `[mutable]`-Signaturupdates hart an den Ersteller). |
 
 #### 5.1.2 Blueprint (Feste Startwerte für neue Gutscheine)
 | Feld | Typ | Beschreibung |
@@ -96,9 +97,10 @@ Diese Variablen werden vom `human_money_core` direkt in performante Rust-Structs
 | Feld | Typ | Beschreibung                                                                                                                                                                                                                                    |
 |---|---|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `validity_duration_range` | Array[String] | ISO 8601 Zeiträume. Definiert den Rahmen, wie lange ein Gutschein maximal gültig sein darf. Bsp: `["P1Y", "P5Y"]` (1 bis 5 Jahre).                                                                                                              |
-| `issuance_minimum_validity_duration` | String | **Zirkulations-Firewall:** Der Erstller darf einen  Gutschein nur dann "in Umlauf" bringen, wenn zu diesem Zeitpunkt noch mindestens dieser Zeitraum als Restgültigkeit übrig ist (Bsp: `"P1Y"`). Verhindert zu schnell ablaufender Gutscheine. |
+| `issuance_minimum_validity_duration` | String | **Zirkulations-Firewall:** Der Ersteller darf einen Gutschein nur dann "in Umlauf" bringen, wenn zu diesem Zeitpunkt noch mindestens dieser Zeitraum als Restgültigkeit übrig ist (Bsp: `"P1Y"`). Verhindert zu schnell ablaufende Gutscheine. |
 | `additional_signatures_range` | Array[Integer] | Anzahl benötigter Mitunterzeichner / Zusatzsignaturen bei der Erstellung. Bsp: `[2, 2]` (2 Zusatzsignaturen wie Bürgen/Revisoren) oder `[0, 0]` für keine. |
-| `allowed_signature_roles` | Array[String] | Welche Rollen dürfen mitunterzeichnen? (z. B. `"guarantor"`, `"auditor"`, `"witness"`, `"trustee"` etc.).                                        |
+| `allowed_signature_roles` | Array[String] | Welche Rollen dürfen mitunterzeichnen? (z. B. `"guarantor"`, `"auditor"`, `"witness"`, `"trustee"` etc.; `"creator"` ist unzulässig).                                        |
+| `round_up_validity_to` | String (Optional) | Konsens-Stichtagsanker für Gutscheinablauf: `"P1D"` (Tagesende), `"P1M"` (Monatsende), `"P3M"` (Quartalsende), `"P6M"` (Halbjahresende) oder `"P1Y"` (Jahresende). Das maximal erlaubte Gültigkeitsdatum bei der Validierung entspricht `round_up(creation_date + max_duration, round_up_validity_to)`. |
 
 
 #### 5.1.6 Custom Rules (Deep-Inspection via CEL)
@@ -121,7 +123,6 @@ Hier wird die Common Expression Language (CEL) für Sonderregeln eingebettet. De
 | Feld | Typ | Beschreibung |
 |---|---|---|
 | `default_validity_duration` | String | Welcher Wert soll im "Erstellen"-Formular der Wallet vorausgewählt sein? |
-| `round_up_validity_to` | String | Stichtagsanker für Gutscheinablauf: `"P1D"` (Tagesende), `"P1M"` (Monatsende), `"P3M"` (Quartalsende), `"P6M"` (Halbjahresende) oder `"P1Y"` (Jahresende). Das maximal erlaubte Gültigkeitsdatum bei der Validierung entspricht `round_up(creation_date + max_duration, round_up_validity_to)`. |
 | `server_history_retention` | String | Anweisung an L2-Nodes: Wie lange nach dem Ablaufdatum eines Gutscheins (`expires_at`) müssen die kryptographischen Beweise (Transaktionshistorie) noch gespeichert werden, bevor sie sicher gelöscht (Garbage Collection) werden dürfen? Bsp: `"P6M"` (6 Monate). |
 
 #### 5.2.3 i18n (Übersetzungs-Maps)
@@ -149,6 +150,7 @@ Dieses Beispiel zeigt einen vollständig konfigurierten Zeitgutschein, der die M
 uuid = "123e4567-e89b-12d3-a456-426614174000"
 name = "Minuto Regional"
 abbreviation = "MIN"
+issuer_id = "did:key:z6Mki8QqVMb66hjtTwcceVXbZuSHTk61jqiprRvEhuotZmSA"
 
 [immutable.blueprint]
 unit = "Minuten"
@@ -170,13 +172,14 @@ issuance_minimum_validity_duration = "P1Y"
 # Es werden exakt 2 Bürgen benötigt
 additional_signatures_range = [2, 2]
 allowed_signature_roles = ["guarantor"]
+round_up_validity_to = "P1Y" # Laufzeit endet immer am 31.12. des Zieljahres
 
 
 # --- DEEP INSPECTION (Dynamische Regeln) ---
 # CEL Expressions für komplexe Validierungslogik, die über Fast-Path hinausgeht.
 [immutable.custom_rules.max_transfer_amount]
 # Ein einzelner Transfer darf niemals 5000 Minuten (ca. 1 Monat Arbeit) überschreiten
-expression = "Transaction.amount <= 5000"
+expression = "Voucher.transactions.all(t, t.t_type == 'init' || double(t.amount) <= 5000.0)"
 message = "Ein einzelner Transfer darf 5000 Minuten nicht überschreiten."
 
 [immutable.custom_rules.prevent_self_guarantee]
@@ -200,7 +203,6 @@ keywords = ["zeitgutschein", "regionalgeld", "minuto"]
 
 [mutable.app_config]
 default_validity_duration = "P5Y"
-round_up_validity_to = "P1Y" # Laufzeit endet immer am 31.12. des Zieljahres
 server_history_retention = "P6M" # L2 Nodes dürfen Historie 6 Monate nach Ablauf löschen
 
 # --- BILINGUAL EMBEDDING (Übersetzungen) ---
@@ -223,7 +225,5 @@ en = "This voucher is backed by the personal commitment of the issuer and the gu
 # DIGITALE SIGNATUR DES HERAUSGEBERS
 # ==============================================================================
 [signature]
-# Die DID (Decentralized Identifier) des Standard-Herausgebers (Ed25519)
-issuer_id = "did:key:z6Mki8QqVMb66hjtTwcceVXbZuSHTk61jqiprRvEhuotZmSA"
-# Die Signatur berechnet sich über die gesamte Datei (exklusive des [signature] Blocks)
+# Die Signatur berechnet sich über die gesamte Datei (exklusive des [signature] Blocks) unter Verwendung von immutable.identity.issuer_id
 signature = "5NxcEMTVUEvCbbozZmpjinfnLdq1PqSHztKzTYQ7QT36oMGQsuVphimwPRh94AuYUJ2NxhFf6dVXdDjneLXzCZUU"

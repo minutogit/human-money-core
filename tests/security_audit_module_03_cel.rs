@@ -279,15 +279,17 @@ fn signed_standard_toml(
     let body = standard_body(uuid, name, amount_decimal_places);
     let mut definition: human_money_core::VoucherStandardDefinition =
         toml::from_str(&body).expect("standard body must parse");
+    definition.immutable.identity.issuer_id = issuer.user_id.clone();
     definition.signature = None;
     let canonical_json = to_canonical_json(&definition).expect("canonicalization failed");
     let signature_hash = get_hash(canonical_json.as_bytes());
     let signature = sign_ed25519(&issuer.signing_key, signature_hash.as_bytes());
-    format!(
-        "{body}\n[signature]\nissuer_id = \"{}\"\nsignature = \"{}\"\n",
-        issuer.user_id,
-        bs58::encode(signature.to_bytes()).into_string()
-    )
+    definition.signature = Some(
+        human_money_core::models::voucher_standard_definition::SignatureBlock {
+            signature: bs58::encode(signature.to_bytes()).into_string(),
+        },
+    );
+    toml::to_string(&definition).expect("standard TOML serialization must succeed")
 }
 
 /// Voucher state WITHOUT `collateral` and WITHOUT `valid_until`: exactly the
@@ -328,7 +330,7 @@ fn tx_state_without_sender() -> serde_json::Value {
 fn finding01_bracket_inequality_over_absent_voucher_field_must_fail_closed() {
     let voucher = voucher_state_minimal();
 
-    let result = DynamicPolicyEngine::evaluate_rule("Voucher['valid_until'] != ''", &voucher, None);
+    let result = DynamicPolicyEngine::evaluate_rule("Voucher['valid_until'] != ''", &voucher);
 
     assert!(
         !matches!(result, Ok(true)),
@@ -345,19 +347,18 @@ fn finding01_bracket_inequality_over_absent_voucher_field_must_fail_closed() {
 /// attacker omitted `sender_id` entirely.
 #[test]
 fn finding01_bracket_sender_disclosure_rule_bypass_by_omission() {
-    let voucher = voucher_state_minimal();
-    let tx = tx_state_without_sender();
+    let mut voucher = voucher_state_minimal();
+    voucher["transactions"] = json!([tx_state_without_sender()]);
 
     let result = DynamicPolicyEngine::evaluate_rule(
-        "Transaction['sender_id'] != 'did:key:EVIL'",
+        "Voucher.transactions[0]['sender_id'] != 'did:key:EVIL'",
         &voucher,
-        Some(&tx),
     );
 
     assert!(
         !matches!(result, Ok(true)),
         "AUDIT-M03-001 FAIL-OPEN: disclosure rule \
-         \"Transaction['sender_id'] != 'did:key:EVIL'\" passed although 'sender_id' \
+         \"Voucher.transactions[0]['sender_id'] != 'did:key:EVIL'\" passed although 'sender_id' \
          is absent (Null vs String inequality -> true). Expected: Err(...) \
          (fail-closed). Got: {:?}",
         result
@@ -372,7 +373,6 @@ fn finding01_logical_not_over_bracket_accessed_absent_field_must_fail_closed() {
     let result = DynamicPolicyEngine::evaluate_rule(
         "!(Voucher['collateral'] == 'forbidden_collateral_object')",
         &voucher,
-        None,
     );
 
     assert!(
@@ -390,7 +390,7 @@ fn finding01_out_of_bounds_index_null_propagation_must_fail_closed() {
     let voucher = voucher_state_minimal();
 
     let result =
-        DynamicPolicyEngine::evaluate_rule("Voucher.nominal_value.unit[999] != ''", &voucher, None);
+        DynamicPolicyEngine::evaluate_rule("Voucher.nominal_value.unit[999] != ''", &voucher);
 
     assert!(
         !matches!(result, Ok(true)),
@@ -414,7 +414,6 @@ fn finding02_check_decimals_negative_scale_limit_must_not_pass() {
     let result = DynamicPolicyEngine::evaluate_rule(
         "check_decimals(Voucher.nominal_value.amount, -1)",
         &voucher,
-        None,
     );
 
     assert!(
@@ -440,7 +439,7 @@ fn tx_state_with_amount(amount: &str) -> serde_json::Value {
     })
 }
 
-/// Maximum-limit form: `Transaction.amount < '9'` with amount "15".
+/// Maximum-limit form: `Voucher.transactions[0].amount < '9'` with amount "15".
 /// Lexicographically "15" < "9" (byte '1' < '9') -> interpreter returns
 /// `Ok(true)` although 15 violates the maximum 9.
 /// SECURE INVARIANT: an ordering predicate over string-typed decimal amounts
@@ -448,15 +447,15 @@ fn tx_state_with_amount(amount: &str) -> serde_json::Value {
 /// must fail closed (Err) instead of trusting byte-wise ordering.
 #[test]
 fn finding03_max_limit_over_string_amount_must_not_pass_for_violating_value() {
-    let voucher = voucher_state_minimal();
-    let tx = tx_state_with_amount("15");
+    let mut voucher = voucher_state_minimal();
+    voucher["transactions"] = json!([tx_state_with_amount("15")]);
 
     let result =
-        DynamicPolicyEngine::evaluate_rule("Transaction.amount < '9'", &voucher, Some(&tx));
+        DynamicPolicyEngine::evaluate_rule("Voucher.transactions[0].amount < '9'", &voucher);
 
     assert!(
         !matches!(result, Ok(true)),
-        "AUDIT-M03-003 FAIL-OPEN: magnitude limit \"Transaction.amount < '9'\" was \
+        "AUDIT-M03-003 FAIL-OPEN: magnitude limit \"Voucher.transactions[0].amount < '9'\" was \
          satisfied by amount \"15\" because cel-interpreter compares two strings \
          LEXICOGRAPHICALLY ('1' < '9'). A transfer exceeding the limit passes \
          validation. Expected: Err(...) (fail-closed). Got: {:?}",
@@ -464,19 +463,19 @@ fn finding03_max_limit_over_string_amount_must_not_pass_for_violating_value() {
     );
 }
 
-/// Minimum-limit form: `Transaction.amount >= '15'` with amount "9".
+/// Minimum-limit form: `Voucher.transactions[0].amount >= '15'` with amount "9".
 /// Lexicographically "9" > "15" -> Ok(true) although 9 is below the minimum.
 #[test]
 fn finding03_min_limit_over_string_amount_must_not_pass_for_violating_value() {
-    let voucher = voucher_state_minimal();
-    let tx = tx_state_with_amount("9");
+    let mut voucher = voucher_state_minimal();
+    voucher["transactions"] = json!([tx_state_with_amount("9")]);
 
     let result =
-        DynamicPolicyEngine::evaluate_rule("Transaction.amount >= '15'", &voucher, Some(&tx));
+        DynamicPolicyEngine::evaluate_rule("Voucher.transactions[0].amount >= '15'", &voucher);
 
     assert!(
         !matches!(result, Ok(true)),
-        "AUDIT-M03-003 FAIL-OPEN: minimum limit \"Transaction.amount >= '15'\" was \
+        "AUDIT-M03-003 FAIL-OPEN: minimum limit \"Voucher.transactions[0].amount >= '15'\" was \
          satisfied by amount \"9\" due to lexicographic string comparison \
          ('9' > '1'). Expected: Err(...) (fail-closed). Got: {:?}",
         result
@@ -613,7 +612,7 @@ fn control_u64_max_value_preserved_exactly_without_float_detour() {
     let voucher = json!({ "big": 18_446_744_073_709_551_615u64 });
 
     let result =
-        DynamicPolicyEngine::evaluate_rule("Voucher.big == 18446744073709551615u", &voucher, None);
+        DynamicPolicyEngine::evaluate_rule("Voucher.big == 18446744073709551615u", &voucher);
 
     assert_eq!(
         result,
@@ -625,7 +624,7 @@ fn control_u64_max_value_preserved_exactly_without_float_detour() {
 
     // Off-by-one must be distinguished: exactness, not approximate equality.
     let result_off_by_one =
-        DynamicPolicyEngine::evaluate_rule("Voucher.big == 18446744073709551614u", &voucher, None);
+        DynamicPolicyEngine::evaluate_rule("Voucher.big == 18446744073709551614u", &voucher);
     assert_eq!(
         result_off_by_one,
         Ok(false),
@@ -643,12 +642,11 @@ fn control_cross_type_uint_vs_int_comparison_is_exact() {
 
     // u64::MAX > i64::MAX must hold exactly (no f64 collapse, which would
     // render both sides equal).
-    let greater =
-        DynamicPolicyEngine::evaluate_rule("Voucher.big > 9223372036854775807", &voucher, None);
+    let greater = DynamicPolicyEngine::evaluate_rule("Voucher.big > 9223372036854775807", &voucher);
     assert_eq!(greater, Ok(true), "UInt-vs-Int boundary comparison broke");
 
     let equal_wrongly =
-        DynamicPolicyEngine::evaluate_rule("Voucher.big == 9223372036854775807", &voucher, None);
+        DynamicPolicyEngine::evaluate_rule("Voucher.big == 9223372036854775807", &voucher);
     assert_eq!(
         equal_wrongly,
         Ok(false),
@@ -662,7 +660,7 @@ fn control_cross_type_uint_vs_int_comparison_is_exact() {
 fn control_fractional_json_numbers_map_to_cel_float_deterministically() {
     let voucher = json!({ "ratio": 2.5 });
 
-    let result = DynamicPolicyEngine::evaluate_rule("Voucher.ratio == 2.5", &voucher, None);
+    let result = DynamicPolicyEngine::evaluate_rule("Voucher.ratio == 2.5", &voucher);
     assert_eq!(result, Ok(true), "Fractional mapping to CEL Float broke");
 }
 
@@ -676,20 +674,15 @@ fn control_fractional_json_numbers_map_to_cel_float_deterministically() {
 /// ASYMMETRY between dot and bracket resolution that Finding 01 exploits.
 #[test]
 fn control_dot_access_over_missing_fields_already_fails_closed() {
-    let voucher = voucher_state_minimal();
-    let tx = tx_state_without_sender();
+    let mut voucher = voucher_state_minimal();
+    voucher["transactions"] = json!([tx_state_without_sender()]);
 
     for expr in [
         "Voucher.valid_until != ''",
         "Voucher.collateral.type != 'unbacked'",
-        "Transaction.sender_id != 'did:key:EVIL'",
+        "Voucher.transactions[0].sender_id != 'did:key:EVIL'",
     ] {
-        let tx_ref = if expr.starts_with("Transaction") {
-            Some(&tx)
-        } else {
-            None
-        };
-        let result = DynamicPolicyEngine::evaluate_rule(expr, &voucher, tx_ref);
+        let result = DynamicPolicyEngine::evaluate_rule(expr, &voucher);
         assert!(
             matches!(result, Err(PolicyEngineError::EvaluationError(_))),
             "Dot access over a missing field unexpectedly did NOT fail closed: \
@@ -706,11 +699,7 @@ fn control_positive_rules_over_present_fields_remain_passable() {
     let voucher = voucher_state_minimal();
 
     assert_eq!(
-        DynamicPolicyEngine::evaluate_rule(
-            "Voucher.nominal_value.unit == 'Minuto'",
-            &voucher,
-            None
-        ),
+        DynamicPolicyEngine::evaluate_rule("Voucher.nominal_value.unit == 'Minuto'", &voucher,),
         Ok(true),
         "Legitimate dot rule over a present field broke"
     );
@@ -718,13 +707,12 @@ fn control_positive_rules_over_present_fields_remain_passable() {
         DynamicPolicyEngine::evaluate_rule(
             "Voucher['nominal_value']['unit'] == 'Minuto'",
             &voucher,
-            None
         ),
         Ok(true),
         "Legitimate bracket rule over a present field broke"
     );
     assert_eq!(
-        DynamicPolicyEngine::evaluate_rule("Voucher.nominal_value.amount != ''", &voucher, None),
+        DynamicPolicyEngine::evaluate_rule("Voucher.nominal_value.amount != ''", &voucher),
         Ok(true),
         "Negated rule over a PRESENT field must still legitimately pass"
     );
@@ -732,7 +720,6 @@ fn control_positive_rules_over_present_fields_remain_passable() {
         DynamicPolicyEngine::evaluate_rule(
             "check_decimals(Voucher.nominal_value.amount, 3)",
             &voucher,
-            None
         ),
         Ok(true),
         "Valid check_decimals usage broke"
@@ -741,7 +728,6 @@ fn control_positive_rules_over_present_fields_remain_passable() {
         DynamicPolicyEngine::evaluate_rule(
             "check_decimals(Voucher.nominal_value.amount, 2)",
             &voucher,
-            None
         ),
         Ok(false),
         "check_decimals must keep rejecting excessive decimals"
@@ -755,7 +741,7 @@ fn control_ordering_comparison_over_missing_field_already_fails_closed() {
     let voucher = voucher_state_minimal();
 
     let result =
-        DynamicPolicyEngine::evaluate_rule("Voucher['valid_until'] > '2020-01-01'", &voucher, None);
+        DynamicPolicyEngine::evaluate_rule("Voucher['valid_until'] > '2020-01-01'", &voucher);
 
     assert!(
         matches!(result, Err(PolicyEngineError::EvaluationError(_))),
@@ -764,17 +750,13 @@ fn control_ordering_comparison_over_missing_field_already_fails_closed() {
     );
 }
 
-/// A rule referencing a COMPLETELY UNBOUND context variable (`Transaction` not
-/// registered because transaction_state was None) already fails closed today.
+/// A rule referencing an unbound root variable (`Transaction`, removed in S03-F6)
+/// fails closed cleanly.
 #[test]
 fn control_unbound_context_variable_still_fails_closed() {
     let voucher = voucher_state_minimal();
 
-    let result = DynamicPolicyEngine::evaluate_rule(
-        "Transaction.amount <= '100'",
-        &voucher,
-        None, // Transaction intentionally not provided
-    );
+    let result = DynamicPolicyEngine::evaluate_rule("Transaction.amount <= '100'", &voucher);
 
     assert!(
         matches!(result, Err(PolicyEngineError::EvaluationError(_))),
@@ -792,12 +774,12 @@ fn control_numeric_ordering_predicates_remain_functional() {
     let voucher_one_sig = voucher_state_minimal(); // signatures.len() == 1
 
     assert_eq!(
-        DynamicPolicyEngine::evaluate_rule("size(Voucher.signatures) < 2", &voucher_one_sig, None),
+        DynamicPolicyEngine::evaluate_rule("size(Voucher.signatures) < 2", &voucher_one_sig),
         Ok(true),
         "Numeric `<` over sizes must keep evaluating normally"
     );
     assert_eq!(
-        DynamicPolicyEngine::evaluate_rule("size(Voucher.signatures) <= 0", &voucher_one_sig, None),
+        DynamicPolicyEngine::evaluate_rule("size(Voucher.signatures) <= 0", &voucher_one_sig),
         Ok(false),
         "Numeric `<=` must keep correctly rejecting"
     );
@@ -819,7 +801,7 @@ fn finding05_deeply_nested_expression_must_err_not_abort() {
     // Comfortably inside the measured crash zone (> 16).
     let expression = format!("{}1{}", "(".repeat(64), ")".repeat(64));
 
-    let result = DynamicPolicyEngine::evaluate_rule(&expression, &voucher, None);
+    let result = DynamicPolicyEngine::evaluate_rule(&expression, &voucher);
 
     assert!(
         matches!(result, Err(PolicyEngineError::CompilationError(_))),
@@ -846,8 +828,7 @@ fn finding05_comprehension_over_large_array_must_respect_iteration_budget() {
     let big_items: Vec<serde_json::Value> = std::iter::repeat_n(json!({ "x": 1 }), 5_000).collect();
     let voucher = json!({ "items": big_items });
 
-    let result =
-        DynamicPolicyEngine::evaluate_rule("Voucher.items.all(i, i.x == 1)", &voucher, None);
+    let result = DynamicPolicyEngine::evaluate_rule("Voucher.items.all(i, i.x == 1)", &voucher);
 
     assert!(
         matches!(result, Err(PolicyEngineError::EvaluationError(_))),
@@ -927,7 +908,7 @@ use human_money_core::services::voucher_validation::verify_standard_identity;
 fn finding07_comprehension_over_non_array_range_must_err_not_panic() {
     // Trigger A: pure literal range — no voucher state required at all.
     let literal_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        DynamicPolicyEngine::evaluate_rule("'abc'.all(x, x == 'a')", &json!({}), None)
+        DynamicPolicyEngine::evaluate_rule("'abc'.all(x, x == 'a')", &json!({}))
     }));
 
     match literal_result {
@@ -955,11 +936,7 @@ fn finding07_comprehension_over_non_array_range_must_err_not_panic() {
     // plain String field present in essentially every real-world standard.
     let voucher = voucher_state_minimal();
     let state_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        DynamicPolicyEngine::evaluate_rule(
-            "Voucher.nominal_value.unit.all(c, c == 'M')",
-            &voucher,
-            None,
-        )
+        DynamicPolicyEngine::evaluate_rule("Voucher.nominal_value.unit.all(c, c == 'M')", &voucher)
     }));
 
     match state_result {
@@ -1045,7 +1022,7 @@ fn finding08_map_literal_comprehension_must_be_deterministic_or_fail_closed() {
     let mut saw_false = false;
 
     for _ in 0..64 {
-        match DynamicPolicyEngine::evaluate_rule(RULE, &empty_state, None) {
+        match DynamicPolicyEngine::evaluate_rule(RULE, &empty_state) {
             // Uniform fail-closed rejection is an ACCEPTABLE remediated outcome;
             // only MIXED boolean verdicts prove non-determinism.
             Err(_) => {}
@@ -1077,7 +1054,6 @@ fn control_array_comprehensions_remain_functional() {
         DynamicPolicyEngine::evaluate_rule(
             "Voucher.signatures.all(s, s.role == 'creator')",
             &voucher,
-            None
         ),
         Ok(true),
         "Legitimate all() over an array range broke after M03-007/-008 remediation"
@@ -1086,7 +1062,6 @@ fn control_array_comprehensions_remain_functional() {
         DynamicPolicyEngine::evaluate_rule(
             "Voucher.signatures.exists(s, s.role == 'guarantor')",
             &voucher,
-            None
         ),
         Ok(false),
         "Legitimate exists() over an array range broke after M03-007/-008 remediation"

@@ -27,7 +27,8 @@ fn main() {
     let (public_key, signing_key) = crypto::generate_ed25519_keypair_for_tests(Some(mnemonic));
     let issuer_id = crypto::create_user_id(&public_key, Some("issuer")).unwrap();
 
-    // Clear signature block for canonicalization
+    // Bind issuer_id inside [immutable.identity] and clear signature block for canonicalization
+    standard.immutable.identity.issuer_id = issuer_id;
     standard.signature = None;
 
     // Canonicalize and hash
@@ -39,7 +40,6 @@ fn main() {
 
     // Create new signature block
     standard.signature = Some(SignatureBlock {
-        issuer_id,
         signature: bs58::encode(signature.to_bytes()).into_string(),
     });
 

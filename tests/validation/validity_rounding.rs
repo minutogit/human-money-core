@@ -19,7 +19,7 @@ fn test_validation_accepts_valid_voucher_with_rounded_max_duration_yearly() {
         // Default validity duration is 5 years
         s.mutable.app_config.default_validity_duration = Some("P5Y".to_string());
         // Rounding rule: round up to end of calendar year (P1Y)
-        s.mutable.app_config.round_up_validity_to = Some("P1Y".to_string());
+        s.immutable.issuance.round_up_validity_to = Some("P1Y".to_string());
     });
 
     let creator_identity = &ACTORS.alice;
@@ -73,7 +73,7 @@ fn test_validation_accepts_quarterly_and_half_year_rounding() {
             s.immutable.issuance.validity_duration_range =
                 vec!["P1Y".to_string(), "P3Y".to_string()];
             s.mutable.app_config.default_validity_duration = Some("P3Y".to_string());
-            s.mutable.app_config.round_up_validity_to = Some(rounding_rule.to_string());
+            s.immutable.issuance.round_up_validity_to = Some(rounding_rule.to_string());
         });
 
         let voucher_data = NewVoucherData {
@@ -118,7 +118,7 @@ fn test_validation_accepts_quarterly_and_half_year_rounding() {
 fn test_validation_rejects_voucher_exceeding_rounded_max_duration() {
     let (custom_standard, standard_hash) = create_custom_standard(&MINUTO_STANDARD.0, |s| {
         s.immutable.issuance.validity_duration_range = vec!["P1Y".to_string(), "P5Y".to_string()];
-        s.mutable.app_config.round_up_validity_to = Some("P1Y".to_string());
+        s.immutable.issuance.round_up_validity_to = Some("P1Y".to_string());
     });
 
     let creator_identity = &ACTORS.alice;

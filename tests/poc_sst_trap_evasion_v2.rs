@@ -436,7 +436,9 @@ fn historical_junk_shard_must_not_evade_attribution_through_a_sockpuppet() {
         ..Default::default()
     };
     let mut registry = StandardRegistry::new();
-    registry.insert(standard.immutable.identity.uuid.clone(), standard.clone());
+    registry
+        .insert(standard.immutable.identity.uuid.clone(), standard.clone())
+        .unwrap();
     let accepted =
         ValidationPipeline::validate_incoming_bundle(&bundle, victim, &registry, None, 0, false)
             .is_ok();
@@ -688,7 +690,9 @@ fn stealth_history_keeps_prior_senders_and_receipts_private() {
         ..Default::default()
     };
     let mut registry = StandardRegistry::new();
-    registry.insert(standard.immutable.identity.uuid.clone(), standard.clone());
+    registry
+        .insert(standard.immutable.identity.uuid.clone(), standard.clone())
+        .unwrap();
     ValidationPipeline::validate_incoming_bundle(&bundle, david, &registry, None, 0, false)
         .unwrap();
 }

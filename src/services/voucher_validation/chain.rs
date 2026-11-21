@@ -1,9 +1,3 @@
-#![allow(
-    clippy::manual_filter,
-    clippy::get_first,
-    clippy::if_same_then_else,
-    clippy::collapsible_if
-)]
 use crate::error::{ValidationError, VoucherCoreError};
 use crate::models::voucher::{Transaction, Voucher};
 use crate::models::voucher_standard_definition::{PrivacyMode, VoucherStandardDefinition};
@@ -221,7 +215,7 @@ pub fn verify_transactions(
         }
     }
 
-    let init_tx = voucher.transactions.get(0).ok_or_else(|| {
+    let init_tx = voucher.transactions.first().ok_or_else(|| {
         VoucherCoreError::Validation(ValidationError::InvalidTransaction(
             "Transaction list is empty.".to_string(),
         ))
@@ -558,11 +552,7 @@ pub fn verify_transactions(
             } else if Some(&my_revealed_pub_hash) == prev_tx.change_ephemeral_pub_hash.as_ref() {
                 Decimal::from_str(prev_tx.sender_remaining_amount.as_deref().unwrap_or("0"))?
             } else {
-                if tx.t_type == "init" {
-                    Decimal::ZERO
-                } else {
-                    Decimal::ZERO
-                }
+                Decimal::ZERO
             }
         };
 

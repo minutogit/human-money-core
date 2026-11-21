@@ -202,7 +202,7 @@ pub fn create_voucher_for_manipulation(
         crate::services::utils::add_iso8601_duration(creation_dt.into(), duration_str)
             .expect("Failed to calculate validity in test helper");
 
-    if let Some(rule) = &standard.mutable.app_config.round_up_validity_to
+    if let Some(rule) = &standard.immutable.issuance.round_up_validity_to
         && let Ok(rounded) = crate::services::utils::round_up_date(valid_until_dt, rule)
     {
         valid_until_dt = rounded;

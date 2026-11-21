@@ -14,7 +14,7 @@
 //! 3. Privacy-Modus & Empfänger-Identität (`validate_privacy_mode` + `verify_incoming_voucher_security` recipient/privacy-guard checks)
 //! 4. SST-Witness & Shard-Struktur (`verify_sst_witness` & `validate_shard_structure`)
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::error::{StandardDefinitionError, ValidationError, VoucherCoreError};
 use crate::models::profile::{TransactionBundle, UserIdentity};
@@ -29,21 +29,13 @@ use crate::services::utils::verify_not_far_in_future;
 
 /// Pure lookup/cache for verified standards per call or batch.
 ///
-/// Constructed **once** per incoming bundle from the caller-supplied
-/// `HashMap<uuid, toml>` via [`StandardRegistry::from_toml_map`] — each TOML
-/// is deserialized and its issuer signature verified **exactly once** per
-/// distinct `uuid` in the batch. Subsequent per-voucher lookups reuse the
-/// cached `VoucherStandardDefinition` without re-parsing or re-verifying.
-///
-/// For call sites that already hold verified definitions (e.g.
-/// `Wallet::process_encrypted_transaction_bundle`'s
-/// `HashMap<String, VoucherStandardDefinition>`), use
-/// [`StandardRegistry::from_verified_map`] / [`StandardRegistry::from_verified_ref`]
-/// which wraps the map without re-verification.
+/// Constructed from a caller-supplied `HashMap<uuid, toml>` via
+/// [`StandardRegistry::from_toml_map`] or from parsed definitions via
+/// [`StandardRegistry::from_definitions`] — every entry is UUID-matched,
+/// invariant-checked, and issuer-signature verified upon ingest.
 #[derive(Debug, Clone, Default)]
 pub struct StandardRegistry {
     verified: HashMap<String, VoucherStandardDefinition>,
-    verified_on_ingest: bool,
 }
 
 impl StandardRegistry {
@@ -51,7 +43,6 @@ impl StandardRegistry {
     pub fn new() -> Self {
         Self {
             verified: HashMap::new(),
-            verified_on_ingest: false,
         }
     }
 
@@ -72,28 +63,21 @@ impl StandardRegistry {
             }
             verified.insert(uuid.clone(), def);
         }
-        Ok(Self {
-            verified,
-            verified_on_ingest: true,
-        })
+        Ok(Self { verified })
     }
 
-    /// Wraps an already-verified map (cloned) without re-parsing; usage-time
-    /// signature and invariant verification is still enforced once per used UUID.
-    pub fn from_verified_map(map: HashMap<String, VoucherStandardDefinition>) -> Self {
-        Self {
-            verified: map,
-            verified_on_ingest: false,
+    /// Builds a registry from an in-memory map of standard definitions, enforcing
+    /// UUID consistency, structural invariants, and valid issuer signatures on ingest.
+    pub fn from_definitions(
+        map: &HashMap<String, VoucherStandardDefinition>,
+    ) -> Result<Self, VoucherCoreError> {
+        let mut registry = Self {
+            verified: HashMap::with_capacity(map.len()),
+        };
+        for (uuid, def) in map {
+            registry.insert(uuid.clone(), def.clone())?;
         }
-    }
-
-    /// Wraps a reference to an already-verified map (cloned) without re-parsing;
-    /// usage-time signature and invariant verification is still enforced once per used UUID.
-    pub fn from_verified_ref(map: &HashMap<String, VoucherStandardDefinition>) -> Self {
-        Self {
-            verified: map.clone(),
-            verified_on_ingest: false,
-        }
+        Ok(registry)
     }
 
     /// Returns the verified definition for `uuid`, if present.
@@ -101,10 +85,28 @@ impl StandardRegistry {
         self.verified.get(uuid)
     }
 
-    /// Inserts a definition and marks the registry for usage-time verification.
-    pub fn insert(&mut self, uuid: String, def: VoucherStandardDefinition) {
+    /// Validates UUID consistency, structural invariants, and issuer signature
+    /// before inserting a standard definition into the registry.
+    pub fn insert(
+        &mut self,
+        uuid: String,
+        def: VoucherStandardDefinition,
+    ) -> Result<(), VoucherCoreError> {
+        if def.immutable.identity.uuid != uuid {
+            return Err(ValidationError::StandardUuidMismatch {
+                expected: uuid,
+                found: def.immutable.identity.uuid,
+            }
+            .into());
+        }
+        def.validate_invariants()?;
+        if !def.verify_signature()? {
+            return Err(VoucherCoreError::Standard(
+                StandardDefinitionError::InvalidSignature,
+            ));
+        }
         self.verified.insert(uuid, def);
-        self.verified_on_ingest = false;
+        Ok(())
     }
 
     /// Number of cached standards.
@@ -168,8 +170,8 @@ impl ValidationPipeline {
     ///
     /// Checks per voucher:
     /// - standard existence & `StandardNotFound`
-    /// - `StandardUuidMismatch` / `StandardHashMismatch` (signature is trusted
-    ///   via `registry` — no per-voucher re-verification)
+    /// - `StandardUuidMismatch` / `StandardHashMismatch` (signature is verified
+    ///   upon ingest into `StandardRegistry` — no per-voucher re-verification)
     /// - nominal unit, voucher hash, anti-spoofing, date order, validity
     ///   duration, transaction types, custom CEL rules, and additional
     ///   signatures (all `ValidationError::*`).
@@ -177,7 +179,6 @@ impl ValidationPipeline {
         bundle: &TransactionBundle,
         registry: &StandardRegistry,
     ) -> Result<(), VoucherCoreError> {
-        let mut verified_uuids: HashSet<&str> = HashSet::new();
         for voucher in &bundle.vouchers {
             let uuid = &voucher.voucher_standard.uuid;
             let std = registry.get(uuid).ok_or_else(|| {
@@ -186,16 +187,7 @@ impl ValidationPipeline {
                 })
             })?;
 
-            if !registry.verified_on_ingest && verified_uuids.insert(uuid.as_str()) {
-                std.validate_invariants()?;
-                if !std.verify_signature()? {
-                    return Err(VoucherCoreError::Standard(
-                        StandardDefinitionError::InvalidSignature,
-                    ));
-                }
-            }
-
-            // Standard identity (signature verified on ingest or once per UUID above)
+            // Standard identity (signature and invariants already verified upon registry ingest)
             if voucher.voucher_standard.uuid != std.immutable.identity.uuid {
                 return Err(ValidationError::StandardUuidMismatch {
                     expected: std.immutable.identity.uuid.clone(),
