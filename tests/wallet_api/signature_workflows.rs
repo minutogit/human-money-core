@@ -100,6 +100,7 @@ fn api_wallet_full_signature_workflow() {
             &alice.identity,
             &local_id,
             ContainerConfig::TargetDid(bob.identity.user_id.clone(), PrivacyMode::TrialDecryption),
+            None,
         )
         .unwrap();
     let request_file_path: PathBuf = temp_dir.path().join("request.secure");
@@ -108,7 +109,9 @@ fn api_wallet_full_signature_workflow() {
     let received_request_bytes = fs::read(&request_file_path).unwrap();
     let container: SecureContainer = serde_json::from_slice(&received_request_bytes).unwrap();
     let decrypted_payload = container.open(Some(&bob.identity), None).unwrap();
-    let voucher_from_alice: Voucher = serde_json::from_slice(&decrypted_payload).unwrap();
+    let request_bundle: human_money_core::SigningRequestBundle =
+        serde_json::from_slice(&decrypted_payload).unwrap();
+    let voucher_from_alice: Voucher = request_bundle.voucher;
 
     let guarantor_metadata = VoucherSignature {
         role: "guarantor".to_string(),
@@ -175,6 +178,7 @@ fn api_wallet_signature_fail_wrong_recipient() {
             &alice.identity,
             &local_id,
             ContainerConfig::TargetDid(bob.identity.user_id.clone(), PrivacyMode::TrialDecryption),
+            None,
         )
         .unwrap();
 
@@ -326,6 +330,7 @@ fn api_wallet_signature_fail_wrong_payload_type() {
                 alice.identity.user_id.clone(),
                 PrivacyMode::TrialDecryption,
             ),
+            None,
         )
         .unwrap();
 
@@ -404,6 +409,7 @@ fn api_app_service_full_signature_workflow() {
         .create_signing_request_bundle(
             &local_id,
             ContainerConfig::TargetDid(id_guarantor.clone(), PrivacyMode::TrialDecryption),
+            None,
             Some(password),
         )
         .unwrap();
@@ -501,6 +507,7 @@ fn api_wallet_signature_roundtrip_minuto_required() {
             &alice.identity,
             &voucher_id,
             ContainerConfig::TargetDid(bob.identity.user_id.clone(), PrivacyMode::TrialDecryption),
+            None,
         )
         .unwrap();
 
@@ -656,6 +663,7 @@ fn test_full_guarantor_workflow_via_app_service() {
         .create_signing_request_bundle(
             &local_id,
             ContainerConfig::TargetDid(g1_id.clone(), PrivacyMode::TrialDecryption),
+            None,
             Some(password),
         )
         .expect("Failed to create signing request for G1");
@@ -712,6 +720,7 @@ fn test_full_guarantor_workflow_via_app_service() {
         .create_signing_request_bundle(
             &local_id,
             ContainerConfig::TargetDid(g2_id.clone(), PrivacyMode::TrialDecryption),
+            None,
             Some(password),
         )
         .expect("Failed to create signing request for G2");
@@ -824,6 +833,7 @@ fn api_wallet_signature_roundtrip_silver_optional() {
             &alice.identity,
             &voucher_id,
             ContainerConfig::TargetDid(bob.identity.user_id.clone(), PrivacyMode::TrialDecryption),
+            None,
         )
         .unwrap();
 
@@ -927,6 +937,7 @@ fn api_app_service_symmetric_signature_workflow() {
         .create_signing_request_bundle(
             &local_id,
             ContainerConfig::Password(container_password.to_string()),
+            None,
             Some(wallet_password),
         )
         .unwrap();
@@ -948,8 +959,9 @@ fn api_app_service_symmetric_signature_workflow() {
         .open(Some(guarantor_identity), Some(container_password))
         .expect("Symmetric container opening failed");
 
-    let voucher_to_sign: human_money_core::models::voucher::Voucher =
+    let request_bundle: human_money_core::SigningRequestBundle =
         serde_json::from_slice(&opened_payload).unwrap();
+    let voucher_to_sign = request_bundle.voucher;
 
     // 4. Guarantor creates a response also encrypted with the same PASSWORD
     let response_bytes = service_guarantor
@@ -1015,6 +1027,7 @@ fn test_remove_signature_success_incomplete_state() {
             &alice.identity,
             &voucher_id,
             ContainerConfig::TargetDid(bob.identity.user_id.clone(), PrivacyMode::TrialDecryption),
+            None,
         )
         .unwrap();
 
@@ -1104,6 +1117,7 @@ fn test_remove_signature_fails_active_state() {
                 &alice.identity,
                 &voucher_id,
                 ContainerConfig::TargetDid(signer.user_id.clone(), PrivacyMode::TrialDecryption),
+                None,
             )
             .unwrap();
 
@@ -1139,6 +1153,7 @@ fn test_remove_signature_fails_active_state() {
             &alice.identity,
             &voucher_id,
             ContainerConfig::TargetDid(bob.identity.user_id.clone(), PrivacyMode::TrialDecryption),
+            None,
         )
         .unwrap();
 
@@ -1235,6 +1250,7 @@ fn test_remove_signature_triggers_status_downgrade() {
                 &alice.identity,
                 &voucher_id,
                 ContainerConfig::TargetDid(signer.user_id.clone(), PrivacyMode::TrialDecryption),
+                None,
             )
             .unwrap();
 

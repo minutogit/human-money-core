@@ -2037,12 +2037,19 @@ impl Wallet {
 impl Wallet {
     /// Creates a `SecureContainer` to send a voucher for signing.
     ///
+    /// Creates an encrypted `SecureContainer` (`PayloadType::VoucherForSigning`) carrying
+    /// a canonical [`SigningRequestBundle`] with the voucher and, for anchored vouchers
+    /// (`layer2_anchor.is_some()`), the verified local `AnchorManifest` and optional opaque
+    /// `anchor_delegations_json` sidecar.
+    ///
     /// This function does not modify wallet state. It only serves to package a request.
     ///
     /// # Arguments
     /// * `identity` - The identity of the requesting voucher owner.
     /// * `local_instance_id` - The ID of the voucher in the local `voucher_store`.
     /// * `config` - The encryption configuration (TargetDid, Password, or Cleartext).
+    /// * `anchor_delegations_json` - Optional opaque JSON array of signed server delegations
+    ///   (must be `None`/empty for `N=0` unanchored vouchers and `<= 65_536` bytes).
     ///
     /// # Returns
     /// The serialized bytes of the `SecureContainer`.
@@ -2051,6 +2058,7 @@ impl Wallet {
         identity: &UserIdentity,
         local_instance_id: &str,
         config: ContainerConfig,
+        anchor_delegations_json: Option<&str>,
     ) -> Result<Vec<u8>, VoucherCoreError> {
         let instance = self.voucher_store.vouchers.get(local_instance_id).ok_or(
             VoucherCoreError::VoucherNotFound(local_instance_id.to_string()),
@@ -2064,7 +2072,46 @@ impl Wallet {
         ) {
             return Err(VoucherCoreError::VoucherNotActive(instance.status.clone()));
         }
-        let payload = to_canonical_json(&instance.voucher)?;
+
+        let delegations =
+            crate::models::signature::normalize_anchor_delegations_json(anchor_delegations_json)?;
+
+        let (anchor_manifest, anchor_delegations_json) = match instance.voucher.layer2_anchor {
+            None => {
+                if delegations.is_some() {
+                    return Err(VoucherCoreError::Validation(
+                        ValidationError::InvalidTransaction(
+                            "Cannot attach anchor_delegations_json to an unanchored (N=0) voucher"
+                                .to_string(),
+                        ),
+                    ));
+                }
+                (None, None)
+            }
+            Some(aid) => {
+                let manifest = match self.profile.l2_anchor_manifests.get(&hex::encode(aid)) {
+                    Some(m) => {
+                        m.verify_anchor_id(&aid).map_err(|e| {
+                            VoucherCoreError::Validation(ValidationError::InvalidTransaction(
+                                format!("Local anchor manifest failed verify_anchor_id: {}", e),
+                            ))
+                        })?;
+                        Some(m.clone())
+                    }
+                    None => None,
+                };
+                (manifest, delegations)
+            }
+        };
+
+        let mut bundle = crate::models::signature::SigningRequestBundle {
+            voucher: instance.voucher.clone(),
+            anchor_manifest,
+            anchor_delegations_json,
+        };
+        bundle.validate_and_normalize()?;
+
+        let payload = to_canonical_json(&bundle)?;
 
         let container = SecureContainer::seal(
             identity,

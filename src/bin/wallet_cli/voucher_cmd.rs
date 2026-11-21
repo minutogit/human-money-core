@@ -715,7 +715,7 @@ pub fn handle_sign(ctx: &CliContext, cmd: SignCommand) -> Result<()> {
             };
 
             let bytes = app
-                .create_signing_request_bundle(&local_instance_id, config, Some(&pwd))
+                .create_signing_request_bundle(&local_instance_id, config, None, Some(&pwd))
                 .with_context(|| {
                     format!(
                         "Failed to create signing request for voucher '{}'",
@@ -757,11 +757,12 @@ pub fn handle_sign(ctx: &CliContext, cmd: SignCommand) -> Result<()> {
                 format!("Failed to read input container from '{}'", input.display())
             })?;
 
-            let voucher = app
+            let bundle = app
                 .open_voucher_signing_request(&bytes, container_password.as_deref())
                 .with_context(|| {
                     format!("Failed to open signing request from '{}'", input.display())
                 })?;
+            let voucher = bundle.voucher;
 
             ctx.output(&voucher, |v| {
                 println!("Voucher Signing Request:");
@@ -812,11 +813,12 @@ pub fn handle_sign(ctx: &CliContext, cmd: SignCommand) -> Result<()> {
             let req_bytes = fs::read(&input)
                 .with_context(|| format!("Failed to read request file '{}'", input.display()))?;
 
-            let voucher = app
+            let bundle = app
                 .open_voucher_signing_request(&req_bytes, container_password.as_deref())
                 .with_context(|| {
                     format!("Failed to open signing request from '{}'", input.display())
                 })?;
+            let voucher = bundle.voucher;
 
             let creator_did = voucher
                 .creator_profile

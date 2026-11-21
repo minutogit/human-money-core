@@ -1503,6 +1503,7 @@ async fn g3_06_offline_dead_anchor_partial_claim_return_and_sst_v4_exposure() {
                 bob_id.clone(),
                 human_money_core::models::secure_container::PrivacyMode::TrialDecryption,
             ),
+            None,
             Some(pw),
         )
         .unwrap();
@@ -1511,7 +1512,7 @@ async fn g3_06_offline_dead_anchor_partial_claim_return_and_sst_v4_exposure() {
         .unwrap();
     let detached = bob_g
         .create_detached_signature_response_bundle(
-            &opened_req,
+            &opened_req.voucher,
             "guarantor",
             false,
             human_money_core::models::secure_container::ContainerConfig::TargetDid(

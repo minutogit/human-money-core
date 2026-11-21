@@ -518,12 +518,14 @@ fn execute_step(
                 match creator_actor.app.create_signing_request_bundle(
                     &local_id,
                     req_config,
+                    None,
                     Some(&creator_actor.password),
                 ) {
                     Ok(b) => b,
                     Err(_) => creator_actor.app.create_signing_request_bundle(
                         &local_id,
                         ContainerConfig::Cleartext,
+                        None,
                         Some(&creator_actor.password),
                     )?,
                 }
@@ -533,9 +535,10 @@ fn execute_step(
             let endorsement_role = role.as_deref().unwrap_or("guarantor");
             let response_bytes = {
                 let signer_actor = get_or_unlock_actor(actors, known_actors, ctx, &signer)?;
-                let voucher_to_sign = signer_actor
+                let bundle = signer_actor
                     .app
                     .open_voucher_signing_request(&request_bytes, None)?;
+                let voucher_to_sign = bundle.voucher;
                 let resp_config =
                     ContainerConfig::TargetDid(creator_user_id, PrivacyMode::TrialDecryption);
 

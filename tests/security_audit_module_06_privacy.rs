@@ -1083,6 +1083,7 @@ fn sa06_09_signing_paths_must_rebind_container_integrity_id() {
                 receiver_did.clone(),
                 human_money_core::models::secure_container::PrivacyMode::TrialDecryption,
             ),
+            None,
         )
         .expect("legitimate signing request creation failed");
 

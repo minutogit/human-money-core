@@ -116,16 +116,17 @@ These methods modify the wallet state and require authentication.
 
 Methods for handling multi-role signatures (e.g., guarantors, notaries).
 
-#### `pub fn create_signing_request_bundle(local_instance_id: &str, config: ContainerConfig, password: Option<&str>) -> Result<Vec<u8>, String>`
-* **Description:** Creates an encrypted bundle to send a voucher to another user (e.g., a guarantor) requesting their signature.
+#### `pub fn create_signing_request_bundle(local_instance_id: &str, config: ContainerConfig, anchor_delegations_json: Option<&str>, password: Option<&str>) -> Result<Vec<u8>, Error>`
+* **Description:** Creates an encrypted `SecureContainer` (`PayloadType::VoucherForSigning`) carrying a canonical `SigningRequestBundle` (voucher + optional verified local `AnchorManifest` + optional opaque `anchor_delegations_json` sidecar) to send to another user (e.g., a guarantor) requesting their signature.
 * **Parameters:**
     * `local_instance_id`: The local ID of the voucher to be signed.
-    * `config`: The encryption configuration. Use `ContainerConfig::TargetDid(did)` for a specific recipient, `TargetDids(vec)` for multiple, `Password(pass)` for symmetric encryption, or `Cleartext` for unencrypted transmission.
+    * `config`: The encryption configuration. Use `ContainerConfig::TargetDid(did, mode)` for a specific recipient, `TargetDids(vec, mode)` for multiple, `Password(pass)` for symmetric encryption, or `Cleartext` for unencrypted transmission.
+    * `anchor_delegations_json`: Optional opaque JSON array of signed server delegations (`<= 65_536` bytes; must be `None`/empty for unanchored `N = 0` vouchers).
     * `password`: Optional secret for session override when the active session does not satisfy `DailyPay` or has `timeout == 0`.
 * **Auth:** Requires `DailyPay` access mode (read-only wallet access once authorized).
 
-#### `pub fn open_voucher_signing_request(container_bytes: &[u8], password: Option<&str>) -> Result<Voucher, String>`
-* **Description:** (Called by the signer). Opens a received signature request bundle and returns the voucher part so the user can preview what they are signing.
+#### `pub fn open_voucher_signing_request(container_bytes: &[u8], password: Option<&str>) -> Result<SigningRequestBundle, Error>`
+* **Description:** (Called by the signer). Opens a received signature request container, verifies envelope integrity, creator signature, and anchor invariants, and returns the decrypted `SigningRequestBundle` (`voucher`, `anchor_manifest`, `anchor_delegations_json`) for review.
 * **Parameters:**
     * `container_bytes`: The received encrypted bundle.
     * `password`: Optional password if the container was symmetrically encrypted.

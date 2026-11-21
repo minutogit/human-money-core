@@ -5,10 +5,100 @@
 
 use crate::error::{ValidationError, VoucherCoreError};
 use crate::models::profile::{PublicProfile, UserIdentity};
-use crate::models::voucher::VoucherSignature;
+use crate::models::voucher::{Voucher, VoucherSignature};
 use crate::services::crypto::{ValidatedUserId, sign_ed25519, verify_ed25519};
 use crate::services::utils::get_current_timestamp;
 use serde::{Deserialize, Serialize};
+
+/// Maximum permitted UTF-8 byte length for opaque `anchor_delegations_json` carried
+/// inside an encrypted [`SigningRequestBundle`].
+pub const MAX_ANCHOR_DELEGATIONS_JSON_BYTES: usize = 65_536;
+
+/// Canonical encrypted payload for `PayloadType::VoucherForSigning` (`.ask`) containers.
+///
+/// Bundles the voucher submitted for co-signing together with optional Layer-2
+/// [`humoco_proto::AnchorManifest`] and opaque `anchor_delegations_json` sidecars
+/// inside the AEAD-encrypted and creator-signed `SecureContainer`, eliminating
+/// cleartext metadata leakage in the outer envelope.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct SigningRequestBundle {
+    /// The voucher submitted to a guarantor or co-signer.
+    pub voucher: Voucher,
+    /// Optional verified Layer-2 anchor manifest matching `voucher.layer2_anchor`.
+    /// Must be `None` when `voucher.layer2_anchor.is_none()`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor_manifest: Option<humoco_proto::AnchorManifest>,
+    /// Optional opaque JSON array of signed server delegations (bounded to
+    /// [`MAX_ANCHOR_DELEGATIONS_JSON_BYTES`]). Must be `None` when
+    /// `voucher.layer2_anchor.is_none()`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor_delegations_json: Option<String>,
+}
+
+/// Validates byte bounds and normalizes empty/whitespace `anchor_delegations_json` to `None`.
+pub fn normalize_anchor_delegations_json(
+    raw: Option<&str>,
+) -> Result<Option<String>, VoucherCoreError> {
+    let Some(s) = raw else {
+        return Ok(None);
+    };
+    if s.len() > MAX_ANCHOR_DELEGATIONS_JSON_BYTES {
+        return Err(VoucherCoreError::Validation(
+            ValidationError::InvalidTransaction(format!(
+                "anchor_delegations_json exceeds maximum size ({} > {} bytes)",
+                s.len(),
+                MAX_ANCHOR_DELEGATIONS_JSON_BYTES
+            )),
+        ));
+    }
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
+impl SigningRequestBundle {
+    /// Enforces fail-closed invariants on `anchor_manifest` and `anchor_delegations_json`
+    /// and normalizes empty/whitespace delegation strings to `None`.
+    pub fn validate_and_normalize(&mut self) -> Result<(), VoucherCoreError> {
+        self.anchor_delegations_json =
+            normalize_anchor_delegations_json(self.anchor_delegations_json.as_deref())?;
+
+        match self.voucher.layer2_anchor {
+            None => {
+                if self.anchor_manifest.is_some() {
+                    return Err(VoucherCoreError::Validation(
+                        ValidationError::InvalidTransaction(
+                            "SigningRequestBundle cannot carry anchor_manifest for unanchored (N=0) voucher"
+                                .to_string(),
+                        ),
+                    ));
+                }
+                if self.anchor_delegations_json.is_some() {
+                    return Err(VoucherCoreError::Validation(
+                        ValidationError::InvalidTransaction(
+                            "SigningRequestBundle cannot carry anchor_delegations_json for unanchored (N=0) voucher"
+                                .to_string(),
+                        ),
+                    ));
+                }
+            }
+            Some(aid) => {
+                if let Some(ref manifest) = self.anchor_manifest {
+                    manifest.verify_anchor_id(&aid).map_err(|e| {
+                        VoucherCoreError::Validation(ValidationError::InvalidTransaction(format!(
+                            "SigningRequestBundle anchor_manifest failed verify_anchor_id: {}",
+                            e
+                        )))
+                    })?;
+                }
+            }
+        }
+
+        Ok(())
+    }
+}
 
 /// An enum encapsulating one of the possible detached signatures.
 ///

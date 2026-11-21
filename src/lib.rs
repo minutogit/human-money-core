@@ -67,6 +67,7 @@ pub use models::seal::{
 pub use models::secure_container::{
     ContainerConfig, EncryptionType, PayloadType, PrivacyMode, SecureContainer,
 };
+pub use models::signature::{MAX_ANCHOR_DELEGATIONS_JSON_BYTES, SigningRequestBundle};
 pub use models::storage_integrity::{
     IntegrityPayload, IntegrityReport, LocalIntegrityRecord, StorageIntegrityRecord,
 };

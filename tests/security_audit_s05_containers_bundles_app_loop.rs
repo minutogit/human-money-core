@@ -573,10 +573,15 @@ fn s05_f6_open_voucher_signing_request_requires_non_empty_container_signature() 
         .unwrap();
 
     // Seal a cleartext VoucherForSigning container and strip signature (recomputing i so verify_integrity passes)
+    let sign_req_bundle = human_money_core::SigningRequestBundle {
+        voucher,
+        anchor_manifest: None,
+        anchor_delegations_json: None,
+    };
     let mut cleartext = SecureContainer::seal(
         &test_identity("unsigned-cleartext", Some("minuto")),
         &ContainerConfig::Cleartext,
-        serde_json::to_string(&voucher).unwrap().as_bytes(),
+        serde_json::to_string(&sign_req_bundle).unwrap().as_bytes(),
         PayloadType::VoucherForSigning,
     )
     .unwrap();
@@ -907,14 +912,14 @@ fn s05_q1_access_mode_gates_and_root_mig_sig_verification() {
     let req_cfg =
         ContainerConfig::TargetDid(ACTORS.bob.user_id.clone(), PrivacyMode::TrialDecryption);
     let err_ro_req = alice
-        .create_signing_request_bundle(&local_id, req_cfg.clone(), Some(pin))
+        .create_signing_request_bundle(&local_id, req_cfg.clone(), None, Some(pin))
         .expect_err("ReceiveOnly must block create_signing_request_bundle");
     assert!(matches!(
         err_ro_req,
         Error::App(AppError::InsufficientAccessMode { .. })
     ));
     alice
-        .create_signing_request_bundle(&local_id, req_cfg, Some(pw))
+        .create_signing_request_bundle(&local_id, req_cfg, None, Some(pw))
         .expect("master password override must allow create_signing_request_bundle");
 }
 

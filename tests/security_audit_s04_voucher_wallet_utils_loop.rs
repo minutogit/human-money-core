@@ -607,17 +607,22 @@ fn s04_f3_process_bundle_detached_signature_enforces_size_cap_w4_wc_003_and_fata
         &minter.signing_key,
     );
 
+    let sign_req_bundle = human_money_core::SigningRequestBundle {
+        voucher: phantom.clone(),
+        anchor_manifest: None,
+        anchor_delegations_json: None,
+    };
     let sign_req = SecureContainer::seal(
         minter,
         &ContainerConfig::TargetDid(victim_did.clone(), PrivacyMode::TrialDecryption),
-        to_canonical_json(&phantom).unwrap().as_bytes(),
+        to_canonical_json(&sign_req_bundle).unwrap().as_bytes(),
         PayloadType::VoucherForSigning,
     )
     .unwrap();
     let preview = app_victim
         .open_voucher_signing_request(&serde_json::to_vec(&sign_req).unwrap(), None)
         .unwrap();
-    assert_eq!(preview.voucher_id, phantom.voucher_id);
+    assert_eq!(preview.voucher.voucher_id, phantom.voucher_id);
     app_victim
         .create_detached_signature_response_bundle(
             &phantom,

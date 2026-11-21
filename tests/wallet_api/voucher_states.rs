@@ -58,6 +58,7 @@ fn test_quarantined_voucher_behavior() {
             ACTORS.guarantor1.user_id.clone(),
             PrivacyMode::TrialDecryption,
         ),
+        None,
     );
     assert!(
         matches!(

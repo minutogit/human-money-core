@@ -961,8 +961,12 @@ fn audit_00_wildcard_37_tampered_envelope_signature_must_be_rejected() {
         mnemonic_language: None,
         has_bip39_passphrase: false,
     };
-    let voucher = Voucher::default();
-    let payload = serde_json::to_vec(&voucher).unwrap();
+    let bundle = human_money_core::SigningRequestBundle {
+        voucher: Voucher::default(),
+        anchor_manifest: None,
+        anchor_delegations_json: None,
+    };
+    let payload = serde_json::to_vec(&bundle).unwrap();
     let mut container = SecureContainer::seal(
         &alice_identity,
         &ContainerConfig::Cleartext,

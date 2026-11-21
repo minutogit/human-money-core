@@ -218,8 +218,8 @@ pub fn debug_open_container(
     let container: crate::models::secure_container::SecureContainer =
         serde_json::from_slice(container_bytes)?;
     let payload = container.open(Some(recipient_identity), None)?;
-    let voucher: Voucher = serde_json::from_slice(&payload)?;
-    Ok(voucher)
+    let bundle: crate::models::signature::SigningRequestBundle = serde_json::from_slice(&payload)?;
+    Ok(bundle.voucher)
 }
 
 #[allow(dead_code)]

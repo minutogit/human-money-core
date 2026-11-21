@@ -90,7 +90,12 @@ fn wrap_voucher_for_signing(
     victim_did: &str,
     voucher: &Voucher,
 ) -> Vec<u8> {
-    let payload = to_canonical_json(voucher).expect("canonical json of voucher");
+    let bundle = human_money_core::SigningRequestBundle {
+        voucher: voucher.clone(),
+        anchor_manifest: None,
+        anchor_delegations_json: None,
+    };
+    let payload = to_canonical_json(&bundle).expect("canonical json of signing request bundle");
     let container = SecureContainer::seal(
         attacker,
         &ContainerConfig::TargetDid(victim_did.to_string(), PrivacyMode::TrialDecryption),
@@ -114,7 +119,10 @@ fn endorse_via_signing_workflow(
     let preview = service_victim
         .open_voucher_signing_request(&bytes, None)
         .expect("signing request must open for preview");
-    assert_eq!(preview.voucher_id, voucher.voucher_id, "preview mismatch");
+    assert_eq!(
+        preview.voucher.voucher_id, voucher.voucher_id,
+        "preview mismatch"
+    );
 
     let response = service_victim.create_detached_signature_response_bundle(
         voucher,

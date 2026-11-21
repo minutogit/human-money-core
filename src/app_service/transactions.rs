@@ -783,37 +783,50 @@ impl AppService {
 
     /// Creates a bundle to send a voucher for signing to another participant (e.g. guarantor, notary).
     ///
+    /// Embeds the voucher together with its verified local `AnchorManifest` (when present for
+    /// anchored vouchers) and optional `anchor_delegations_json` inside the AEAD-encrypted
+    /// `SecureContainer` (`SigningRequestBundle`).
+    ///
     /// This operation does not modify wallet state and requires no saving.
     ///
     /// # Returns
     /// Serialized bytes of the `SecureContainer`, ready for transmission to the signer.
     ///
     /// # Errors
-    /// Fails if the wallet is locked, the caller lacks `DailyPay` access, or the requested voucher does not exist.
+    /// Fails if the wallet is locked, the caller lacks `DailyPay` access, the requested voucher
+    /// does not exist, `anchor_delegations_json` violates bounds or `N=0` invariants, or the local
+    /// manifest fails `verify_anchor_id`.
     pub fn create_signing_request_bundle(
         &self,
         local_instance_id: &str,
         config: ContainerConfig,
+        anchor_delegations_json: Option<&str>,
         password: Option<&str>,
     ) -> Result<Vec<u8>, Error> {
         self.require_access_mode(AccessMode::DailyPay, password)?;
         self.with_unlocked_ref(|wallet, identity, _| {
-            wallet.create_signing_request(identity, local_instance_id, config)
+            wallet.create_signing_request(
+                identity,
+                local_instance_id,
+                config,
+                anchor_delegations_json,
+            )
         })
     }
 
-    /// Opens a received `SecureContainer` containing a signing request,
-    /// and returns the voucher for review (preview).
+    /// Opens a received `SecureContainer` containing a signing request (`SigningRequestBundle`),
+    /// verifies container integrity, envelope signature, and anchor invariants, and returns the
+    /// bundle for review (preview).
     ///
     /// This operation does not modify wallet state.
     ///
     /// # Returns
-    /// The `Voucher` object to be signed.
+    /// The authenticated [`crate::models::signature::SigningRequestBundle`] to be reviewed and signed.
     pub fn open_voucher_signing_request(
         &self,
         container_bytes: &[u8],
         password: Option<&str>,
-    ) -> Result<Voucher, Error> {
+    ) -> Result<crate::models::signature::SigningRequestBundle, Error> {
         if container_bytes.len() > crate::services::bundle_processor::MAX_CONTAINER_BYTES {
             return Err(Error::Validation(
                 crate::error::ValidationError::InvalidTransaction(format!(
@@ -841,16 +854,29 @@ impl AppService {
             container.verify_integrity()?;
 
             let payload = container.open(Some(identity), password)?;
+            if payload.len() > crate::services::bundle_processor::MAX_CONTAINER_BYTES {
+                return Err(Error::Validation(
+                    crate::error::ValidationError::InvalidTransaction(format!(
+                        "Decrypted signing request payload exceeds maximum size ({} > {} bytes)",
+                        payload.len(),
+                        crate::services::bundle_processor::MAX_CONTAINER_BYTES
+                    )),
+                ));
+            }
 
-            let voucher: Voucher = serde_json::from_slice(&payload).map_err(Error::from)?;
+            // Strict canonical SigningRequestBundle deserialization (zero legacy bare-Voucher fallback).
+            let mut bundle: crate::models::signature::SigningRequestBundle =
+                serde_json::from_slice(&payload).map_err(Error::from)?;
 
-            // SECURITY (AUDIT-00-WILDCARD-37): Verify container envelope signature against voucher creator
-            let creator_id = voucher
+            // SECURITY (AUDIT-00-WILDCARD-37 / S05-F6): Verify container envelope signature against voucher creator.
+            let creator_id = bundle
+                .voucher
                 .creator_profile
                 .id
                 .as_deref()
                 .or_else(|| {
-                    voucher
+                    bundle
+                        .voucher
                         .transactions
                         .first()
                         .map(|tx| tx.recipient_id.as_str())
@@ -868,7 +894,10 @@ impl AppService {
             }
             container.verify_container_signature(creator_id)?;
 
-            Ok(voucher)
+            // Fail-closed anchor manifest and delegation bounds validation.
+            bundle.validate_and_normalize()?;
+
+            Ok(bundle)
         })
     }
 

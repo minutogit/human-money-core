@@ -33,7 +33,7 @@ pub const MAX_RECIPIENT_SLOTS: usize = MAX_RECIPIENTS + 1;
 pub enum PayloadType {
     /// The payload is a `TransactionBundle` for a voucher transaction.
     TransactionBundle,
-    /// The payload is a `Voucher` submitted to a guarantor for signing.
+    /// The payload is a `SigningRequestBundle` submitted to a guarantor or co-signer for signing.
     VoucherForSigning,
     /// The payload is a `DetachedSignature` response in the signing workflow.
     DetachedSignature,

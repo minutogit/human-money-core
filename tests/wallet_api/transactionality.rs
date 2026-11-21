@@ -448,6 +448,7 @@ fn test_attach_signature_is_transactional_on_save_failure() {
         .create_signing_request_bundle(
             &local_id,
             ContainerConfig::TargetDid(id_signer.clone(), PrivacyMode::TrialDecryption),
+            None,
             Some(correct_password),
         )
         .unwrap();
@@ -458,8 +459,9 @@ fn test_attach_signature_is_transactional_on_save_failure() {
     let payload = request_container
         .open(Some(&signer_identity), None)
         .unwrap();
-    let voucher_from_request: human_money_core::models::voucher::Voucher =
+    let req_bundle: human_money_core::SigningRequestBundle =
         serde_json::from_slice(&payload).unwrap();
+    let voucher_from_request = req_bundle.voucher;
 
     // FIX: Pass arguments in correct order (voucher_id, description).
     // 1. Create signature from external signer.
@@ -501,6 +503,7 @@ fn test_attach_signature_is_transactional_on_save_failure() {
         .create_signing_request_bundle(
             &local_id,
             ContainerConfig::TargetDid(id_signer.clone(), PrivacyMode::TrialDecryption), // Same ID again, which might cause an error in practice, but only tests rollback here
+            None,
             Some(correct_password),
         )
         .unwrap();
@@ -511,8 +514,9 @@ fn test_attach_signature_is_transactional_on_save_failure() {
     let payload2 = request_container2
         .open(Some(&signer_identity2), None)
         .unwrap();
-    let voucher_from_request2: human_money_core::models::voucher::Voucher =
+    let req_bundle2: human_money_core::SigningRequestBundle =
         serde_json::from_slice(&payload2).unwrap();
+    let voucher_from_request2 = req_bundle2.voucher;
 
     // 2. Create second signature.
     let _sig_data2 = human_money_core::test_utils::create_additional_signature_data(
