@@ -321,16 +321,19 @@ fn list_conflicts(ctx: &CliContext, profile: &str) -> Result<()> {
                 list.len()
             );
             for c in list {
-                let status = if c.is_resolved {
-                    "Resolved"
-                } else if c.local_override {
-                    "Overridden (Trusted)"
+                let status = if c.local_override {
+                    "Overridden (Locally Trusted)"
                 } else {
                     "Active / Fraud"
                 };
                 println!(
-                    "  • Proof ID: {}\n    Offender: {}\n    Role: {:?}\n    Status: {}\n    Reported: {}",
-                    c.proof_id, c.offender_id, c.conflict_role, status, c.report_timestamp
+                    "  • Proof ID: {}\n    Offender: {}\n    Role: {:?}\n    Status: {}\n    Endorsements: {}\n    Reported: {}",
+                    c.proof_id,
+                    c.offender_id,
+                    c.conflict_role,
+                    status,
+                    c.endorsement_count,
+                    c.report_timestamp
                 );
                 if let Some(ref note) = c.local_note {
                     println!("    Local Note: {note}");
@@ -371,11 +374,11 @@ fn show_conflict(ctx: &CliContext, profile: &str, proof_id: &str) -> Result<()> 
             );
         }
         if let Some(ref resolutions) = p.resolutions {
-            println!("  Resolutions ({}):", resolutions.len());
+            println!("  Resolution Endorsements ({}):", resolutions.len());
             for r in resolutions {
                 println!(
-                    "    - Endorsement {}: victim={}, ts={}",
-                    r.endorsement_id, r.victim_id, r.resolution_timestamp
+                    "    - Endorsement {}: endorser={}, ts={}",
+                    r.endorsement_id, r.endorser_id, r.resolution_timestamp
                 );
                 if let Some(ref note) = r.notes {
                     println!("      Note: {note}");
@@ -436,12 +439,8 @@ fn check_reputation(ctx: &CliContext, profile: &str, did: &str) -> Result<()> {
             TrustStatus::KnownOffender(pid) => {
                 println!("  Status: Known Offender! Active conflict proof: {pid}");
             }
-            TrustStatus::Resolved {
-                proof_id,
-                is_local,
-                note,
-            } => {
-                println!("  Status: Resolved (proof: {proof_id}, local_override: {is_local})");
+            TrustStatus::Resolved { proof_id, note } => {
+                println!("  Status: Resolved (local_override for proof: {proof_id})");
                 if let Some(n) = note {
                     println!("  Note: {n}");
                 }
@@ -644,7 +643,7 @@ fn endorse_resolution(
     ctx.output(&endorsement, |e| {
         println!("Created Resolution Endorsement: {}", e.endorsement_id);
         println!("  Proof ID: {}", e.proof_id);
-        println!("  Victim ID: {}", e.victim_id);
+        println!("  Endorser ID: {}", e.endorser_id);
         println!("  Timestamp: {}", e.resolution_timestamp);
         if let Some(ref n) = e.notes {
             println!("  Notes: {n}");

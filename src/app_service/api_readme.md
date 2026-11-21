@@ -203,12 +203,20 @@ Methods for handling double-spend conflicts.
 * **Description:** Retrieves the full details of a specific double-spend proof by its ID.
 * **Auth:** Read-only, no password needed.
 
-#### `pub fn create_resolution_endorsement(&self, proof_id: &str, notes: Option<String>, password: Option<&str>) -> Result<ResolutionEndorsement, String>`
-* **Description:** Creates a signed resolution endorsement for a conflict, indicating that the conflict is resolved from the wallet owner's perspective.
+#### `pub fn create_resolution_endorsement(&self, proof_id: &str, notes: Option<String>, password: Option<&str>) -> Result<ResolutionEndorsement, Error>`
+* **Description:** Creates a signed resolution confirmation (`ResolutionEndorsement`) for a conflict without modifying local wallet state. Endorsements act solely as subjective Web-of-Trust advisory hints for other wallets and never lift `KnownOffender` automatically (`local_override == true` is the sole truth for `TrustStatus::Resolved`). `notes` is capped at 512 UTF-8 bytes.
 * **Auth:** Requires `AccessMode::Full` (active `Full` session or master `password: Some(...)`).
 
-#### `pub fn import_resolution_endorsement(...) -> Result<(), String>`
-* **Description:** Imports a `ResolutionEndorsement` from another party (e.g., the victim) to mark a local conflict proof as resolved.
+#### `pub fn endorse_conflict_resolution(&mut self, proof_id: &str, notes: Option<String>, also_set_local_override: bool, password: Option<&str>) -> Result<ResolutionEndorsement, Error>`
+* **Description:** Creates a signed `ResolutionEndorsement`, attaches it locally to the stored proof (with `OwnIdentity > Trusted > Unknown` priority retention), and optionally enables `local_override = true` in a single atomic transaction.
+* **Auth:** Requires `AccessMode::Full` (active `Full` session or master `password: Some(...)`).
+
+#### `pub fn import_resolution_endorsement(&mut self, endorsement: ResolutionEndorsement, password: Option<&str>) -> Result<(), Error>`
+* **Description:** Imports a signed `ResolutionEndorsement` from another participant into an existing conflict proof as an advisory note (at most one First-Seen-Immutable endorsement per Ed25519 signer pubkey, up to `MAX_RESOLUTION_ENDORSEMENTS = 32`).
+* **Auth:** Requires `AccessMode::ReceiveOnly` and `password: Option<&str>`.
+
+#### `pub fn import_proof_with_trust_check<F>(&mut self, proof: ProofOfDoubleSpend, is_trusted: F, password: Option<&str>) -> Result<ProofImportOutcome, Error>`
+* **Description:** Imports a new double-spend proof or atomically merges newly arrived, cryptographically verified endorsements into an existing proof while keeping `local_override`, `local_note`, `conflict_role`, and core evidence completely immutable. Uses `is_trusted(&did)` for Web-of-Trust priority retention when `MAX_RESOLUTION_ENDORSEMENTS` is reached.
 * **Auth:** Requires `AccessMode::ReceiveOnly` and `password: Option<&str>`.
 
 ---

@@ -504,21 +504,15 @@ impl Wallet {
 
         for entry in self.proof_store.proofs.values() {
             if is_same_identity(&entry.proof.offender_id, offender_id) {
-                let is_officially_resolved = entry
-                    .proof
-                    .resolutions
-                    .as_ref()
-                    .is_some_and(|r| !r.is_empty());
-
-                if is_officially_resolved || entry.local_override {
-                    // Remember the latest resolved one in case no unresolved proof is found.
+                if entry.local_override {
+                    // Remember the latest locally overridden one in case another unresolved proof exists.
                     latest_resolved = Some(TrustStatus::Resolved {
                         proof_id: entry.proof.proof_id.clone(),
-                        is_local: entry.local_override,
                         note: entry.local_note.clone(),
                     });
                 } else {
                     // As soon as ONE unresolved proof is found, status is "KnownOffender".
+                    // Foreign resolution endorsements never automatically override KnownOffender.
                     return TrustStatus::KnownOffender(entry.proof.proof_id.clone());
                 }
             }

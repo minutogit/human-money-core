@@ -1770,7 +1770,7 @@ fn sa06_12_unverified_endorsements_and_verdicts_must_not_flip_reputation() {
             None,
         )
         .expect("endorsement creation");
-    forged_endorsement.victim_id = ACTORS.bob.identity.user_id.clone();
+    forged_endorsement.endorser_id = ACTORS.bob.identity.user_id.clone();
 
     let _ = wallet.add_resolution_endorsement(forged_endorsement);
 

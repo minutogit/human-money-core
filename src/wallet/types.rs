@@ -315,8 +315,8 @@ pub struct ProofOfDoubleSpendSummary {
     pub offender_id: String,
     pub fork_point_prev_hash: String,
     pub report_timestamp: String,
-    pub is_resolved: bool,
     pub local_override: bool,
+    pub endorsement_count: usize,
     #[serde(default)]
     pub local_note: Option<String>,
     pub conflict_role: crate::models::conflict::ConflictRole,
@@ -327,6 +327,14 @@ pub struct ProofOfDoubleSpendSummary {
     #[serde(default)]
     pub voucher_standard_uuid: Option<String>,
     pub is_test_voucher: bool,
+}
+
+/// Result returned when importing a `ProofOfDoubleSpend` (including endorsement merging).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProofImportOutcome {
+    pub proof_id: String,
+    pub already_known: bool,
+    pub added_endorsements: usize,
 }
 
 /// A detailed view of a voucher including its transaction history.

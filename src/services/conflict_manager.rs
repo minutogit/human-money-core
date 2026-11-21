@@ -40,6 +40,15 @@ pub const MAX_FOREIGN_BUCKET_CAP: usize = 150;
 /// Set to 50,000 entries (~6-7 MB) for vast offline double-spend detection history.
 pub const MAX_TOTAL_FOREIGN_FINGERPRINTS: usize = 50_000;
 
+/// Maximum number of `ResolutionEndorsement` entries stored per `ProofOfDoubleSpend`.
+pub const MAX_RESOLUTION_ENDORSEMENTS: usize = 32;
+
+/// Maximum UTF-8 byte length allowed for `ResolutionEndorsement::notes`.
+pub const MAX_ENDORSEMENT_NOTES_BYTES: usize = 512;
+
+/// Maximum UTF-8 byte length allowed for `ResolutionEndorsement::resolution_timestamp`.
+const MAX_ENDORSEMENT_TIMESTAMP_BYTES: usize = 64;
+
 /// Creates a single, self-authenticating fingerprint for a given transaction.
 /// Contains the logic for anonymizing the `valid_until` timestamp.
 pub fn create_fingerprint_for_transaction(
@@ -849,51 +858,90 @@ pub fn create_proof_of_double_spend(
 /// existing conflict proof.
 ///
 /// # Arguments
-/// * `proof_id` - The ID of the `ProofOfDoubleSpend` being resolved.
-/// * `victim_identity` - The identity of the victim confirming the resolution.
-/// * `notes` - An optional human-readable note.
+/// * `proof_id` - The ID of the `ProofOfDoubleSpend` being endorsed.
+/// * `endorser_identity` - The identity of the participant confirming resolution.
+/// * `notes` - An optional human-readable note (max `MAX_ENDORSEMENT_NOTES_BYTES` UTF-8 bytes).
 ///
 /// # Returns
 /// A `Result` containing the signed `ResolutionEndorsement`.
 pub fn create_and_sign_resolution_endorsement(
     proof_id: &str,
-    victim_identity: &UserIdentity,
+    endorser_identity: &UserIdentity,
     notes: Option<String>,
 ) -> Result<ResolutionEndorsement, VoucherCoreError> {
+    if notes
+        .as_ref()
+        .is_some_and(|n| n.len() > MAX_ENDORSEMENT_NOTES_BYTES)
+    {
+        return Err(VoucherCoreError::Wallet(
+            crate::error::WalletError::EndorsementError {
+                reason: format!(
+                    "Endorsement notes exceed maximum length of {} bytes",
+                    MAX_ENDORSEMENT_NOTES_BYTES
+                ),
+            },
+        ));
+    }
+
     let resolution_timestamp = get_current_timestamp();
 
     // 1. Create temporary object for hashing (without ID and signature)
     let endorsement_data = serde_json::json!({
         "proof_id": proof_id,
-        "victim_id": victim_identity.user_id,
+        "endorser_id": endorser_identity.user_id,
         "resolution_timestamp": resolution_timestamp,
         "notes": notes
     });
 
     // 2. Generate ID and signature
     let endorsement_id = get_hash(to_canonical_json(&endorsement_data)?);
-    let signature_bytes = sign_ed25519(&victim_identity.signing_key, endorsement_id.as_bytes());
-    let victim_signature = bs58::encode(signature_bytes.to_bytes()).into_string();
+    let signature_bytes = sign_ed25519(&endorser_identity.signing_key, endorsement_id.as_bytes());
+    let endorser_signature = bs58::encode(signature_bytes.to_bytes()).into_string();
 
     // 3. Assemble final object
     Ok(ResolutionEndorsement {
         endorsement_id,
         proof_id: proof_id.to_string(),
-        victim_id: victim_identity.user_id.clone(),
+        endorser_id: endorser_identity.user_id.clone(),
         resolution_timestamp,
         notes,
-        victim_signature,
+        endorser_signature,
     })
 }
 
-/// Verifies the content hash (`endorsement_id`) and victim Ed25519 signature
-/// of a [`ResolutionEndorsement`], returning the verified victim public key.
+/// Verifies field bounds, timestamp syntax, canonical content hash (`endorsement_id`), and
+/// Ed25519 signature of a [`ResolutionEndorsement`], returning the verified endorser public key.
 pub(crate) fn verify_resolution_endorsement_integrity(
     endorsement: &ResolutionEndorsement,
 ) -> Result<ed25519_dalek::VerifyingKey, VoucherCoreError> {
+    if endorsement
+        .notes
+        .as_ref()
+        .is_some_and(|n| n.len() > MAX_ENDORSEMENT_NOTES_BYTES)
+    {
+        return Err(crate::Error::Wallet(
+            crate::error::WalletError::EndorsementError {
+                reason: format!(
+                    "Cannot add endorsement: notes exceed maximum length of {} bytes.",
+                    MAX_ENDORSEMENT_NOTES_BYTES
+                ),
+            },
+        ));
+    }
+    if endorsement.resolution_timestamp.len() > MAX_ENDORSEMENT_TIMESTAMP_BYTES
+        || DateTime::parse_from_rfc3339(&endorsement.resolution_timestamp).is_err()
+    {
+        return Err(crate::Error::Wallet(
+            crate::error::WalletError::EndorsementError {
+                reason: "Cannot add endorsement: resolution_timestamp must be valid RFC3339."
+                    .to_string(),
+            },
+        ));
+    }
+
     let expected_endorsement_id = get_hash(to_canonical_json(&serde_json::json!({
         "proof_id": endorsement.proof_id,
-        "victim_id": endorsement.victim_id,
+        "endorser_id": endorsement.endorser_id,
         "resolution_timestamp": endorsement.resolution_timestamp,
         "notes": endorsement.notes,
     }))?);
@@ -906,21 +954,21 @@ pub(crate) fn verify_resolution_endorsement_integrity(
         ));
     }
 
-    let victim_pk = crate::services::crypto::get_pubkey_from_user_id(&endorsement.victim_id)
+    let endorser_pk = crate::services::crypto::get_pubkey_from_user_id(&endorsement.endorser_id)
         .map_err(|_| {
             crate::Error::Wallet(crate::error::WalletError::InvariantViolation {
                 message: format!(
-                    "Cannot add endorsement: victim_id '{}' is not a resolvable DID identity.",
-                    endorsement.victim_id
+                    "Cannot add endorsement: endorser_id '{}' is not a resolvable DID identity.",
+                    endorsement.endorser_id
                 ),
             })
         })?;
-    let sig_bytes = bs58::decode(&endorsement.victim_signature)
+    let sig_bytes = bs58::decode(&endorsement.endorser_signature)
         .into_vec()
         .map_err(|e| {
             crate::Error::Wallet(crate::error::WalletError::InvariantViolation {
                 message: format!(
-                    "Cannot add endorsement: invalid victim_signature encoding: {}",
+                    "Cannot add endorsement: invalid endorser_signature encoding: {}",
                     e
                 ),
             })
@@ -928,31 +976,35 @@ pub(crate) fn verify_resolution_endorsement_integrity(
     let signature =
         ed25519_dalek::Signature::from_bytes(sig_bytes.as_slice().try_into().map_err(|_| {
             crate::Error::Wallet(crate::error::WalletError::InvariantViolation {
-                message: "Cannot add endorsement: invalid victim_signature length.".to_string(),
+                message: "Cannot add endorsement: invalid endorser_signature length.".to_string(),
             })
         })?);
     if !verify_ed25519(
-        &victim_pk,
+        &endorser_pk,
         endorsement.endorsement_id.as_bytes(),
         &signature,
     ) {
         return Err(crate::Error::Wallet(
             crate::error::WalletError::InvariantViolation {
-                message: "Cannot add endorsement: victim_signature does not verify over \
-                 endorsement_id for the claimed victim identity."
+                message: "Cannot add endorsement: endorser_signature does not verify over \
+                 endorsement_id for the claimed endorser identity."
                     .to_string(),
             },
         ));
     }
-    Ok(victim_pk)
+    Ok(endorser_pk)
 }
 
-/// Checks proof linkage, non-self-forgiveness, and victim recipient authorization
-/// for an already integrity-verified [`ResolutionEndorsement`].
+/// Checks proof linkage and non-self-forgiveness for an already integrity-verified
+/// [`ResolutionEndorsement`].
+///
+/// Any non-offender participant (direct recipient, downstream offline victim, guarantor,
+/// or community witness) may attach an advisory resolution endorsement. Self-endorsement
+/// by `offender_id` or `suspected_identity` is unconditionally rejected.
 pub(crate) fn verify_resolution_endorsement_authorization(
     proof: &ProofOfDoubleSpend,
     endorsement: &ResolutionEndorsement,
-    victim_pk: &ed25519_dalek::VerifyingKey,
+    endorser_pk: &ed25519_dalek::VerifyingKey,
 ) -> Result<(), VoucherCoreError> {
     if endorsement.proof_id != proof.proof_id {
         return Err(crate::Error::Wallet(
@@ -963,12 +1015,18 @@ pub(crate) fn verify_resolution_endorsement_authorization(
         ));
     }
 
-    // SECURITY (AUDIT-01-V051-02): Offender cannot self-forgive
-    if crate::services::crypto::get_pubkey_from_user_id(&proof.offender_id)
+    let is_offender_pk = crate::services::crypto::get_pubkey_from_user_id(&proof.offender_id)
         .ok()
         .as_ref()
-        == Some(victim_pk)
-    {
+        == Some(endorser_pk);
+    let is_suspected_pk = proof
+        .suspected_identity
+        .as_deref()
+        .and_then(|s| crate::services::crypto::get_pubkey_from_user_id(s).ok())
+        .as_ref()
+        == Some(endorser_pk);
+
+    if is_offender_pk || is_suspected_pk {
         return Err(VoucherCoreError::Validation(
             crate::error::ValidationError::SecurityViolation(
                 "Cannot add endorsement: offender cannot endorse their own conflict resolution"
@@ -977,32 +1035,18 @@ pub(crate) fn verify_resolution_endorsement_authorization(
         ));
     }
 
-    // SECURITY (AUDIT-01-V051-02): Victim must match at least one recipient of the conflicting transactions
-    let mut did_recipients_found = false;
-    let mut matched_recipient = false;
-
-    for tx in &proof.conflicting_transactions {
-        if let Ok(tx_recipient_pk) =
-            crate::services::crypto::get_pubkey_from_user_id(&tx.recipient_id)
-        {
-            did_recipients_found = true;
-            if tx_recipient_pk == *victim_pk {
-                matched_recipient = true;
-                break;
-            }
-        }
-    }
-
-    if did_recipients_found && !matched_recipient {
-        return Err(VoucherCoreError::Validation(
-            crate::error::ValidationError::SecurityViolation(
-                "Cannot add endorsement: victim_id does not match any recipient in conflicting_transactions"
-                    .to_string(),
-            ),
-        ));
-    }
-
     Ok(())
+}
+
+/// Verifies integrity, proof binding, and non-self-forgiveness of a [`ResolutionEndorsement`]
+/// for a target [`ProofOfDoubleSpend`], returning the verified endorser public key.
+pub(crate) fn verify_resolution_endorsement_for_proof_key(
+    proof: &ProofOfDoubleSpend,
+    endorsement: &ResolutionEndorsement,
+) -> Result<ed25519_dalek::VerifyingKey, VoucherCoreError> {
+    let endorser_pk = verify_resolution_endorsement_integrity(endorsement)?;
+    verify_resolution_endorsement_authorization(proof, endorsement, &endorser_pk)?;
+    Ok(endorser_pk)
 }
 
 /// Verifies integrity, proof binding, and authorization of a [`ResolutionEndorsement`]
@@ -1011,8 +1055,7 @@ pub fn verify_resolution_endorsement_for_proof(
     proof: &ProofOfDoubleSpend,
     endorsement: &ResolutionEndorsement,
 ) -> Result<(), VoucherCoreError> {
-    let victim_pk = verify_resolution_endorsement_integrity(endorsement)?;
-    verify_resolution_endorsement_authorization(proof, endorsement, &victim_pk)
+    verify_resolution_endorsement_for_proof_key(proof, endorsement).map(|_| ())
 }
 
 /// Removes all expired fingerprints from non-critical stores.

@@ -182,7 +182,7 @@ mod tests {
         let expected_unresolved = wallet
             .list_conflicts()
             .into_iter()
-            .find(|c| c.offender_id == offender && !c.is_resolved && !c.local_override)
+            .find(|c| c.offender_id == offender && !c.local_override)
             .map(|c| c.proof_id)
             .expect("one unresolved proof must exist");
 

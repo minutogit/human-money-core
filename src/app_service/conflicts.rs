@@ -13,8 +13,7 @@ use crate::models::layer2_api::{
     ObservedSlotState, VoucherReconciliationResult,
 };
 use crate::services::l2_gateway;
-use crate::wallet::CleanupReport;
-use crate::wallet::ProofOfDoubleSpendSummary;
+use crate::wallet::{CleanupReport, ProofImportOutcome, ProofOfDoubleSpendSummary};
 use std::collections::HashMap;
 
 impl AppService {
@@ -54,7 +53,7 @@ impl AppService {
     ///
     /// This operation does not change the wallet state. It generates a
     /// signed object that can be sent to other parties to signal that
-    /// the conflict has been resolved from the perspective of the wallet owner (the victim).
+    /// the conflict has been resolved from the perspective of the wallet owner.
     ///
     /// # Errors
     /// Fails if the wallet is locked, the session lacks `AccessMode::Full`, or the referenced
@@ -68,6 +67,43 @@ impl AppService {
         self.require_access_mode(AccessMode::Full, password)?;
         self.with_unlocked_ref(|wallet, identity, _| {
             wallet.create_resolution_endorsement(identity, proof_id, notes)
+        })
+    }
+
+    /// Creates a signed resolution endorsement, attaches it locally to the proof, and
+    /// optionally sets `local_override = true` in a single atomic transaction.
+    ///
+    /// # Errors
+    /// Fails if the wallet is locked, lacks `AccessMode::Full`, the proof is missing,
+    /// the wallet owner is the offender, or persistence fails.
+    pub fn endorse_conflict_resolution(
+        &mut self,
+        proof_id: &str,
+        notes: Option<String>,
+        also_set_local_override: bool,
+        password: Option<&str>,
+    ) -> Result<ResolutionEndorsement, Error> {
+        self.require_access_mode(AccessMode::Full, password)?;
+        self.with_transactional_mut(password, |temp_wallet, identity, _, _| {
+            let endorsement = match temp_wallet.create_resolution_endorsement(
+                identity,
+                proof_id,
+                notes.clone(),
+            ) {
+                Ok(e) => e,
+                Err(e) => return TransactionOutcome::Rollback(e),
+            };
+            if let Err(e) =
+                temp_wallet.add_resolution_endorsement_with_priority(endorsement.clone(), |_| false)
+            {
+                return TransactionOutcome::Rollback(e);
+            }
+            if also_set_local_override
+                && let Err(e) = temp_wallet.set_conflict_local_override(proof_id, true, notes)
+            {
+                return TransactionOutcome::Rollback(e);
+            }
+            TransactionOutcome::Commit(endorsement)
         })
     }
 
@@ -92,16 +128,31 @@ impl AppService {
         })
     }
 
-    /// Imports a proof directly as an object.
+    /// Imports a proof directly as an object (or merges new endorsements into an existing proof).
     pub fn import_proof(
         &mut self,
         proof: ProofOfDoubleSpend,
         password: Option<&str>,
     ) -> Result<(), Error> {
+        self.import_proof_with_trust_check(proof, |_| false, password)
+            .map(|_| ())
+    }
+
+    /// Imports a proof (or merges new endorsements) using `is_trusted` for WoT-prioritized
+    /// endorsement retention when capacity is reached.
+    pub fn import_proof_with_trust_check<F>(
+        &mut self,
+        proof: ProofOfDoubleSpend,
+        is_trusted: F,
+        password: Option<&str>,
+    ) -> Result<ProofImportOutcome, Error>
+    where
+        F: Fn(&str) -> bool,
+    {
         self.require_access_mode(AccessMode::ReceiveOnly, password)?;
         self.with_transactional_mut(password, |temp_wallet, _, _, _| {
-            match temp_wallet.import_proof(proof) {
-                Ok(()) => TransactionOutcome::Commit(()),
+            match temp_wallet.import_proof_with_priority(proof, &is_trusted) {
+                Ok(outcome) => TransactionOutcome::Commit(outcome),
                 Err(e) => TransactionOutcome::Rollback(e),
             }
         })

@@ -10,8 +10,9 @@ use crate::models::conflict::{ProofOfDoubleSpend, TransactionFingerprint};
 use crate::models::profile::{TransactionBundleHeader, UserIdentity, VoucherStore};
 use crate::models::voucher::Voucher;
 use crate::services::conflict_manager;
+use crate::wallet::conflicts::proofs::{EndorsementInsertOutcome, insert_verified_endorsement};
 use crate::wallet::instance::VoucherStatus;
-use crate::wallet::{DoubleSpendCheckResult, Wallet};
+use crate::wallet::{DoubleSpendCheckResult, ProofImportOutcome, Wallet};
 use std::collections::HashMap;
 
 impl Wallet {
@@ -97,13 +98,98 @@ impl Wallet {
     /// the proof is stored as an *unverified witness note* WITHOUT any
     /// status mutation (no quarantine, no activation).
     ///
-    /// # Immunity Rule (MVP):
-    /// If the proof already exists locally, the import is ignored.
-    /// This prevents external data from overwriting local decisions (overrides).
-    pub fn import_proof(&mut self, mut proof: ProofOfDoubleSpend) -> Result<(), VoucherCoreError> {
+    /// # Immunity & Endorsement Merging:
+    /// If `proof_id` already exists locally, core proof data (`offender_id`,
+    /// `fork_point_prev_hash`, `conflicting_transactions`, `fingerprints`, `victim_witnesses`)
+    /// and local decisions (`local_override`, `local_note`, `conflict_role`) stay completely
+    /// immune, while new cryptographically verified resolution endorsements are atomically
+    /// verified against `existing.proof` and merged up to `MAX_RESOLUTION_ENDORSEMENTS`.
+    pub fn import_proof(&mut self, proof: ProofOfDoubleSpend) -> Result<(), VoucherCoreError> {
+        self.import_proof_with_priority(proof, |_| false)
+            .map(|_| ())
+    }
+
+    /// Imports an external proof (or merges new endorsements into an existing proof) using
+    /// `is_trusted` for WoT-prioritized endorsement eviction when `MAX_RESOLUTION_ENDORSEMENTS`
+    /// is reached.
+    pub fn import_proof_with_priority<F>(
+        &mut self,
+        mut proof: ProofOfDoubleSpend,
+        is_trusted: F,
+    ) -> Result<ProofImportOutcome, VoucherCoreError>
+    where
+        F: Fn(&str) -> bool,
+    {
         if self.proof_store.proofs.contains_key(&proof.proof_id) {
-            // Already known -> Ignore (immunity of local decisions)
-            return Ok(());
+            let proof_id = proof.proof_id.clone();
+            let incoming = proof.resolutions.take().unwrap_or_default();
+            if incoming.is_empty() {
+                return Ok(ProofImportOutcome {
+                    proof_id,
+                    already_known: true,
+                    added_endorsements: 0,
+                });
+            }
+            if incoming.len() > conflict_manager::MAX_RESOLUTION_ENDORSEMENTS {
+                return Err(VoucherCoreError::ProofImport(
+                    "Proof evidence exceeds the admission limit".into(),
+                ));
+            }
+
+            // Atomically verify ALL incoming endorsements against the already-verified local
+            // `existing.proof` (never against untrusted incoming core fields) before mutating state.
+            let verified: Vec<_> = {
+                let existing = &self.proof_store.proofs[&proof_id];
+                let mut out = Vec::with_capacity(incoming.len());
+                for endorsement in incoming {
+                    let endorser_pk =
+                        conflict_manager::verify_resolution_endorsement_for_proof_key(
+                            &existing.proof,
+                            &endorsement,
+                        )?;
+                    out.push((endorsement, endorser_pk));
+                }
+                out
+            };
+
+            let own_pk =
+                crate::services::crypto::get_pubkey_from_user_id(&self.profile.user_id).ok();
+            let existing = self
+                .proof_store
+                .proofs
+                .get_mut(&proof_id)
+                .expect("checked contains_key above");
+            let resolutions = existing.proof.resolutions.get_or_insert_with(Vec::new);
+            let mut added_endorsements = 0usize;
+            for (endorsement, endorser_pk) in verified {
+                if matches!(
+                    insert_verified_endorsement(
+                        resolutions,
+                        endorsement,
+                        endorser_pk,
+                        own_pk,
+                        &is_trusted,
+                    ),
+                    EndorsementInsertOutcome::Added
+                        | EndorsementInsertOutcome::ReplacedLowerPriority
+                ) {
+                    added_endorsements += 1;
+                }
+            }
+            if existing
+                .proof
+                .resolutions
+                .as_ref()
+                .is_some_and(Vec::is_empty)
+            {
+                existing.proof.resolutions = None;
+            }
+
+            return Ok(ProofImportOutcome {
+                proof_id,
+                already_known: true,
+                added_endorsements,
+            });
         }
 
         // --- SECURITY GATE 0 (HMSEC-SA06-12): neutralize unverifiable L2 verdicts ---
@@ -134,7 +220,7 @@ impl Wallet {
             || proof
                 .resolutions
                 .as_ref()
-                .is_some_and(|r| r.len() > conflict_manager::MAX_FOREIGN_BUCKET_CAP)
+                .is_some_and(|r| r.len() > conflict_manager::MAX_RESOLUTION_ENDORSEMENTS)
         {
             return Err(VoucherCoreError::ProofImport(
                 "Proof evidence exceeds the admission limit".into(),
@@ -174,18 +260,28 @@ impl Wallet {
             ));
         }
 
-        // --- SECURITY GATE 3a (S01-F1): verify embedded resolution endorsements ---
-        // Always enforce endorsement integrity, proof binding, non-self-forgiveness,
-        // and victim-recipient authorization regardless of signature-bypass flags.
+        // --- SECURITY GATE 3a (S01-F1 / S01-Q1): verify & deduplicate embedded endorsements ---
+        // Always enforce endorsement integrity, bounds, proof binding, non-self-forgiveness,
+        // and 1-per-endorser_pk deduplication regardless of signature-bypass flags.
+        let mut added_endorsements = 0usize;
         if let Some(resolutions) = proof.resolutions.take() {
+            let own_pk =
+                crate::services::crypto::get_pubkey_from_user_id(&self.profile.user_id).ok();
             let mut verified_resolutions = Vec::with_capacity(resolutions.len());
-            let mut seen_ids = std::collections::HashSet::new();
             for endorsement in resolutions {
-                conflict_manager::verify_resolution_endorsement_for_proof(&proof, &endorsement)?;
-                if seen_ids.insert(endorsement.endorsement_id.clone()) {
-                    verified_resolutions.push(endorsement);
-                }
+                let endorser_pk = conflict_manager::verify_resolution_endorsement_for_proof_key(
+                    &proof,
+                    &endorsement,
+                )?;
+                let _ = insert_verified_endorsement(
+                    &mut verified_resolutions,
+                    endorsement,
+                    endorser_pk,
+                    own_pk,
+                    &is_trusted,
+                );
             }
+            added_endorsements = verified_resolutions.len();
             if !verified_resolutions.is_empty() {
                 proof.resolutions = Some(verified_resolutions);
             }
@@ -613,9 +709,7 @@ impl Wallet {
                 if crate::services::crypto::get_pubkey_from_user_id(&e.proof.offender_id).is_err() {
                     return 0; // Ephemeral / non-DID soft proof
                 }
-                let is_resolved =
-                    e.proof.resolutions.as_ref().is_some_and(|r| !r.is_empty()) || e.local_override;
-                if is_resolved { 1 } else { 2 }
+                if e.local_override { 1 } else { 2 }
             };
 
             let oldest_id = self
@@ -629,10 +723,13 @@ impl Wallet {
             }
         }
 
-        self.proof_store
-            .proofs
-            .insert(entry.proof.proof_id.to_string(), entry);
-        Ok(())
+        let proof_id = entry.proof.proof_id.clone();
+        self.proof_store.proofs.insert(proof_id.clone(), entry);
+        Ok(ProofImportOutcome {
+            proof_id,
+            already_known: false,
+            added_endorsements,
+        })
     }
 
     /// Verifies a conflict and creates a proof. Internal method.

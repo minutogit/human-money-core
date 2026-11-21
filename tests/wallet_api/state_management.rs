@@ -91,7 +91,8 @@ fn api_app_service_full_conflict_resolution_workflow() {
     // --- 3. Action 1 (Reporter): List conflict as unresolved ---
     let conflicts_before = service_reporter.list_conflicts().unwrap();
     assert_eq!(conflicts_before.len(), 1);
-    assert!(!conflicts_before[0].is_resolved);
+    assert!(!conflicts_before[0].local_override);
+    assert_eq!(conflicts_before[0].endorsement_count, 0);
 
     // --- 4. Action 2 (Victim): Create resolution endorsement ---
     let (wallet_victim, _identity_victim) = service_victim.get_unlocked_mut_for_test();
@@ -132,9 +133,13 @@ fn api_app_service_full_conflict_resolution_workflow() {
     let conflicts_after = service_checker.list_conflicts().unwrap();
     assert_eq!(conflicts_after.len(), 1);
     assert_eq!(conflicts_after[0].proof_id, proof_id);
+    assert_eq!(
+        conflicts_after[0].endorsement_count, 1,
+        "Endorsement count should persist after importing endorsement and reloading from disk"
+    );
     assert!(
-        conflicts_after[0].is_resolved,
-        "Conflict should be resolved after importing the endorsement and reloading from disk"
+        !conflicts_after[0].local_override,
+        "Foreign endorsement must not set local_override automatically"
     );
 }
 
@@ -177,8 +182,8 @@ fn api_app_service_conflict_api_fails_when_locked() {
     let dummy_endorsement = ResolutionEndorsement {
         endorsement_id: "".to_string(),
         proof_id: "".to_string(),
-        victim_id: "".to_string(),
-        victim_signature: "".to_string(),
+        endorser_id: "".to_string(),
+        endorser_signature: "".to_string(),
         resolution_timestamp: Utc::now().to_rfc3339(),
         notes: None,
     };

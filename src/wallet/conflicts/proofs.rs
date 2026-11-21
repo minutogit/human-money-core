@@ -10,6 +10,84 @@ use crate::models::profile::UserIdentity;
 use crate::services::conflict_manager;
 use crate::wallet::ProofOfDoubleSpendSummary;
 use crate::wallet::format_bff_name;
+use ed25519_dalek::VerifyingKey;
+
+pub(crate) enum EndorsementInsertOutcome {
+    Added,
+    ReplacedLowerPriority,
+    DuplicateIgnored,
+    CapacityFullIgnored,
+}
+
+fn parse_endorsement_ts_key(ts: &str) -> (i64, u32) {
+    chrono::DateTime::parse_from_rfc3339(ts)
+        .map(|dt| (dt.timestamp(), dt.timestamp_subsec_nanos()))
+        .unwrap_or((i64::MIN, 0))
+}
+
+/// Inserts a cryptographically verified endorsement into `resolutions` enforcing:
+/// - First-Seen-Immutable deduplication per decoded Ed25519 public key (`endorser_pk`)
+/// - `MAX_RESOLUTION_ENDORSEMENTS` capacity with `OwnIdentity (2) > Trusted (1) > Unknown (0)` eviction
+pub(crate) fn insert_verified_endorsement(
+    resolutions: &mut Vec<ResolutionEndorsement>,
+    endorsement: ResolutionEndorsement,
+    endorser_pk: VerifyingKey,
+    own_pk: Option<VerifyingKey>,
+    is_trusted: &dyn Fn(&str) -> bool,
+) -> EndorsementInsertOutcome {
+    let new_pk_bytes = endorser_pk.to_bytes();
+
+    if resolutions.iter().any(|existing| {
+        crate::services::crypto::get_pubkey_from_user_id(&existing.endorser_id)
+            .ok()
+            .map(|pk| pk.to_bytes())
+            == Some(new_pk_bytes)
+    }) {
+        return EndorsementInsertOutcome::DuplicateIgnored;
+    }
+
+    if resolutions.len() < conflict_manager::MAX_RESOLUTION_ENDORSEMENTS {
+        resolutions.push(endorsement);
+        return EndorsementInsertOutcome::Added;
+    }
+
+    let own_pk_bytes = own_pk.map(|pk| pk.to_bytes());
+    let priority_of = |did: &str, pk_bytes: Option<[u8; 32]>| -> u8 {
+        if own_pk_bytes.is_some() && pk_bytes == own_pk_bytes {
+            2
+        } else if is_trusted(did) {
+            1
+        } else {
+            0
+        }
+    };
+
+    let new_prio = priority_of(&endorsement.endorser_id, Some(new_pk_bytes));
+    let min_entry = resolutions.iter().enumerate().min_by_key(|(_, existing)| {
+        let existing_pk_bytes =
+            crate::services::crypto::get_pubkey_from_user_id(&existing.endorser_id)
+                .ok()
+                .map(|pk| pk.to_bytes());
+        (
+            priority_of(&existing.endorser_id, existing_pk_bytes),
+            parse_endorsement_ts_key(&existing.resolution_timestamp),
+            std::cmp::Reverse(existing.endorsement_id.as_str()),
+        )
+    });
+
+    if let Some((min_idx, existing)) = min_entry {
+        let min_pk_bytes = crate::services::crypto::get_pubkey_from_user_id(&existing.endorser_id)
+            .ok()
+            .map(|pk| pk.to_bytes());
+        let min_prio = priority_of(&existing.endorser_id, min_pk_bytes);
+        if new_prio > min_prio {
+            resolutions[min_idx] = endorsement;
+            return EndorsementInsertOutcome::ReplacedLowerPriority;
+        }
+    }
+
+    EndorsementInsertOutcome::CapacityFullIgnored
+}
 
 impl Wallet {
     /// Returns a list of summaries of all known double-spend conflicts.
@@ -27,8 +105,8 @@ impl Wallet {
                     offender_id: proof.offender_id.clone(),
                     fork_point_prev_hash: proof.fork_point_prev_hash.clone(),
                     report_timestamp: proof.report_timestamp.clone(),
-                    is_resolved: proof.resolutions.as_ref().is_some_and(|v| !v.is_empty()),
                     local_override: entry.local_override,
+                    endorsement_count: proof.resolutions.as_ref().map_or(0, Vec::len),
                     local_note: entry.local_note.clone(),
                     conflict_role: entry.conflict_role,
                     affected_voucher_name: proof.affected_voucher_name.clone(),
@@ -146,21 +224,35 @@ impl Wallet {
     /// signed object which can then be transmitted to other parties.
     ///
     /// # Arguments
-    /// * `identity` - The identity of the wallet owner (the victim) signing the resolution.
+    /// * `identity` - The identity of the wallet owner confirming the resolution.
     /// * `proof_id` - The ID of the conflict being resolved.
-    /// * `notes` - An optional human-readable note.
+    /// * `notes` - An optional human-readable note (max 512 UTF-8 bytes).
     pub fn create_resolution_endorsement(
         &self,
         identity: &UserIdentity,
         proof_id: &str,
         notes: Option<String>,
     ) -> Result<ResolutionEndorsement, VoucherCoreError> {
-        // Ensure that the proof exists before creating an endorsement.
-        if !self.proof_store.proofs.contains_key(proof_id) {
-            return Err(crate::Error::Wallet(
-                crate::error::WalletError::ProofNotFound {
-                    proof_id: proof_id.to_string(),
-                },
+        let entry = self.proof_store.proofs.get(proof_id).ok_or_else(|| {
+            crate::Error::Wallet(crate::error::WalletError::ProofNotFound {
+                proof_id: proof_id.to_string(),
+            })
+        })?;
+        let is_offender =
+            crate::services::crypto::get_pubkey_from_user_id(&entry.proof.offender_id).ok()
+                == Some(identity.public_key)
+                || entry
+                    .proof
+                    .suspected_identity
+                    .as_deref()
+                    .and_then(|s| crate::services::crypto::get_pubkey_from_user_id(s).ok())
+                    == Some(identity.public_key);
+        if is_offender {
+            return Err(VoucherCoreError::Validation(
+                crate::error::ValidationError::SecurityViolation(
+                    "Cannot add endorsement: offender cannot endorse their own conflict resolution"
+                        .to_string(),
+                ),
             ));
         }
         conflict_manager::create_and_sign_resolution_endorsement(proof_id, identity, notes)
@@ -168,29 +260,38 @@ impl Wallet {
 
     /// Adds an (externally received) resolution endorsement to an existing conflict proof.
     ///
-    /// # Security (HMSEC-SA06-12)
-    /// The endorsement's `victim_signature` MUST verify over `endorsement_id`
-    /// with the permanent identity key referenced by `victim_id` before the
-    /// endorsement is accepted. Without this gate anyone holding a proof ID
-    /// could attach a self-signed endorsement while CLAIMING a real victim
-    /// identity, flipping `check_reputation` from `KnownOffender` to
-    /// `Resolved` (network-wide reputation laundering through unverified
-    /// signatures).
-    ///
-    /// # Security (HMSEC-SA04: endorsement replay / cross-proof attachment)
-    /// The `endorsement_id` MUST equal the canonical content hash of the
-    /// endorsement's own fields (`proof_id`, `victim_id`,
-    /// `resolution_timestamp`, `notes`). Without this integrity gate a
-    /// validly signed endorsement minted for one conflict could be replayed
-    /// verbatim onto a DIFFERENT proof (cross-proof attachment), since the
-    /// signature only binds `endorsement_id` itself and never re-derives it.
+    /// Enforces integrity (`endorsement_id`, `notes <= 512` bytes, RFC3339 timestamp, Ed25519
+    /// signature), proof linkage, non-self-forgiveness, 1 endorsement per `endorser_pk`
+    /// (First-Seen-Immutable), and `MAX_RESOLUTION_ENDORSEMENTS` capacity.
+    /// Note: Endorsements are advisory WoT evidence only and NEVER flip `KnownOffender`
+    /// to `Resolved` without explicit `local_override`.
     pub fn add_resolution_endorsement(
         &mut self,
         endorsement: ResolutionEndorsement,
     ) -> Result<(), VoucherCoreError> {
-        // Verify content hash and victim signature before mutating or looking up state.
-        let victim_pk = conflict_manager::verify_resolution_endorsement_integrity(&endorsement)?;
+        self.add_resolution_endorsement_with_priority(endorsement, |_| false)
+            .map(|_| ())
+    }
 
+    /// Adds a verified resolution endorsement using `is_trusted` for Sybil-resistant
+    /// priority eviction (`OwnIdentity > Trusted > Unknown`) when the proof already
+    /// holds `MAX_RESOLUTION_ENDORSEMENTS` entries.
+    ///
+    /// Returns `Ok(true)` if inserted or replacing a lower-priority entry, `Ok(false)` if
+    /// ignored because an endorsement from the same public key is already present, or `Err`
+    /// if validation failed or capacity is full with equal/higher priority entries.
+    pub fn add_resolution_endorsement_with_priority<F>(
+        &mut self,
+        endorsement: ResolutionEndorsement,
+        is_trusted: F,
+    ) -> Result<bool, VoucherCoreError>
+    where
+        F: Fn(&str) -> bool,
+    {
+        // Verify content hash, field bounds, and endorser signature before looking up state.
+        let endorser_pk = conflict_manager::verify_resolution_endorsement_integrity(&endorsement)?;
+
+        let own_pk = crate::services::crypto::get_pubkey_from_user_id(&self.profile.user_id).ok();
         let entry = self
             .proof_store
             .proofs
@@ -204,17 +305,27 @@ impl Wallet {
         conflict_manager::verify_resolution_endorsement_authorization(
             &entry.proof,
             &endorsement,
-            &victim_pk,
+            &endorser_pk,
         )?;
 
         let resolutions = entry.proof.resolutions.get_or_insert_with(Vec::new);
-        if !resolutions
-            .iter()
-            .any(|e| e.endorsement_id == endorsement.endorsement_id)
-        {
-            resolutions.push(endorsement);
+        match insert_verified_endorsement(
+            resolutions,
+            endorsement,
+            endorser_pk,
+            own_pk,
+            &is_trusted,
+        ) {
+            EndorsementInsertOutcome::Added | EndorsementInsertOutcome::ReplacedLowerPriority => {
+                Ok(true)
+            }
+            EndorsementInsertOutcome::DuplicateIgnored => Ok(false),
+            EndorsementInsertOutcome::CapacityFullIgnored => Err(VoucherCoreError::Wallet(
+                crate::error::WalletError::EndorsementError {
+                    reason: "Resolution endorsement capacity reached for this proof".to_string(),
+                },
+            )),
         }
-        Ok(())
     }
 
     /// Sets the local override for a conflict.

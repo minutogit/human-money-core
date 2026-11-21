@@ -609,10 +609,11 @@ fn test_import_endorsement_is_transactional_on_save_failure() {
         .unwrap();
 
     let conflicts_before = service_reporter.list_conflicts().unwrap();
-    assert!(
-        !conflicts_before[0].is_resolved,
-        "Conflict should initially be unresolved"
+    assert_eq!(
+        conflicts_before[0].endorsement_count, 0,
+        "Conflict should initially have no endorsements"
     );
+    assert!(!conflicts_before[0].local_override);
 
     // Have victim create a valid settlement
     let (wallet_victim, _) = service_victim.get_unlocked_mut_for_test();
@@ -634,13 +635,14 @@ fn test_import_endorsement_is_transactional_on_save_failure() {
     let result =
         service_reporter.import_resolution_endorsement(endorsement, Some("WRONG_PASSWORD"));
 
-    // 3. ASSERT: Operation fails, conflict remains unresolved.
+    // 3. ASSERT: Operation fails, conflict remains untouched.
     assert!(result.is_err(), "Endorsement import should fail");
 
     // H9: Pre-mutation auth failure preserves live unlocked wallet and leaves both RAM & disk untouched.
     let live_conflicts = service_reporter.list_conflicts().unwrap();
     assert_eq!(live_conflicts.len(), 1);
-    assert!(!live_conflicts[0].is_resolved);
+    assert_eq!(live_conflicts[0].endorsement_count, 0);
+    assert!(!live_conflicts[0].local_override);
     service_reporter.logout();
     let profile = service_reporter.list_profiles().unwrap().remove(0);
     service_reporter
@@ -653,9 +655,9 @@ fn test_import_endorsement_is_transactional_on_save_failure() {
         .unwrap();
     let conflicts_after = service_reporter.list_conflicts().unwrap();
     assert_eq!(conflicts_after.len(), 1);
-    assert!(
-        !conflicts_after[0].is_resolved,
-        "Conflict should remain unresolved after failed import"
+    assert_eq!(
+        conflicts_after[0].endorsement_count, 0,
+        "Conflict should have no endorsements after failed import"
     );
 
     let proof_details = service_reporter

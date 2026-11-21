@@ -389,13 +389,13 @@ fn test_v051_02_offender_cannot_self_forgive_via_resolution_endorsement() {
 }
 
 #[test]
-fn test_v051_02_unrelated_sybil_cannot_resolve_conflict_proof() {
+fn test_v051_02_third_party_endorsement_never_auto_resolves_reputation() {
     let alice = &ACTORS.alice;
     let mut wallet = setup_in_memory_wallet(alice);
 
     let mallory = &ACTORS.hacker;
     let victim = &ACTORS.victim;
-    let sybil = &ACTORS.charlie;
+    let third_party = &ACTORS.charlie;
 
     let mut tx1 = Transaction::default();
     tx1.t_id = "tx_branch_1".to_string();
@@ -419,32 +419,28 @@ fn test_v051_02_unrelated_sybil_cannot_resolve_conflict_proof() {
         },
     );
 
-    // Unrelated third-party Sybil Charlie signs an endorsement
-    let sybil_endorsement = create_and_sign_resolution_endorsement(
+    // Unrelated third-party Charlie signs an advisory endorsement
+    let third_party_endorsement = create_and_sign_resolution_endorsement(
         &proof_id,
-        sybil,
-        Some("Sybil says it is settled".to_string()),
+        third_party,
+        Some("Third party says it is settled".to_string()),
     )
     .unwrap();
 
-    let err = wallet
-        .add_resolution_endorsement(sybil_endorsement)
-        .unwrap_err();
-
-    match err {
-        VoucherCoreError::Validation(ValidationError::SecurityViolation(msg)) => {
-            assert!(
-                msg.contains("does not match any recipient"),
-                "Expected unrelated Sybil rejection, got: {}",
-                msg
-            );
-        }
-        other => panic!("Expected SecurityViolation error, got {:?}", other),
-    }
+    // Subjective WoT model: valid non-offender endorsement is stored as an advisory note,
+    // NEVER automatically flipping KnownOffender -> Resolved.
+    wallet
+        .add_resolution_endorsement(third_party_endorsement)
+        .expect("Valid non-offender endorsement is stored as advisory evidence");
+    assert_eq!(
+        wallet.check_reputation(&mallory.user_id),
+        TrustStatus::KnownOffender(proof_id),
+        "Third-party endorsement must never override KnownOffender automatically"
+    );
 }
 
 #[test]
-fn test_v051_02_legitimate_victim_can_resolve_conflict_proof() {
+fn test_v051_02_legitimate_victim_endorsement_requires_local_override_for_resolved() {
     let alice = &ACTORS.alice;
     let mut wallet = setup_in_memory_wallet(alice);
 
@@ -473,7 +469,7 @@ fn test_v051_02_legitimate_victim_can_resolve_conflict_proof() {
         },
     );
 
-    // Legitimate victim signs endorsement
+    // Legitimate victim signs advisory endorsement
     let victim_endorsement = create_and_sign_resolution_endorsement(
         &proof_id,
         victim,
@@ -485,13 +481,22 @@ fn test_v051_02_legitimate_victim_can_resolve_conflict_proof() {
         .add_resolution_endorsement(victim_endorsement)
         .expect("Legitimate victim endorsement must be accepted");
 
-    // Reputation is now Resolved!
+    // Reputation stays KnownOffender until the local wallet owner sets local_override.
+    assert_eq!(
+        wallet.check_reputation(&mallory.user_id),
+        TrustStatus::KnownOffender(proof_id.clone())
+    );
+
+    wallet
+        .set_conflict_local_override(&proof_id, true, Some("Locally verified".into()))
+        .unwrap();
     match wallet.check_reputation(&mallory.user_id) {
         TrustStatus::Resolved {
             proof_id: resolved_id,
-            ..
+            note,
         } => {
             assert_eq!(resolved_id, proof_id);
+            assert_eq!(note.as_deref(), Some("Locally verified"));
         }
         other => panic!("Expected TrustStatus::Resolved, got {:?}", other),
     }

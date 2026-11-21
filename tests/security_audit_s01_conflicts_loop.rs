@@ -15,7 +15,7 @@ use human_money_core::models::voucher::{
 };
 use human_money_core::services::bundle_processor::MAX_CONTAINER_BYTES;
 use human_money_core::services::conflict_manager::{
-    MAX_FOREIGN_BUCKET_CAP, create_and_sign_resolution_endorsement,
+    MAX_RESOLUTION_ENDORSEMENTS, create_and_sign_resolution_endorsement,
     create_fingerprint_for_transaction, create_proof_of_double_spend,
     encrypt_transaction_timestamp, import_foreign_fingerprints, verify_fingerprint_signature,
 };
@@ -104,7 +104,7 @@ fn s01_f1_import_proof_rejects_forged_self_signed_and_cross_proof_resolutions() 
         let mut bogus_endorsement =
             create_and_sign_resolution_endorsement(&proof.proof_id, victim, Some("ok".into()))
                 .unwrap();
-        bogus_endorsement.victim_signature = bs58::encode([0x55u8; 64]).into_string();
+        bogus_endorsement.endorser_signature = bs58::encode([0x55u8; 64]).into_string();
         proof.resolutions = Some(vec![bogus_endorsement]);
 
         assert!(
@@ -157,14 +157,14 @@ fn s01_f1_import_proof_rejects_forged_self_signed_and_cross_proof_resolutions() 
         assert!(!wallet.proof_store.proofs.contains_key(&proof.proof_id));
     }
 
-    // (d) Over-cap resolutions list (> MAX_FOREIGN_BUCKET_CAP)
+    // (d) Over-cap resolutions list (> MAX_RESOLUTION_ENDORSEMENTS)
     {
         let mut wallet = setup_in_memory_wallet(&ACTORS.alice.identity);
         let mut proof = build_verified_sst_proof(15, offender, victim);
         let legit =
             create_and_sign_resolution_endorsement(&proof.proof_id, victim, Some("ok".into()))
                 .unwrap();
-        proof.resolutions = Some(vec![legit; MAX_FOREIGN_BUCKET_CAP + 1]);
+        proof.resolutions = Some(vec![legit; MAX_RESOLUTION_ENDORSEMENTS + 1]);
 
         assert!(
             wallet.import_proof(proof).is_err(),
@@ -172,7 +172,8 @@ fn s01_f1_import_proof_rejects_forged_self_signed_and_cross_proof_resolutions() 
         );
     }
 
-    // (e) Valid victim endorsement imports cleanly and preserves Resolved; empty Some(vec![]) normalizes to None
+    // (e) Valid victim endorsement imports cleanly while keeping KnownOffender (subjective WoT);
+    //     empty Some(vec![]) normalizes to None
     {
         let mut wallet = setup_in_memory_wallet(&ACTORS.alice.identity);
         let mut proof_valid = build_verified_sst_proof(16, offender, victim);
@@ -188,8 +189,17 @@ fn s01_f1_import_proof_rejects_forged_self_signed_and_cross_proof_resolutions() 
             .expect("Legitimate victim endorsement must import cleanly");
         assert!(matches!(
             wallet.check_reputation(&offender.user_id),
-            TrustStatus::Resolved { .. }
+            TrustStatus::KnownOffender(_)
         ));
+        assert_eq!(
+            wallet
+                .get_proof_of_double_spend(&proof_valid.proof_id)
+                .unwrap()
+                .resolutions
+                .as_ref()
+                .map(Vec::len),
+            Some(1)
+        );
 
         let mut wallet2 = setup_in_memory_wallet(&ACTORS.alice.identity);
         let mut proof_empty = build_verified_sst_proof(17, offender, victim);
@@ -1230,4 +1240,627 @@ fn s01_q2_conflict_app_service_enforces_access_mode_tiers() {
         ),
         "S01-Q2: DailyPay session must reject set_conflict_local_override, got {err_override_dp:?}"
     );
+}
+
+// =============================================================================
+// S01-Q1 Fail-First Regression Tests: Subjective WoT Endorsements (6 Invariants)
+// =============================================================================
+
+fn make_synthetic_identity(label: &str, prefix: Option<&str>) -> human_money_core::UserIdentity {
+    let (public_key, signing_key) = crypto::generate_ed25519_keypair_for_tests(Some(label));
+    let user_id = crypto::create_user_id(&public_key, prefix).unwrap();
+    human_money_core::UserIdentity {
+        signing_key,
+        public_key,
+        user_id,
+        mnemonic_entropy: None,
+        mnemonic_language: None,
+        has_bip39_passphrase: false,
+    }
+}
+
+fn sign_endorsement_with_custom_timestamp(
+    proof_id: &str,
+    endorser: &human_money_core::UserIdentity,
+    resolution_timestamp: &str,
+    notes: Option<String>,
+) -> human_money_core::models::conflict::ResolutionEndorsement {
+    let payload = serde_json::json!({
+        "proof_id": proof_id,
+        "endorser_id": endorser.user_id,
+        "resolution_timestamp": resolution_timestamp,
+        "notes": notes,
+    });
+    let endorsement_id = crypto::get_hash(to_canonical_json(&payload).unwrap());
+    let sig = crypto::sign_ed25519(&endorser.signing_key, endorsement_id.as_bytes());
+    human_money_core::models::conflict::ResolutionEndorsement {
+        endorsement_id,
+        proof_id: proof_id.to_string(),
+        endorser_id: endorser.user_id.clone(),
+        resolution_timestamp: resolution_timestamp.to_string(),
+        notes,
+        endorser_signature: bs58::encode(sig.to_bytes()).into_string(),
+    }
+}
+
+#[test]
+fn s01_q1_invariant_1_and_3_local_override_is_sole_truth_for_resolved() {
+    let offender = &ACTORS.hacker.identity;
+    let victim = &ACTORS.victim.identity;
+    let witness = &ACTORS.charlie.identity;
+
+    let mut wallet = setup_in_memory_wallet(&ACTORS.alice.identity);
+    let mut proof = build_verified_sst_proof(101, offender, victim);
+    let proof_id = proof.proof_id.clone();
+
+    let victim_endorsement =
+        create_and_sign_resolution_endorsement(&proof_id, victim, Some("Victim settled".into()))
+            .unwrap();
+    proof.resolutions = Some(vec![victim_endorsement]);
+
+    let import_outcome = wallet
+        .import_proof_with_priority(proof, |_| true)
+        .expect("Proof with valid endorsement must import");
+    assert!(!import_outcome.already_known);
+    assert_eq!(import_outcome.added_endorsements, 1);
+
+    // Invariant 1: Foreign endorsement NEVER automatically switches KnownOffender -> Resolved.
+    assert_eq!(
+        wallet.check_reputation(&offender.user_id),
+        TrustStatus::KnownOffender(proof_id.clone()),
+        "Invariant 1: embedded endorsement must NOT flip KnownOffender to Resolved"
+    );
+
+    // Attaching a second endorsement via add_resolution_endorsement also keeps KnownOffender.
+    let witness_endorsement = create_and_sign_resolution_endorsement(
+        &proof_id,
+        witness,
+        Some("Witness saw payback".into()),
+    )
+    .unwrap();
+    wallet
+        .add_resolution_endorsement(witness_endorsement)
+        .expect("Third-party witness endorsement must be stored");
+    assert_eq!(
+        wallet.check_reputation(&offender.user_id),
+        TrustStatus::KnownOffender(proof_id.clone()),
+        "Invariant 1: add_resolution_endorsement must NOT flip KnownOffender to Resolved"
+    );
+
+    // Invariant 3: Summary reflects local_override=false and endorsement_count=2 (no is_resolved).
+    let summaries = wallet.list_conflicts();
+    assert_eq!(summaries.len(), 1);
+    assert!(!summaries[0].local_override);
+    assert_eq!(summaries[0].endorsement_count, 2);
+
+    // Only explicit set_conflict_local_override(_, true, _) turns status into Resolved.
+    wallet
+        .set_conflict_local_override(&proof_id, true, Some("Verified via trusted Bob".into()))
+        .unwrap();
+    assert_eq!(
+        wallet.check_reputation(&offender.user_id),
+        TrustStatus::Resolved {
+            proof_id: proof_id.clone(),
+            note: Some("Verified via trusted Bob".into()),
+        }
+    );
+    let summaries_after = wallet.list_conflicts();
+    assert!(summaries_after[0].local_override);
+    assert_eq!(summaries_after[0].endorsement_count, 2);
+
+    // Revoking local_override returns status to KnownOffender.
+    wallet
+        .set_conflict_local_override(&proof_id, false, None)
+        .unwrap();
+    assert_eq!(
+        wallet.check_reputation(&offender.user_id),
+        TrustStatus::KnownOffender(proof_id)
+    );
+}
+
+#[test]
+fn s01_q1_invariant_2_eviction_priority_independent_of_foreign_endorsements() {
+    let mut wallet = setup_in_memory_wallet(&ACTORS.alice.identity);
+    let victim = &ACTORS.victim.identity;
+    let mut endorsed_id = String::new();
+    let mut overridden_id = String::new();
+
+    // Fill proof_store up to MAX_PROOFS (1000) with did:key witness proofs.
+    for idx in 0..1000usize {
+        let offender_id = make_synthetic_identity(&format!("evict-off-{idx}"), None)
+            .user_id
+            .clone();
+        let fork = crypto::get_hash(format!("evict-fork-{idx}"));
+        let mut proof = create_proof_of_double_spend(
+            offender_id,
+            fork,
+            vec![Transaction::default(), Transaction::default()],
+            "2099-01-01T00:00:00Z".into(),
+            victim,
+            false,
+        )
+        .unwrap();
+        proof.report_timestamp = format!("2026-01-01T{:02}:{:02}:00Z", idx / 60, idx % 60);
+
+        if idx == 0 {
+            // Oldest unresolved proof carries a foreign endorsement -> MUST stay Tier 2!
+            let e = create_and_sign_resolution_endorsement(
+                &proof.proof_id,
+                &ACTORS.bob.identity,
+                Some("foreign note".into()),
+            )
+            .unwrap();
+            proof.resolutions = Some(vec![e]);
+            endorsed_id = proof.proof_id.clone();
+        } else if idx == 1 {
+            overridden_id = proof.proof_id.clone();
+        }
+
+        wallet.proof_store.proofs.insert(
+            proof.proof_id.clone(),
+            ProofStoreEntry {
+                proof,
+                local_override: idx == 1,
+                local_note: None,
+                conflict_role: ConflictRole::Witness,
+            },
+        );
+    }
+    assert_eq!(wallet.proof_store.proofs.len(), 1000);
+
+    // Import one new proof to trigger eviction.
+    let new_proof = build_verified_sst_proof(202, &ACTORS.hacker.identity, victim);
+    wallet
+        .import_proof(new_proof.clone())
+        .expect("Import at capacity must evict lowest-tier entry");
+
+    assert_eq!(wallet.proof_store.proofs.len(), 1000);
+    assert!(
+        wallet.proof_store.proofs.contains_key(&endorsed_id),
+        "Invariant 2: foreign-endorsed unresolved proof must keep Tier 2 priority and NOT be evicted first"
+    );
+    assert!(
+        !wallet.proof_store.proofs.contains_key(&overridden_id),
+        "Invariant 2: locally overridden proof (Tier 1) must be evicted before unresolved foreign-endorsed proof"
+    );
+    assert!(wallet.proof_store.proofs.contains_key(&new_proof.proof_id));
+}
+
+#[test]
+fn s01_q1_invariant_4_open_auth_stealth_gossip_non_self_and_field_bounds() {
+    let offender = &ACTORS.hacker.identity;
+    let victim_b3 = &ACTORS.victim.identity;
+    let third_party = &ACTORS.charlie.identity;
+    let offender_alias = make_synthetic_identity("s01-offender-alias", Some("alias"));
+
+    // (a) Stealth proof (ANONYMOUS_ID recipients) + third-party witness X + victim B3
+    {
+        let mut wallet = setup_in_memory_wallet(&ACTORS.alice.identity);
+        let mut stealth_proof = build_verified_sst_proof(104, offender, victim_b3);
+        stealth_proof.conflicting_transactions[0].recipient_id = ANONYMOUS_ID.to_string();
+        stealth_proof.conflicting_transactions[1].recipient_id = ANONYMOUS_ID.to_string();
+        wallet.import_proof(stealth_proof.clone()).unwrap();
+
+        let e_b3 = create_and_sign_resolution_endorsement(
+            &stealth_proof.proof_id,
+            victim_b3,
+            Some("B3 settled".into()),
+        )
+        .unwrap();
+        let e_x = create_and_sign_resolution_endorsement(
+            &stealth_proof.proof_id,
+            third_party,
+            Some("Witness X confirms".into()),
+        )
+        .unwrap();
+        wallet.add_resolution_endorsement(e_b3).unwrap();
+        wallet.add_resolution_endorsement(e_x).unwrap();
+        assert_eq!(
+            wallet
+                .get_proof_of_double_spend(&stealth_proof.proof_id)
+                .unwrap()
+                .resolutions
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+
+    // (b) Offender self-endorsement rejected for offender_id (including prefix alias) AND suspected_identity
+    {
+        let mut wallet = setup_in_memory_wallet(&ACTORS.alice.identity);
+        let proof = build_verified_sst_proof(105, offender, victim_b3);
+        wallet.import_proof(proof.clone()).unwrap();
+
+        // Prefix alias of the exact same offender signing key
+        let offender_prefixed = human_money_core::UserIdentity {
+            signing_key: offender.signing_key.clone(),
+            public_key: offender.public_key,
+            user_id: crypto::create_user_id(&offender.public_key, Some("alias")).unwrap(),
+            mnemonic_entropy: None,
+            mnemonic_language: None,
+            has_bip39_passphrase: false,
+        };
+        let self_endorse = create_and_sign_resolution_endorsement(
+            &proof.proof_id,
+            &offender_prefixed,
+            Some("self alias".into()),
+        )
+        .unwrap();
+        let err = wallet.add_resolution_endorsement(self_endorse).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                human_money_core::VoucherCoreError::Validation(
+                    human_money_core::ValidationError::SecurityViolation(_)
+                )
+            ),
+            "Invariant 4: offender self-forgiveness (even via prefix alias) must be rejected, got {err:?}"
+        );
+
+        // Ephemeral proof with suspected_identity set -> suspected_identity cannot self-forgive either
+        let mut suspect_proof = create_proof_of_double_spend(
+            format!("ephemeral:{}", bs58::encode([7u8; 32]).into_string()),
+            crypto::get_hash("suspect-fork"),
+            vec![Transaction::default(), Transaction::default()],
+            "2099-01-01T00:00:00Z".into(),
+            victim_b3,
+            false,
+        )
+        .unwrap();
+        suspect_proof.suspected_identity = Some(offender_alias.user_id.clone());
+        wallet.proof_store.proofs.insert(
+            suspect_proof.proof_id.clone(),
+            ProofStoreEntry {
+                proof: suspect_proof.clone(),
+                local_override: false,
+                local_note: None,
+                conflict_role: ConflictRole::Witness,
+            },
+        );
+        let suspect_self = create_and_sign_resolution_endorsement(
+            &suspect_proof.proof_id,
+            &offender_alias,
+            Some("suspect self".into()),
+        )
+        .unwrap();
+        assert!(
+            wallet.add_resolution_endorsement(suspect_self).is_err(),
+            "Invariant 4: suspected_identity must not be allowed to endorse own conflict"
+        );
+    }
+
+    // (c) Notes > 512 UTF-8 bytes & invalid RFC3339 timestamp rejected
+    {
+        let mut wallet = setup_in_memory_wallet(&ACTORS.alice.identity);
+        let proof = build_verified_sst_proof(106, offender, victim_b3);
+        wallet.import_proof(proof.clone()).unwrap();
+
+        let over_notes = "ä".repeat(257); // 514 UTF-8 bytes
+        assert!(
+            create_and_sign_resolution_endorsement(
+                &proof.proof_id,
+                third_party,
+                Some(over_notes.clone())
+            )
+            .is_err(),
+            "Invariant 4: create_and_sign_resolution_endorsement must reject >512 UTF-8 byte notes"
+        );
+        let crafted_over_notes = sign_endorsement_with_custom_timestamp(
+            &proof.proof_id,
+            third_party,
+            "2026-06-02T12:00:00Z",
+            Some(over_notes),
+        );
+        assert!(
+            wallet
+                .add_resolution_endorsement(crafted_over_notes)
+                .is_err(),
+            "Invariant 4: add_resolution_endorsement must reject >512 UTF-8 byte notes"
+        );
+
+        let bad_ts = sign_endorsement_with_custom_timestamp(
+            &proof.proof_id,
+            third_party,
+            "not-a-timestamp",
+            Some("ok".into()),
+        );
+        assert!(
+            wallet.add_resolution_endorsement(bad_ts).is_err(),
+            "Invariant 4: non-RFC3339 resolution_timestamp must be rejected"
+        );
+    }
+}
+
+#[test]
+fn s01_q1_invariant_5_single_per_pk_immutable_cap_and_wot_priority_eviction() {
+    use human_money_core::services::conflict_manager::MAX_RESOLUTION_ENDORSEMENTS;
+
+    assert_eq!(MAX_RESOLUTION_ENDORSEMENTS, 32);
+    let offender = &ACTORS.hacker.identity;
+    let victim = &ACTORS.victim.identity;
+    let alice = &ACTORS.alice.identity;
+    let mut wallet = setup_in_memory_wallet(alice);
+    let proof = build_verified_sst_proof(107, offender, victim);
+    let proof_id = proof.proof_id.clone();
+    wallet.import_proof(proof.clone()).unwrap();
+
+    // (a) Single Sybil DID (including prefix alias) gets max 1 slot & stays First-Seen-Immutable
+    let sybil = make_synthetic_identity("single-sybil", None);
+    let sybil_prefixed = human_money_core::UserIdentity {
+        signing_key: sybil.signing_key.clone(),
+        public_key: sybil.public_key,
+        user_id: crypto::create_user_id(&sybil.public_key, Some("alias2")).unwrap(),
+        mnemonic_entropy: None,
+        mnemonic_language: None,
+        has_bip39_passphrase: false,
+    };
+    let e_first = sign_endorsement_with_custom_timestamp(
+        &proof_id,
+        &sybil,
+        "2026-06-01T00:00:01Z",
+        Some("first".into()),
+    );
+    let e_second = sign_endorsement_with_custom_timestamp(
+        &proof_id,
+        &sybil_prefixed,
+        "2026-06-01T00:00:02Z",
+        Some("second".into()),
+    );
+    assert!(
+        wallet
+            .add_resolution_endorsement_with_priority(e_first.clone(), |_| false)
+            .unwrap()
+    );
+    assert!(
+        !wallet
+            .add_resolution_endorsement_with_priority(e_second, |_| false)
+            .unwrap(),
+        "Invariant 5: duplicate endorsement from same Ed25519 pubkey (even with prefix alias) must be ignored"
+    );
+    let stored = wallet.get_proof_of_double_spend(&proof_id).unwrap();
+    let res = stored.resolutions.unwrap();
+    assert_eq!(res.len(), 1);
+    assert_eq!(res[0].endorsement_id, e_first.endorsement_id);
+
+    // (b) Over-cap incoming proof (> MAX_RESOLUTION_ENDORSEMENTS) rejected before verification
+    {
+        let mut oversized_proof = build_verified_sst_proof(108, offender, victim);
+        let sybil_e = create_and_sign_resolution_endorsement(
+            &oversized_proof.proof_id,
+            &sybil,
+            Some("spam".into()),
+        )
+        .unwrap();
+        oversized_proof.resolutions = Some(vec![sybil_e; MAX_RESOLUTION_ENDORSEMENTS + 1]);
+        assert!(wallet.import_proof(oversized_proof).is_err());
+    }
+
+    // (c) Fill remaining 31 slots with unknown Sybils (total = 32), then test priority eviction:
+    //     Own (Alice) and Trusted (Bob) evict oldest unknown Sybils; further unknown Sybil is rejected.
+    for i in 0..31usize {
+        let s = make_synthetic_identity(&format!("flood-sybil-{i}"), None);
+        let e = sign_endorsement_with_custom_timestamp(
+            &proof_id,
+            &s,
+            &format!("2026-06-02T00:{:02}:00Z", i),
+            None,
+        );
+        wallet
+            .add_resolution_endorsement_with_priority(e, |_| false)
+            .unwrap();
+    }
+    assert_eq!(
+        wallet
+            .get_proof_of_double_spend(&proof_id)
+            .unwrap()
+            .resolutions
+            .unwrap()
+            .len(),
+        32
+    );
+
+    let trusted_bob = &ACTORS.bob.identity;
+    let e_bob = sign_endorsement_with_custom_timestamp(
+        &proof_id,
+        trusted_bob,
+        "2026-06-03T00:00:00Z",
+        Some("Bob trusted".into()),
+    );
+    assert!(
+        wallet
+            .add_resolution_endorsement_with_priority(e_bob.clone(), |did| {
+                did == trusted_bob.user_id
+            })
+            .expect("Trusted contact must evict an unknown Sybil at full capacity")
+    );
+
+    let e_own = sign_endorsement_with_custom_timestamp(
+        &proof_id,
+        alice,
+        "2026-06-03T00:01:00Z",
+        Some("Own confirmation".into()),
+    );
+    assert!(
+        wallet
+            .add_resolution_endorsement_with_priority(e_own.clone(), |did| {
+                did == trusted_bob.user_id
+            })
+            .expect("Own identity must evict an unknown Sybil even without is_trusted callback")
+    );
+
+    let extra_sybil = make_synthetic_identity("extra-sybil-33", None);
+    let e_extra = sign_endorsement_with_custom_timestamp(
+        &proof_id,
+        &extra_sybil,
+        "2026-06-04T00:00:00Z",
+        None,
+    );
+    assert!(
+        wallet
+            .add_resolution_endorsement_with_priority(e_extra, |did| did == trusted_bob.user_id)
+            .is_err(),
+        "Invariant 5: unknown Sybil must NOT evict existing unknown/trusted/own entries when cap is full"
+    );
+
+    let final_res = wallet
+        .get_proof_of_double_spend(&proof_id)
+        .unwrap()
+        .resolutions
+        .unwrap();
+    assert_eq!(final_res.len(), 32);
+    assert!(
+        final_res
+            .iter()
+            .any(|r| r.endorsement_id == e_bob.endorsement_id)
+    );
+    assert!(
+        final_res
+            .iter()
+            .any(|r| r.endorsement_id == e_own.endorsement_id)
+    );
+    assert!(
+        !final_res
+            .iter()
+            .any(|r| r.endorsement_id == e_first.endorsement_id),
+        "Oldest unknown Sybil must have been evicted first"
+    );
+}
+
+#[test]
+fn s01_q1_invariant_6_immune_atomic_endorsement_merging_and_app_service_full_access() {
+    let offender = &ACTORS.hacker.identity;
+    let victim = &ACTORS.victim.identity;
+    let witness_bob = &ACTORS.bob.identity;
+    let witness_charlie = &ACTORS.charlie.identity;
+
+    let mut wallet = setup_in_memory_wallet(&ACTORS.alice.identity);
+    let base_proof = build_verified_sst_proof(109, offender, victim);
+    let proof_id = base_proof.proof_id.clone();
+
+    wallet.import_proof(base_proof.clone()).unwrap();
+    wallet
+        .proof_store
+        .proofs
+        .get_mut(&proof_id)
+        .unwrap()
+        .conflict_role = ConflictRole::Victim;
+    wallet
+        .set_conflict_local_override(&proof_id, true, Some("my local decision".into()))
+        .unwrap();
+
+    // (a) Re-import same proof_id with 2 new valid endorsements -> merged cleanly without mutating local fields!
+    let mut incoming_with_two = base_proof.clone();
+    let e_bob =
+        create_and_sign_resolution_endorsement(&proof_id, witness_bob, Some("Bob ok".into()))
+            .unwrap();
+    let e_charlie = create_and_sign_resolution_endorsement(
+        &proof_id,
+        witness_charlie,
+        Some("Charlie ok".into()),
+    )
+    .unwrap();
+    incoming_with_two.resolutions = Some(vec![e_bob.clone(), e_charlie.clone()]);
+    // Attempt to tamper advisory/core metadata in incoming proof — must be ignored!
+    incoming_with_two.suspected_identity = Some(ACTORS.david.user_id.clone());
+
+    let merge_outcome = wallet
+        .import_proof_with_priority(incoming_with_two, |d| d == witness_bob.user_id)
+        .expect("Merging new endorsements into existing proof must succeed");
+    assert!(merge_outcome.already_known);
+    assert_eq!(merge_outcome.added_endorsements, 2);
+
+    let entry = wallet.proof_store.proofs.get(&proof_id).unwrap();
+    assert!(entry.local_override);
+    assert_eq!(entry.local_note.as_deref(), Some("my local decision"));
+    assert_eq!(entry.conflict_role, ConflictRole::Victim);
+    assert_eq!(entry.proof.offender_id, base_proof.offender_id);
+    assert_eq!(
+        entry.proof.suspected_identity,
+        base_proof.suspected_identity
+    );
+    assert_eq!(entry.proof.resolutions.as_ref().unwrap().len(), 2);
+
+    // (b) Re-import with attacker-altered incoming offender_id carrying offender self-endorsement -> REJECTED!
+    let mut forged_merge = base_proof.clone();
+    forged_merge.offender_id = ACTORS.david.user_id.clone();
+    let offender_self =
+        create_and_sign_resolution_endorsement(&proof_id, offender, Some("sneaky self".into()))
+            .unwrap();
+    forged_merge.resolutions = Some(vec![offender_self]);
+    assert!(
+        wallet.import_proof(forged_merge).is_err(),
+        "Invariant 6: merge must authorize against existing.proof, not incoming untrusted proof"
+    );
+
+    // (c) Atomic rejection: 1 valid new endorsement + 1 forged endorsement -> NEITHER added!
+    let mut partial_invalid = base_proof.clone();
+    let e_david = create_and_sign_resolution_endorsement(
+        &proof_id,
+        &ACTORS.david.identity,
+        Some("David".into()),
+    )
+    .unwrap();
+    let mut forged = create_and_sign_resolution_endorsement(
+        &proof_id,
+        &ACTORS.reporter.identity,
+        Some("bad".into()),
+    )
+    .unwrap();
+    forged.endorser_signature = bs58::encode([0x44u8; 64]).into_string();
+    partial_invalid.resolutions = Some(vec![e_david.clone(), forged]);
+    assert!(wallet.import_proof(partial_invalid).is_err());
+    let stored_after_err = wallet.get_proof_of_double_spend(&proof_id).unwrap();
+    assert_eq!(
+        stored_after_err.resolutions.as_ref().unwrap().len(),
+        2,
+        "Invariant 6: failed merge must be atomic and leave existing endorsements untouched"
+    );
+    assert!(
+        !stored_after_err
+            .resolutions
+            .unwrap()
+            .iter()
+            .any(|r| r.endorsement_id == e_david.endorsement_id)
+    );
+
+    // (d) AppService::endorse_conflict_resolution enforces AccessMode::Full and attaches atomically
+    let dir = tempdir().unwrap();
+    let master_pw = "Master-Endorse-42!";
+    let daily_pin = "pin-daily-42";
+    let (mut app, _) =
+        setup_service_with_profile(dir.path(), &ACTORS.alice, "AliceEndorse", master_pw);
+    app.unlock_session(master_pw, 60).unwrap();
+    app.import_proof(base_proof.clone(), None).unwrap();
+    let folder = app.list_profiles().unwrap()[0].folder_name.clone();
+    app.enable_secondary_auth(master_pw, daily_pin, SecondaryScope::DailyPay)
+        .unwrap();
+    app.logout();
+    app.login_with_secondary(&folder, daily_pin, false, "test-id".into())
+        .unwrap();
+    app.unlock_secondary_session(daily_pin, 300).unwrap();
+
+    assert!(
+        matches!(
+            app.endorse_conflict_resolution(&proof_id, Some("settled".into()), true, None),
+            Err(Error::App(AppError::InsufficientAccessMode { ref required, .. }))
+                if required == AccessMode::Full.as_str()
+        ),
+        "endorse_conflict_resolution must require AccessMode::Full"
+    );
+
+    let created = app
+        .endorse_conflict_resolution(&proof_id, Some("settled".into()), true, Some(master_pw))
+        .expect("Master password must authorize endorse_conflict_resolution");
+    assert_eq!(created.proof_id, proof_id);
+    assert_eq!(
+        app.check_reputation(&offender.user_id).unwrap(),
+        TrustStatus::Resolved {
+            proof_id: proof_id.clone(),
+            note: Some("settled".into()),
+        }
+    );
+    let summary = app.list_conflicts().unwrap();
+    assert_eq!(summary[0].endorsement_count, 1);
+    assert!(summary[0].local_override);
 }
