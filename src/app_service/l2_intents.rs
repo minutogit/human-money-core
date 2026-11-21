@@ -152,8 +152,7 @@ impl AppService {
             let mut conflict_receipt: Option<LockReceipt> = None;
 
             for r in receipts {
-                let Some(matched_entry) =
-                    intent_snapshot.entries.iter().find(|e| e.slot == r.slot)
+                let Some(matched_entry) = intent_snapshot.entries.iter().find(|e| e.slot == r.slot)
                 else {
                     return TransactionOutcome::Rollback(invalid(
                         "receipt failed strict Sync Lock verification",
@@ -176,8 +175,7 @@ impl AppService {
                 }
                 if r.kind == LockReceiptKind::ConflictSeen
                     || r.child_lock != matched_entry.child_lock
-                    || (r.kind == LockReceiptKind::FirstWrite
-                        && r.entry_hash != matched_entry_hash)
+                    || (r.kind == LockReceiptKind::FirstWrite && r.entry_hash != matched_entry_hash)
                 {
                     conflict_receipt = Some(r.clone());
                 }
@@ -202,13 +200,12 @@ impl AppService {
             if let Some(conf_r) = conflict_receipt {
                 if let Some(comp) = conflicting_entry {
                     if let Some(inst) = wallet.voucher_store.vouchers.get(local_id).cloned()
-                        && let Some(hop_ds_tag) = inst.voucher.transactions.iter().rev().find_map(
-                            |hop_tx| {
+                        && let Some(hop_ds_tag) =
+                            inst.voucher.transactions.iter().rev().find_map(|hop_tx| {
                                 let ds = l2_gateway::derive_challenge_tag_bytes(hop_tx).ok()?;
                                 (derive_slot(&intent_snapshot.anchor_id, &ds) == comp.slot)
                                     .then_some(ds)
-                            },
-                        )
+                            })
                         && l2_gateway::verify_competing_entry_and_build_fingerprint(
                             &intent_snapshot.anchor_id,
                             &hop_ds_tag,
@@ -281,17 +278,6 @@ impl AppService {
             if let Some(intent_mut) = wallet.profile.l2_send_intents.get_mut(local_id) {
                 intent_mut.collected_receipts = deduped;
                 intent_mut.terminal_resolution = terminal.clone();
-            }
-            if matches!(terminal, Some(IntentTerminalResolution::Confirmed { .. })) {
-                for swap in wallet.profile.l2_dead_quorum_swaps.values_mut() {
-                    if swap.replacement_intent_local_id.as_deref() == Some(local_id)
-                        && swap.status
-                            == crate::services::dead_quorum_swap::DeadQuorumSwapStatus::PendingL2Lock
-                    {
-                        swap.status =
-                            crate::services::dead_quorum_swap::DeadQuorumSwapStatus::Completed;
-                    }
-                }
             }
             TransactionOutcome::Commit((terminal, None))
         })

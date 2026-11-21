@@ -749,11 +749,11 @@ fn s04_f3_process_bundle_detached_signature_enforces_size_cap_w4_wc_003_and_fata
 }
 
 // ===========================================================================
-// S04-F4: DeadQuorumSwap `swap:<old_voucher_id>` equivalence & status guards
+// S04-Q2: Unsolicited `swap:<old_voucher_id>` note must never auto-archive
 // ===========================================================================
 
 #[test]
-fn s04_f4_swap_auto_archive_blocks_dust_test_same_anchor_offline_and_quarantined_wipes() {
+fn s04_q2_swap_note_never_auto_archives_active_voucher_and_offline_return_works() {
     human_money_core::set_signature_bypass(false);
 
     let (standard, std_hash) = &*FREETALER_STANDARD;
@@ -766,7 +766,6 @@ fn s04_f4_swap_auto_archive_blocks_dust_test_same_anchor_offline_and_quarantined
     let anchor_old = [0x11; 32];
     let anchor_new = [0x22; 32];
 
-    // Helper: mint & transfer a voucher from Alice -> Bob as an encrypted container bytes.
     let make_creator_bundle = |amount: &str,
                                is_test: bool,
                                anchor: Option<[u8; 32]>,
@@ -813,128 +812,67 @@ fn s04_f4_swap_auto_archive_blocks_dust_test_same_anchor_offline_and_quarantined
         (v, res.bundle_bytes)
     };
 
-    // Build Bob's initial wallet containing 3 vouchers from Alice.
     let mut bob_wallet = setup_in_memory_wallet(bob);
     let (v_real, b_real) = make_creator_bundle("100.00", false, Some(anchor_old), None);
-    let (v_off, b_off) = make_creator_bundle("100.00", false, None, None);
-    let (v_quar, b_quar) = make_creator_bundle("100.00", false, Some(anchor_old), None);
-
     let r1 = bob_wallet
         .process_encrypted_transaction_bundle(bob, &b_real, None, &standards_map)
         .unwrap();
-    let r2 = bob_wallet
-        .process_encrypted_transaction_bundle(bob, &b_off, None, &standards_map)
-        .unwrap();
-    let r3 = bob_wallet
-        .process_encrypted_transaction_bundle(bob, &b_quar, None, &standards_map)
-        .unwrap();
     let lid_real = r1.involved_vouchers[0].clone();
-    let lid_off = r2.involved_vouchers[0].clone();
-    let lid_quar = r3.involved_vouchers[0].clone();
-    bob_wallet.update_voucher_status(
-        &lid_quar,
-        VoucherStatus::Quarantined {
-            reason: "double spend evidence".into(),
-        },
-    );
 
-    // Attack 1: 0.01 dust voucher on new anchor targeting v_real.
-    let (_, b_dust) = make_creator_bundle(
-        "0.01",
-        false,
-        Some(anchor_new),
-        Some(format!("swap:{}", v_real.voucher_id)),
-    );
-    bob_wallet
-        .process_encrypted_transaction_bundle(bob, &b_dust, None, &standards_map)
-        .unwrap();
-    assert_eq!(
-        bob_wallet.get_voucher_instance(&lid_real).unwrap().status,
-        VoucherStatus::Active,
-        "S04-F4 FAIL: 0.01 dust swap archived 100.00 voucher"
-    );
-
-    // Attack 2: 100.00 non_redeemable_test_voucher targeting v_real.
-    let (_, b_test) = make_creator_bundle(
-        "100.00",
-        true,
-        Some(anchor_new),
-        Some(format!("swap:{}", v_real.voucher_id)),
-    );
-    bob_wallet
-        .process_encrypted_transaction_bundle(bob, &b_test, None, &standards_map)
-        .unwrap();
-    assert_eq!(
-        bob_wallet.get_voucher_instance(&lid_real).unwrap().status,
-        VoucherStatus::Active,
-        "S04-F4 FAIL: test-voucher swap archived real voucher"
-    );
-
-    // Attack 3: 100.00 real voucher on the SAME anchor targeting v_real.
-    let (_, b_same) = make_creator_bundle(
-        "100.00",
-        false,
-        Some(anchor_old),
-        Some(format!("swap:{}", v_real.voucher_id)),
-    );
-    bob_wallet
-        .process_encrypted_transaction_bundle(bob, &b_same, None, &standards_map)
-        .unwrap();
-    assert_eq!(
-        bob_wallet.get_voucher_instance(&lid_real).unwrap().status,
-        VoucherStatus::Active,
-        "S04-F4 FAIL: same-anchor swap archived old voucher"
-    );
-
-    // Attack 4: 100.00 real voucher targeting offline (layer2_anchor == None) voucher.
-    let (_, b_offline_target) = make_creator_bundle(
-        "100.00",
-        false,
-        Some(anchor_new),
-        Some(format!("swap:{}", v_off.voucher_id)),
-    );
-    bob_wallet
-        .process_encrypted_transaction_bundle(bob, &b_offline_target, None, &standards_map)
-        .unwrap();
-    assert_eq!(
-        bob_wallet.get_voucher_instance(&lid_off).unwrap().status,
-        VoucherStatus::Active,
-        "S04-F4 FAIL: swap archived offline voucher"
-    );
-
-    // Attack 5: 100.00 real voucher targeting Quarantined voucher.
-    let (_, b_quar_target) = make_creator_bundle(
-        "100.00",
-        false,
-        Some(anchor_new),
-        Some(format!("swap:{}", v_quar.voucher_id)),
-    );
-    bob_wallet
-        .process_encrypted_transaction_bundle(bob, &b_quar_target, None, &standards_map)
-        .unwrap();
-    assert!(
-        matches!(
-            bob_wallet.get_voucher_instance(&lid_quar).unwrap().status,
-            VoucherStatus::Quarantined { .. }
-        ),
-        "S04-F4 FAIL: swap wiped Quarantined status"
-    );
-
-    // Control: valid 100.00 real replacement on distinct anchor archives lid_real.
-    let (_, b_legit) = make_creator_bundle(
+    // Even when the creator delivers an equivalent replacement voucher with `swap:<id>`,
+    // the holder's existing voucher remains Active (holders return vouchers manually).
+    let (_, b_repl) = make_creator_bundle(
         "100.00",
         false,
         Some(anchor_new),
         Some(format!("swap:{}", v_real.voucher_id)),
     );
     bob_wallet
-        .process_encrypted_transaction_bundle(bob, &b_legit, None, &standards_map)
+        .process_encrypted_transaction_bundle(bob, &b_repl, None, &standards_map)
         .unwrap();
     assert_eq!(
         bob_wallet.get_voucher_instance(&lid_real).unwrap().status,
+        VoucherStatus::Active,
+        "S04-Q2: swap:<id> bundle note must never silently archive an active holder voucher"
+    );
+
+    // Pragmatic offline return: holder can send an anchored voucher with no manifest back to creator.
+    let return_res = bob_wallet
+        .execute_multi_transfer_and_bundle(
+            bob,
+            &standards_map,
+            MultiTransferRequest {
+                recipient_id: alice.user_id.clone(),
+                sources: vec![SourceTransfer {
+                    local_instance_id: lid_real.clone(),
+                    amount_to_send: "100.00".to_string(),
+                }],
+                notes: Some("Pragmatic offline return".into()),
+                sender_profile_name: None,
+                use_privacy_mode: Some(false),
+                wot_sync_json: None,
+                contact_card_json: None,
+            },
+            None,
+        )
+        .unwrap();
+    let bob_post_return = bob_wallet
+        .voucher_store
+        .vouchers
+        .values()
+        .find(|inst| inst.voucher.voucher_id == v_real.voucher_id)
+        .expect("returned voucher instance must remain recorded under updated local_instance_id");
+    assert_eq!(
+        bob_post_return.status,
         VoucherStatus::Archived,
-        "valid replacement must still auto-archive old dead-anchor voucher"
+        "holder voucher must become Archived after pragmatic offline return transfer"
     );
+
+    let mut alice_wallet = setup_in_memory_wallet(alice);
+    let alice_recv = alice_wallet
+        .process_encrypted_transaction_bundle(alice, &return_res.bundle_bytes, None, &standards_map)
+        .unwrap();
+    assert_eq!(alice_recv.involved_vouchers.len(), 1);
 }
 
 // ===========================================================================

@@ -353,10 +353,6 @@ pub struct UserProfile {
     /// Verified Sync Lock `QuorumCertificate`s collected per voucher keyed by `init.t_id`.
     pub l2_quorum_certificates:
         std::collections::BTreeMap<String, Vec<humoco_proto::QuorumCertificate>>,
-    /// State-machine ledger of dead-quorum swaps keyed by `<offer_digest>:<old_vid>:<tip_t_id>:<claimant_did>`.
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub l2_dead_quorum_swaps:
-        std::collections::BTreeMap<String, crate::services::dead_quorum_swap::DeadQuorumSwapRecord>,
 }
 
 // Implement `Default` for UserProfile to create an empty instance that is then populated.

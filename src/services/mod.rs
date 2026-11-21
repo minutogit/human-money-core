@@ -2,7 +2,6 @@
 pub mod bundle_processor;
 pub mod conflict_manager;
 pub mod crypto;
-pub mod dead_quorum_swap;
 pub mod dynamic_policy_engine;
 pub mod jws_profile_service;
 pub mod l2_gateway;

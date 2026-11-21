@@ -151,6 +151,34 @@ impl AppService {
         .map(|(res, _)| res)
     }
 
+    /// Atomically commits an offline L1 transfer and host-supplied companion encrypted blobs inside
+    /// a single undo-journaled `WalletTransaction` and seal update (used when L2 is unreachable or
+    /// unanchored).
+    pub fn create_transfer_bundle_with_companions<F>(
+        &mut self,
+        request: MultiTransferRequest,
+        standard_definitions_toml: &HashMap<String, String>,
+        archive: Option<&FileVoucherArchive>,
+        password: Option<&str>,
+        build_companions: F,
+    ) -> Result<CreateBundleResult, Error>
+    where
+        F: FnOnce(
+            &CreateBundleResult,
+            &crate::wallet::Wallet,
+        ) -> Result<Vec<(String, Vec<u8>)>, Error>,
+    {
+        self.create_transfer_bundle_inner(
+            request,
+            standard_definitions_toml,
+            archive,
+            password,
+            crate::wallet::L2TransferMode::Offline,
+            build_companions,
+        )
+        .map(|(res, _)| res)
+    }
+
     /// Atomically commits the signed L1 transfer and exact outbound L2 bytes.
     /// A host must wait for this successful commit before any HTTP dispatch.
     pub fn create_transfer_bundle_with_l2_intents(
@@ -1077,90 +1105,6 @@ impl AppService {
         self.with_transactional_mut(password, |temp_wallet, identity, _, _| {
             match temp_wallet.delete_incomplete_voucher(local_instance_id, &identity.user_id) {
                 Ok(()) => TransactionOutcome::Commit(()),
-                Err(e) => TransactionOutcome::Rollback(e),
-            }
-        })
-    }
-
-    /// Persistently and idempotently executes dead-quorum swap adjudication and replacement issuance.
-    pub fn execute_dead_quorum_swap(
-        &mut self,
-        offer: &crate::services::dead_quorum_swap::DeadQuorumSwapOffer,
-        standard_toml: &str,
-        submissions: &[crate::services::dead_quorum_swap::DeadQuorumClaimSubmission],
-        now_secs: u64,
-        l2_mode: crate::wallet::L2TransferMode,
-        password: Option<&str>,
-    ) -> Result<
-        (
-            crate::services::dead_quorum_swap::DeadQuorumAdjudication,
-            Vec<crate::models::l2_intent::L2SendIntent>,
-        ),
-        Error,
-    > {
-        self.execute_dead_quorum_swap_with_companions(
-            offer,
-            standard_toml,
-            submissions,
-            now_secs,
-            l2_mode,
-            password,
-            |_, _| Ok(Vec::new()),
-        )
-    }
-
-    /// Atomically commits dead-quorum swap adjudication, replacement issuance, L2 intents,
-    /// discovered double-spend proofs, and host-supplied companion blobs in ONE undo-journaled transaction.
-    #[allow(clippy::too_many_arguments)]
-    pub fn execute_dead_quorum_swap_with_companions<F>(
-        &mut self,
-        offer: &crate::services::dead_quorum_swap::DeadQuorumSwapOffer,
-        standard_toml: &str,
-        submissions: &[crate::services::dead_quorum_swap::DeadQuorumClaimSubmission],
-        now_secs: u64,
-        l2_mode: crate::wallet::L2TransferMode,
-        password: Option<&str>,
-        build_companions: F,
-    ) -> Result<
-        (
-            crate::services::dead_quorum_swap::DeadQuorumAdjudication,
-            Vec<crate::models::l2_intent::L2SendIntent>,
-        ),
-        Error,
-    >
-    where
-        F: FnOnce(
-            &(
-                crate::services::dead_quorum_swap::DeadQuorumAdjudication,
-                Vec<crate::models::l2_intent::L2SendIntent>,
-            ),
-            &crate::wallet::Wallet,
-        ) -> Result<Vec<(String, Vec<u8>)>, Error>,
-    {
-        self.require_access_mode(AccessMode::Full, password)?;
-        let (std_def, std_hash) = VoucherStandardDefinition::from_toml(standard_toml)?;
-        self.with_transactional_mut(password, |temp_wallet, identity, _, _| {
-            match temp_wallet.execute_dead_quorum_swap(
-                identity,
-                offer,
-                &std_def,
-                &std_hash,
-                submissions,
-                now_secs,
-                l2_mode,
-            ) {
-                Ok(res) => {
-                    for proof in &res.0.double_spend_proofs {
-                        let _ = temp_wallet.import_proof(proof.clone());
-                    }
-                    match build_companions(&res, temp_wallet) {
-                        Ok(companions) if companions.is_empty() => TransactionOutcome::Commit(res),
-                        Ok(companions) => {
-                            TransactionOutcome::CommitWithCompanionBlobs(res, companions)
-                        }
-                        Err(e) => TransactionOutcome::Rollback(e),
-                    }
-                }
                 Err(e) => TransactionOutcome::Rollback(e),
             }
         })

@@ -4,7 +4,7 @@
 //! 3. Malicious creator blocked from replacing guarantor seat + shrink flags `reduced_guarantor_protection`.
 //! 4. Compromised creator key rotation stopped by guarantor `MigrationVeto` during timelock.
 //! 5. Guarantor 30-day inactivity takeover & `CreatorHeartbeat` reset guard.
-//! 6. Total quorum death -> `DeadQuorumSwap` ("deepest chain wins" + SST V4 exposure) + partial `Tx_claim`.
+//! 6. Total quorum death -> offline partial `Tx_claim`, pragmatic L1 return & SST V4 exposure.
 //! 7. Long-term "drawer find" across 3 rotations (`Rev 1 -> Rev 2 -> Rev 3 -> Rev 4`) reaching Green `Confirmed`.
 
 use std::collections::{BTreeMap, HashMap};
@@ -19,9 +19,9 @@ use human_money_core::MnemonicLanguage;
 use human_money_core::app_service::AppService;
 use human_money_core::humoco_proto::{
     AnchorAuthority, AnchorManifest, CREATOR_INACTIVITY_TAKEOVER_SECS, CommitteeSignature,
-    DEAD_QUORUM_CLAIM_WINDOW_SECS, GenesisTicket, ImportAck, LockPubKey, LockReceipt,
-    MigrationProposal, NominatedBy, ProposalInitiator, QuorumCertificate, ServerEntry,
-    SnapshotExport, decode_hex_fixed, encode_quarter, solve_ticket_pow, verify_nomination_binding,
+    GenesisTicket, ImportAck, LockPubKey, LockReceipt, MigrationProposal, NominatedBy,
+    ProposalInitiator, QuorumCertificate, ServerEntry, SnapshotExport, decode_hex_fixed,
+    encode_quarter, solve_ticket_pow, verify_nomination_binding,
 };
 use human_money_core::models::backup::{
     BackupDiff, BackupProtection, BackupRestoreCredentials, RestoreOutcome,
@@ -30,12 +30,8 @@ use human_money_core::models::layer2_api::{
     L2ProcessingOutcome, LockEntry, LockReceiptKind, SyncLockBatchRequest, SyncLockBatchResponse,
 };
 use human_money_core::models::profile::PublicProfile;
-use human_money_core::models::voucher::{NewVoucherData, ValueDefinition, Voucher};
+use human_money_core::models::voucher::{NewVoucherData, ValueDefinition};
 use human_money_core::services::crypto::derive_ed25519_keypair;
-use human_money_core::services::dead_quorum_swap::{
-    DeadQuorumClaimSubmission, DeadQuorumSwapOffer, adjudicate_dead_quorum_claims,
-    solve_swap_ticket_pow,
-};
 use human_money_core::services::l2_rotation::{
     assemble_migrated_manifest, build_creator_heartbeat, build_creator_rotation_proposal,
     build_guarantor_takeover_proposal, derive_guarantor_mig_signing_key,
@@ -43,6 +39,7 @@ use human_money_core::services::l2_rotation::{
 };
 use human_money_core::services::utils::current_unix_timestamp_ms;
 use human_money_core::test_utils::{self, ACTORS, FREETALER_STANDARD, TestUser};
+use human_money_core::wallet::instance::VoucherStatus;
 use human_money_core::wallet::types::{MultiTransferRequest, SourceTransfer};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
@@ -1445,7 +1442,7 @@ async fn g3_05_guarantor_emergency_takeover_after_30d_creator_inactivity_and_hea
 }
 
 #[tokio::test]
-async fn g3_06_total_quorum_death_dead_quorum_swap_deepest_chain_sst_exposure_and_partial_claim() {
+async fn g3_06_offline_dead_anchor_partial_claim_return_and_sst_v4_exposure() {
     human_money_core::set_signature_bypass(false);
     let dir = TempDir::new().unwrap();
     let pw = "pw";
@@ -1475,11 +1472,9 @@ async fn g3_06_total_quorum_death_dead_quorum_swap_deepest_chain_sst_exposure_an
 
     let standards = freetaler_map();
     let ft_toml = standards.values().next().unwrap().clone();
-    let std_def = &FREETALER_STANDARD.0;
     let dead_anchor = [0xD0u8; 32];
-    let repl_anchor = [0xE0u8; 32];
 
-    // Part A: Clean deepest-chain dominance on DeadQuorumSwap + partial Tx_claim at guarantor!
+    // Part A: Partial Tx_claim at guarantor + pragmatic offline L1 return of dead-anchor voucher!
     let v_clean = alice
         .create_new_voucher(
             &ft_toml,
@@ -1530,7 +1525,7 @@ async fn g3_06_total_quorum_death_dead_quorum_swap_deepest_chain_sst_exposure_an
         .process_and_attach_signature(&detached, &standards, None, Some(pw))
         .unwrap();
 
-    // Transfer v_clean Alice -> Charlie (depth 1), then Charlie -> David (depth 2) AND test partial Tx_claim!
+    // Transfer v_clean Alice -> Charlie (depth 1) and test partial Tx_claim!
     let clean_a_local2 = find_local_id(&mut alice, &v_clean.voucher_id);
     let b_ac = make_transfer_bundle(
         &mut alice,
@@ -1542,14 +1537,6 @@ async fn g3_06_total_quorum_death_dead_quorum_swap_deepest_chain_sst_exposure_an
     );
     charlie
         .receive_bundle(&b_ac, &standards, None, Some(pw), false)
-        .unwrap();
-    let charlie_stale_local = find_local_id(&mut charlie, &v_clean.voucher_id);
-    let charlie_stale_voucher = charlie
-        .with_wallet(|w| {
-            w.voucher_store.vouchers[&charlie_stale_local]
-                .voucher
-                .clone()
-        })
         .unwrap();
 
     // Partial Tx_claim test (30.00 claimed at Bob guarantor -> change stays 50.00!)
@@ -1576,18 +1563,29 @@ async fn g3_06_total_quorum_death_dead_quorum_swap_deepest_chain_sst_exposure_an
         )
         .unwrap();
 
-    // Remaining 50.00 Charlie -> David (depth 2 -> deepest chain on remaining output!)
+    // Remaining 50.00 Charlie -> David (depth 2), then David returns to creator Alice offline
+    // without needing any L2 committee or DeadQuorumSwap protocol.
     let rem_c = find_local_id(&mut charlie, &v_clean.voucher_id);
     let b_cd = make_transfer_bundle(&mut charlie, &rem_c, &david_id, "50.00", &standards, pw);
     david
         .receive_bundle(&b_cd, &standards, None, Some(pw), false)
         .unwrap();
     let local_d = find_local_id(&mut david, &v_clean.voucher_id);
-    let david_deep_voucher: Voucher = david
-        .with_wallet(|w| w.voucher_store.vouchers[&local_d].voucher.clone())
+    let b_da = make_transfer_bundle(&mut david, &local_d, &alice_id, "50.00", &standards, pw);
+    let recv_back = alice
+        .receive_bundle(&b_da, &standards, None, Some(pw), false)
+        .unwrap();
+    assert_eq!(recv_back.involved_vouchers.len(), 1);
+    alice
+        .with_wallet(|w| {
+            let inst = &w.voucher_store.vouchers[&recv_back.involved_vouchers[0]];
+            assert_eq!(inst.status, VoucherStatus::Active);
+            assert_eq!(inst.voucher.layer2_anchor, Some(dead_anchor));
+        })
         .unwrap();
 
     // Part B: Double-spending fraud voucher (Eve clones pre-spend state and spends same input to Charlie & David!)
+    // Pragmatic L1 return to Alice triggers standard SST V4 conflict extraction without any swap protocol.
     let v_fraud = alice
         .create_new_voucher(
             &ft_toml,
@@ -1655,82 +1653,54 @@ async fn g3_06_total_quorum_death_dead_quorum_swap_deepest_chain_sst_exposure_an
 
     let c_fraud_local = find_local_id(&mut charlie, &v_fraud.voucher_id);
     let d_fraud_local = find_local_id(&mut david, &v_fraud.voucher_id);
-    let v_fraud_c = charlie
-        .with_wallet(|w| w.voucher_store.vouchers[&c_fraud_local].voucher.clone())
-        .unwrap();
-    let v_fraud_d = david
-        .with_wallet(|w| w.voucher_store.vouchers[&d_fraud_local].voucher.clone())
-        .unwrap();
-
-    let opened_at = 1_760_000_000u64;
-    let offer = DeadQuorumSwapOffer::create_and_sign(
-        &ACTORS.alice.identity,
-        dead_anchor,
-        repl_anchor,
-        opened_at,
-        DEAD_QUORUM_CLAIM_WINDOW_SECS,
-        0,
-    )
-    .unwrap();
-    let offer_digest = offer.verify().unwrap();
-
-    let make_sub = |v: Voucher, claimant: &str| DeadQuorumClaimSubmission {
-        swap_pow_nonce: solve_swap_ticket_pow(
-            &offer_digest,
-            &v.voucher_id,
-            &v.transactions.last().unwrap().t_id,
-            claimant,
-            0,
-            0,
-            100,
-        )
-        .unwrap(),
-        voucher: v,
-        claimant_did: claimant.to_string(),
-        quorum_certificates: vec![],
-    };
-
-    let submissions = vec![
-        // Clean voucher: stale Charlie (depth 1) vs honest deepest holder David (depth 2)
-        make_sub(charlie_stale_voucher, &charlie_id),
-        make_sub(david_deep_voucher, &david_id),
-        // Fraud voucher: Eve double-spent same input to Charlie & David -> SST V4 offender exposed!
-        make_sub(v_fraud_c, &charlie_id),
-        make_sub(v_fraud_d, &david_id),
-    ];
-
-    let adj = adjudicate_dead_quorum_claims(
-        &offer,
-        None,
-        std_def,
-        &submissions,
-        &ACTORS.alice.identity,
-        opened_at + DEAD_QUORUM_CLAIM_WINDOW_SECS + 1,
-    )
-    .unwrap();
-
-    // Clean voucher: only deepest claim (David, 50.00) approved, stale Charlie (80.00) rejected!
-    assert_eq!(adj.approved.len(), 1);
-    assert_eq!(adj.approved[0].claimant_did, david_id);
-    assert_eq!(adj.approved[0].approved_amount, "50.00");
-    assert!(
-        adj.rejected
-            .iter()
-            .any(|r| r.claimant_did == charlie_id && r.reason.contains("superseded")),
-        "stale claim must be rejected by deepest-chain dominance"
+    let f_ca = make_transfer_bundle(
+        &mut charlie,
+        &c_fraud_local,
+        &alice_id,
+        "100.00",
+        &standards,
+        pw,
     );
-    // Fraud voucher: SST V4 exposes offender Eve in double_spend_proofs!
+    let f_da = make_transfer_bundle(
+        &mut david,
+        &d_fraud_local,
+        &alice_id,
+        "100.00",
+        &standards,
+        pw,
+    );
+
+    alice
+        .receive_bundle(&f_ca, &standards, None, Some(pw), false)
+        .unwrap();
+    alice
+        .receive_bundle(&f_da, &standards, None, Some(pw), false)
+        .unwrap();
+
+    let conflicts = alice.list_conflicts().unwrap();
     assert!(
-        !adj.double_spend_proofs.is_empty(),
-        "SST V4 must extract ProofOfDoubleSpend from conflicting depth claims"
+        !conflicts.is_empty(),
+        "SST V4 must expose ProofOfDoubleSpend when conflicted dead-anchor branches return to creator"
     );
     let eve_pk = human_money_core::services::crypto::get_pubkey_from_user_id(&eve_id)
         .unwrap()
         .to_bytes();
-    assert!(adj.double_spend_proofs.iter().any(|p| {
-        human_money_core::services::crypto::get_pubkey_from_user_id(&p.offender_id)
-            .is_ok_and(|k| k.to_bytes() == eve_pk)
-    }));
+    let exposed_eve = alice
+        .with_wallet(|w| {
+            w.proof_store.proofs.values().any(|entry| {
+                entry
+                    .proof
+                    .suspected_identity
+                    .as_deref()
+                    .or(Some(entry.proof.offender_id.as_str()))
+                    .and_then(|id| {
+                        human_money_core::services::crypto::get_pubkey_from_user_id(id).ok()
+                    })
+                    .is_some_and(|k| k.to_bytes() == eve_pk)
+            })
+        })
+        .unwrap();
+    assert!(exposed_eve, "SST V4 must identify double-spender Eve");
 }
 
 #[tokio::test]
