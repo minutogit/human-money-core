@@ -624,9 +624,9 @@ fn endorse_resolution(
     notes: Option<String>,
     out: Option<PathBuf>,
 ) -> Result<()> {
-    let (app, _profile_info, _pwd) = ctx.unlock_profile(profile)?;
+    let (app, _profile_info, pwd) = ctx.unlock_profile(profile)?;
     let endorsement = app
-        .create_resolution_endorsement(proof_id, notes)
+        .create_resolution_endorsement(proof_id, notes, Some(&pwd))
         .with_context(|| {
             format!("Failed to create resolution endorsement for proof '{proof_id}'")
         })?;

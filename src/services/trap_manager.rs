@@ -19,7 +19,7 @@
 
 use crate::error::VoucherCoreError;
 use crate::models::conflict::TransactionFingerprint;
-use crate::models::voucher::{Transaction, TrapData};
+use crate::models::voucher::TrapData;
 use curve25519_dalek::constants::ED25519_BASEPOINT_POINT;
 use curve25519_dalek::edwards::{CompressedEdwardsY, EdwardsPoint};
 use curve25519_dalek::scalar::Scalar;
@@ -598,174 +598,6 @@ pub fn extract_sst_identity(
     Ok(x_hat)
 }
 
-/// Verifies that a set of colliding shards is internally consistent AND
-/// extracts to exactly `expected_id`.
-///
-/// Reconstruction is performed from the first two shards; every additional
-/// shard ($n \ge 3$) must lie on the reconstructed line:
-/// $R_j \stackrel{?}{=} \hat{R} + \tau_j \cdot \hat{M}_R$,\;
-/// $s_j \stackrel{?}{=} \hat{s} + \tau_j \cdot \hat{m}_s$.
-///
-/// This checks a signature candidate. Definitive attribution additionally
-/// requires authenticated spend signatures and an input ownership opening.
-pub fn verify_sst_shards_consistency(
-    shards: &[&TransactionFingerprint],
-    expected_id: &EdwardsPoint,
-    ds_tag: &str,
-    eph_pub: &[u8; 32],
-) -> Result<(), VoucherCoreError> {
-    if shards.len() < 2 {
-        return Err(VoucherCoreError::Crypto(
-            "SST consistency check requires at least two colliding shards".to_string(),
-        ));
-    }
-
-    let expected_eph = bs58::encode(eph_pub).into_string();
-    let has_any_eph = shards.iter().any(|fp| !fp.sender_ephemeral_pub.is_empty());
-    if has_any_eph {
-        for fp in shards {
-            if fp.sender_ephemeral_pub != expected_eph {
-                return Err(VoucherCoreError::Crypto(
-                    "SST consistency check: shard sender_ephemeral_pub mismatch".to_string(),
-                ));
-            }
-        }
-    }
-
-    let mu = compute_trap_message_mu(ds_tag, eph_pub);
-
-    let parsed: Vec<ParsedShard> = shards
-        .iter()
-        .map(|fp| {
-            if fp.ds_tag != ds_tag {
-                return Err(VoucherCoreError::Crypto(
-                    "SST consistency check: shard carries foreign ds_tag".to_string(),
-                ));
-            }
-            parse_shard(
-                &fp.trap_r,
-                &fp.trap_s,
-                compute_tau(ds_tag, &fp.t_id, &fp.privacy_guard_hash),
-            )
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-
-    let (m_hat_r, m_hat_s, r_hat, s_hat, x_hat) =
-        reconstruct_identity(&mu, &parsed[0], &parsed[1])?;
-
-    if x_hat != *expected_id {
-        return Err(VoucherCoreError::Crypto(
-            "SST consistency check: extracted identity does not match the claimed offender"
-                .to_string(),
-        ));
-    }
-
-    // Sanity: the reconstructed signature verifies against the claimed id
-    // (holds by construction after the equality above; cheap belt-and-braces).
-    let c = sst_challenge(&mu, &r_hat);
-    if s_hat * ED25519_BASEPOINT_POINT != r_hat + c * x_hat {
-        return Err(VoucherCoreError::Crypto(
-            "SST consistency check: reconstructed signature does not verify".to_string(),
-        ));
-    }
-
-    // Firewall for n >= 3: every further shard must lie on the same line.
-    for sh in &parsed[2..] {
-        let expected_r = r_hat + sh.tau * m_hat_r;
-        let expected_s = s_hat + sh.tau * m_hat_s;
-        if sh.r != expected_r || sh.s != expected_s {
-            return Err(VoucherCoreError::Crypto(
-                "SST consistency check: inconsistent extra shard detected".to_string(),
-            ));
-        }
-    }
-
-    Ok(())
-}
-
-/// Checks whether any stored pair has a self-verifying base signature for the
-/// claimed candidate identity. Extra junk does not veto a valid pair. This
-/// primitive does not authenticate spend signatures or an E-to-DID binding;
-/// definitive proof import uses verify_victim_witness_disclosure instead.
-pub fn verify_stored_trap_shards_against_identity(
-    transactions: &[Transaction],
-    claimed_id_point: &EdwardsPoint,
-) -> Result<(), VoucherCoreError> {
-    let mut shards: Vec<TransactionFingerprint> = Vec::new();
-    let mut context: Option<(String, [u8; 32])> = None;
-
-    for tx in transactions {
-        let Some(trap) = &tx.trap_data else {
-            continue; // structural skip (synthetic placeholders etc.)
-        };
-        let eph_str = tx.sender_ephemeral_pub.as_deref().ok_or_else(|| {
-            VoucherCoreError::Crypto(
-                "SST attribution: conflicting transaction lacks sender_ephemeral_pub".to_string(),
-            )
-        })?;
-        let eph_bytes: [u8; 32] =
-            crate::services::crypto::decode_bs58_fixed::<32>(eph_str, "eph_pub")
-                .map_err(|e| VoucherCoreError::Crypto(e.to_string()))?;
-
-        // All shards of one collision share the same context.
-        match context {
-            None => context = Some((trap.ds_tag.clone(), eph_bytes)),
-            Some((ref ds_tag, ref ctx_eph)) => {
-                if *ds_tag != trap.ds_tag || *ctx_eph != eph_bytes {
-                    return Err(VoucherCoreError::Crypto(
-                        "SST attribution: conflicting transactions disagree on collision context"
-                            .to_string(),
-                    ));
-                }
-            }
-        }
-
-        shards.push(TransactionFingerprint {
-            ds_tag: trap.ds_tag.clone(),
-            t_id: tx.t_id.clone(),
-            trap_r: trap.trap_r.clone(),
-            trap_s: trap.trap_s.clone(),
-            privacy_guard_hash: crate::services::l2_gateway::privacy_guard_commitment(
-                tx.privacy_guard.as_deref(),
-            ),
-            ..Default::default()
-        });
-    }
-
-    let Some((ds_tag, eph_bytes)) = context else {
-        return Err(VoucherCoreError::Crypto(
-            "SST attribution: no trap shards present".to_string(),
-        ));
-    };
-
-    if shards.len() < 2 {
-        return Err(VoucherCoreError::Crypto(
-            "SST attribution: requires at least two colliding shards".to_string(),
-        ));
-    }
-
-    // AUDIT-01-F13: evaluate every colliding PAIR; one consistent pair under
-    // the claimed identity is sufficient attribution evidence.
-    let refs: Vec<&TransactionFingerprint> = shards.iter().collect();
-    let mut last_err: Option<VoucherCoreError> = None;
-    for i in 0..refs.len() {
-        for j in (i + 1)..refs.len() {
-            match verify_sst_shards_consistency(
-                &[refs[i], refs[j]],
-                claimed_id_point,
-                &ds_tag,
-                &eph_bytes,
-            ) {
-                Ok(()) => return Ok(()),
-                Err(e) => last_err = Some(e),
-            }
-        }
-    }
-    Err(last_err.unwrap_or_else(|| {
-        VoucherCoreError::Crypto("SST attribution: no shard pair evaluated".to_string())
-    }))
-}
-
 /// Recomputable after interpolation; prevents steered junk-shard attribution.
 fn mask_parameters(r: &EdwardsPoint, s: &Scalar, mu: &[u8; 32]) -> (EdwardsPoint, Scalar) {
     let compressed = r.compress();
@@ -822,41 +654,12 @@ pub fn shard_from_witness(
     Ok(trap)
 }
 
-/// Verifies a candidate signature identity from signed gossip. Definitive
-/// attribution additionally needs an authenticated input ownership opening.
-pub fn verify_fingerprint_shards_against_identity(
-    fingerprints: &[TransactionFingerprint],
-    claimed: &EdwardsPoint,
-) -> Result<(), VoucherCoreError> {
-    for i in 0..fingerprints.len() {
-        for j in i + 1..fingerprints.len() {
-            let a = &fingerprints[i];
-            let b = &fingerprints[j];
-            if !crate::services::conflict_manager::verify_fingerprint_signature(a)
-                || !crate::services::conflict_manager::verify_fingerprint_signature(b)
-            {
-                continue;
-            }
-            let Ok(eph) = crate::services::crypto::decode_bs58_fixed::<32>(
-                &a.sender_ephemeral_pub,
-                "sender_ephemeral_pub",
-            ) else {
-                continue;
-            };
-            if extract_sst_identity(&a.ds_tag, &eph, a, b).is_ok_and(|x| x == *claimed) {
-                return Ok(());
-            }
-        }
-    }
-    Err(VoucherCoreError::Crypto(
-        "No authenticated fingerprint pair proves the candidate identity".into(),
-    ))
-}
-
 /// True only for distinct authenticated spend contents for the same input.
 /// Signature re-randomization and retention changes alone are replays.
 pub fn fingerprints_conflict(a: &TransactionFingerprint, b: &TransactionFingerprint) -> bool {
-    !a.sender_ephemeral_pub.is_empty()
+    !crate::services::conflict_manager::is_init_fingerprint(a)
+        && !crate::services::conflict_manager::is_init_fingerprint(b)
+        && !a.sender_ephemeral_pub.is_empty()
         && a.ds_tag == b.ds_tag
         && a.sender_ephemeral_pub == b.sender_ephemeral_pub
         && (a.t_id != b.t_id

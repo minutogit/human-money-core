@@ -64,7 +64,7 @@ mod tests {
         );
 
         // WHEN: Storage cleanup is executed.
-        service.run_storage_cleanup().unwrap();
+        service.run_storage_cleanup(Some(PASSWORD)).unwrap();
 
         // THEN: The fingerprint was removed from history.
         let final_wallet = service.get_unlocked_mut_for_test().0;
@@ -240,7 +240,7 @@ mod tests {
         // WHEN: Maintenance operations are executed.
         // THEN: The operations run without errors or panics.
         let cleanup_report = service
-            .run_storage_cleanup()
+            .run_storage_cleanup(Some(PASSWORD))
             .expect("Cleanup on empty wallet should not fail");
         assert_eq!(cleanup_report.expired_fingerprints_removed, 0);
         assert_eq!(cleanup_report.limit_based_fingerprints_removed, 0);

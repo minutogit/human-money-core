@@ -10,7 +10,7 @@ use human_money_core::services::crypto::{
 };
 use human_money_core::services::trap_manager::{
     compute_sst_challenge, compute_tau, compute_trap_message_mu, extract_sst_identity,
-    generate_sst_trap, verify_sst_witness, verify_stored_trap_shards_against_identity,
+    generate_sst_trap, verify_sst_witness,
 };
 use rand::RngCore;
 
@@ -194,18 +194,24 @@ fn poc_import_gate_accepts_contradicting_identities() {
     let (trap_b, _) = generate_sst_trap(&bob, &ds_tag, &eph, &t_b, "", &[0u8; 32]).unwrap();
     let trap_j = steer_junk_shard(&scapegoat, &ds_tag, &eph, &t_a, &trap_a, &t_j);
 
-    let tx = |t: &str, trap: &TrapData| Transaction {
-        t_id: t.to_string(),
-        sender_ephemeral_pub: Some(eph_s.clone()),
-        trap_data: Some(trap.clone()),
-        ..Default::default()
-    };
-    let txs = vec![tx(&t_a, &trap_a), tx(&t_b, &trap_b), tx(&t_j, &trap_j)];
+    let _ = eph_s;
+    let fp_a = fp(&t_a, &trap_a, &eph);
+    let fp_b = fp(&t_b, &trap_b, &eph);
+    let fp_j = fp(&t_j, &trap_j, &eph);
 
-    assert!(verify_stored_trap_shards_against_identity(&txs, &pt(&bob)).is_ok());
-    assert!(
-        verify_stored_trap_shards_against_identity(&txs, &pt(&scapegoat)).is_err(),
-        "same evidence 'proves' a second, attacker-chosen identity"
+    assert_eq!(
+        extract_sst_identity(&ds_tag, &eph, &fp_a, &fp_b).unwrap(),
+        pt(&bob)
+    );
+    assert_ne!(
+        extract_sst_identity(&ds_tag, &eph, &fp_a, &fp_j).ok(),
+        Some(pt(&scapegoat)),
+        "steered junk shard must not prove a second, attacker-chosen identity"
+    );
+    assert_ne!(
+        extract_sst_identity(&ds_tag, &eph, &fp_b, &fp_j).ok(),
+        Some(pt(&scapegoat)),
+        "steered junk shard must not prove a second, attacker-chosen identity"
     );
 }
 

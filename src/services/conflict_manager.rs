@@ -80,7 +80,7 @@ pub fn create_fingerprint_for_transaction(
 
     // 2. Create the fingerprint with the rounded timestamp.
     // NEW: We use the 'ds_tag' from the TrapData as the canonical DS tag and
-    // carry the raw V3 (SST) shard pair (trap_r, trap_s) so any gossip peer
+    // carry the SST shard pair (trap_r, trap_s) so any gossip peer
     // can authenticate the fingerprint and later extract identities on
     // collision. Only for 'init' (which has no trap) do we calculate the tag
     // manually and bind the canonical "none" placeholders.
@@ -137,7 +137,7 @@ pub fn create_fingerprint_for_transaction(
     };
 
     // For 'init' fingerprints the RAW transaction-level deletable_at is kept
-    // (it is cryptographically bound into the V3 layer2_signature and init
+    // (it is cryptographically bound into the V4 layer2_signature and init
     // fingerprints never leave the wallet via gossip). For spends the
     // anonymized month-rounded voucher validity is used for retention only.
     let effective_deletable_at = if transaction.t_type == "init" {
@@ -149,7 +149,7 @@ pub fn create_fingerprint_for_transaction(
         valid_until_rounded
     };
 
-    // V3 Protocol (audit_02_11): the voucher container id is signature-bound.
+    // V4 Protocol (audit_02_11): the voucher container id is signature-bound.
     // Genesis locks signed the canonical "none" placeholder (a genesis lock
     // cannot bind its own derived id); spends bind their real hex id so the
     // fingerprint's embedded signature stays verifiable by every peer.
@@ -179,10 +179,10 @@ pub fn create_fingerprint_for_transaction(
     })
 }
 
-/// SECURITY GATE (V3 Protocol): Verifies that a fingerprint's embedded
+/// SECURITY GATE (V4 Protocol): Verifies that a fingerprint's embedded
 /// `layer2_signature` was produced by the holder of the ephemeral key named
 /// in [`TransactionFingerprint::sender_ephemeral_pub`] over the canonical
-/// `HMC_TX_AUTH_V3` digest.
+/// `HMC_TX_AUTH_V4` digest.
 ///
 /// This transforms gossip fingerprints from unauthenticated rumors into
 /// self-authenticating instant proofs: any peer can verify authorship at
@@ -247,16 +247,8 @@ pub fn verify_fingerprint_signature(fp: &TransactionFingerprint) -> bool {
         (fp.ds_tag.clone(), None)
     };
 
-    // Genesis fingerprints signed the canonical "none" placeholder for the
-    // voucher-id field (a genesis lock cannot bind its own derived id).
-    let effective_voucher_id = if fp.layer2_voucher_id.is_empty() && is_init_fingerprint(fp) {
-        crate::services::l2_gateway::TRAP_NONE_PLACEHOLDER.to_string()
-    } else {
-        fp.layer2_voucher_id.clone()
-    };
-
     let payload_hash = crate::services::l2_gateway::calculate_l2_payload_hash_raw(
-        &effective_voucher_id,
+        &fp.layer2_voucher_id,
         &challenge_tag,
         &t_id_bytes,
         &ephem_pub_bytes,
@@ -282,7 +274,7 @@ pub fn verify_fingerprint_signature(fp: &TransactionFingerprint) -> bool {
 /// Canonical marker for genesis ('init') fingerprints, which carry no trap
 /// shards and therefore have no gossip detection value.
 ///
-/// # V3 Protocol (SST)
+/// # V4 Protocol (SST)
 /// A fingerprint counts as init/no-trap ONLY when BOTH shards carry the
 /// canonical `"none"` placeholder — exactly what
 /// [`create_fingerprint_for_transaction`] emits for genuine genesis
@@ -357,7 +349,10 @@ pub fn scan_and_rebuild_fingerprints(
                 .local_history
                 .entry(fingerprint.ds_tag.clone())
                 .or_default();
-            if !known_entry.contains(&fingerprint) {
+            if !known_entry
+                .iter()
+                .any(|e| same_spend_evidence(e, &fingerprint))
+            {
                 known_entry.push(fingerprint.clone());
             }
 
@@ -368,10 +363,13 @@ pub fn scan_and_rebuild_fingerprints(
             // spends; a stricter filter here would make every full-replace
             // rebuild wipe the directly inserted stealth history.
             if is_own_transaction(tx, user_id) {
-                own.history
-                    .entry(fingerprint.ds_tag.clone())
-                    .or_default()
-                    .push(fingerprint.clone()); // Duplicates here are unlikely, but just to be safe
+                let own_entry = own.history.entry(fingerprint.ds_tag.clone()).or_default();
+                if !own_entry
+                    .iter()
+                    .any(|e| same_spend_evidence(e, &fingerprint))
+                {
+                    own_entry.push(fingerprint.clone());
+                }
 
                 // If the voucher is also active, it is added to the "Hot-List".
                 if matches!(
@@ -382,7 +380,10 @@ pub fn scan_and_rebuild_fingerprints(
                         .active_fingerprints
                         .entry(fingerprint.ds_tag.clone())
                         .or_default();
-                    if !active_entry.contains(&fingerprint) {
+                    if !active_entry
+                        .iter()
+                        .any(|e| same_spend_evidence(e, &fingerprint))
+                    {
                         active_entry.push(fingerprint);
                     }
                 }
@@ -390,6 +391,30 @@ pub fn scan_and_rebuild_fingerprints(
         }
     }
     Ok((own, known))
+}
+
+/// Drops genesis placeholders and unauthenticated entries from `foreign_fingerprints`.
+pub(crate) fn purge_unauthenticated_foreign_fingerprints(
+    foreign: &mut HashMap<String, Vec<TransactionFingerprint>>,
+) {
+    for fps in foreign.values_mut() {
+        fps.retain(|fp| !is_init_fingerprint(fp) && verify_fingerprint_signature(fp));
+    }
+    foreign.retain(|_, fps| !fps.is_empty());
+}
+
+/// True when two fingerprints represent the exact same spend content
+/// (ignoring signature re-randomization and local `deletable_at` retention).
+pub(crate) fn same_spend_evidence(a: &TransactionFingerprint, b: &TransactionFingerprint) -> bool {
+    a.ds_tag == b.ds_tag
+        && a.sender_ephemeral_pub == b.sender_ephemeral_pub
+        && a.t_id == b.t_id
+        && a.privacy_guard_hash == b.privacy_guard_hash
+        && a.trap_r == b.trap_r
+        && a.trap_s == b.trap_s
+        && a.encrypted_timestamp == b.encrypted_timestamp
+        && a.created_at_ms == b.created_at_ms
+        && a.layer2_voucher_id == b.layer2_voucher_id
 }
 
 /// Stable spend-content ordering; signature/retention variants are replays.
@@ -420,17 +445,7 @@ pub(crate) fn sort_and_dedup_fingerprints(fingerprints: &mut Vec<TransactionFing
                 &b.layer2_signature,
             ))
     });
-    fingerprints.dedup_by(|a, b| {
-        a.ds_tag == b.ds_tag
-            && a.sender_ephemeral_pub == b.sender_ephemeral_pub
-            && a.t_id == b.t_id
-            && a.privacy_guard_hash == b.privacy_guard_hash
-            && a.trap_r == b.trap_r
-            && a.trap_s == b.trap_s
-            && a.encrypted_timestamp == b.encrypted_timestamp
-            && a.created_at_ms == b.created_at_ms
-            && a.layer2_voucher_id == b.layer2_voucher_id
-    });
+    fingerprints.dedup_by(|a, b| same_spend_evidence(a, b));
 }
 
 /// Performs a complete double-spend check by combining own and foreign
@@ -700,6 +715,14 @@ pub fn verify_proof_structure(proof: &ProofOfDoubleSpend) -> Result<(), VoucherC
                     "Cannot import proof: gossip soft placeholder missing trap_data.".to_string(),
                 )
             })?;
+            if trap.trap_r == crate::services::l2_gateway::TRAP_NONE_PLACEHOLDER
+                && trap.trap_s == crate::services::l2_gateway::TRAP_NONE_PLACEHOLDER
+            {
+                return Err(VoucherCoreError::ProofImport(
+                    "Cannot import proof: init placeholder cannot prove a spend collision."
+                        .to_string(),
+                ));
+            }
             let expected_tag = if tx.prev_hash == trap.ds_tag {
                 trap.ds_tag.clone()
             } else {
@@ -863,10 +886,139 @@ pub fn create_and_sign_resolution_endorsement(
     })
 }
 
+/// Verifies the content hash (`endorsement_id`) and victim Ed25519 signature
+/// of a [`ResolutionEndorsement`], returning the verified victim public key.
+pub(crate) fn verify_resolution_endorsement_integrity(
+    endorsement: &ResolutionEndorsement,
+) -> Result<ed25519_dalek::VerifyingKey, VoucherCoreError> {
+    let expected_endorsement_id = get_hash(to_canonical_json(&serde_json::json!({
+        "proof_id": endorsement.proof_id,
+        "victim_id": endorsement.victim_id,
+        "resolution_timestamp": endorsement.resolution_timestamp,
+        "notes": endorsement.notes,
+    }))?);
+    if endorsement.endorsement_id != expected_endorsement_id {
+        return Err(crate::Error::Wallet(
+            crate::error::WalletError::InvariantViolation {
+                message: "Cannot add endorsement: endorsement_id does not match canonical hash of endorsement fields"
+                    .to_string(),
+            },
+        ));
+    }
+
+    let victim_pk = crate::services::crypto::get_pubkey_from_user_id(&endorsement.victim_id)
+        .map_err(|_| {
+            crate::Error::Wallet(crate::error::WalletError::InvariantViolation {
+                message: format!(
+                    "Cannot add endorsement: victim_id '{}' is not a resolvable DID identity.",
+                    endorsement.victim_id
+                ),
+            })
+        })?;
+    let sig_bytes = bs58::decode(&endorsement.victim_signature)
+        .into_vec()
+        .map_err(|e| {
+            crate::Error::Wallet(crate::error::WalletError::InvariantViolation {
+                message: format!(
+                    "Cannot add endorsement: invalid victim_signature encoding: {}",
+                    e
+                ),
+            })
+        })?;
+    let signature =
+        ed25519_dalek::Signature::from_bytes(sig_bytes.as_slice().try_into().map_err(|_| {
+            crate::Error::Wallet(crate::error::WalletError::InvariantViolation {
+                message: "Cannot add endorsement: invalid victim_signature length.".to_string(),
+            })
+        })?);
+    if !verify_ed25519(
+        &victim_pk,
+        endorsement.endorsement_id.as_bytes(),
+        &signature,
+    ) {
+        return Err(crate::Error::Wallet(
+            crate::error::WalletError::InvariantViolation {
+                message: "Cannot add endorsement: victim_signature does not verify over \
+                 endorsement_id for the claimed victim identity."
+                    .to_string(),
+            },
+        ));
+    }
+    Ok(victim_pk)
+}
+
+/// Checks proof linkage, non-self-forgiveness, and victim recipient authorization
+/// for an already integrity-verified [`ResolutionEndorsement`].
+pub(crate) fn verify_resolution_endorsement_authorization(
+    proof: &ProofOfDoubleSpend,
+    endorsement: &ResolutionEndorsement,
+    victim_pk: &ed25519_dalek::VerifyingKey,
+) -> Result<(), VoucherCoreError> {
+    if endorsement.proof_id != proof.proof_id {
+        return Err(crate::Error::Wallet(
+            crate::error::WalletError::InvariantViolation {
+                message: "Cannot add endorsement: endorsement proof_id does not match target proof"
+                    .to_string(),
+            },
+        ));
+    }
+
+    // SECURITY (AUDIT-01-V051-02): Offender cannot self-forgive
+    if crate::services::crypto::get_pubkey_from_user_id(&proof.offender_id)
+        .ok()
+        .as_ref()
+        == Some(victim_pk)
+    {
+        return Err(VoucherCoreError::Validation(
+            crate::error::ValidationError::SecurityViolation(
+                "Cannot add endorsement: offender cannot endorse their own conflict resolution"
+                    .to_string(),
+            ),
+        ));
+    }
+
+    // SECURITY (AUDIT-01-V051-02): Victim must match at least one recipient of the conflicting transactions
+    let mut did_recipients_found = false;
+    let mut matched_recipient = false;
+
+    for tx in &proof.conflicting_transactions {
+        if let Ok(tx_recipient_pk) =
+            crate::services::crypto::get_pubkey_from_user_id(&tx.recipient_id)
+        {
+            did_recipients_found = true;
+            if tx_recipient_pk == *victim_pk {
+                matched_recipient = true;
+                break;
+            }
+        }
+    }
+
+    if did_recipients_found && !matched_recipient {
+        return Err(VoucherCoreError::Validation(
+            crate::error::ValidationError::SecurityViolation(
+                "Cannot add endorsement: victim_id does not match any recipient in conflicting_transactions"
+                    .to_string(),
+            ),
+        ));
+    }
+
+    Ok(())
+}
+
+/// Verifies integrity, proof binding, and authorization of a [`ResolutionEndorsement`]
+/// for a target [`ProofOfDoubleSpend`].
+pub fn verify_resolution_endorsement_for_proof(
+    proof: &ProofOfDoubleSpend,
+    endorsement: &ResolutionEndorsement,
+) -> Result<(), VoucherCoreError> {
+    let victim_pk = verify_resolution_endorsement_integrity(endorsement)?;
+    verify_resolution_endorsement_authorization(proof, endorsement, &victim_pk)
+}
+
 /// Removes all expired fingerprints from non-critical stores.
 ///
-/// # V3 Protocol (Alt-Fingerprint Purge)
-/// Foreign fingerprints that fail the V3 signature gate (legacy data or
+/// # V4 Protocol (Alt-Fingerprint Purge)
+/// Foreign fingerprints that fail the V4 signature gate (unauthenticated or
 /// tampered entries) are purged as well: they cannot be authenticated and
 /// must never participate in instant-proof conflict resolution.
 /// Returns the number of removed entries.
@@ -975,11 +1127,11 @@ pub fn export_own_fingerprints(
 
 /// Imports and merges foreign fingerprints into memory.
 ///
-/// # V3 Protocol (Ingress Gate)
+/// # V4 Protocol (Ingress Gate)
 /// Only self-authenticating fingerprints are accepted: entries must carry a
-/// valid `layer2_signature` over the canonical `HMC_TX_AUTH_V3` digest and
+/// valid `layer2_signature` over the canonical `HMC_TX_AUTH_V4` digest and
 /// must not be genesis ('init') fingerprints (no detection value). Invalid
-/// or legacy entries are silently dropped.
+/// entries are silently dropped.
 ///
 /// # Security (AUDIT-01-F11 / bucket-stuffing): content-addressed buckets
 /// The transport map key of an export blob is ATTACKER-controlled and must
@@ -1046,23 +1198,12 @@ pub fn import_foreign_fingerprints(
             // `has_equivocation` in `check_for_double_spend` can observe it.
             // `deletable_at` is excluded: it is the locally assigned uniform
             // retention deadline and legitimately differs per import session.
-            let is_exact_duplicate = entry.iter().any(|e| {
-                e.t_id == fp.t_id
-                    && e.trap_r == fp.trap_r
-                    && e.trap_s == fp.trap_s
-                    && e.encrypted_timestamp == fp.encrypted_timestamp
-                    && e.layer2_signature == fp.layer2_signature
-                    && e.privacy_guard_hash == fp.privacy_guard_hash
-            });
+            // Retain non-identical same-t_id entries as equivocation / guard-equivocation
+            // evidence (HMSEC-SA04-08) so `has_equivocation` can detect fraud.
+            let is_exact_duplicate = entry.iter().any(|e| same_spend_evidence(e, &fp));
             if is_exact_duplicate {
                 rejected_count += 1;
                 continue;
-            }
-            let is_equivocation = entry.iter().any(|e| e.t_id == fp.t_id);
-            if is_equivocation {
-                // Equivocation evidence shares the bucket but proves fraud via
-                // the has_equivocation gate — admit it even if the t_id is
-                // already present (counts toward the bucket cap already checked).
             }
             entry.push(fp);
             new_count += 1;

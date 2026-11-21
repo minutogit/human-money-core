@@ -8,8 +8,8 @@ use human_money_core::services::conflict_manager::{
     verify_fingerprint_signature, verify_proof_structure, verify_reporter_signature,
 };
 use human_money_core::services::trap_manager::{
-    fingerprints_conflict, verify_fingerprint_shards_against_identity, verify_input_owner,
-    verify_sst_witness, verify_victim_witness_disclosure,
+    extract_sst_identity, fingerprints_conflict, verify_input_owner, verify_sst_witness,
+    verify_victim_witness_disclosure,
 };
 use human_money_core::test_utils::{setup_in_memory_wallet, ACTORS};
 use libfuzzer_sys::fuzz_target;
@@ -73,9 +73,8 @@ fuzz_target!(|data: &[u8]| {
         serde_json::from_slice::<(TransactionFingerprint, TransactionFingerprint)>(data)
     {
         let _ = fingerprints_conflict(&fp1, &fp2);
-        let fps = [fp1.clone(), fp2.clone()];
-        let dummy_point = curve25519_dalek::constants::ED25519_BASEPOINT_POINT;
-        let _ = verify_fingerprint_shards_against_identity(&fps, &dummy_point);
+        let dummy_eph = [0x11u8; 32];
+        let _ = extract_sst_identity(&fp1.ds_tag, &dummy_eph, &fp1, &fp2);
 
         let disclosure = VictimWitnessDisclosure {
             fingerprint_index: 0,

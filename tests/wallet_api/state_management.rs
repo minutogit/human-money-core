@@ -107,7 +107,11 @@ fn api_app_service_full_conflict_resolution_workflow() {
     );
 
     let endorsement = service_victim
-        .create_resolution_endorsement(&proof_id, Some("We settled this.".to_string()))
+        .create_resolution_endorsement(
+            &proof_id,
+            Some("We settled this.".to_string()),
+            Some(password),
+        )
         .unwrap();
 
     // --- 5. Action 3 (Reporter): Import resolution endorsement ---
@@ -161,7 +165,7 @@ fn api_app_service_conflict_api_fails_when_locked() {
             .contains("Wallet is locked")
     );
 
-    let res_create = service.create_resolution_endorsement(fake_proof_id, None);
+    let res_create = service.create_resolution_endorsement(fake_proof_id, None, Some(password));
     assert!(res_create.is_err());
     assert!(
         res_create

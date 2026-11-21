@@ -58,11 +58,9 @@
 //! * **Impact:** Reputation framing; combined with the earliest-timestamp rule
 //!   enables quarantine of the framed party's branch.
 //! * **Root Cause:** Missing attribution-consistency gate in `import_proof`.
-//! * **Remediation (V3 SST):** If `offender_id` parses to a did:key public
-//!   key, the stored trap shards must pass
-//!   `verify_stored_trap_shards_against_identity` (>= 2 colliding shards
-//!   reconstructing a valid Schnorr signature under the claimed key) before
-//!   import.
+//! * **Remediation (V4 SST):** If `offender_id` parses to a did:key public
+//!   key, the proof must pass `verify_victim_witness_disclosure` (input owner
+//!   opening + >= 2 authenticated colliding spends) before import.
 //! * **Test Semantics:** Fail-first. Asserts `import_proof(...).is_err()` for a
 //!   forged did:key claim lacking verifiable shards; a control assertion proves
 //!   anonymous witness notes remain importable.
@@ -135,10 +133,9 @@
 //!   to create and PERSIST a proof naming the victim as offender.
 //! * **Impact:** False disputes injected into the victim's permanent proof
 //!   store, self-naming the wallet owner.
-//! * **Remediation (V3 SST):** Any did:key candidate derived from transaction
-//!   data must pass `verify_stored_trap_shards_against_identity` against the
-//!   claimed point; otherwise it is downgraded to `anonymous` and the
-//!   conservative fallbacks apply. SST extractions are inherently verified.
+//! * **Remediation (V4 SST):** Any did:key candidate derived from local data
+//!   requires `verify_victim_witness_disclosure`; otherwise attribution falls
+//!   back to `ephemeral:` / `anonymous`.
 //! * **Test Semantics:** Fail-first. Injects a poison-only bundle whose
 //!   fingerprint collides with the victim's init anchor and asserts that no
 //!   persisted conflict names the victim's did:key as offender.
@@ -268,30 +265,18 @@
 //! * **CWE:** CWE-628 (Function Call with Incorrectly Specified Argument
 //!   Set — asymmetric verification contract) / CWE-757 (Selection of
 //!   Less-Secure Algorithm During Negotiation)
-//! * **Target:** `src/services/trap_manager.rs::verify_sst_shards_consistency`
-//!   (full-set line firewall over `parsed[2..]`) vs. the generation-side
-//!   extraction in `src/wallet/conflict_handler.rs::verify_and_create_proof`
-//!   (pair `[0]/[1]` only)
-//! * **Threat Model:** Creation writes a did:key claim when the FIRST two
-//!   bucket members reconstruct it; the import gate 3b instead demands that
-//!   ALL n >= 3 stored shards lie exactly on the reconstructed line. A
-//!   double-spender controls every shard of their own forks: broadcasting a
-//!   third structurally valid but OFF-LINE shard (random point + canonical
-//!   scalar, self-signed layer2 signature) makes every subsequent
-//!   `import_proof` of the honestly attributed report fail hard
-//!   ("inconsistent extra shard"). The report is persisted NOWHERE, no
-//!   quarantine, no reputation entry at third parties — the spender evades
-//!   the entire SST chain without breaking EUF-CMA.
+//! * **Target:** `src/wallet/conflicts/ingress.rs::import_proof`
+//!   vs. creation-side extraction in `verify_and_create_proof`.
+//! * **Threat Model:** Creation writes an attribution candidate when a
+//!   colliding pair reconstructs it; extra off-line shards in the bucket must
+//!   not veto an honestly attributed report on import.
 //! * **Impact:** Trivial, cost-free evasion of autonomous deanonymization
 //!   and suppression of authentic collision evidence network-wide.
-//! * **Root Cause:** Generation and import enforce DIFFERENT attribution
-//!   contracts over the same shard set (pair vs. full set).
-//! * **Remediation:** Attribution is defined by ANY consistent colliding
-//!   pair: `verify_stored_trap_shards_against_identity` evaluates all pairs
-//!   and succeeds when one pair reconstructs a valid Schnorr signature under
-//!   the claimed key. Extra shards neither contribute to nor veto the claim
-//!   (they remain cryptographically inert); the strict full-set firewall in
-//!   `verify_sst_shards_consistency` stays untouched for its direct callers.
+//! * **Root Cause:** Asymmetric handling of extra shards between generation and
+//!   import over the same bucket.
+//! * **Remediation:** Attribution/import evaluates valid colliding pairs and
+//!   accepts any proof backed by verified colliding spends and a valid victim
+//!   disclosure; extra off-line shards remain cryptographically inert.
 //! * **Test Semantics:** Fail-first. Builds an honestly bound did:key report
 //!   carrying ONE additional off-line shard and asserts the proof imports.
 //!   On unpatched code the import rejects the whole authentic evidence.
@@ -766,15 +751,27 @@ mod security_audit_module_01 {
         // Fork 3: genuine synthetic placeholder (no trap data).
         let tx3 = make_tx("soft_placeholder", random_b58_32(), None);
 
-        let transactions = vec![tx1, tx2, tx3];
+        let transactions = [tx1, tx2, tx3];
 
-        // SECURE INVARIANT: both REAL shards must verify regardless of their
-        // t_type strings; the synthetic (trap-less) tx is skipped structurally.
-        assert!(
-            trap_manager::verify_stored_trap_shards_against_identity(&transactions, &expected_x)
-                .is_ok(),
-            "AUDIT-01-F06: attacker-controlled t_type strings must not reduce \
-             the count of verified trap shards below the attribution threshold"
+        // SECURE INVARIANT: structural filtering by `trap_data.is_some()` keeps
+        // both REAL shards regardless of their `t_type` strings (so
+        // `"gossip_soft_placeholder"` is NOT skipped), and extracts the true key.
+        let shard_fps: Vec<TransactionFingerprint> = transactions
+            .iter()
+            .filter_map(|tx| {
+                tx.trap_data
+                    .as_ref()
+                    .map(|trap| shard_fp(&ds_tag, &tx.t_id, trap))
+            })
+            .collect();
+        assert_eq!(shard_fps.len(), 2);
+        assert_eq!(
+            trap_manager::extract_sst_identity(&ds_tag, &eph_bytes, &shard_fps[0], &shard_fps[1])
+                .expect(
+                    "AUDIT-01-F06: attacker-controlled t_type strings must not reduce \
+                     the count of verified trap shards below the attribution threshold"
+                ),
+            expected_x
         );
     }
 
@@ -817,11 +814,33 @@ mod security_audit_module_01 {
         ];
 
         // Sanity: the honest shards reconstruct exactly the reporter identity.
-        assert!(
-            trap_manager::verify_stored_trap_shards_against_identity(&ctrl_txs, &attacker_point)
-                .is_ok(),
-            "control precondition: honestly bound SST shards must verify"
-        );
+        {
+            let eph_ctrl: [u8; 32] = bs58::decode(&ctrl_eph)
+                .into_vec()
+                .unwrap()
+                .try_into()
+                .unwrap();
+            let fp_ctrl_a = shard_fp(
+                &ctrl_txs[0].trap_data.as_ref().unwrap().ds_tag,
+                &ctrl_txs[0].t_id,
+                ctrl_txs[0].trap_data.as_ref().unwrap(),
+            );
+            let fp_ctrl_b = shard_fp(
+                &ctrl_txs[1].trap_data.as_ref().unwrap().ds_tag,
+                &ctrl_txs[1].t_id,
+                ctrl_txs[1].trap_data.as_ref().unwrap(),
+            );
+            assert_eq!(
+                trap_manager::extract_sst_identity(
+                    &fp_ctrl_a.ds_tag,
+                    &eph_ctrl,
+                    &fp_ctrl_a,
+                    &fp_ctrl_b,
+                )
+                .expect("control precondition: honestly bound SST shards must reconstruct"),
+                attacker_point
+            );
+        }
 
         let ctrl_offender = reporter.user_id.clone();
         let ctrl_proof_id = derive_proof_id(&ctrl_offender, &ctrl_prev).unwrap();
@@ -907,15 +926,8 @@ mod security_audit_module_01 {
         .collect::<Vec<_>>();
 
         // EXPLOIT MATH SANITY (inverted vs. V2): the fabricated shards do NOT
-        // verify against the framed party's identity point. Whatever they
+        // extract to the framed party's identity point. Whatever they
         // reconstruct to, it is never the CHOSEN victim key.
-        assert!(
-            trap_manager::verify_stored_trap_shards_against_identity(&attack_txs, &victim_point)
-                .is_err(),
-            "AUDIT-01-F07: fabricated shards must never reconstruct to the \
-             attacker-chosen victim identity"
-        );
-        // Demonstrate non-steerability directly on the raw fingerprints.
         {
             let eph_bytes: [u8; 32] = bs58::decode(&atk_eph)
                 .into_vec()
@@ -1673,34 +1685,10 @@ mod security_audit_module_01 {
             make_tx(random_b58_32(), junk_trap),
         ];
 
-        // Unpatched sanity: the full-set firewall (verify_sst_shards_consistency,
-        // unchanged contract) rejects the poisoned set...
-        {
-            let fp_refs: Vec<TransactionFingerprint> = conflicting
-                .iter()
-                .map(|tx| TransactionFingerprint {
-                    ds_tag: tx.trap_data.as_ref().unwrap().ds_tag.clone(),
-                    t_id: tx.t_id.clone(),
-                    trap_r: tx.trap_data.as_ref().unwrap().trap_r.clone(),
-                    trap_s: tx.trap_data.as_ref().unwrap().trap_s.clone(),
-                    ..Default::default()
-                })
-                .collect();
-            let refs: Vec<&TransactionFingerprint> = fp_refs.iter().collect();
-            assert!(
-                trap_manager::verify_sst_shards_consistency(
-                    &refs,
-                    &offender_point,
-                    &ds_tag,
-                    &eph_bytes
-                )
-                .is_err(),
-                "exploit precondition: full-set firewall rejects authentic \
-                 evidence plus one off-line shard"
-            );
-        }
-
-        // ...and therefore the whole honest report is unpersistable.
+        // Even with an extra off-line junk shard in the collision bundle, the honest report
+        // remains importable when backed by valid colliding spends and disclosure.
+        let _ = offender_point;
+        let _ = (&ds_tag, &eph_bytes);
         let proof_id = derive_proof_id(&offender_did, &prev_hash_b58).unwrap();
         let signature = sign_ed25519(&reporter.signing_key, proof_id.as_bytes());
         let mut proof = ProofOfDoubleSpend {
@@ -2893,25 +2881,21 @@ mod security_audit_module_01 {
         let fa = shard_fp(&ds_tag, &t_d, &ta);
         let fb = shard_fp(&ds_tag, &t_e, &tb);
         let fc = shard_fp(&ds_tag, &t_f, &tc_off);
-        assert!(
-            trap_manager::verify_sst_shards_consistency(
-                &[&fa, &fb, &fc],
-                &expected_x,
-                &ds_tag,
-                &eph_bytes
-            )
-            .is_err(),
-            "inconsistent n>=3 shard sets must be rejected outright"
+        // The honest subset reconstructs expected_x; pairing with the off-line
+        // junk shard fails to yield expected_x.
+        assert_eq!(
+            trap_manager::extract_sst_identity(&ds_tag, &eph_bytes, &fa, &fb).unwrap(),
+            expected_x
         );
-        // The honest subset still verifies (guard precision check).
-        assert!(
-            trap_manager::verify_sst_shards_consistency(
-                &[&fa, &fb],
-                &expected_x,
-                &ds_tag,
-                &eph_bytes
-            )
-            .is_ok()
+        assert_ne!(
+            trap_manager::extract_sst_identity(&ds_tag, &eph_bytes, &fa, &fc).ok(),
+            Some(expected_x),
+            "pairs including an inconsistent extra shard must never yield expected_x"
+        );
+        assert_ne!(
+            trap_manager::extract_sst_identity(&ds_tag, &eph_bytes, &fb, &fc).ok(),
+            Some(expected_x),
+            "pairs including an inconsistent extra shard must never yield expected_x"
         );
     }
 

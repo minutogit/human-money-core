@@ -627,7 +627,7 @@ fn test_import_endorsement_is_transactional_on_save_failure() {
         },
     );
     let endorsement = service_victim
-        .create_resolution_endorsement(&proof_id, Some("We settled this.".to_string()))
+        .create_resolution_endorsement(&proof_id, Some("We settled this.".to_string()), Some("pwd"))
         .unwrap();
 
     // 2. ACT: Attempt to import settlement with wrong password.

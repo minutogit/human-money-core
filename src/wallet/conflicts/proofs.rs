@@ -110,47 +110,24 @@ impl Wallet {
                 vtx.prev_hash == proof.fork_point_prev_hash
                     || vtx.t_id == proof.fork_point_prev_hash
             });
-            let has_any_history_match = voucher_txs
-                .iter()
-                .any(|vtx| vtx.prev_hash == proof.fork_point_prev_hash);
-            if has_deep_fork_match || has_any_history_match {
+            if has_deep_fork_match {
                 log::info!("  ✅ Match 3 (fork_point) found!");
                 return Some(proof.proof_id.to_string());
             }
 
-            // Match 4: Fork-point & DS-Tag linkage (restricted - not blind offender match)
-            // Only match if the proof's fork point prev_hash is in the voucher's
-            // transaction prev_hashes, OR the ds_tag matches between proof and voucher.
-            let fork_point_match = voucher_txs
-                .iter()
-                .any(|vtx| vtx.prev_hash == proof.fork_point_prev_hash);
-            let ds_tag_match = voucher_txs.iter().any(|vtx| {
-                vtx.trap_data
-                    .as_ref()
-                    .map(|td| {
-                        let proof_ds_tags: Vec<&str> = proof
-                            .conflicting_transactions
-                            .iter()
-                            .filter_map(|tx| tx.trap_data.as_ref().map(|td| td.ds_tag.as_str()))
-                            .collect();
-                        proof_ds_tags.contains(&td.ds_tag.as_str())
-                    })
-                    .unwrap_or(false)
+            // Match 4: Recipient match (Targeted at the victim; exclude anonymous/empty Stealth placeholders)
+            let voucher_last_recipient = voucher_txs
+                .last()
+                .map(|tx| tx.recipient_id.as_str())
+                .filter(|r| !r.is_empty() && *r != crate::models::voucher::ANONYMOUS_ID);
+            let has_recipient_match = voucher_last_recipient.is_some_and(|r| {
+                proof
+                    .conflicting_transactions
+                    .iter()
+                    .any(|tx| tx.recipient_id == r)
             });
-            let has_fork_point_or_ds_tag_match = fork_point_match || ds_tag_match;
-            if has_fork_point_or_ds_tag_match {
-                log::info!("  ✅ Match 4 (fork-point/ds_tag) found!");
-                return Some(proof.proof_id.to_string());
-            }
-
-            // Match 5: Recipient match (Targeted at the victim)
-            let voucher_last_recipient = voucher_txs.last().map(|tx| tx.recipient_id.as_str());
-            let has_recipient_match = proof
-                .conflicting_transactions
-                .iter()
-                .any(|tx| voucher_last_recipient == Some(tx.recipient_id.as_str()));
             if has_recipient_match {
-                log::info!("  ✅ Match 5 (recipient_id) found!");
+                log::info!("  ✅ Match 4 (recipient_id) found!");
                 return Some(proof.proof_id.to_string());
             }
         }
@@ -211,69 +188,8 @@ impl Wallet {
         &mut self,
         endorsement: ResolutionEndorsement,
     ) -> Result<(), VoucherCoreError> {
-        // --- Content-hash gate: endorsement_id MUST be the canonical hash of the
-        // endorsement's own content fields (proof_id, victim_id,
-        // resolution_timestamp, notes). Without this gate a validly signed
-        // endorsement minted for one conflict can be replayed verbatim onto a
-        // different proof (cross-proof attachment), since the signature only binds
-        // endorsement_id itself.
-        let expected_endorsement_id = crate::services::crypto::get_hash(
-            crate::services::utils::to_canonical_json(&serde_json::json!({
-                "proof_id": endorsement.proof_id,
-                "victim_id": endorsement.victim_id,
-                "resolution_timestamp": endorsement.resolution_timestamp,
-                "notes": endorsement.notes,
-            }))?,
-        );
-        if endorsement.endorsement_id != expected_endorsement_id {
-            return Err(crate::Error::Wallet(
-                crate::error::WalletError::InvariantViolation {
-                    message: "Cannot add endorsement: endorsement_id does not match canonical hash of endorsement fields"
-                        .to_string(),
-                },
-            ));
-        }
-
-        // --- Signature gate: victim_signature over endorsement_id ---
-        let victim_pk = crate::services::crypto::get_pubkey_from_user_id(&endorsement.victim_id)
-            .map_err(|_| {
-                crate::Error::Wallet(crate::error::WalletError::InvariantViolation {
-                    message: format!(
-                        "Cannot add endorsement: victim_id '{}' is not a resolvable DID identity.",
-                        endorsement.victim_id
-                    ),
-                })
-            })?;
-        let sig_bytes = bs58::decode(&endorsement.victim_signature)
-            .into_vec()
-            .map_err(|e| {
-                crate::Error::Wallet(crate::error::WalletError::InvariantViolation {
-                    message: format!(
-                        "Cannot add endorsement: invalid victim_signature encoding: {}",
-                        e
-                    ),
-                })
-            })?;
-        let signature = ed25519_dalek::Signature::from_bytes(
-            sig_bytes.as_slice().try_into().map_err(|_| {
-                crate::Error::Wallet(crate::error::WalletError::InvariantViolation {
-                    message: "Cannot add endorsement: invalid victim_signature length.".to_string(),
-                })
-            })?,
-        );
-        if !crate::services::crypto::verify_ed25519(
-            &victim_pk,
-            endorsement.endorsement_id.as_bytes(),
-            &signature,
-        ) {
-            return Err(crate::Error::Wallet(
-                crate::error::WalletError::InvariantViolation {
-                    message: "Cannot add endorsement: victim_signature does not verify over \
-                 endorsement_id for the claimed victim identity."
-                        .to_string(),
-                },
-            ));
-        }
+        // Verify content hash and victim signature before mutating or looking up state.
+        let victim_pk = conflict_manager::verify_resolution_endorsement_integrity(&endorsement)?;
 
         let entry = self
             .proof_store
@@ -285,41 +201,11 @@ impl Wallet {
                 })
             })?;
 
-        // SECURITY (AUDIT-01-V051-02): Offender cannot self-forgive
-        if crate::services::crypto::get_pubkey_from_user_id(&entry.proof.offender_id)
-            .ok()
-            .as_ref()
-            == Some(&victim_pk)
-        {
-            return Err(VoucherCoreError::Validation(
-                crate::error::ValidationError::SecurityViolation(
-                    "Cannot add endorsement: offender cannot endorse their own conflict resolution"
-                        .to_string(),
-                ),
-            ));
-        }
-
-        // SECURITY (AUDIT-01-V051-02): Victim must match at least one recipient of the conflicting transactions
-        let mut did_recipients_found = false;
-        let mut matched_recipient = false;
-
-        for tx in &entry.proof.conflicting_transactions {
-            if let Ok(tx_recipient_pk) =
-                crate::services::crypto::get_pubkey_from_user_id(&tx.recipient_id)
-            {
-                did_recipients_found = true;
-                if tx_recipient_pk == victim_pk {
-                    matched_recipient = true;
-                    break;
-                }
-            }
-        }
-
-        if did_recipients_found && !matched_recipient {
-            return Err(VoucherCoreError::Validation(crate::error::ValidationError::SecurityViolation(
-                "Cannot add endorsement: victim_id does not match any recipient in conflicting_transactions".to_string(),
-            )));
-        }
+        conflict_manager::verify_resolution_endorsement_authorization(
+            &entry.proof,
+            &endorsement,
+            &victim_pk,
+        )?;
 
         let resolutions = entry.proof.resolutions.get_or_insert_with(Vec::new);
         if !resolutions

@@ -98,7 +98,7 @@ mod tests {
             .local_history
             .insert("valid_key".to_string(), vec![valid_fp]);
 
-        let report = service.run_storage_cleanup().unwrap();
+        let report = service.run_storage_cleanup(Some("password")).unwrap();
         let wallet_state = service.get_unlocked_mut_for_test().0;
 
         assert_eq!(report.limit_based_fingerprints_removed, 0);

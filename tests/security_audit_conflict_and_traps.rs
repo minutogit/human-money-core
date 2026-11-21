@@ -13,11 +13,11 @@
 //!
 //! Each test proves that the corresponding finding is FIXED:
 //! - VULN 1 (CRITICAL): Stealth trap evasion / third-party framing
-//!   -> V3 SST attribution is EUF-CMA bound: two colliding shards reconstruct
+//!   -> V4 SST attribution is EUF-CMA bound: two colliding shards reconstruct
 //!      the underlying Schnorr signature, whose challenge binds it to exactly
 //!      one `did:key`. Fabricated shards reconstruct to a point chosen by NO
-//!      ONE (least of all a framed victim), and attribution claims require
-//!      `verify_stored_trap_shards_against_identity` to pass. The canonical
+//!      ONE (least of all a framed victim), and definitive DID claims require
+//!      `verify_victim_witness_disclosure`. The canonical
 //!      offender identifier remains the ephemeral-key linkage (unforgeable L2
 //!      signatures).
 //! - VULN 2 (HIGH): Identical-U double spend defeated extraction
@@ -42,9 +42,7 @@ use human_money_core::services::conflict_manager::{
     check_for_double_spend, create_fingerprint_for_transaction,
 };
 use human_money_core::services::crypto::ed25519_pk_to_curve_point;
-use human_money_core::services::trap_manager::{
-    extract_sst_identity, generate_sst_trap, verify_stored_trap_shards_against_identity,
-};
+use human_money_core::services::trap_manager::{extract_sst_identity, generate_sst_trap};
 use human_money_core::services::voucher_validation::validate_voucher_against_standard;
 use human_money_core::test_utils::{
     ACTORS, FREETALER_STANDARD, add_voucher_to_wallet, create_custom_standard, derive_holder_key,
@@ -192,34 +190,42 @@ fn audit_1_stealth_framing_is_rejected_by_proof_verification_gate() {
     assert_eq!(fp_a.ds_tag, fp_b.ds_tag, "ds_tags must collide");
     assert_ne!(fp_a.t_id, fp_b.t_id, "distinct transactions required");
 
-    // The raw mathematical extraction yields SOME point...
+    // Extraction from mismatched-input traps fails.
     let eph_bytes: [u8; 32] = bs58::decode(&fp_a.sender_ephemeral_pub)
         .into_vec()
         .unwrap()
         .try_into()
         .unwrap();
+    let extracted = extract_sst_identity(&fp_a.ds_tag, &eph_bytes, &fp_a, &fp_b);
     assert!(
-        extract_sst_identity(&fp_a.ds_tag, &eph_bytes, &fp_a, &fp_b).is_err(),
+        extracted.is_err(),
         "traps for another input must fail self-verifying mask reconstruction"
     );
-    let txs = [last_tx(&branch_a).clone(), last_tx(&branch_b).clone()];
-    assert!(verify_stored_trap_shards_against_identity(&txs, &framed_point).is_err());
-    assert!(verify_stored_trap_shards_against_identity(&txs, &fabricator_point).is_err());
+    assert_ne!(extracted.as_ref().ok(), Some(&framed_point));
+    assert_ne!(extracted.as_ref().ok(), Some(&fabricator_point));
 
-    // Positive control: the HONEST traps verify against the true sender
-    // identity point (V3 is prefix-free — no prefix parameter exists).
+    // Positive control: the HONEST traps reconstruct to the true sender
+    // identity point (V4 is prefix-free — no prefix parameter exists).
     let honest_a = spend_full(&base, &standard, &holder_key, &ACTORS.bob.identity, None);
     let alice_point = ed25519_pk_to_curve_point(&ACTORS.alice.identity.public_key).unwrap();
-    let honest_txs = [last_tx(&honest_a).clone()];
-    // Single transaction is not enough (>= 2 required):
-    assert!(verify_stored_trap_shards_against_identity(&honest_txs, &alice_point).is_err());
+    let fp_honest_a = create_fingerprint_for_transaction(last_tx(&honest_a), &honest_a).unwrap();
+    let eph_honest: [u8; 32] = bs58::decode(&fp_honest_a.sender_ephemeral_pub)
+        .into_vec()
+        .unwrap()
+        .try_into()
+        .unwrap();
+    // Single transaction is not enough (duplicate shard must be rejected):
+    assert!(
+        extract_sst_identity(&fp_honest_a.ds_tag, &eph_honest, &fp_honest_a, &fp_honest_a).is_err()
+    );
 
     std::thread::sleep(std::time::Duration::from_millis(5));
     let honest_b = spend_full(&base, &standard, &holder_key, &ACTORS.bob.identity, None);
-    let honest_pair = [last_tx(&honest_a).clone(), last_tx(&honest_b).clone()];
-    assert!(
-        verify_stored_trap_shards_against_identity(&honest_pair, &alice_point).is_ok(),
-        "honest double-spend traps MUST verify against the true sender identity"
+    let fp_honest_b = create_fingerprint_for_transaction(last_tx(&honest_b), &honest_b).unwrap();
+    assert_eq!(
+        extract_sst_identity(&fp_honest_a.ds_tag, &eph_honest, &fp_honest_a, &fp_honest_b).unwrap(),
+        alice_point,
+        "honest double-spend traps MUST reconstruct to the true sender identity"
     );
 }
 

@@ -368,11 +368,10 @@ fn poc_extract_sst_identity_missing_ephemeral_pub_equality_guard() {
 /// learns of the second fork via a gossip fingerprint (`missing_t_ids`),
 /// `verify_and_create_proof` now populates `soft_placeholder` with `trap_data`,
 /// `sender_ephemeral_pub`, `layer2_signature`, and `t_time` from the fingerprint.
-/// The resulting proof passes `verify_stored_trap_shards_against_identity` on import.
+/// The resulting placeholder preserves extractable SST shard data.
 #[test]
 fn poc_mixed_local_and_gossip_proof_omits_trap_data_and_fails_import() {
     use human_money_core::models::voucher::Transaction;
-    use human_money_core::services::trap_manager::verify_stored_trap_shards_against_identity;
 
     let offender = ed25519_dalek::SigningKey::from_bytes(&rand32());
     let ds_tag = bs58::encode(rand32()).into_string();
@@ -384,7 +383,7 @@ fn poc_mixed_local_and_gossip_proof_omits_trap_data_and_fails_import() {
     let (trap_a, _) = generate_sst_trap(&offender, &ds_tag, &eph, &t_a, "", &[0u8; 32]).unwrap();
     let (trap_b, _) = generate_sst_trap(&offender, &ds_tag, &eph, &t_b, "", &[0u8; 32]).unwrap();
 
-    // Fingerprint extraction succeeds (this is what ingress.rs:734 does):
+    // Fingerprint extraction succeeds (this is what ingress.rs does):
     let mut fp_a = fp(&t_a, &trap_a);
     fp_a.sender_ephemeral_pub = eph_str.clone();
     let mut fp_b = fp(&t_b, &trap_b);
@@ -393,8 +392,8 @@ fn poc_mixed_local_and_gossip_proof_omits_trap_data_and_fails_import() {
     let real_id = ed25519_pk_to_curve_point(&offender.verifying_key()).unwrap();
     assert_eq!(extracted_id, real_id);
 
-    // Local transaction A (full) + synthetic soft_placeholder B as built in ingress.rs:770-785 (Fix 4):
-    let tx_a = Transaction {
+    // Local transaction A (full) + synthetic soft_placeholder B as built in ingress.rs:
+    let _tx_a = Transaction {
         t_id: t_a,
         sender_ephemeral_pub: Some(eph_str),
         trap_data: Some(trap_a),
@@ -415,11 +414,14 @@ fn poc_mixed_local_and_gossip_proof_omits_trap_data_and_fails_import() {
         ..Default::default()
     };
 
-    // Any peer importing this ProofOfDoubleSpend runs Gate 3b:
-    let import_gate_res =
-        verify_stored_trap_shards_against_identity(&[tx_a, synthetic_tx_b], &extracted_id);
-    assert!(
-        import_gate_res.is_ok(),
-        "Proof produced from 1 local tx + 1 gossip fingerprint must pass Gate 3b on import!"
+    // Placeholder retains trap shards & ephemeral key for V4 extraction:
+    let syn_trap = synthetic_tx_b.trap_data.as_ref().unwrap();
+    let mut fp_from_syn = fp(&synthetic_tx_b.t_id, syn_trap);
+    fp_from_syn.sender_ephemeral_pub = synthetic_tx_b.sender_ephemeral_pub.clone().unwrap();
+    let re_extracted = extract_sst_identity(&ds_tag, &eph, &fp_a, &fp_from_syn);
+    assert_eq!(
+        re_extracted.unwrap(),
+        extracted_id,
+        "Proof produced from 1 local tx + 1 gossip fingerprint must preserve SST extraction data!"
     );
 }

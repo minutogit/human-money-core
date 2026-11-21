@@ -18,12 +18,12 @@ impl Wallet {
     /// Scans all own vouchers and updates the `own_fingerprints` store.
     /// IMPORTANT: This function preserves already imported `foreign_fingerprints`.
     ///
-    /// # V2 Protocol (Load-Time Purge)
-    /// Persisted foreign fingerprints that fail the V2 signature gate (legacy
-    /// V1 entries or tampered data) are dropped during the scan so they can
-    /// never participate in instant-proof conflict resolution.
+    /// # Load-Time Purge
+    /// Persisted foreign fingerprints that fail the V4 signature gate (invalid
+    /// or tampered data) are dropped during the scan so they can never
+    /// participate in instant-proof conflict resolution.
     pub fn scan_and_rebuild_fingerprints(&mut self) -> Result<(), VoucherCoreError> {
-        let (own, mut known) = conflict_manager::scan_and_rebuild_fingerprints(
+        let (mut own, mut known) = conflict_manager::scan_and_rebuild_fingerprints(
             &self.voucher_store,
             &self.profile.user_id,
         )?;
@@ -31,15 +31,21 @@ impl Wallet {
         // local `voucher_store` (e.g. after archiving).
         let mut preserved_foreign =
             std::mem::take(&mut self.known_fingerprints.foreign_fingerprints);
-        // SECURITY (V2): drop unauthenticated/legacy foreign fingerprints at load time.
-        for (_, fps) in preserved_foreign.iter_mut() {
-            fps.retain(|fp| {
-                !conflict_manager::is_init_fingerprint(fp)
-                    && conflict_manager::verify_fingerprint_signature(fp)
-            });
-        }
-        preserved_foreign.retain(|_, fps| !fps.is_empty());
+        conflict_manager::purge_unauthenticated_foreign_fingerprints(&mut preserved_foreign);
         known.foreign_fingerprints = preserved_foreign;
+
+        let old_own_history = std::mem::take(&mut self.own_fingerprints.history);
+        for (hash, fps) in old_own_history {
+            let entry = own.history.entry(hash).or_default();
+            for fp in fps {
+                if !entry
+                    .iter()
+                    .any(|e| conflict_manager::same_spend_evidence(e, &fp))
+                {
+                    entry.push(fp);
+                }
+            }
+        }
 
         // NEW: Also preserve/merge local_history
         let old_local_history = std::mem::take(&mut self.known_fingerprints.local_history);
@@ -48,7 +54,7 @@ impl Wallet {
             for fp in fps {
                 if !entry
                     .iter()
-                    .any(|e| e.t_id == fp.t_id && e.privacy_guard_hash == fp.privacy_guard_hash)
+                    .any(|e| conflict_manager::same_spend_evidence(e, &fp))
                 {
                     entry.push(fp);
                 }
@@ -125,6 +131,10 @@ impl Wallet {
         if proof.fingerprints.len() > conflict_manager::MAX_FOREIGN_BUCKET_CAP
             || proof.conflicting_transactions.len() > conflict_manager::MAX_FOREIGN_BUCKET_CAP
             || proof.victim_witnesses.len() > 1
+            || proof
+                .resolutions
+                .as_ref()
+                .is_some_and(|r| r.len() > conflict_manager::MAX_FOREIGN_BUCKET_CAP)
         {
             return Err(VoucherCoreError::ProofImport(
                 "Proof evidence exceeds the admission limit".into(),
@@ -147,6 +157,38 @@ impl Wallet {
                 "Cannot import proof: proof_id is inconsistent with offender/fork-point data."
                     .to_string(),
              }));
+        }
+
+        let sanitized_offender: String = proof
+            .offender_id
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        if sanitized_offender.starts_with("ephemeral:") && proof.offender_id != sanitized_offender {
+            return Err(crate::Error::Wallet(
+                crate::error::WalletError::InvariantViolation {
+                    message:
+                        "Cannot import proof: ephemeral offender_id must not contain whitespace."
+                            .to_string(),
+                },
+            ));
+        }
+
+        // --- SECURITY GATE 3a (S01-F1): verify embedded resolution endorsements ---
+        // Always enforce endorsement integrity, proof binding, non-self-forgiveness,
+        // and victim-recipient authorization regardless of signature-bypass flags.
+        if let Some(resolutions) = proof.resolutions.take() {
+            let mut verified_resolutions = Vec::with_capacity(resolutions.len());
+            let mut seen_ids = std::collections::HashSet::new();
+            for endorsement in resolutions {
+                conflict_manager::verify_resolution_endorsement_for_proof(&proof, &endorsement)?;
+                if seen_ids.insert(endorsement.endorsement_id.clone()) {
+                    verified_resolutions.push(endorsement);
+                }
+            }
+            if !verified_resolutions.is_empty() {
+                proof.resolutions = Some(verified_resolutions);
+            }
         }
 
         // --- SECURITY GATE 3b (AUDIT-01-F05): attribution-consistency check ---
@@ -190,7 +232,7 @@ impl Wallet {
             } else if let Some(claimed_eph) = proof.offender_id.strip_prefix("ephemeral:") {
                 // SECURITY GATE 3c (AUDIT-W4-TRAP-201): ephemeral attribution gate.
                 // When a proof claims an ephemeral key as offender, all conflicting
-                // transactions under that claim must carry valid V3 layer2_signatures
+                // transactions under that claim must carry valid V4 layer2_signatures
                 // under the claimed ephemeral public key. Unverified claims must never
                 // gain persistent offender linkage.
                 let eph_pub_bytes =
@@ -215,6 +257,7 @@ impl Wallet {
                     if !proof.fingerprints.is_empty()
                         && proof.fingerprints.iter().any(|fp| {
                             fp.sender_ephemeral_pub == claimed_eph
+                                && !conflict_manager::is_init_fingerprint(fp)
                                 && conflict_manager::fingerprint_matches_transaction(fp, tx)
                                 && conflict_manager::verify_fingerprint_signature(fp)
                         })
@@ -315,10 +358,10 @@ impl Wallet {
 
         if !proof.fingerprints.is_empty() {
             if proof.fingerprints.len() != proof.conflicting_transactions.len()
-                || proof
-                    .fingerprints
-                    .iter()
-                    .any(|fp| !conflict_manager::verify_fingerprint_signature(fp))
+                || proof.fingerprints.iter().any(|fp| {
+                    conflict_manager::is_init_fingerprint(fp)
+                        || !conflict_manager::verify_fingerprint_signature(fp)
+                })
                 || proof
                     .conflicting_transactions
                     .iter()
@@ -431,7 +474,11 @@ impl Wallet {
                         earliest_dt = Some(dt);
                         winner_tx_id = Some(tx.t_id.clone());
                     }
-                    Some(e_dt) if dt < e_dt => {
+                    Some(e_dt)
+                        if dt < e_dt
+                            || (dt == e_dt
+                                && winner_tx_id.as_ref().is_some_and(|curr| tx.t_id < *curr)) =>
+                    {
                         earliest_dt = Some(dt);
                         winner_tx_id = Some(tx.t_id.clone());
                     }
@@ -442,7 +489,9 @@ impl Wallet {
 
         let mut quarantined_events = Vec::new();
 
-        if let VerificationOutcome::FullyVerified = &outcome {
+        if let (VerificationOutcome::FullyVerified, Some(winner_id)) =
+            (&outcome, winner_tx_id.as_ref())
+        {
             for instance in self.voucher_store.vouchers.values_mut() {
                 if let Some(tx) = instance
                     .voucher
@@ -451,7 +500,7 @@ impl Wallet {
                     .find(|tx| tx_ids.contains(&tx.t_id))
                 {
                     let prev_status = instance.status.clone();
-                    let is_winner = winner_tx_id.as_ref() == Some(&tx.t_id);
+                    let is_winner = tx.t_id == *winner_id;
 
                     // SECURITY (AUDIT-01-V051-03): Monotonic status transition:
                     // Only Active vouchers can be quarantined by a lost race.
@@ -854,13 +903,14 @@ impl Wallet {
     ///
     /// # Errors
     /// Returns `VoucherCoreError::TransactionFingerprintAlreadyKnown` if
-    /// one of the fingerprints is already present in `own_fingerprints` or `known_fingerprints`
-    /// (both `local_history` and `foreign_fingerprints`) AND
-    /// the `t_id` also matches (replay attack).
+    /// an exact spend match (`same_spend_evidence`) is already present in
+    /// `own_fingerprints` or `known_fingerprints` (both `local_history` and
+    /// `foreign_fingerprints`).
     ///
-    /// A double-spend (same `fingerprint_hash`, but NEW `t_id`) is
-    /// *intentionally permitted* so that it can be handled by the downstream
-    /// conflict resolution logic ("Earliest Wins").
+    /// Both new-`t_id` double spends and same-`t_id` equivocations (diverging
+    /// `privacy_guard_hash` / trap shards / timestamp / container id) are
+    /// *intentionally permitted* so downstream conflict detection and offline
+    /// quarantine ("Earliest Wins") can handle them.
     pub(crate) fn check_bundle_fingerprints_against_history(
         &self,
         vouchers: &[Voucher],
@@ -873,34 +923,15 @@ impl Wallet {
             // Calculate the relevant fingerprint (the "collision ID")
             let fingerprint =
                 conflict_manager::create_fingerprint_for_transaction(last_tx, voucher)?;
-            let fingerprint_hash = fingerprint.ds_tag;
 
-            // --- CORRECTED LOGIC: Distinguish replay vs. double spend ---
+            let is_exact_replay = self
+                .fingerprints_for_tag(&fingerprint.ds_tag)
+                .any(|known_fp| conflict_manager::same_spend_evidence(known_fp, &fingerprint));
 
-            // 1. Collect all known t_ids for this fingerprint hash (3-way helper)
-            let known_t_ids: std::collections::HashSet<&String> = self
-                .fingerprints_for_tag(&fingerprint_hash)
-                .map(|fp| &fp.t_id)
-                .collect();
-
-            // 2. Check if the fingerprint hash is known at all.
-            if !known_t_ids.is_empty() {
-                // The fingerprint hash is known.
-                // 3. Check if the *specific t_id* is also known.
-                let incoming_t_id = &last_tx.t_id;
-
-                if known_t_ids.contains(incoming_t_id) {
-                    // --- CASE A (True replay) ---
-                    // We have seen THIS EXACT transaction (same hash, same t_id)
-                    // before. This is a replay attack.
-                    return Err(VoucherCoreError::TransactionFingerprintAlreadyKnown {
-                        fingerprint_hash,
-                    });
-                }
-                // --- CASE B (Double spend) ---
-                // The hash is known, but the t_id is NEW.
-                // This is a double spend. We let it pass so that
-                // the "Earliest Wins" heuristic can catch it.
+            if is_exact_replay {
+                return Err(VoucherCoreError::TransactionFingerprintAlreadyKnown {
+                    fingerprint_hash: fingerprint.ds_tag,
+                });
             }
         }
 
@@ -965,7 +996,10 @@ impl Wallet {
                     .local_history
                     .entry(fp.ds_tag.clone())
                     .or_default();
-                if !entry.iter().any(|e| e.t_id == fp.t_id) {
+                if !entry
+                    .iter()
+                    .any(|e| conflict_manager::same_spend_evidence(e, &fp))
+                {
                     entry.push(fp);
                 }
             }
@@ -1043,12 +1077,7 @@ impl Wallet {
                     .or_default();
                 if entry.len() < conflict_manager::MAX_FOREIGN_BUCKET_CAP {
                     let is_exact_duplicate = entry.iter().any(|existing| {
-                        existing.t_id == fp_admitted.t_id
-                            && existing.trap_r == fp_admitted.trap_r
-                            && existing.trap_s == fp_admitted.trap_s
-                            && existing.encrypted_timestamp == fp_admitted.encrypted_timestamp
-                            && existing.layer2_signature == fp_admitted.layer2_signature
-                            && existing.privacy_guard_hash == fp_admitted.privacy_guard_hash
+                        conflict_manager::same_spend_evidence(existing, &fp_admitted)
                     });
                     if !is_exact_duplicate {
                         entry.push(fp_admitted);
@@ -1062,14 +1091,9 @@ impl Wallet {
         for pair in quarantine_pairs {
             let f1 = &pair[0];
             let f2 = &pair[1];
-            if f1.ds_tag != f2.ds_tag
-                || f1.sender_ephemeral_pub.is_empty()
-                || f1.sender_ephemeral_pub != f2.sender_ephemeral_pub
-            {
-                continue;
-            }
             if conflict_manager::is_init_fingerprint(f1)
                 || conflict_manager::is_init_fingerprint(f2)
+                || !crate::services::trap_manager::fingerprints_conflict(f1, f2)
             {
                 continue;
             }
@@ -1078,74 +1102,56 @@ impl Wallet {
             {
                 continue;
             }
-            let Ok(eph) = crate::services::crypto::decode_bs58_fixed::<32>(
+            if crate::services::crypto::decode_bs58_fixed::<32>(
                 &f1.sender_ephemeral_pub,
                 "sender_ephemeral_pub",
-            ) else {
-                continue;
-            };
-            if let Ok(point) =
-                crate::services::trap_manager::extract_sst_identity(&f1.ds_tag, &eph, f1, f2)
+            )
+            .is_err()
             {
-                let pk_bytes = point.compress().to_bytes();
-                // ARCHITECTURE (KISS-Gossip): `_did_id_opt` is verified cryptographically here.
-                // We deliberately do not store it as redundant state in ActiveGossipState/QuarantineEntry;
-                // the gossip relay only propagates minimal raw colliding pairs [f1, f2], and every
-                // node can deterministically reconstruct the offender DID on-demand via `extract_sst_identity`.
-                let _did_id_opt = if let Ok(pk) = ed25519_dalek::VerifyingKey::from_bytes(&pk_bytes)
-                {
-                    crate::services::crypto::create_user_id(&pk, None).ok()
-                } else {
-                    None
-                };
-
-                let mut p0 = f1.clone();
-                let mut p1 = f2.clone();
-                conflict_manager::assign_local_retention_to_wire_entry(&mut p0);
-                conflict_manager::assign_local_retention_to_wire_entry(&mut p1);
-
-                // AUDIT-01-V051-05: Deduplicate quarantine_relay_pool by (ds_tag, t_id, privacy_guard_hash) pair
-                let is_duplicate_pair = self.active_gossip.quarantine_relay_pool.iter().any(|e| {
-                    (e[0].ds_tag == f1.ds_tag
-                        && e[0].t_id == f1.t_id
-                        && e[0].privacy_guard_hash == f1.privacy_guard_hash
-                        && e[1].t_id == f2.t_id
-                        && e[1].privacy_guard_hash == f2.privacy_guard_hash)
-                        || (e[0].ds_tag == f1.ds_tag
-                            && e[0].t_id == f2.t_id
-                            && e[0].privacy_guard_hash == f2.privacy_guard_hash
-                            && e[1].t_id == f1.t_id
-                            && e[1].privacy_guard_hash == f1.privacy_guard_hash)
-                });
-                if !is_duplicate_pair {
-                    const MAX_QUARANTINE_RELAY_POOL: usize = 500;
-                    while self.active_gossip.quarantine_relay_pool.len()
-                        >= MAX_QUARANTINE_RELAY_POOL
-                    {
-                        self.active_gossip.quarantine_relay_pool.pop_front();
-                    }
-                    self.active_gossip
-                        .quarantine_relay_pool
-                        .push_back([p0.clone(), p1.clone()]);
+                continue;
+            }
+            if let Some(keys) = local_input_keys.get(&f1.ds_tag) {
+                if !keys.contains(&f1.sender_ephemeral_pub) {
+                    continue;
                 }
+            }
 
-                // AUDIT-01-V051-05: Record in foreign fingerprints archive under caps & dedup
-                for p in [p0, p1] {
-                    if current_total_foreign < conflict_manager::MAX_TOTAL_FOREIGN_FINGERPRINTS {
-                        let entry = self
-                            .known_fingerprints
-                            .foreign_fingerprints
-                            .entry(p.ds_tag.clone())
-                            .or_default();
-                        if entry.len() < conflict_manager::MAX_FOREIGN_BUCKET_CAP {
-                            let is_duplicate = entry.iter().any(|existing| {
-                                existing.t_id == p.t_id
-                                    && existing.privacy_guard_hash == p.privacy_guard_hash
-                            });
-                            if !is_duplicate {
-                                entry.push(p);
-                                current_total_foreign += 1;
-                            }
+            let mut p0 = f1.clone();
+            let mut p1 = f2.clone();
+            conflict_manager::assign_local_retention_to_wire_entry(&mut p0);
+            conflict_manager::assign_local_retention_to_wire_entry(&mut p1);
+
+            let is_duplicate_pair = self.active_gossip.quarantine_relay_pool.iter().any(|e| {
+                (conflict_manager::same_spend_evidence(&e[0], f1)
+                    && conflict_manager::same_spend_evidence(&e[1], f2))
+                    || (conflict_manager::same_spend_evidence(&e[0], f2)
+                        && conflict_manager::same_spend_evidence(&e[1], f1))
+            });
+            if !is_duplicate_pair {
+                const MAX_QUARANTINE_RELAY_POOL: usize = 500;
+                while self.active_gossip.quarantine_relay_pool.len() >= MAX_QUARANTINE_RELAY_POOL {
+                    self.active_gossip.quarantine_relay_pool.pop_front();
+                }
+                self.active_gossip
+                    .quarantine_relay_pool
+                    .push_back([p0.clone(), p1.clone()]);
+            }
+
+            // AUDIT-01-V051-05: Record in foreign fingerprints archive under caps & dedup
+            for p in [p0, p1] {
+                if current_total_foreign < conflict_manager::MAX_TOTAL_FOREIGN_FINGERPRINTS {
+                    let entry = self
+                        .known_fingerprints
+                        .foreign_fingerprints
+                        .entry(p.ds_tag.clone())
+                        .or_default();
+                    if entry.len() < conflict_manager::MAX_FOREIGN_BUCKET_CAP {
+                        let is_duplicate = entry
+                            .iter()
+                            .any(|existing| conflict_manager::same_spend_evidence(existing, &p));
+                        if !is_duplicate {
+                            entry.push(p);
+                            current_total_foreign += 1;
                         }
                     }
                 }
@@ -1158,12 +1164,12 @@ impl Wallet {
 
 /// Encapsulated offline conflict resolution via "Earliest Wins" heuristic.
 ///
-/// # V3 SST Protocol — Instant Quarantine via Self-Authenticating Fingerprints
+/// # V4 SST Protocol — Instant Quarantine via Self-Authenticating Fingerprints
 ///
 /// ## Threat Model Boundary (accepted residual risk)
 /// Admission of FOREIGN fingerprints into the winner race is restricted to
 /// entries carrying a valid `layer2_signature` over the canonical
-/// `HMC_TX_AUTH_V3` digest. This strictly reduces the attacker class from
+/// `HMC_TX_AUTH_V4` digest. This strictly reduces the attacker class from
 /// "any external peer in the P2P network" (AUDIT-01-F01) to **"actors who at
 /// some point possessed the private ephemeral one-time key for this output"**
 /// (e.g. the issuer or a previous holder). A former key holder can
@@ -1196,20 +1202,35 @@ pub(crate) fn resolve_conflict_offline(
     // Since all conflicting transactions branch from the same fork point, they share the same prev_hash.
     let prev_hash = &conflicting_txs[0].prev_hash;
 
-    // SECURITY (AUDIT-01-F01 + V3 evolution): Participation in the
-    // "Earliest Wins" race requires either
+    // SECURITY (AUDIT-01-F01 + SST): Participation in the "Earliest Wins" race
+    // requires either:
     //  - a LOCALLY-held transaction (chain-backed trust), or
-    //  - a FOREIGN fingerprint that is self-authenticating under the V3 SST
+    //  - a FOREIGN fingerprint that is self-authenticating under the V4 SST
     //    protocol (non-init, i.e. genuine SST trap shards, AND a valid
     //    `layer2_signature` by the named ephemeral key). See the
     //    threat-model documentation above.
-    let local_t_ids: std::collections::HashSet<&String> =
-        conflicting_txs.iter().map(|tx| &tx.t_id).collect();
+    let has_any_same_tid_equivocation = fingerprints.iter().any(|a| {
+        fingerprints
+            .iter()
+            .any(|b| a.t_id == b.t_id && crate::services::trap_manager::fingerprints_conflict(a, b))
+    });
 
-    let mut winner_id: Option<String> = None;
+    fn is_local_fp(
+        fp: &crate::models::conflict::TransactionFingerprint,
+        conflicting_txs: &[&crate::models::voucher::Transaction],
+        has_any_same_tid_equivocation: bool,
+    ) -> bool {
+        conflicting_txs.iter().any(|tx| {
+            tx.t_id == fp.t_id
+                && (!has_any_same_tid_equivocation
+                    || conflict_manager::fingerprint_matches_transaction(fp, tx))
+        })
+    }
+
+    let mut winner_fp: Option<&crate::models::conflict::TransactionFingerprint> = None;
     let mut earliest_time = u128::MAX;
 
-    // SECURITY (V2 hardening): a third party WITHOUT the input key can
+    // SECURITY (Timestamp hardening): a third party WITHOUT the input key can
     // produce a correctly signed fingerprint (naming their own ephemeral
     // key), but CANNOT control the decrypted timestamp: the XOR key derives
     // from the secret-to-them prev_hash + their t_id. Without a plausibility
@@ -1263,13 +1284,13 @@ pub(crate) fn resolve_conflict_offline(
         .unwrap_or(now_nanos);
     let min_plausible_nanos = dynamic_baseline_nanos.saturating_sub(DEFAULT_LOOKBACK_NANOS);
 
-    // SECURITY (V2 hardening, cryptographic consistency): a genuine sibling
-    // fork shares the identical input, i.e. the claimed `sender_ephemeral_pub`
-    // MUST recompute the collision tag under the locally-known fork
-    // prev_hash: `ds_tag == H(prev_hash || sender_ephemeral_pub)`. A foreign
-    // fingerprint naming any other key is cryptographically impossible for a
-    // real spender (second-preimage resistance) and is rejected regardless
-    // of its valid signature.
+    // SECURITY (Cryptographic consistency): a genuine sibling fork shares the
+    // identical input, i.e. the claimed `sender_ephemeral_pub` MUST recompute
+    // the collision tag under the locally-known fork prev_hash:
+    // `ds_tag == H(prev_hash || sender_ephemeral_pub)`. A foreign fingerprint
+    // naming any other key is cryptographically impossible for a real spender
+    // (second-preimage resistance) and is rejected regardless of its valid
+    // signature.
     fn reproduces_local_tag(
         fp: &crate::models::conflict::TransactionFingerprint,
         prev_hash: &str,
@@ -1310,8 +1331,19 @@ pub(crate) fn resolve_conflict_offline(
         })
     }
 
+    fn winner_tie_key(
+        fp: &crate::models::conflict::TransactionFingerprint,
+    ) -> (&str, &str, &str, &str) {
+        (
+            fp.t_id.as_str(),
+            fp.privacy_guard_hash.as_str(),
+            fp.trap_r.as_str(),
+            fp.trap_s.as_str(),
+        )
+    }
+
     for fp in fingerprints.iter().filter(|fp| {
-        local_t_ids.contains(&fp.t_id)
+        is_local_fp(fp, &conflicting_txs, has_any_same_tid_equivocation)
             || (!conflict_manager::is_init_fingerprint(fp)
                 && conflict_manager::verify_fingerprint_signature(fp)
                 && reproduces_local_tag(fp, prev_hash, &conflicting_txs))
@@ -1329,7 +1361,7 @@ pub(crate) fn resolve_conflict_offline(
             // Plausibility gate: only admit foreign candidates whose decrypted
             // timestamp could plausibly originate from a real transaction.
             // Locally-held branches are always trusted (chain-backed).
-            let is_local = local_t_ids.contains(&fp.t_id);
+            let is_local = is_local_fp(fp, &conflicting_txs, has_any_same_tid_equivocation);
             if !is_local
                 && (decrypted_nanos == 0
                     || decrypted_nanos > max_plausible_nanos
@@ -1343,25 +1375,31 @@ pub(crate) fn resolve_conflict_offline(
             }
             if decrypted_nanos < earliest_time
                 || (decrypted_nanos == earliest_time
-                    && winner_id.as_ref().is_some_and(|curr| fp.t_id < *curr))
+                    && winner_fp.is_some_and(|curr| winner_tie_key(fp) < winner_tie_key(curr)))
             {
                 earliest_time = decrypted_nanos;
-                winner_id = Some(fp.t_id.clone());
+                winner_fp = Some(fp);
             }
         }
     }
 
-    // --- 2. Write phase: Update status based on winner ID ---
-    if let Some(winner_id) = winner_id {
-        let winner_is_local = local_t_ids.contains(&winner_id);
-        let winner_has_cryptographic_proof = fingerprints
-            .iter()
-            .find(|fp| fp.t_id == winner_id)
-            .is_some_and(|fp| {
-                !conflict_manager::is_init_fingerprint(fp)
-                    && conflict_manager::verify_fingerprint_signature(fp)
-                    && reproduces_local_tag(fp, prev_hash, &conflicting_txs)
-            });
+    // --- 2. Write phase: Update status based on winning fingerprint ---
+    if let Some(winner_fp) = winner_fp {
+        let winner_id = &winner_fp.t_id;
+        let has_same_tid_equivocation = fingerprints.iter().any(|fp| {
+            fp.t_id == *winner_id
+                && crate::services::trap_manager::fingerprints_conflict(winner_fp, fp)
+        });
+        let winner_is_local =
+            is_local_fp(winner_fp, &conflicting_txs, has_any_same_tid_equivocation);
+        let winner_has_cryptographic_proof = fingerprints.iter().any(|fp| {
+            fp.t_id == *winner_id
+                && (!has_same_tid_equivocation
+                    || conflict_manager::same_spend_evidence(fp, winner_fp))
+                && !conflict_manager::is_init_fingerprint(fp)
+                && conflict_manager::verify_fingerprint_signature(fp)
+                && reproduces_local_tag(fp, prev_hash, &conflicting_txs)
+        });
         drop(conflicting_txs);
 
         for instance in voucher_store.vouchers.values_mut() {
@@ -1372,7 +1410,9 @@ pub(crate) fn resolve_conflict_offline(
                 .iter()
                 .find(|tx| tx_ids.contains(&tx.t_id))
             {
-                let is_winner = tx.t_id == winner_id;
+                let is_winner = tx.t_id == *winner_id
+                    && (!has_same_tid_equivocation
+                        || conflict_manager::fingerprint_matches_transaction(winner_fp, tx));
                 let prev_status = instance.status.clone();
 
                 // SECURITY (Paket 5): Local possession priority for Active vouchers.

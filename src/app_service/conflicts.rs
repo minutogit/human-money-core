@@ -4,7 +4,7 @@
 //! proof management, resolution endorsements, VIP-gossip and the L2 facade.
 //! Consolidates the former `conflict_handler.rs` and `l2_facade.rs`.
 
-use super::{AppService, AppState, TransactionOutcome};
+use super::{AccessMode, AppService, AppState, TransactionOutcome};
 use crate::Error;
 use crate::app_service::orchestrator::{ReloadPolicy, TransactionOrchestrator};
 use crate::models::conflict::{ProofOfDoubleSpend, ResolutionEndorsement};
@@ -57,12 +57,15 @@ impl AppService {
     /// the conflict has been resolved from the perspective of the wallet owner (the victim).
     ///
     /// # Errors
-    /// Fails if the wallet is locked or the referenced proof does not exist.
+    /// Fails if the wallet is locked, the session lacks `AccessMode::Full`, or the referenced
+    /// proof does not exist.
     pub fn create_resolution_endorsement(
         &self,
         proof_id: &str,
         notes: Option<String>,
+        password: Option<&str>,
     ) -> Result<ResolutionEndorsement, Error> {
+        self.require_access_mode(AccessMode::Full, password)?;
         self.with_unlocked_ref(|wallet, identity, _| {
             wallet.create_resolution_endorsement(identity, proof_id, notes)
         })
@@ -71,7 +74,8 @@ impl AppService {
     /// Sets the local override for a specific conflict.
     ///
     /// # Errors
-    /// Fails if the wallet is locked or the proof does not exist.
+    /// Fails if the wallet is locked, the session lacks `AccessMode::Full`, or the proof does not
+    /// exist.
     pub fn set_conflict_local_override(
         &mut self,
         proof_id: &str,
@@ -79,6 +83,7 @@ impl AppService {
         note: Option<String>,
         password: Option<&str>,
     ) -> Result<(), Error> {
+        self.require_access_mode(AccessMode::Full, password)?;
         self.with_transactional_mut(password, |temp_wallet, _, _, _| {
             match temp_wallet.set_conflict_local_override(proof_id, value, note) {
                 Ok(()) => TransactionOutcome::Commit(()),
@@ -93,6 +98,7 @@ impl AppService {
         proof: ProofOfDoubleSpend,
         password: Option<&str>,
     ) -> Result<(), Error> {
+        self.require_access_mode(AccessMode::ReceiveOnly, password)?;
         self.with_transactional_mut(password, |temp_wallet, _, _, _| {
             match temp_wallet.import_proof(proof) {
                 Ok(()) => TransactionOutcome::Commit(()),
@@ -107,6 +113,13 @@ impl AppService {
         json_bs58: &str,
         password: Option<&str>,
     ) -> Result<(), Error> {
+        const MAX_PROOF_JSON_BS58_LEN: usize = 2 * 1024 * 1024;
+        if json_bs58.len() > MAX_PROOF_JSON_BS58_LEN {
+            return Err(Error::InvalidPayload(
+                "Proof JSON payload exceeds maximum allowed size".into(),
+            ));
+        }
+        self.require_access_mode(AccessMode::ReceiveOnly, password)?;
         let json_bytes = bs58::decode(json_bs58)
             .into_vec()
             .map_err(|e| Error::Bs58Decode(e.to_string()))?;
@@ -121,6 +134,12 @@ impl AppService {
         container_bytes: &[u8],
         password: Option<&str>,
     ) -> Result<(), Error> {
+        if container_bytes.len() > crate::services::bundle_processor::MAX_CONTAINER_BYTES {
+            return Err(Error::InvalidPayload(
+                "Proof container exceeds maximum allowed size".into(),
+            ));
+        }
+        self.require_access_mode(AccessMode::ReceiveOnly, password)?;
         let proof = {
             if let AppState::Unlocked { identity, .. } = &self.state {
                 let container: crate::models::secure_container::SecureContainer =
@@ -161,7 +180,8 @@ impl AppService {
     /// # Returns
     /// A `Result` with a `CleanupReport` containing details about the cleanup,
     /// or an error if the process fails.
-    pub fn run_storage_cleanup(&mut self) -> Result<CleanupReport, Error> {
+    pub fn run_storage_cleanup(&mut self, password: Option<&str>) -> Result<CleanupReport, Error> {
+        self.require_access_mode(AccessMode::ReceiveOnly, password)?;
         if let AppState::Unlocked { wallet, .. } = &mut self.state {
             let report =
                 wallet.run_storage_cleanup(None, super::DEFAULT_ARCHIVE_GRACE_PERIOD_YEARS)?;

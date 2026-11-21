@@ -1108,7 +1108,6 @@ signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevgg
 
 #[test]
 fn audit_00_wildcard_40_foreign_gossip_must_survive_wallet_load() {
-    use human_money_core::models::conflict::TransactionFingerprint;
     use human_money_core::storage::{AuthMethod, FileStorage};
     let dir = tempfile::tempdir().unwrap();
     let storage_path = dir.path().join("wallet40");
@@ -1124,22 +1123,18 @@ fn audit_00_wildcard_40_foreign_gossip_must_survive_wallet_load() {
     )
     .unwrap();
     let auth = AuthMethod::Password("password123");
-    wallet.known_fingerprints.foreign_fingerprints.insert(
-        "ds_tag_foreign_40".to_string(),
-        vec![TransactionFingerprint {
-            ds_tag: "ds_tag_foreign_40".to_string(),
-            t_id: "t_foreign_40".to_string(),
-            trap_r: "none".to_string(),
-            trap_s: "none".to_string(),
-            encrypted_timestamp: 1000,
-            created_at_ms: 0,
-            sender_ephemeral_pub: bs58::encode([3u8; 32]).into_string(),
-            layer2_signature: bs58::encode([4u8; 64]).into_string(),
-            layer2_voucher_id: "none".to_string(),
-            privacy_guard_hash: "".to_string(),
-            deletable_at: "2099-01-01T00:00:00Z".to_string(),
-        }],
+    // Wallet::load -> rebuild_derived_stores enforces load-time signature/init
+    // purging matching scan_and_rebuild_fingerprints, so genuine persisted foreign
+    // gossip carries an authentic non-init spend signature.
+    let valid_fp = human_money_core::test_utils::make_signed_fingerprint(
+        "ds_tag_foreign_40",
+        "t_foreign_40",
+        1000,
     );
+    wallet
+        .known_fingerprints
+        .foreign_fingerprints
+        .insert("ds_tag_foreign_40".to_string(), vec![valid_fp]);
     storage
         .commit_wallet_atomic(&mut wallet, &identity, &auth)
         .unwrap();

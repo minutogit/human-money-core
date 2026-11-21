@@ -576,6 +576,7 @@ impl AppService {
         endorsement: ResolutionEndorsement,
         password: Option<&str>,
     ) -> Result<(), Error> {
+        self.require_access_mode(AccessMode::ReceiveOnly, password)?;
         self.with_transactional_mut(password, |temp_wallet, _, _, _| {
             match temp_wallet.add_resolution_endorsement(endorsement) {
                 Ok(_) => TransactionOutcome::Commit(()),

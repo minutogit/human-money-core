@@ -203,13 +203,13 @@ Methods for handling double-spend conflicts.
 * **Description:** Retrieves the full details of a specific double-spend proof by its ID.
 * **Auth:** Read-only, no password needed.
 
-#### `pub fn create_resolution_endorsement(...) -> Result<ResolutionEndorsement, String>`
+#### `pub fn create_resolution_endorsement(&self, proof_id: &str, notes: Option<String>, password: Option<&str>) -> Result<ResolutionEndorsement, String>`
 * **Description:** Creates a signed resolution endorsement for a conflict, indicating that the conflict is resolved from the wallet owner's perspective.
-* **Auth:** Read-only, no password needed.
+* **Auth:** Requires `AccessMode::Full` (active `Full` session or master `password: Some(...)`).
 
 #### `pub fn import_resolution_endorsement(...) -> Result<(), String>`
 * **Description:** Imports a `ResolutionEndorsement` from another party (e.g., the victim) to mark a local conflict proof as resolved.
-* **Auth:** Requires `password: Option<&str>`.
+* **Auth:** Requires `AccessMode::ReceiveOnly` and `password: Option<&str>`.
 
 ---
 
