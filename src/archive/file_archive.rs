@@ -55,9 +55,13 @@ use crate::services::crypto::symmetric::{
 };
 use crate::services::utils::to_canonical_json;
 use crate::storage::StorageError;
+use crate::storage::file_storage::{MAX_STORAGE_FILE_BYTES, create_dir_all_restricted};
 use base64::{Engine as _, engine::general_purpose};
 use rand_core::{OsRng, RngCore};
+use std::ffi::OsString;
+use std::io::{self, Read};
 use std::{fs, path::Path, path::PathBuf};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 /// Format identifier stored in every sealed archive envelope.
 const FORMAT_ID: &str = "hmc-archive-v1";
@@ -72,42 +76,93 @@ const MANIFEST_FILE_NAME: &str = "archive_manifest.sealed";
 /// each record's envelope bytes so whole-record content substitution is
 /// detectable.
 const MANIFEST_FORMAT_ID_V2: &str = "hmc-archive-manifest-v2";
+/// Maximum archive file size read into memory (matches storage file limit).
+const MAX_ARCHIVE_FILE_BYTES: usize = MAX_STORAGE_FILE_BYTES;
 
-/// SECURITY (AUDIT-00-WILDCARD-07): atomic write helper with random nonce and
-/// `O_EXCL` (`create_new(true)`) + `sync_all` before rename to prevent
-/// deterministic `*.tmp` races and symlink following.
+/// Reads an archive file strictly from a non-symlink regular file with an
+/// explicit upper size bound so symlinks or oversized files cannot exhaust memory.
+fn read_archive_file_bounded(path: &Path, max_bytes: usize) -> Result<Vec<u8>, StorageError> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(StorageError::IntegrityViolation(format!(
+            "Refusing non-regular file or symlink in archive at {}",
+            path.display()
+        )));
+    }
+    if meta.len() > max_bytes as u64 {
+        return Err(StorageError::IntegrityViolation(format!(
+            "Archive file {} exceeds maximum allowed size ({} bytes).",
+            path.display(),
+            max_bytes
+        )));
+    }
+    let file = fs::File::open(path)?;
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.take((max_bytes as u64).saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > max_bytes {
+        return Err(StorageError::IntegrityViolation(format!(
+            "Archive file {} exceeds maximum allowed size ({} bytes).",
+            path.display(),
+            max_bytes
+        )));
+    }
+    Ok(bytes)
+}
+
+/// SECURITY (AUDIT-00-WILDCARD-07): atomic write helper with random nonce,
+/// `O_EXCL` (`create_new(true)`), `0o600` file permissions on Unix, `sync_all`,
+/// temporary-file cleanup on failure, and parent-directory `sync_all`.
 fn write_atomic_archive(dest: &Path, data: &[u8]) -> Result<(), StorageError> {
+    match fs::symlink_metadata(dest) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(StorageError::IntegrityViolation(format!(
+                "Refusing to overwrite symlink in archive at {}",
+                dest.display()
+            )));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+
+    let file_name = dest.file_name().ok_or_else(|| {
+        StorageError::InvalidFormat("Archive destination path has no file name.".into())
+    })?;
     let mut nonce_bytes = [0u8; 16];
     OsRng.fill_bytes(&mut nonce_bytes);
     let nonce = hex::encode(nonce_bytes);
-    let tmp = dest.with_file_name(format!(
-        "{}.tmp.{}",
-        dest.file_name().and_then(|n| n.to_str()).unwrap_or("tmp"),
-        nonce
-    ));
-    #[cfg(not(target_arch = "wasm32"))]
-    {
+    let mut tmp_name = OsString::from(file_name);
+    tmp_name.push(".tmp.");
+    tmp_name.push(&nonce);
+    let tmp = dest.with_file_name(tmp_name);
+
+    let write_and_rename = || -> Result<(), StorageError> {
         use std::fs::OpenOptions;
         use std::io::Write;
-        let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-        f.write_all(data)?;
-        f.sync_all()?;
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        use std::fs::OpenOptions;
-        use std::io::Write;
-        let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-        f.write_all(data)?;
-    }
-    fs::rename(&tmp, dest)?;
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        if let Some(parent) = dest.parent() {
-            if let Ok(dir) = fs::File::open(parent) {
-                let _ = dir.sync_all();
-            }
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
         }
+        let mut f = opts.open(&tmp)?;
+        f.write_all(data)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        f.sync_all()?;
+        fs::rename(&tmp, dest)?;
+        Ok(())
+    };
+
+    if let Err(err) = write_and_rename() {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(parent) = dest.parent() {
+        fs::File::open(parent)?.sync_all()?;
     }
     Ok(())
 }
@@ -122,6 +177,7 @@ struct ManifestEntry {
 }
 
 /// Key source used to protect the archive records.
+#[derive(Zeroize, ZeroizeOnDrop)]
 enum ArchiveKeySource {
     /// Records are keyed via PBKDF2-HMAC-SHA512 from this password and a
     /// fresh random per-record salt (see `encrypt_symmetric_password`).
@@ -246,7 +302,7 @@ impl FileVoucherArchive {
     /// [`StorageError::IntegrityViolation`] — accepting unauthenticated
     /// plaintext would bypass the AEAD integrity check entirely
     /// (HMSEC-SA05-05).
-    fn open_envelope(&self, bytes: &[u8], path: &Path) -> Result<Vec<u8>, StorageError> {
+    fn open_envelope(&self, bytes: &[u8], path: &Path) -> Result<Zeroizing<Vec<u8>>, StorageError> {
         let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| {
             StorageError::IntegrityViolation(format!(
                 "Archive record {} is not valid JSON and may have been tampered with.",
@@ -333,13 +389,15 @@ impl FileVoucherArchive {
                     ))
                 })?;
 
-                decrypt_symmetric_password(&ciphertext, password, &salt).map_err(|e| {
-                    StorageError::IntegrityViolation(format!(
-                        "AEAD verification failed for {}: {}",
-                        path.display(),
-                        e
-                    ))
-                })
+                decrypt_symmetric_password(&ciphertext, password, &salt)
+                    .map(Zeroizing::new)
+                    .map_err(|e| {
+                        StorageError::IntegrityViolation(format!(
+                            "AEAD verification failed for {}: {}",
+                            path.display(),
+                            e
+                        ))
+                    })
             }
             KDF_RAW => {
                 let key = match &self.key_source {
@@ -351,13 +409,15 @@ impl FileVoucherArchive {
                         )));
                     }
                 };
-                decrypt_data(key, &ciphertext).map_err(|e| {
-                    StorageError::IntegrityViolation(format!(
-                        "AEAD verification failed for {}: {}",
-                        path.display(),
-                        e
-                    ))
-                })
+                decrypt_data(key, &ciphertext)
+                    .map(Zeroizing::new)
+                    .map_err(|e| {
+                        StorageError::IntegrityViolation(format!(
+                            "AEAD verification failed for {}: {}",
+                            path.display(),
+                            e
+                        ))
+                    })
             }
             other => Err(StorageError::IntegrityViolation(format!(
                 "Archive record {} uses an unknown KDF identifier '{}'.",
@@ -375,17 +435,16 @@ impl FileVoucherArchive {
     /// from, so relocated or smuggled envelopes can never be attributed to
     /// another voucher.
     fn read_record(&self, path: &Path) -> Result<Voucher, StorageError> {
-        let bytes = fs::read(path)?;
+        let bytes = read_archive_file_bounded(path, MAX_ARCHIVE_FILE_BYTES)?;
         self.decode_record(&bytes, path)
     }
 
     /// Decodes and verifies a single archived voucher from raw envelope bytes.
     ///
     /// Beyond AEAD verification (via [`Self::open_envelope`]) this enforces
-    /// the whole-record LOCATION binding (HMSEC-SA05-09): the decrypted
-    /// voucher's `voucher_id` must match the directory context it was loaded
-    /// from, so relocated or smuggled envelopes can never be attributed to
-    /// another voucher.
+    /// both directory location binding (`voucher_id`) and filename binding
+    /// (`<last_t_id>.json`), so relocated or substituted envelopes can never
+    /// be misattributed.
     fn decode_record(&self, bytes: &[u8], path: &Path) -> Result<Voucher, StorageError> {
         let plaintext = self.open_envelope(bytes, path)?;
 
@@ -424,27 +483,66 @@ impl FileVoucherArchive {
             )));
         }
 
+        // Filename stem binding: each archived state file must be named after
+        // the final transaction ID in its sealed voucher state.
+        let file_stem = path.file_stem().and_then(|s| s.to_str()).ok_or_else(|| {
+            StorageError::IntegrityViolation(format!(
+                "Archive record {} has no resolvable transaction filename stem.",
+                path.display()
+            ))
+        })?;
+        let last_t_id = voucher
+            .transactions
+            .last()
+            .map(|t| t.t_id.as_str())
+            .ok_or_else(|| {
+                StorageError::IntegrityViolation(format!(
+                    "Archive record {} contains no transactions.",
+                    path.display()
+                ))
+            })?;
+        if file_stem != last_t_id {
+            return Err(StorageError::IntegrityViolation(format!(
+                "Archive record {} filename '{}' does not match the last \
+                 transaction ID '{}'.",
+                path.display(),
+                file_stem,
+                last_t_id
+            )));
+        }
+
         Ok(voucher)
     }
 
     /// Returns the record entries from the sealed per-voucher manifest.
     ///
-    /// SECURITY (AUDIT-W4-STO-001): since manifest format v2 every entry
-    /// carries the SHA-3 hash of the record's ENVELOPE BYTES as written, so
-    /// whole-record content substitution (copying an older genuine record
-    /// over a newer filename — AEAD authenticates content, not freshness)
-    /// is detected deterministically. Legacy v1 manifests (plain id strings)
-    /// are tolerated for pre-existing installations; their entries carry no
-    /// hash and get no freshness binding until the next manifest rewrite.
+    /// SECURITY (AUDIT-W4-STO-001): manifest format v2 (`hmc-archive-manifest-v2`)
+    /// is strictly required and every entry carries the SHA-3 hash of the record's
+    /// ENVELOPE BYTES as written, so whole-record content substitution and
+    /// duplicate/legacy manifest entries are rejected deterministically.
     fn read_manifest(&self, voucher_dir: &Path) -> Result<Vec<ManifestEntry>, StorageError> {
         let path = voucher_dir.join(MANIFEST_FILE_NAME);
-        let bytes = fs::read(&path)?;
+        let bytes = read_archive_file_bounded(&path, MAX_ARCHIVE_FILE_BYTES)?;
         let plaintext = self.open_envelope(&bytes, &path)?;
 
         // The AEAD tag authenticates the manifest payload; malformed content
         // after successful decryption indicates a corrupted writer.
-        let value: serde_json::Value = serde_json::from_slice(&plaintext)?;
-        let records = value
+        let value: serde_json::Value = serde_json::from_slice(&plaintext).map_err(|e| {
+            StorageError::IntegrityViolation(format!(
+                "Archive manifest {} contains invalid JSON after decryption: {}",
+                path.display(),
+                e
+            ))
+        })?;
+        if value.get("format").and_then(|v| v.as_str()) != Some(MANIFEST_FORMAT_ID_V2) {
+            return Err(StorageError::IntegrityViolation(format!(
+                "Archive manifest {} does not specify format '{}'.",
+                path.display(),
+                MANIFEST_FORMAT_ID_V2
+            )));
+        }
+
+        let entries_raw = value
             .get("records")
             .and_then(|r| r.as_array())
             .ok_or_else(|| {
@@ -452,33 +550,41 @@ impl FileVoucherArchive {
                     "Archive manifest {} is missing its records list.",
                     path.display()
                 ))
-            })?
-            .iter()
-            .map(|entry| {
-                let obj = entry.as_object().ok_or_else(|| {
-                    StorageError::IntegrityViolation(format!(
-                        "Archive manifest {} contains an invalid record entry.",
-                        path.display()
-                    ))
-                })?;
-                let id = obj.get("id").and_then(|v| v.as_str()).ok_or_else(|| {
-                    StorageError::IntegrityViolation(format!(
-                        "Archive manifest {} contains a record entry without id.",
-                        path.display()
-                    ))
-                })?;
-                let sha3 = obj.get("sha3").and_then(|v| v.as_str()).ok_or_else(|| {
-                    StorageError::IntegrityViolation(format!(
-                        "Archive manifest {} contains a record entry without sha3.",
-                        path.display()
-                    ))
-                })?;
-                Ok(ManifestEntry {
-                    id: id.to_string(),
-                    sha3: sha3.to_string(),
-                })
-            })
-            .collect::<Result<Vec<ManifestEntry>, StorageError>>()?;
+            })?;
+
+        let mut seen_ids = std::collections::HashSet::with_capacity(entries_raw.len());
+        let mut records = Vec::with_capacity(entries_raw.len());
+        for entry in entries_raw {
+            let obj = entry.as_object().ok_or_else(|| {
+                StorageError::IntegrityViolation(format!(
+                    "Archive manifest {} contains an invalid record entry.",
+                    path.display()
+                ))
+            })?;
+            let id = obj.get("id").and_then(|v| v.as_str()).ok_or_else(|| {
+                StorageError::IntegrityViolation(format!(
+                    "Archive manifest {} contains a record entry without id.",
+                    path.display()
+                ))
+            })?;
+            if !seen_ids.insert(id) {
+                return Err(StorageError::IntegrityViolation(format!(
+                    "Archive manifest {} contains duplicate record id '{}'.",
+                    path.display(),
+                    id
+                )));
+            }
+            let sha3 = obj.get("sha3").and_then(|v| v.as_str()).ok_or_else(|| {
+                StorageError::IntegrityViolation(format!(
+                    "Archive manifest {} contains a record entry without sha3.",
+                    path.display()
+                ))
+            })?;
+            records.push(ManifestEntry {
+                id: id.to_string(),
+                sha3: sha3.to_string(),
+            });
+        }
         Ok(records)
     }
 
@@ -501,7 +607,8 @@ impl FileVoucherArchive {
             "format": MANIFEST_FORMAT_ID_V2,
             "records": records,
         });
-        let envelope = self.seal_record(payload.to_string().as_bytes())?;
+        let payload_bytes = Zeroizing::new(payload.to_string().into_bytes());
+        let envelope = self.seal_record(&payload_bytes)?;
 
         let path = voucher_dir.join(MANIFEST_FILE_NAME);
         write_atomic_archive(&path, &serde_json::to_vec(&envelope)?)?;
@@ -514,19 +621,34 @@ impl FileVoucherArchive {
         let mut entries = Vec::new();
         for id in Self::collect_record_ids(voucher_dir)? {
             let path = voucher_dir.join(format!("{}.json", id));
-            let bytes = fs::read(&path)?;
+            let bytes = read_archive_file_bounded(&path, MAX_ARCHIVE_FILE_BYTES)?;
             entries.push((id, crate::services::crypto::get_hash(&bytes)));
         }
         Ok(entries)
     }
 
     /// Collects the sorted IDs of the state records currently on disk in a
-    /// voucher directory (basenames of all `*.json` files).
+    /// voucher directory (basenames of all regular `*.json` files, rejecting symlinks).
     fn collect_record_ids(voucher_dir: &Path) -> Result<Vec<String>, StorageError> {
+        let dir_meta = fs::symlink_metadata(voucher_dir)?;
+        if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+            return Err(StorageError::IntegrityViolation(format!(
+                "Archive directory {} is a symlink or not a regular directory.",
+                voucher_dir.display()
+            )));
+        }
         let mut ids = Vec::new();
         for entry in fs::read_dir(voucher_dir)? {
-            let path = entry?.path();
-            if path.is_file() && path.extension().is_some_and(|s| s == "json") {
+            let entry = entry?;
+            let ft = entry.file_type()?;
+            let path = entry.path();
+            if ft.is_symlink() {
+                return Err(StorageError::IntegrityViolation(format!(
+                    "Refusing symlink inside archive voucher directory at {}.",
+                    path.display()
+                )));
+            }
+            if ft.is_file() && path.extension().is_some_and(|s| s == "json") {
                 let stem = path.file_stem().and_then(|s| s.to_str()).ok_or_else(|| {
                     StorageError::IntegrityViolation(format!(
                         "Archive record {} has an unusable file name.",
@@ -545,26 +667,39 @@ impl FileVoucherArchive {
     ///
     /// * Missing manifest over a directory with AT MOST ONE record (fresh
     ///   archive, or a single crash between record and manifest write):
-    ///   bootstrapped from current disk contents.
+    ///   verifies any existing record and bootstraps the manifest from disk.
     /// * Missing manifest over a MULTI-record directory: refused — the
     ///   baseline needed to rule out whole-record deletion is gone
     ///   (AUDIT-W4-STO-002b); silent bootstrap would launder it.
-    /// * In-sync manifest: no rewrite (avoids redundant KDF work).
-    /// * Grow-only divergence (intact manifest + unknown extra files): each
-    ///   extra file must authenticate as a genuine envelope of this voucher
-    ///   (crash residue) before it is adopted; anything inauthentic — e.g.
-    ///   injected junk designed to later brick readers — is rejected
-    ///   immediately.
+    /// * In-sync manifest: verifies existing SHA-3 hashes against disk without
+    ///   rewriting (no redundant KDF work, no silent substitution laundering).
+    /// * Grow-only divergence (intact manifest + existing hashes verified +
+    ///   unknown extra files): each extra file must authenticate as a genuine
+    ///   record of this voucher (crash residue) before adoption.
     /// * Shrunken or mixed divergence (records vanished while the manifest
-    ///   was intact): refuses to rewrite. Silently re-syncing the
-    ///   bookkeeping would launder a whole-record deletion executed between
-    ///   two legitimate archiving operations (AUDIT-W4-STO-002a).
+    ///   was intact): refuses to rewrite.
     fn sync_manifest(&self, voucher_dir: &Path) -> Result<(), StorageError> {
         let actual = Self::collect_record_ids(voucher_dir)?;
         let manifest_path = voucher_dir.join(MANIFEST_FILE_NAME);
 
-        if !manifest_path.exists() {
+        let manifest_exists = match fs::symlink_metadata(&manifest_path) {
+            Ok(meta) if meta.file_type().is_file() => true,
+            Ok(_) => {
+                return Err(StorageError::IntegrityViolation(format!(
+                    "Archive manifest {} is a symlink or non-regular file.",
+                    manifest_path.display()
+                )));
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+            Err(e) => return Err(e.into()),
+        };
+
+        if !manifest_exists {
             if actual.len() <= 1 {
+                for id in &actual {
+                    let path = voucher_dir.join(format!("{}.json", id));
+                    self.read_record(&path)?;
+                }
                 return self
                     .write_manifest(voucher_dir, Self::collect_manifest_entries(voucher_dir)?);
             }
@@ -582,28 +717,42 @@ impl FileVoucherArchive {
         let actual_set: std::collections::HashSet<&str> =
             actual.iter().map(String::as_str).collect();
 
+        if !actual_set.is_superset(&expected_ids) {
+            return Err(StorageError::IntegrityViolation(format!(
+                "Refusing to update archive manifest for {}: record set diverged \
+                 from the sealed manifest (deletion and/or substitution); possible \
+                 tampering or rollback of archive records.",
+                voucher_dir.display()
+            )));
+        }
+
+        // Always verify every previously manifest-pinned record's SHA-3 hash BEFORE
+        // returning or rewriting the manifest so content substitution can never be
+        // laundered into a rewritten manifest.
+        for entry in &expected {
+            let path = voucher_dir.join(format!("{}.json", entry.id));
+            let bytes = read_archive_file_bounded(&path, MAX_ARCHIVE_FILE_BYTES)?;
+            let actual_hash = crate::services::crypto::get_hash(&bytes);
+            if actual_hash != entry.sha3 {
+                return Err(StorageError::IntegrityViolation(format!(
+                    "Archive record {} does not match its sealed manifest entry \
+                     (content substituted or rolled back).",
+                    path.display()
+                )));
+            }
+        }
+
         if actual_set == expected_ids {
             return Ok(());
         }
 
-        if actual_set.is_superset(&expected_ids) {
-            // Grow-only: adopt ONLY authentic crash residue. Every unknown
-            // file must decrypt and pass the location binding as a record of
-            // THIS voucher; junk or foreign envelopes are a tampering signal,
-            // not bookkeeping drift.
-            for extra in actual_set.difference(&expected_ids) {
-                let path = voucher_dir.join(format!("{}.json", extra));
-                self.read_record(&path)?;
-            }
-            return self.write_manifest(voucher_dir, Self::collect_manifest_entries(voucher_dir)?);
+        // Grow-only: adopt ONLY authentic crash residue. Every unknown file must
+        // decrypt and pass location + filename binding as a record of THIS voucher.
+        for extra in actual_set.difference(&expected_ids) {
+            let path = voucher_dir.join(format!("{}.json", extra));
+            self.read_record(&path)?;
         }
-
-        Err(StorageError::IntegrityViolation(format!(
-            "Refusing to update archive manifest for {}: record set diverged \
-             from the sealed manifest (deletion and/or substitution); possible \
-             tampering or rollback of archive records.",
-            voucher_dir.display()
-        )))
+        self.write_manifest(voucher_dir, Self::collect_manifest_entries(voucher_dir)?)
     }
 
     // TODO: Implement a cleanup function (`purge_deep_archive`)
@@ -621,11 +770,20 @@ fn looks_like_envelope(value: &serde_json::Value) -> bool {
 
 /// Validates that an archive component (voucher_id, t_id) is a safe alphanumeric identifier
 /// free of directory traversal (`..`, `/`, `\`, null bytes, control characters).
+/// Validates that an archive component (`voucher_id`, `t_id`) is a safe alphanumeric
+/// identifier free of directory traversal (`..`, `/`, `\`, control chars) and bounded
+/// in length for filesystem portability.
 fn validate_archive_id(id: &str, field_name: &str) -> Result<(), StorageError> {
     if id.is_empty() {
         return Err(StorageError::InvalidItemName {
             name: id.to_string(),
             reason: format!("{field_name} must not be empty"),
+        });
+    }
+    if id.len() > 180 {
+        return Err(StorageError::InvalidItemName {
+            name: id.to_string(),
+            reason: format!("{field_name} exceeds maximum length of 180 characters"),
         });
     }
     if id.contains('/') || id.contains('\\') || id.contains("..") {
@@ -668,41 +826,88 @@ impl FileVoucherArchive {
         // Validate t_id against path traversal
         validate_archive_id(&last_tx.t_id, "t_id")?;
 
-        // Create a subdirectory for each voucher to group the states.
+        // Create a restricted subdirectory for each voucher to group the states.
         let voucher_dir = self.archive_directory.join(&voucher.voucher_id);
-        fs::create_dir_all(&voucher_dir)?;
+        let dir_existed = match fs::symlink_metadata(&voucher_dir) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                    return Err(StorageError::IntegrityViolation(format!(
+                        "Archive directory {} is a symlink or not a regular directory.",
+                        voucher_dir.display()
+                    )));
+                }
+                true
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+            Err(e) => return Err(e.into()),
+        };
+
+        if !dir_existed {
+            create_dir_all_restricted(&voucher_dir)?;
+            #[cfg(not(target_arch = "wasm32"))]
+            fs::File::open(&self.archive_directory)?.sync_all()?;
+        }
 
         let file_path = voucher_dir.join(format!("{}.json", &last_tx.t_id));
-        if file_path.exists() {
-            // Already archived, all good — but still keep the sealed manifest
-            // in sync (bootstrap/repair after crashes, HMSEC-SA05-09).
-            self.sync_manifest(&voucher_dir)?;
-            return Ok(());
+        match fs::symlink_metadata(&file_path) {
+            Ok(meta) if meta.file_type().is_file() => {
+                // Already archived, all good — still verify/sync the sealed manifest.
+                self.sync_manifest(&voucher_dir)?;
+                return Ok(());
+            }
+            Ok(_) => {
+                return Err(StorageError::IntegrityViolation(format!(
+                    "Archive record path {} is a symlink or non-regular file.",
+                    file_path.display()
+                )));
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+
+        // Fail closed before sealing or writing if an existing manifest disagrees
+        // with disk contents (content substitution, deletion, or symlinked manifest).
+        if dir_existed {
+            let manifest_path = voucher_dir.join(MANIFEST_FILE_NAME);
+            match fs::symlink_metadata(&manifest_path) {
+                Ok(_) => self.sync_manifest(&voucher_dir)?,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
         }
 
         // Seal the canonical voucher JSON into an encrypted envelope before it
         // touches the disk (encryption at rest, HMSEC-SA05-01).
-        let json_content = to_canonical_json(voucher)?;
+        let json_content = Zeroizing::new(to_canonical_json(voucher)?);
         let envelope = self.seal_record(json_content.as_bytes())?;
         let envelope_bytes = serde_json::to_vec(&envelope)?;
 
-        // Atomic write with random nonce + O_EXCL + fsync (AUDIT-00-WILDCARD-07)
+        // Atomic write with random nonce + O_EXCL + 0o600 + fsync (AUDIT-00-WILDCARD-07)
         write_atomic_archive(&file_path, &envelope_bytes)?;
 
-        // Manifest bookkeeping (HMSEC-SA05-09): keep the sealed record list in
-        // sync with the states on disk so whole-record deletions are detected
-        // by readers. Also runs for already-archived records to bootstrap or
-        // repair manifests after crashes.
+        // Manifest bookkeeping (HMSEC-SA05-09): keep the sealed record list and
+        // per-record SHA-3 hashes in sync with disk contents.
         self.sync_manifest(&voucher_dir)?;
 
         Ok(())
     }
 
-    pub fn get_archived_voucher(&self, voucher_id: &str) -> Result<Voucher, StorageError> {
-        validate_archive_id(voucher_id, "voucher_id")?;
-        let voucher_dir = self.archive_directory.join(voucher_id);
-        if !voucher_dir.is_dir() {
-            return Err(StorageError::NotFound);
+    /// Loads, verifies, and deterministically sorts every archived state in `voucher_dir`.
+    ///
+    /// Enforces directory/manifest symlink rejection, manifest v2 format + duplicate check,
+    /// exact sorted set equality against disk records, per-record bounded read + SHA-3
+    /// verification, AEAD decryption, `voucher_id` directory binding, and `<t_id>.json`
+    /// filename binding.
+    fn load_verified_voucher_states(
+        &self,
+        voucher_dir: &Path,
+    ) -> Result<Vec<Voucher>, StorageError> {
+        let dir_meta = fs::symlink_metadata(voucher_dir)?;
+        if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+            return Err(StorageError::IntegrityViolation(format!(
+                "Archive directory {} is a symlink or not a regular directory.",
+                voucher_dir.display()
+            )));
         }
 
         // Whole-record loss detection (HMSEC-SA05-09): the sealed manifest
@@ -710,20 +915,28 @@ impl FileVoucherArchive {
         // deletion cannot be ruled out; any divergence between the manifest
         // and the files actually on disk is a whole-record deletion/injection.
         let manifest_path = voucher_dir.join(MANIFEST_FILE_NAME);
-        if !manifest_path.exists() {
-            return Err(StorageError::IntegrityViolation(format!(
-                "Archive record manifest missing for {}; whole-record deletion \
-                 cannot be ruled out.",
-                voucher_dir.display()
-            )));
+        match fs::symlink_metadata(&manifest_path) {
+            Ok(meta) if meta.file_type().is_file() => {}
+            Ok(_) => {
+                return Err(StorageError::IntegrityViolation(format!(
+                    "Archive manifest {} is a symlink or non-regular file.",
+                    manifest_path.display()
+                )));
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Err(StorageError::IntegrityViolation(format!(
+                    "Archive record manifest missing for {}; whole-record deletion \
+                     cannot be ruled out.",
+                    voucher_dir.display()
+                )));
+            }
+            Err(e) => return Err(e.into()),
         }
-        let expected_entries = self.read_manifest(&voucher_dir)?;
 
-        // Decrypt and verify every archived state of this voucher. Any integrity
-        // violation aborts the lookup (detect-before-deserialize invariant).
+        let expected_entries = self.read_manifest(voucher_dir)?;
         let mut expected: Vec<String> = expected_entries.iter().map(|e| e.id.clone()).collect();
         expected.sort();
-        let actual = Self::collect_record_ids(&voucher_dir)?;
+        let actual = Self::collect_record_ids(voucher_dir)?;
         if actual != expected {
             return Err(StorageError::IntegrityViolation(format!(
                 "Archive record set mismatch for {}: manifest lists {} \
@@ -735,42 +948,37 @@ impl FileVoucherArchive {
             )));
         }
 
-        // SECURITY (AUDIT-W4-STO-001): per-record freshness binding. The
-        // sealed manifest v2 stores the SHA-3 hash of each record's envelope
-        // bytes, so substituting a record's CONTENT (e.g. rolling the newest
-        // state back to an older genuine record by copying files within the
-        // directory) is detected even though AEAD authenticates both records.
+        // SECURITY (AUDIT-W4-STO-001): per-record freshness binding via SHA-3 of
+        // each record's envelope bytes.
         let hash_by_id: std::collections::HashMap<&str, &str> = expected_entries
             .iter()
             .map(|e| (e.id.as_str(), e.sha3.as_str()))
             .collect();
 
-        let mut states: Vec<Voucher> = Vec::new();
-        for entry in fs::read_dir(&voucher_dir)? {
-            let entry = entry?;
-            let path = entry.path();
-            if path.is_file() && path.extension().is_some_and(|s| s == "json") {
-                let bytes = fs::read(&path)?;
-                if let Some(stem) = path.file_stem().and_then(|s| s.to_str())
-                    && let Some(expected_hash) = hash_by_id.get(stem)
-                {
-                    let actual_hash = crate::services::crypto::get_hash(&bytes);
-                    if actual_hash != *expected_hash {
-                        return Err(StorageError::IntegrityViolation(format!(
-                            "Archive record {} does not match its sealed \
-                                 manifest entry (content substituted or rolled \
-                                 back).",
-                            path.display()
-                        )));
-                    }
-                }
-                states.push(self.decode_record(&bytes, &path)?);
+        let mut states = Vec::with_capacity(actual.len());
+        for id in &actual {
+            let path = voucher_dir.join(format!("{id}.json"));
+            let bytes = read_archive_file_bounded(&path, MAX_ARCHIVE_FILE_BYTES)?;
+            let expected_hash = hash_by_id.get(id.as_str()).ok_or_else(|| {
+                StorageError::IntegrityViolation(format!(
+                    "Archive record {} is missing from the manifest hash table.",
+                    path.display()
+                ))
+            })?;
+            let actual_hash = crate::services::crypto::get_hash(&bytes);
+            if actual_hash != *expected_hash {
+                return Err(StorageError::IntegrityViolation(format!(
+                    "Archive record {} does not match its sealed \
+                     manifest entry (content substituted or rolled \
+                     back).",
+                    path.display()
+                )));
             }
+            states.push(self.decode_record(&bytes, &path)?);
         }
 
         // The newest state is the one with the longest transaction chain;
-        // ties are broken deterministically by the last transaction ID so the
-        // result is stable across runs.
+        // ties are broken deterministically by the last transaction ID.
         states.sort_by(|a, b| {
             a.transactions
                 .len()
@@ -782,6 +990,26 @@ impl FileVoucherArchive {
                 })
         });
 
+        Ok(states)
+    }
+
+    pub fn get_archived_voucher(&self, voucher_id: &str) -> Result<Voucher, StorageError> {
+        validate_archive_id(voucher_id, "voucher_id")?;
+        let voucher_dir = self.archive_directory.join(voucher_id);
+        match fs::symlink_metadata(&voucher_dir) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(StorageError::IntegrityViolation(format!(
+                    "Archive directory {} is a symlink.",
+                    voucher_dir.display()
+                )));
+            }
+            Ok(meta) if !meta.file_type().is_dir() => return Err(StorageError::NotFound),
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(StorageError::NotFound),
+            Err(e) => return Err(e.into()),
+        }
+
+        let mut states = self.load_verified_voucher_states(&voucher_dir)?;
         states.pop().ok_or(StorageError::NotFound)
     }
 
@@ -789,21 +1017,43 @@ impl FileVoucherArchive {
         &self,
         t_id: &str,
     ) -> Result<Option<(Voucher, Transaction)>, StorageError> {
-        // Search all subdirectories (each `voucher_id` directory).
-        // Corrupt/tampered records propagate their IntegrityViolation instead
-        // of being silently skipped (HMSEC-SA05-02).
-        for voucher_dir_entry in fs::read_dir(&self.archive_directory)? {
-            let voucher_dir_path = voucher_dir_entry?.path();
-            if voucher_dir_path.is_dir() {
-                for entry in fs::read_dir(voucher_dir_path)? {
-                    let entry = entry?;
-                    let path = entry.path();
-                    if path.is_file() && path.extension().is_some_and(|s| s == "json") {
-                        let voucher = self.read_record(&path)?;
-                        if let Some(tx) = voucher.transactions.iter().find(|t| t.t_id == t_id) {
-                            return Ok(Some((voucher.clone(), tx.clone())));
-                        }
-                    }
+        // Non-existent archive directory simply holds no archived transactions.
+        match fs::symlink_metadata(&self.archive_directory) {
+            Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_dir() => {
+                return Err(StorageError::IntegrityViolation(format!(
+                    "Archive root {} is a symlink or not a regular directory.",
+                    self.archive_directory.display()
+                )));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        }
+
+        let mut voucher_dir_paths = Vec::new();
+        for entry in fs::read_dir(&self.archive_directory)? {
+            let entry = entry?;
+            let ft = entry.file_type()?;
+            let path = entry.path();
+            if ft.is_symlink() {
+                return Err(StorageError::IntegrityViolation(format!(
+                    "Refusing symlink inside archive root directory at {}.",
+                    path.display()
+                )));
+            }
+            if ft.is_dir() {
+                voucher_dir_paths.push(path);
+            }
+        }
+        voucher_dir_paths.sort();
+
+        // Verify every voucher directory through the same manifest + SHA-3 +
+        // envelope + location + stem checks as `get_archived_voucher`.
+        for voucher_dir_path in voucher_dir_paths {
+            let states = self.load_verified_voucher_states(&voucher_dir_path)?;
+            for voucher in states.into_iter().rev() {
+                if let Some(tx) = voucher.transactions.iter().find(|t| t.t_id == t_id) {
+                    return Ok(Some((voucher.clone(), tx.clone())));
                 }
             }
         }
@@ -816,6 +1066,33 @@ impl FileVoucherArchive {
             Ok(Some(voucher))
         } else {
             Ok(None)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ArchiveKeySource;
+    use zeroize::{Zeroize, ZeroizeOnDrop};
+
+    fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
+
+    #[test]
+    fn s06_f5_archive_key_source_drop_zeroizes_secrets() {
+        assert_zeroize_on_drop::<ArchiveKeySource>();
+
+        let mut raw = ArchiveKeySource::RawKey([0xA5u8; 32]);
+        raw.zeroize();
+        match &raw {
+            ArchiveKeySource::RawKey(bytes) => assert!(bytes.iter().all(|&b| b == 0)),
+            ArchiveKeySource::Password(_) => unreachable!(),
+        }
+
+        let mut pw = ArchiveKeySource::Password("archive-secret-password".to_string());
+        pw.zeroize();
+        match &pw {
+            ArchiveKeySource::Password(s) => assert!(s.is_empty()),
+            ArchiveKeySource::RawKey(_) => unreachable!(),
         }
     }
 }

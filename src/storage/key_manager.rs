@@ -55,7 +55,7 @@ pub(crate) fn derive_store_binding_hash(
 pub(crate) fn get_file_key(
     auth: &AuthMethod,
     container: &ProfileStorageContainer,
-) -> Result<Vec<u8>, StorageError> {
+) -> Result<zeroize::Zeroizing<Vec<u8>>, StorageError> {
     get_file_key_with_secondary(auth, container, None)
 }
 
@@ -65,15 +65,20 @@ pub(crate) fn get_file_key_with_secondary(
     auth: &AuthMethod,
     container: &ProfileStorageContainer,
     secondary_slot: Option<&SecondaryKeySlot>,
-) -> Result<Vec<u8>, StorageError> {
+) -> Result<zeroize::Zeroizing<Vec<u8>>, StorageError> {
     match auth {
         AuthMethod::Password(password) => {
-            let password_key = derive_key_from_password(password, &container.password_kdf_salt)?;
+            let password_key = zeroize::Zeroizing::new(derive_key_from_password(
+                password,
+                &container.password_kdf_salt,
+            )?);
             crypto::decrypt_data(&password_key, &container.password_wrapped_key_with_nonce)
+                .map(zeroize::Zeroizing::new)
                 .map_err(|_| StorageError::AuthenticationFailed)
         }
         AuthMethod::SessionKey(session_key) => {
             crypto::decrypt_data(session_key, &container.password_wrapped_key_with_nonce)
+                .map(zeroize::Zeroizing::new)
                 .map_err(|_| StorageError::AuthenticationFailed)
         }
         AuthMethod::Secondary(secret) => {
@@ -81,14 +86,21 @@ pub(crate) fn get_file_key_with_secondary(
                 return Err(StorageError::EmptyPassword);
             }
             let slot = secondary_slot.ok_or(StorageError::AuthenticationFailed)?;
-            let sec_key =
-                derive_secondary_key(secret, &slot.kdf_salt, slot.m_kib, slot.t_cost, slot.p_cost)?;
+            let sec_key = zeroize::Zeroizing::new(derive_secondary_key(
+                secret,
+                &slot.kdf_salt,
+                slot.m_kib,
+                slot.t_cost,
+                slot.p_cost,
+            )?);
             crypto::decrypt_data(&sec_key, &slot.wrapped_file_key_with_nonce)
+                .map(zeroize::Zeroizing::new)
                 .map_err(|_| StorageError::AuthenticationFailed)
         }
         AuthMethod::SecondarySessionKey(session_key) => {
             let slot = secondary_slot.ok_or(StorageError::AuthenticationFailed)?;
             crypto::decrypt_data(session_key, &slot.wrapped_file_key_with_nonce)
+                .map(zeroize::Zeroizing::new)
                 .map_err(|_| StorageError::AuthenticationFailed)
         }
         AuthMethod::Mnemonic(mnemonic, passphrase, language) => {
@@ -97,15 +109,21 @@ pub(crate) fn get_file_key_with_secondary(
                     method: "mnemonic".to_string(),
                     reason: e.to_string(),
                 })?;
-            let mnemonic_key =
-                derive_key_from_signing_key(&signing_key, &container.mnemonic_kdf_salt)?;
+            let mnemonic_key = zeroize::Zeroizing::new(derive_key_from_signing_key(
+                &signing_key,
+                &container.mnemonic_kdf_salt,
+            )?);
             crypto::decrypt_data(&mnemonic_key, &container.mnemonic_wrapped_key_with_nonce)
+                .map(zeroize::Zeroizing::new)
                 .map_err(|_| StorageError::AuthenticationFailed)
         }
         AuthMethod::RecoveryIdentity(identity) => {
-            let mnemonic_key =
-                derive_key_from_signing_key(&identity.signing_key, &container.mnemonic_kdf_salt)?;
+            let mnemonic_key = zeroize::Zeroizing::new(derive_key_from_signing_key(
+                &identity.signing_key,
+                &container.mnemonic_kdf_salt,
+            )?);
             crypto::decrypt_data(&mnemonic_key, &container.mnemonic_wrapped_key_with_nonce)
+                .map(zeroize::Zeroizing::new)
                 .map_err(|_| StorageError::AuthenticationFailed)
         }
     }
@@ -140,6 +158,9 @@ pub fn derive_secondary_key_argon2(
     t_cost: u32,
     p_cost: u32,
 ) -> Result<[u8; KEY_SIZE], StorageError> {
+    if secret.is_empty() {
+        return Err(StorageError::EmptyPassword);
+    }
     validate_secondary_kdf_params(m_kib, t_cost, p_cost)?;
     let params = argon2::Params::new(m_kib, t_cost, p_cost, Some(KEY_SIZE)).map_err(|e| {
         StorageError::KeyDerivationFailed {
@@ -166,6 +187,9 @@ pub(crate) fn derive_secondary_key(
     t_cost: u32,
     p_cost: u32,
 ) -> Result<[u8; KEY_SIZE], StorageError> {
+    if secret.is_empty() {
+        return Err(StorageError::EmptyPassword);
+    }
     validate_secondary_kdf_params(m_kib, t_cost, p_cost)?;
     #[cfg(any(test, feature = "test-utils"))]
     {
@@ -237,11 +261,12 @@ pub(crate) fn derive_key_from_signing_key(
     signing_key: &SigningKey,
     salt: &[u8; SALT_SIZE],
 ) -> Result<[u8; KEY_SIZE], StorageError> {
+    let signing_bytes = zeroize::Zeroizing::new(signing_key.to_bytes());
     #[cfg(any(test, feature = "test-utils"))]
     {
         use sha2::{Digest, Sha256};
         let mut hasher = Sha256::new();
-        hasher.update(signing_key.to_bytes());
+        hasher.update(signing_bytes.as_slice());
         hasher.update(salt);
         let result = hasher.finalize();
         let mut key = [0u8; KEY_SIZE];
@@ -252,7 +277,7 @@ pub(crate) fn derive_key_from_signing_key(
     {
         let mut key = [0u8; KEY_SIZE];
         get_argon2()
-            .hash_password_into(signing_key.to_bytes().as_ref(), salt, &mut key)
+            .hash_password_into(signing_bytes.as_slice(), salt, &mut key)
             .map_err(|e| StorageError::KeyDerivationFailed {
                 method: "identity".to_string(),
                 reason: e.to_string(),
@@ -284,7 +309,8 @@ pub fn derive_backup_envelope_key_from_identity(
     identity: &crate::models::profile::UserIdentity,
 ) -> [u8; 32] {
     let mut key = [0; 32];
-    hkdf::Hkdf::<sha2::Sha256>::new(None, &identity.signing_key.to_bytes())
+    let signing_bytes = zeroize::Zeroizing::new(identity.signing_key.to_bytes());
+    hkdf::Hkdf::<sha2::Sha256>::new(None, signing_bytes.as_slice())
         .expand(b"HMC_BACKUP_ENVELOPE_KEY_V1", &mut key)
         .expect("32 bytes is a valid HKDF output length");
     key
@@ -310,11 +336,7 @@ pub(crate) fn repackage_profile_for_backup_with_slot(
     use crate::models::backup::BackupProtection;
     use rand_core::{OsRng, RngCore};
     let mut container: ProfileStorageContainer = serde_json::from_slice(bytes)?;
-    let key = zeroize::Zeroizing::new(get_file_key_with_secondary(
-        auth,
-        &container,
-        secondary_slot,
-    )?);
+    let key = get_file_key_with_secondary(auth, &container, secondary_slot)?;
     let old_pw_salt = container.password_kdf_salt;
     OsRng.fill_bytes(&mut container.password_kdf_salt);
     match protection {

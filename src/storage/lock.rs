@@ -8,14 +8,16 @@
 //! `WalletLockGuard` RAII guard is preserved for transactional operations.
 
 use std::fs;
-use std::io::Write;
-use std::path::PathBuf;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 
 #[cfg(not(target_arch = "wasm32"))]
 use sysinfo::{Pid, System};
 
 use super::StorageError;
-use crate::storage::file_storage::FileStorage;
+use crate::storage::file_storage::{FileStorage, create_dir_all_restricted};
+
+const MAX_LOCK_FILE_BYTES: usize = 64;
 
 lazy_static::lazy_static! {
     static ref PROCESS_LOCK_TABLE: std::sync::Mutex<std::collections::HashSet<PathBuf>> =
@@ -31,6 +33,49 @@ fn get_canonical_path(storage: &FileStorage) -> PathBuf {
     } else {
         lock_path.clone()
     }
+}
+
+fn read_lock_file(path: &Path) -> Result<String, StorageError> {
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.file_type().is_file() {
+        return Err(StorageError::IntegrityViolation(format!(
+            "Refusing non-regular lock file or symlink at {}",
+            path.display()
+        )));
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)?
+        .take(MAX_LOCK_FILE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_LOCK_FILE_BYTES {
+        return Err(StorageError::InvalidFormat(format!(
+            "Lock file {} exceeds maximum size ({} bytes)",
+            path.display(),
+            MAX_LOCK_FILE_BYTES
+        )));
+    }
+    String::from_utf8(bytes)
+        .map_err(|e| StorageError::InvalidFormat(format!("Invalid UTF-8 in lock file: {}", e)))
+}
+
+fn write_new_lock_file(path: &Path, pid_str: &str) -> Result<(), std::io::Error> {
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(path)?;
+    if let Err(err) = file
+        .write_all(pid_str.as_bytes())
+        .and_then(|()| file.sync_all())
+    {
+        drop(file);
+        let _ = fs::remove_file(path);
+        return Err(err);
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -51,7 +96,7 @@ pub struct WalletLockGuard {
     was_already_locked: bool,
     // Never unlink this inode: the OS releases its exclusive lock after a crash.
     #[cfg(not(target_arch = "wasm32"))]
-    _transaction_lock: fs::File,
+    _transaction_lock: Option<fs::File>,
 }
 
 impl WalletLockGuard {
@@ -62,6 +107,7 @@ impl WalletLockGuard {
 
     /// Creates a new guard and immediately attempts to acquire the lock.
     pub fn new(storage: &FileStorage) -> Result<Self, StorageError> {
+        create_dir_all_restricted(&storage.user_storage_path)?;
         let canonical_path = get_canonical_path(storage);
 
         // Process-wide lock table: prevent re-entrancy / concurrency races across threads in the same process
@@ -79,13 +125,14 @@ impl WalletLockGuard {
 
         #[cfg(not(target_arch = "wasm32"))]
         let transaction_lock = (|| {
-            fs::create_dir_all(&storage.user_storage_path)?;
-            let file = fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .open(storage.user_storage_path.join(".wallet.transaction.lock"))?;
+            let mut opts = fs::OpenOptions::new();
+            opts.read(true).write(true).create(true).truncate(false);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            let file = opts.open(storage.user_storage_path.join(".wallet.transaction.lock"))?;
             file.try_lock().map_err(|e| {
                 StorageError::LockFailed(format!("Wallet transaction is busy: {e}"))
             })?;
@@ -105,7 +152,13 @@ impl WalletLockGuard {
         let is_newly_locked = match acquire_lock(storage) {
             Ok(newly_locked) => newly_locked,
             Err(e) => {
-                // If acquiring the file lock failed, clean up from process lock table
+                // Unlock the open file description explicitly before removing from
+                // the process table so concurrent fork()/execve() cannot extend the flock.
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let _ = transaction_lock.unlock();
+                    drop(transaction_lock);
+                }
                 if let Ok(mut table) = PROCESS_LOCK_TABLE.lock() {
                     table.remove(&canonical_path);
                 }
@@ -119,28 +172,34 @@ impl WalletLockGuard {
             canonical_path,
             was_already_locked: !is_newly_locked,
             #[cfg(not(target_arch = "wasm32"))]
-            _transaction_lock: transaction_lock,
+            _transaction_lock: Some(transaction_lock),
         })
     }
 }
 
 impl Drop for WalletLockGuard {
     fn drop(&mut self) {
-        // Release from the in-process lock table
-        if let Ok(mut table) = PROCESS_LOCK_TABLE.lock() {
-            table.remove(&self.canonical_path);
-        }
-
-        // Delete the file ONLY if we created it ourselves (was_already_locked == false)
+        // 1. Delete the PID lock file ONLY if we created it ourselves.
         if !self.was_already_locked
-            && self.lock_file_path.exists()
-            && let Err(e) = fs::remove_file(&self.lock_file_path)
+            && let Err(e) = release_lock_at(&self.lock_file_path)
         {
             // IMPORTANT: Never panic in `drop`!
             eprintln!(
                 "Schwerwiegender Fehler: Wallet-Sperre konnte nicht freigegeben werden: {:?}",
                 e
             );
+        }
+
+        // 2. Release OS advisory file lock explicitly via flock(LOCK_UN) after releasing
+        // the PID file so the open file description unlocks immediately even across fork()/execve().
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(file) = self._transaction_lock.take() {
+            let _ = file.unlock();
+        }
+
+        // 3. Release from the in-process lock table last.
+        if let Ok(mut table) = PROCESS_LOCK_TABLE.lock() {
+            table.remove(&self.canonical_path);
         }
     }
 }
@@ -155,109 +214,113 @@ impl Drop for WalletLockGuard {
 /// current process already holds it (re-entrancy), and `Err` when another
 /// live process holds the lock. Stale locks (dead PID or unparseable content)
 /// are removed and the lock is re-acquired.
-///
-/// This function contains the `#[cfg(not(target_arch = "wasm32"))]` PID-scan
-/// that was previously inlined in `FileStorage::lock`, preserving exact error
-/// messages and atomic `create_new` semantics.
 pub(crate) fn acquire_lock(storage: &FileStorage) -> Result<bool, StorageError> {
-    // Ensure the directory exists.
-    fs::create_dir_all(&storage.user_storage_path)?;
+    create_dir_all_restricted(&storage.user_storage_path)?;
 
+    let lock_path = storage.get_lock_file_path();
     let current_pid = std::process::id();
     let pid_str = current_pid.to_string();
 
-    // --- Atomic lock acquisition (TOCTOU-free) ---
-    // Use create_new() which atomically creates the file and fails if it
-    // already exists (O_CREAT | O_EXCL).
-    match fs::File::create_new(storage.get_lock_file_path()) {
-        Ok(mut file) => {
-            // File was created atomically -> we have the exclusive lock.
-            file.write_all(pid_str.as_bytes())?;
-            Ok(true)
-        }
-        Err(e) => {
-            if e.kind() == std::io::ErrorKind::AlreadyExists {
-                // Lock file already exists -> another process created it first.
-                // Read the existing PID and apply the same checks as before.
-                let pid_result = fs::read_to_string(storage.get_lock_file_path())
-                    .map(|s| s.trim().parse::<u32>());
-                let pid_val =
-                    match pid_result {
-                        Ok(v) => v.unwrap_or(0),
-                        Err(_) => {
-                            // Unparseable content -> treat as stale, re-acquire atomically.
-                            // SECURITY (AUDIT-00-WILDCARD-23): Use create_new (O_EXCL)
-                            // loop instead of non-atomic create after remove.
-                            let _ = fs::remove_file(storage.get_lock_file_path());
-                            let mut file = fs::File::create_new(storage.get_lock_file_path())
-                                .map_err(|e| StorageError::LockAcquisitionFailed {
-                                    reason: format!(
-                                        "Konnte Lock-Datei nach Bereinigung nicht erstellen: {}",
-                                        e
-                                    ),
-                                })?;
-                            file.write_all(pid_str.as_bytes())?;
-                            return Ok(true);
+    for attempt in 0..2 {
+        match write_new_lock_file(lock_path, &pid_str) {
+            Ok(()) => return Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let lock_text = match read_lock_file(lock_path) {
+                    Ok(s) => s,
+                    Err(StorageError::Io(_)) if attempt == 0 => {
+                        // Lock file vanished between AlreadyExists and read: retry once.
+                        if !lock_path.exists() {
+                            continue;
                         }
-                    };
+                        return Err(StorageError::LockAcquisitionFailed {
+                            reason: "Failed to read existing lock file".to_string(),
+                        });
+                    }
+                    Err(err) => return Err(err),
+                };
 
-                // --- RE-ENTRANCY CHECK ---
-                if pid_val == current_pid {
-                    return Ok(false);
-                }
-
-                // Check if the process is still running
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    let mut s = System::new();
-                    s.refresh_processes();
-
-                    if s.process(Pid::from_u32(pid_val)).is_some() {
-                        // Process still running -> Error! Another live process holds the lock.
-                        return Err(StorageError::LockFailed(format!(
-                            "Wallet wird bereits von einem anderen Prozess (PID: {}) verwendet.",
-                            pid_val
-                        )));
-                    } else {
-                        // Process dead -> Stale Lock
+                match lock_text.trim().parse::<u32>() {
+                    Ok(pid_val) if pid_val > 0 => {
+                        if pid_val == current_pid {
+                            return Ok(false);
+                        }
+                        #[cfg(not(target_arch = "wasm32"))]
+                        {
+                            let mut s = System::new();
+                            s.refresh_processes();
+                            if s.process(Pid::from_u32(pid_val)).is_some() {
+                                return Err(StorageError::LockFailed(format!(
+                                    "Wallet wird bereits von einem anderen Prozess (PID: {}) verwendet.",
+                                    pid_val
+                                )));
+                            }
+                        }
                         eprintln!(
                             "Veraltete Sperre (Stale Lock) von PID {} gefunden und entfernt.",
                             pid_val
                         );
-                        // Remove stale lock and re-acquire atomically (AUDIT-00-WILDCARD-23)
-                        let _ = fs::remove_file(storage.get_lock_file_path());
-                        let mut file =
-                            fs::File::create_new(storage.get_lock_file_path()).map_err(|e| {
-                                StorageError::LockAcquisitionFailed {
-                                    reason: format!(
-                                        "Konnte Lock-Datei nach Bereinigung nicht erstellen: {}",
-                                        e
-                                    ),
-                                }
-                            })?;
-                        file.write_all(pid_str.as_bytes())?;
-                        return Ok(true);
+                    }
+                    _ => {
+                        // Zero PID or corrupt/unparseable lock file content -> treat as stale.
                     }
                 }
-                // If we reached here without returning, the lock is in an indeterminate
-                // state; try to re-acquire atomically.
-                #[cfg(target_arch = "wasm32")]
-                {
-                    let mut file = fs::File::create(storage.get_lock_file_path()).map_err(|e| {
-                        StorageError::LockAcquisitionFailed {
-                            reason: format!("Konnte Lock-Datei nicht erstellen: {}", e),
-                        }
-                    })?;
-                    file.write_all(pid_str.as_bytes())?;
-                    Ok(true)
+
+                // Remove stale lock and retry once atomically via O_EXCL.
+                match fs::remove_file(lock_path) {
+                    Ok(()) => {}
+                    Err(rem_err) if rem_err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(rem_err) => {
+                        return Err(StorageError::LockAcquisitionFailed {
+                            reason: format!("Failed to remove stale lock file: {}", rem_err),
+                        });
+                    }
                 }
-            } else {
-                // Other I/O error
-                Err(StorageError::LockAcquisitionFailed {
+            }
+            Err(e) => {
+                return Err(StorageError::LockAcquisitionFailed {
                     reason: format!("Fehler beim Erstellen der Lock-Datei: {}", e),
-                })
+                });
             }
         }
+    }
+
+    Err(StorageError::LockAcquisitionFailed {
+        reason: "Contention prevented lock file acquisition after retry".to_string(),
+    })
+}
+
+fn release_lock_at(lock_file_path: &Path) -> Result<(), StorageError> {
+    match read_lock_file(lock_file_path) {
+        Ok(pid_str) => {
+            if let Ok(pid_val) = pid_str.trim().parse::<u32>()
+                && pid_val > 0
+                && pid_val != std::process::id()
+            {
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let mut s = System::new();
+                    s.refresh_processes();
+                    if s.process(Pid::from_u32(pid_val)).is_some() {
+                        return Err(StorageError::LockFailed(format!(
+                            "Refusing to release wallet lock held by another live process (PID: {}).",
+                            pid_val
+                        )));
+                    }
+                }
+            }
+        }
+        Err(StorageError::Io(ref msg))
+            if msg.contains("No such file") || !lock_file_path.exists() =>
+        {
+            return Ok(());
+        }
+        Err(e) => return Err(e),
+    }
+
+    match fs::remove_file(lock_file_path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(StorageError::from(e)),
     }
 }
 
@@ -267,24 +330,5 @@ pub(crate) fn acquire_lock(storage: &FileStorage) -> Result<bool, StorageError> 
 /// holder is never removed; stale/unparseable locks are cleaned up so crash
 /// recovery keeps working.
 pub(crate) fn release_lock(storage: &FileStorage) -> Result<(), StorageError> {
-    if storage.get_lock_file_path().exists() {
-        // SECURITY: Never remove a lock owned by ANOTHER LIVE process.
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Ok(pid_str) = fs::read_to_string(storage.get_lock_file_path())
-            && let Ok(pid_val) = pid_str.trim().parse::<u32>()
-            && pid_val != std::process::id()
-        {
-            let mut s = System::new();
-            s.refresh_processes();
-            if s.process(Pid::from_u32(pid_val)).is_some() {
-                return Err(StorageError::LockFailed(format!(
-                    "Refusing to release wallet lock held by another live process (PID: {}).",
-                    pid_val
-                )));
-            }
-        }
-        fs::remove_file(storage.get_lock_file_path())?;
-    }
-    // If the file does not exist, it is also "unlocked".
-    Ok(())
+    release_lock_at(storage.get_lock_file_path())
 }
