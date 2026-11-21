@@ -234,20 +234,43 @@ mod tests {
             },
         ];
 
-        let mut conflict_role = ConflictRole::Witness;
-        for tx in &proof.conflicting_transactions {
-            if let Some(local_inst) = wallet.find_local_voucher_by_tx_id(&tx.t_id)
-                && matches!(local_inst.status, VoucherStatus::Quarantined { .. })
-            {
-                conflict_role = ConflictRole::Victim;
-                break;
-            }
-        }
-
+        let mut events = Vec::new();
+        wallet.handle_conflicts_and_quarantine(&[], Some(proof.clone()), &mut events);
+        let stored = wallet
+            .proof_store
+            .proofs
+            .get(&proof.proof_id)
+            .expect("proof stored by handle_conflicts_and_quarantine");
         assert_eq!(
-            conflict_role,
+            stored.conflict_role,
             ConflictRole::Victim,
-            "The user must be identified as Victim since their local voucher is affected and quarantined."
+            "The user must be identified as Victim since their local voucher is affected and quarantined without an active winning branch."
+        );
+
+        // When an active winning branch coexists, role must classify as Witness.
+        let mut active_winner = crate::wallet::instance::VoucherInstance {
+            local_instance_id: "inst_active_winner".to_string(),
+            status: VoucherStatus::Active,
+            ..Default::default()
+        };
+        active_winner.voucher.transactions.push(Transaction {
+            t_id: "tx_foreign_456".to_string(),
+            ..Default::default()
+        });
+        wallet
+            .voucher_store
+            .vouchers
+            .insert("inst_active_winner".to_string(), active_winner);
+        wallet.handle_conflicts_and_quarantine(&[], Some(proof.clone()), &mut events);
+        assert_eq!(
+            wallet
+                .proof_store
+                .proofs
+                .get(&proof.proof_id)
+                .unwrap()
+                .conflict_role,
+            ConflictRole::Witness,
+            "Coexisting Active branch must classify conflict role as Witness."
         );
     }
 

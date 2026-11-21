@@ -147,7 +147,7 @@ pub fn score_voucher(
     // For non-eigen, chain score is 0.
     bd.s_chain = if is_eigen {
         // Small bonus per hop, capped at 500 to avoid dominating.
-        (chain_len as i64 * 10).min(500)
+        (chain_len.min(50) as i64) * 10
     } else {
         0
     };
@@ -256,6 +256,14 @@ fn resolve_spendable_amount(
     identity: Option<&UserIdentity>,
     voucher: &crate::models::voucher::Voucher,
 ) -> Decimal {
+    if voucher
+        .transactions
+        .iter()
+        .any(|tx| tx.t_type == "redeem" || tx.t_type == "claim")
+    {
+        return Decimal::ZERO;
+    }
+
     let amount_str = voucher
         .transactions
         .last()
@@ -326,12 +334,43 @@ fn rank_vouchers_internal(
         {
             continue;
         }
+        if wallet.assert_no_blocking_l2_intent(lid).is_err()
+            || wallet.assert_no_upstream_conflict(&inst.voucher).is_err()
+        {
+            continue;
+        }
+        if inst
+            .voucher
+            .creator_profile
+            .id
+            .as_deref()
+            .is_some_and(|cid| {
+                matches!(
+                    wallet.check_reputation(cid),
+                    crate::models::conflict::TrustStatus::KnownOffender(_)
+                )
+            })
+        {
+            continue;
+        }
 
         let valid_until = DateTime::parse_from_rfc3339(&inst.voucher.valid_until)
             .ok()
             .map(|dt| dt.with_timezone(&Utc));
+        if !inst.voucher.valid_until.is_empty() && valid_until.is_none() {
+            continue;
+        }
         if let Some(vu) = valid_until
             && vu <= now
+        {
+            continue;
+        }
+        if inst
+            .voucher
+            .transactions
+            .last()
+            .and_then(|tx| DateTime::parse_from_rfc3339(&tx.t_time).ok())
+            .is_some_and(|dt| dt.with_timezone(&Utc) > now)
         {
             continue;
         }
@@ -391,9 +430,7 @@ fn rank_vouchers_internal(
         } else {
             let mut found_boomerang = false;
             for tx in inst.voucher.transactions.iter().rev() {
-                if tx.privacy_guard.is_some() {
-                    continue;
-                } else if tx.sender_identity_signature.is_some()
+                if tx.sender_identity_signature.is_some()
                     && let Some(ref sid) = tx.sender_id
                 {
                     if sid == &wallet.profile.user_id {
@@ -691,8 +728,9 @@ fn find_exact_subset(ranked: &[RankedVoucher], target: Decimal) -> Option<Vec<Ra
     };
 
     // DP: map sum -> (score_sum, subset_indices)
-    // Use BTree-like deterministic iteration.
-    let mut dp: HashMap<Decimal, (i64, Vec<usize>)> = HashMap::new();
+    // Deterministic BTreeMap ordering.
+    let mut dp: std::collections::BTreeMap<Decimal, (i64, Vec<usize>)> =
+        std::collections::BTreeMap::new();
     dp.insert(Decimal::ZERO, (0, Vec::new()));
 
     for (idx, rv) in candidates.iter().enumerate() {
@@ -701,46 +739,35 @@ fn find_exact_subset(ranked: &[RankedVoucher], target: Decimal) -> Option<Vec<Ra
             return None;
         }
 
-        let mut new_entries: Vec<(Decimal, (i64, Vec<usize>))> = Vec::new();
-        for (sum, (score_sum, subset)) in dp.iter() {
-            let new_sum = match sum.checked_add(rv.amount) {
-                Some(s) => s,
-                None => continue,
+        let mut new_entries: std::collections::BTreeMap<Decimal, (i64, Vec<usize>)> =
+            std::collections::BTreeMap::new();
+        for (sum, (score_sum, subset)) in &dp {
+            let Some(new_sum) = sum.checked_add(rv.amount) else {
+                continue;
             };
             if new_sum > target {
-                continue;
-            }
-            if dp.contains_key(&new_sum) && new_entries.iter().any(|(s, _)| s == &new_sum) {
                 continue;
             }
             let new_score = *score_sum + rv.score;
             let mut new_subset = subset.clone();
             new_subset.push(idx);
-            // Keep best score for this sum
-            let should_insert = match dp.get(&new_sum) {
-                Some((existing_score, existing_subset)) => {
-                    new_score > *existing_score
-                        || (new_score == *existing_score
-                            && new_subset.len() < existing_subset.len())
+            let better_than_dp = match dp.get(&new_sum) {
+                Some((es, esub)) => {
+                    new_score > *es || (new_score == *es && new_subset.len() < esub.len())
                 }
                 None => true,
             };
-            if should_insert {
-                // Also check new_entries for duplicate sum
-                let existing_in_new = new_entries.iter().find(|(s, _)| s == &new_sum);
-                let dominated = if let Some((_, (es, _))) = existing_in_new {
-                    *es >= new_score
-                } else {
-                    false
-                };
-                if !dominated {
-                    new_entries.push((new_sum, (new_score, new_subset)));
+            let better_than_new = match new_entries.get(&new_sum) {
+                Some((es, esub)) => {
+                    new_score > *es || (new_score == *es && new_subset.len() < esub.len())
                 }
+                None => true,
+            };
+            if better_than_dp && better_than_new {
+                new_entries.insert(new_sum, (new_score, new_subset));
             }
         }
-        for (sum, val) in new_entries {
-            dp.insert(sum, val);
-        }
+        dp.extend(new_entries);
 
         if dp.len() > MAX_DP_STATES {
             return None;

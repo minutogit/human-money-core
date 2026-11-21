@@ -581,9 +581,13 @@ impl Voucher {
                     .as_ref();
 
                 if let Some(duration) = retention_period {
-                    crate::services::utils::add_iso8601_duration(final_valid_until_dt, duration)
-                        .ok()
-                        .map(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::Micros, true))
+                    Some(
+                        crate::services::utils::add_iso8601_duration(
+                            final_valid_until_dt,
+                            duration,
+                        )?
+                        .to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
+                    )
                 } else {
                     Some(temp_voucher.valid_until.clone())
                 }
@@ -845,26 +849,29 @@ impl Voucher {
         let is_to_creator = self.is_to_creator(recipient_id);
 
         let in_consolidation_zone =
-            self.hop_depth() >= crate::models::voucher::CONSOLIDATION_ZONE_THRESHOLD;
+            self.transactions.len() >= crate::models::voucher::CONSOLIDATION_ZONE_THRESHOLD;
 
-        let is_expired_issuance = if let Some(min_duration_str) = Some(
-            &standard
-                .immutable
-                .issuance
-                .issuance_minimum_validity_duration,
-        ) {
-            if !min_duration_str.is_empty() {
-                let now_dt = chrono::Utc::now();
-                if let Ok(valid_until_dt) = chrono::DateTime::parse_from_rfc3339(&self.valid_until)
+        let t_time = crate::services::utils::get_current_timestamp();
+        let t_time_dt = chrono::DateTime::parse_from_rfc3339(&t_time)
+            .map_err(|e| {
+                crate::Error::Wallet(crate::error::WalletError::InvalidTimestamp {
+                    reason: format!("Failed to parse transaction timestamp: {}", e),
+                })
+            })?
+            .with_timezone(&chrono::Utc);
+        let created_at_ms = crate::services::utils::parse_timestamp_ms(&t_time)?;
+
+        let min_duration_str = &standard
+            .immutable
+            .issuance
+            .issuance_minimum_validity_duration;
+        let is_expired_issuance = if !min_duration_str.is_empty() {
+            if let Ok(valid_until_dt) = chrono::DateTime::parse_from_rfc3339(&self.valid_until) {
+                let valid_until_utc = valid_until_dt.with_timezone(&chrono::Utc);
+                if let Ok(min_required_dt) =
+                    crate::services::utils::add_iso8601_duration(t_time_dt, min_duration_str)
                 {
-                    let valid_until_utc = valid_until_dt.with_timezone(&chrono::Utc);
-                    if let Ok(min_required_dt) =
-                        crate::services::utils::add_iso8601_duration(now_dt, min_duration_str)
-                    {
-                        valid_until_utc < min_required_dt
-                    } else {
-                        false
-                    }
+                    valid_until_utc < min_required_dt
                 } else {
                     false
                 }
@@ -971,7 +978,6 @@ impl Voucher {
             .ok_or_else(|| crate::Error::Wallet(crate::error::WalletError::MissingTransactions))?;
         let prev_hash =
             crate::services::crypto::get_hash(crate::services::utils::to_canonical_json(last_tx)?);
-        let t_time = crate::services::utils::get_current_timestamp();
 
         let (final_sender_id, recipient_id_check) = match standard.immutable.features.privacy_mode {
             crate::models::voucher_standard_definition::PrivacyMode::Stealth => {
@@ -1017,8 +1023,8 @@ impl Voucher {
         let sender_ephemeral_pub =
             bs58::encode(sender_ephemeral_key.verifying_key().to_bytes()).into_string();
 
-        let mut recipient_seed = [0u8; 32];
-        OsRng.fill_bytes(&mut recipient_seed);
+        let mut recipient_seed = zeroize::Zeroizing::new([0u8; 32]);
+        OsRng.fill_bytes(&mut *recipient_seed);
 
         let recipient_ed_pk = *validated_recipient.public_key();
         let p_eph = crate::services::crypto::derive_stealth_ephemeral_point(
@@ -1037,10 +1043,10 @@ impl Voucher {
             )?;
             let change_pub = change_signing_key.verifying_key();
             let change_hash = crate::services::crypto::get_hash(change_pub.to_bytes());
-            let change_seed = change_signing_key.input_seed()?;
+            let change_seed = zeroize::Zeroizing::new(change_signing_key.input_seed()?);
             (
                 Some(change_hash),
-                Some(bs58::encode(change_seed).into_string()),
+                Some(bs58::encode(&*change_seed).into_string()),
             )
         } else {
             (None, None)
@@ -1076,13 +1082,14 @@ impl Voucher {
         let tx_json_for_id = crate::services::utils::to_canonical_json(&new_transaction)?;
         new_transaction.t_id = crate::services::crypto::get_hash(tx_json_for_id);
 
+        let sender_input_seed = zeroize::Zeroizing::new(sender_ephemeral_key.input_seed()?);
         let (_, sst_witness) = crate::services::trap_manager::generate_sst_trap(
             sender_permanent_key,
             &ds_tag,
             &eph_pub_32,
             &new_transaction.t_id,
             "",
-            &sender_ephemeral_key.input_seed()?,
+            &sender_input_seed,
         )?;
         crate::services::trap_manager::verify_input_owner(
             sender_id,
@@ -1090,7 +1097,7 @@ impl Voucher {
             &eph_pub_32,
         )?;
 
-        let encoded_recipient_seed = bs58::encode(recipient_seed).into_string();
+        let encoded_recipient_seed = bs58::encode(&*recipient_seed).into_string();
 
         let privacy_guard = if recipient_id.contains(":z") {
             let target_prefix = recipient_id
@@ -1102,7 +1109,7 @@ impl Voucher {
             let payload = RecipientPayload {
                 sender_permanent_did: sender_id.to_string(),
                 target_prefix,
-                timestamp: chrono::Utc::now().timestamp() as u64,
+                timestamp: created_at_ms / 1000,
                 next_key_seed: encoded_recipient_seed.clone(),
                 trap_k_point: Some(sst_witness.k_trap.clone()),
                 dleq_c: Some(sst_witness.dleq_c.clone()),
@@ -1122,7 +1129,8 @@ impl Voucher {
                 &recipient_x_pk,
                 recipient_id,
             )?;
-            let payload_json = crate::services::utils::to_canonical_json(&payload)?;
+            let payload_json =
+                zeroize::Zeroizing::new(crate::services::utils::to_canonical_json(&payload)?);
             let encrypted_bytes =
                 crate::services::crypto::encrypt_data(&shared_secret, payload_json.as_bytes())?;
 
@@ -1162,7 +1170,6 @@ impl Voucher {
             .ok_or(VoucherCoreError::MissingTrapData)?;
         let encrypted_timestamp =
             crate::services::conflict_manager::encrypt_transaction_timestamp(&new_transaction)?;
-        let created_at_ms = crate::services::utils::parse_timestamp_ms(&new_transaction.t_time)?;
         let l2_voucher_id = crate::services::l2_gateway::extract_layer2_voucher_id(self)?;
 
         let payload_hash = crate::services::l2_gateway::calculate_l2_payload_hash_raw(
@@ -1225,16 +1232,7 @@ impl Voucher {
             _ => return Ok(()),
         };
 
-        let creator_id = match &self.creator_profile.id {
-            Some(id) => id,
-            None => return Ok(()),
-        };
-        let is_creator = sender_id == creator_id
-            || (sender_id.contains(':')
-                && creator_id.contains(':')
-                && crate::services::crypto::get_pubkey_from_user_id(sender_id).ok()
-                    == crate::services::crypto::get_pubkey_from_user_id(creator_id).ok());
-        if !is_creator {
+        if self.creator_profile.id.is_none() || !self.is_to_creator(sender_id) {
             return Ok(());
         }
 
@@ -1332,6 +1330,7 @@ impl Voucher {
                         &id.signing_key,
                         &id.user_id,
                     )
+                    .map(zeroize::Zeroizing::new)
                 && let Ok(payload) =
                     serde_json::from_slice::<RecipientPayload>(&decrypted_payload_bytes)
                 && let Ok(seed_arr) = crate::services::crypto::decode_bs58_fixed::<32>(

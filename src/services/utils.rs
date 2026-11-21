@@ -4,7 +4,7 @@
 //! arithmetic. Private helpers handle leap-year clamping and period rounding;
 //! public API is pure and `wasm32`-compatible (no file I/O, no network).
 
-use chrono::{DateTime, Datelike, NaiveDate, TimeZone, Timelike, Utc};
+use chrono::{DateTime, Datelike, TimeZone, Timelike, Utc};
 use serde::Serialize;
 use serde_json_canonicalizer::to_string;
 
@@ -12,21 +12,19 @@ use serde_json_canonicalizer::to_string;
 // Private helpers — date arithmetic & formatting boilerplate
 // ---------------------------------------------------------------------------
 
-/// Returns the number of days in a given month/year.
-///
-/// Uses the "first day of next month minus one day" trick, which correctly
-/// handles December → January year rollover and leap years.
-fn days_in_month(year: i32, month: u32) -> u32 {
-    let (next_year, next_month) = if month == 12 {
-        (year + 1, 1)
-    } else {
-        (year, month + 1)
-    };
-    NaiveDate::from_ymd_opt(next_year, next_month, 1)
-        .expect("valid next month")
-        .pred_opt()
-        .expect("valid predecessor day")
-        .day()
+/// Returns `true` if `year` is a proleptic Gregorian leap year.
+fn is_leap_year(year: i32) -> bool {
+    (year % 4 == 0) && (year % 100 != 0 || year % 400 == 0)
+}
+
+/// Returns the number of days in a given month/year using pure Gregorian arithmetic.
+fn days_in_month(year: i32, month: u32) -> Option<u32> {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => Some(31),
+        4 | 6 | 9 | 11 => Some(30),
+        2 => Some(if is_leap_year(year) { 29 } else { 28 }),
+        _ => None,
+    }
 }
 
 /// Tries to construct a `DateTime<Utc>` from components and re-applies `nanos`.
@@ -76,7 +74,9 @@ fn try_add_years_clamped(
         return Ok(candidate);
     }
 
-    let last_day = days_in_month(new_year, dt.month());
+    let last_day = days_in_month(new_year, dt.month()).ok_or_else(|| {
+        crate::error::VoucherCoreError::InvalidValidityDuration("Date out of range".to_string())
+    })?;
     let valid_day = dt.day().min(last_day);
     try_ymd_hms_with_nanos(
         new_year,
@@ -92,24 +92,6 @@ fn try_add_years_clamped(
     })
 }
 
-/// Returns the last nanosecond before `year/month/1 00:00:00`.
-/// Used by `round_up_date` to compute "end of period" as "first of next period minus 1 ns".
-fn last_ns_before(year: i32, month: u32) -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(year, month, 1, 0, 0, 0)
-        .single()
-        .expect("valid date")
-        - chrono::Duration::nanoseconds(1)
-}
-
-/// Returns `(year, month)` of the month following `(year, month)`.
-fn next_month(year: i32, month: u32) -> (i32, u32) {
-    if month == 12 {
-        (year + 1, 1)
-    } else {
-        (year, month + 1)
-    }
-}
-
 /// Parses an RFC 3339 string into `DateTime<Utc>`.
 fn parse_rfc3339_utc(s: &str) -> Result<DateTime<Utc>, crate::error::VoucherCoreError> {
     DateTime::parse_from_rfc3339(s)
@@ -123,13 +105,8 @@ fn parse_rfc3339_utc(s: &str) -> Result<DateTime<Utc>, crate::error::VoucherCore
 
 /// Formats a duration in seconds as `"Xh Ym Zs"`.
 fn format_wait_duration(total_seconds: i64) -> String {
-    let d = chrono::Duration::seconds(total_seconds);
-    format!(
-        "{}h {}m {}s",
-        d.num_hours(),
-        d.num_minutes() % 60,
-        d.num_seconds() % 60
-    )
+    let s = total_seconds.max(0);
+    format!("{}h {}m {}s", s / 3600, (s % 3600) / 60, s % 60)
 }
 
 // ---------------------------------------------------------------------------
@@ -256,32 +233,24 @@ pub fn parse_timestamp_ms(t_time: &str) -> Result<u64, crate::error::VoucherCore
 
 /// Returns the current UNIX timestamp in milliseconds (`u64`).
 ///
-/// In production builds (`not(any(test, feature = "test-utils"))`), this uses
-/// `std::time::SystemTime::now()`. In test builds or when `feature = "test-utils"`
-/// is enabled, it respects mock time overrides configured via [`set_mock_time`].
+/// Uses `chrono::Utc::now()` for `wasm32-unknown-unknown` portability.
 #[cfg(not(any(test, feature = "test-utils")))]
 pub fn current_unix_timestamp_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
+    u64::try_from(Utc::now().timestamp_millis()).unwrap_or(0)
 }
 
 /// Returns the current UNIX timestamp in milliseconds (`u64`).
 ///
 /// Thread-local mock aware: when a mock timestamp is set via [`set_mock_time`],
 /// that timestamp is parsed into milliseconds; otherwise falls back to
-/// `std::time::SystemTime::now()`.
+/// `chrono::Utc::now()`.
 #[cfg(any(test, feature = "test-utils"))]
 pub fn current_unix_timestamp_ms() -> u64 {
     let mocked = MOCK_TIME.with(|time| time.borrow().clone());
     if let Some(mock_str) = mocked {
         parse_timestamp_ms(&mock_str).unwrap_or(0)
     } else {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0)
+        u64::try_from(Utc::now().timestamp_millis()).unwrap_or(0)
     }
 }
 
@@ -315,11 +284,13 @@ pub fn verify_not_far_in_future(
 
     let ts = parse_rfc3339_utc(timestamp_iso)?;
 
-    let diff_seconds = ts.timestamp() - now.timestamp();
+    let diff_seconds = ts.timestamp().saturating_sub(now.timestamp());
 
     if diff_seconds > MAX_FUTURE_GRACE_PERIOD_SECONDS {
         let wait_duration = format_wait_duration(diff_seconds);
-        let limit_time = now + chrono::Duration::seconds(MAX_FUTURE_GRACE_PERIOD_SECONDS);
+        let limit_time = now
+            .checked_add_signed(chrono::Duration::seconds(MAX_FUTURE_GRACE_PERIOD_SECONDS))
+            .unwrap_or(DateTime::<Utc>::MAX_UTC);
 
         return Err(ValidationError::FutureTimestampRejected {
             entity: entity_name.to_string(),
@@ -353,7 +324,7 @@ pub fn add_iso8601_duration(
 ) -> Result<DateTime<Utc>, crate::error::VoucherCoreError> {
     use crate::error::VoucherCoreError;
 
-    if !duration_str.starts_with('P') || duration_str.len() < 3 {
+    if !duration_str.is_ascii() || !duration_str.starts_with('P') || duration_str.len() < 3 {
         return Err(crate::Error::Wallet(
             crate::error::WalletError::InvalidDuration {
                 reason: format!("Invalid ISO 8601 duration format: {}", duration_str),
@@ -361,7 +332,15 @@ pub fn add_iso8601_duration(
         ));
     }
     let (value_str, unit) = duration_str.split_at(duration_str.len() - 1);
-    let value: u32 = value_str[1..].parse().map_err(|_| {
+    let digits = &value_str[1..];
+    if !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(crate::Error::Wallet(
+            crate::error::WalletError::InvalidDuration {
+                reason: format!("Invalid number in duration: {}", duration_str),
+            },
+        ));
+    }
+    let value: u32 = digits.parse().map_err(|_| {
         crate::Error::Wallet(crate::error::WalletError::InvalidDuration {
             reason: format!("Invalid number in duration: {}", duration_str),
         })
@@ -384,72 +363,57 @@ pub fn add_iso8601_duration(
                     duration_str
                 ))
             })?;
-            let new_year = start_date
-                .year()
-                .checked_add((total_months0 / 12) as i32)
-                .ok_or_else(|| {
-                    VoucherCoreError::InvalidValidityDuration(format!(
-                        "Year overflow in duration: {}",
-                        duration_str
-                    ))
-                })?;
-            let new_month = (total_months0 % 12) + 1;
-            let original_day = start_date.day();
-            // Safe days_in_month without panicking on out-of-range years.
-            let days_in_target = {
-                let (next_y, next_m) = if new_month == 12 {
-                    let ny = new_year.checked_add(1).ok_or_else(|| {
-                        VoucherCoreError::InvalidValidityDuration(format!(
-                            "Year overflow in duration: {}",
-                            duration_str
-                        ))
-                    })?;
-                    (ny, 1)
-                } else {
-                    (new_year, new_month + 1)
-                };
-                let first_of_next =
-                    NaiveDate::from_ymd_opt(next_y, next_m, 1).ok_or_else(|| {
-                        VoucherCoreError::InvalidValidityDuration(format!(
-                            "Date out of range for duration: {}",
-                            duration_str
-                        ))
-                    })?;
-                let last = first_of_next.pred_opt().ok_or_else(|| {
-                    VoucherCoreError::InvalidValidityDuration(format!(
-                        "Date out of range for duration: {}",
-                        duration_str
-                    ))
-                })?;
-                last.day()
-            };
-            let new_day = original_day.min(days_in_target);
-            let candidate = Utc
-                .with_ymd_and_hms(
-                    new_year,
-                    new_month,
-                    new_day,
-                    start_date.hour(),
-                    start_date.minute(),
-                    start_date.second(),
-                )
-                .single()
-                .ok_or_else(|| {
-                    VoucherCoreError::InvalidValidityDuration(format!(
-                        "Date out of range for duration: {}",
-                        duration_str
-                    ))
-                })?;
-            let nanos = start_date.nanosecond();
-            let with_nanos = candidate.with_nanosecond(nanos).ok_or_else(|| {
+            let years_to_add = i32::try_from(total_months0 / 12).map_err(|_| {
                 VoucherCoreError::InvalidValidityDuration(format!(
-                    "Invalid nanosecond for duration: {}",
+                    "Year overflow in duration: {}",
                     duration_str
                 ))
             })?;
-            Ok(with_nanos)
+            let new_year = start_date.year().checked_add(years_to_add).ok_or_else(|| {
+                VoucherCoreError::InvalidValidityDuration(format!(
+                    "Year overflow in duration: {}",
+                    duration_str
+                ))
+            })?;
+            let new_month = (total_months0 % 12) + 1;
+            let original_day = start_date.day();
+            let days_in_target = days_in_month(new_year, new_month).ok_or_else(|| {
+                VoucherCoreError::InvalidValidityDuration(format!(
+                    "Date out of range for duration: {}",
+                    duration_str
+                ))
+            })?;
+            let new_day = original_day.min(days_in_target);
+            try_ymd_hms_with_nanos(
+                new_year,
+                new_month,
+                new_day,
+                start_date.hour(),
+                start_date.minute(),
+                start_date.second(),
+                start_date.nanosecond(),
+            )
+            .ok_or_else(|| {
+                VoucherCoreError::InvalidValidityDuration(format!(
+                    "Date out of range for duration: {}",
+                    duration_str
+                ))
+            })
         }
-        "D" => Ok(start_date + chrono::Duration::days(i64::from(value))),
+        "D" => {
+            let delta = chrono::Duration::try_days(i64::from(value)).ok_or_else(|| {
+                VoucherCoreError::InvalidValidityDuration(format!(
+                    "Day overflow in duration: {}",
+                    duration_str
+                ))
+            })?;
+            start_date.checked_add_signed(delta).ok_or_else(|| {
+                VoucherCoreError::InvalidValidityDuration(format!(
+                    "Date out of range for duration: {}",
+                    duration_str
+                ))
+            })
+        }
         _ => Err(crate::Error::Wallet(
             crate::error::WalletError::InvalidDuration {
                 reason: format!("Unsupported duration unit in: {}", duration_str),
@@ -470,40 +434,48 @@ pub fn round_up_date(
     date: DateTime<Utc>,
     rounding_str: &str,
 ) -> Result<DateTime<Utc>, crate::error::VoucherCoreError> {
-    match rounding_str {
-        "P1D" => Ok(date
-            .with_hour(23)
-            .unwrap()
-            .with_minute(59)
-            .unwrap()
-            .with_second(59)
-            .unwrap()
-            .with_nanosecond(999_999_999)
-            .unwrap()),
-        "P1M" => {
-            let (y, m) = next_month(date.year(), date.month());
-            Ok(last_ns_before(y, m))
+    let (end_month, last_day) = match rounding_str {
+        "P1D" => (date.month(), date.day()),
+        "P1M" | "P3M" | "P6M" | "P1Y" => {
+            let end_month = match rounding_str {
+                "P1M" => date.month(),
+                "P3M" => ((date.month() - 1) / 3 + 1) * 3,
+                "P6M" => {
+                    if date.month() <= 6 {
+                        6
+                    } else {
+                        12
+                    }
+                }
+                "P1Y" => 12,
+                _ => unreachable!(),
+            };
+            let last_day = days_in_month(date.year(), end_month).ok_or_else(|| {
+                crate::Error::Wallet(crate::error::WalletError::InvariantViolation {
+                    message: format!("Invalid calendar month: {}", end_month),
+                })
+            })?;
+            (end_month, last_day)
         }
-        "P3M" => {
-            let quarter_end_month = ((date.month() - 1) / 3 + 1) * 3;
-            let (y, m) = next_month(date.year(), quarter_end_month);
-            Ok(last_ns_before(y, m))
+        _ => {
+            return Err(crate::Error::Wallet(
+                crate::error::WalletError::InvariantViolation {
+                    message: format!(
+                        "Unsupported rounding unit: {}. Supported units are: P1D, P1M, P3M, P6M, P1Y",
+                        rounding_str
+                    ),
+                },
+            ));
         }
-        "P6M" => {
-            let half_end_month = if date.month() <= 6 { 6 } else { 12 };
-            let (y, m) = next_month(date.year(), half_end_month);
-            Ok(last_ns_before(y, m))
-        }
-        "P1Y" => Ok(last_ns_before(date.year() + 1, 1)),
-        _ => Err(crate::Error::Wallet(
-            crate::error::WalletError::InvariantViolation {
-                message: format!(
-                    "Unsupported rounding unit: {}. Supported units are: P1D, P1M, P3M, P6M, P1Y",
-                    rounding_str
-                ),
-            },
-        )),
-    }
+    };
+
+    try_ymd_hms_with_nanos(date.year(), end_month, last_day, 23, 59, 59, 999_999_999).ok_or_else(
+        || {
+            crate::Error::Wallet(crate::error::WalletError::InvariantViolation {
+                message: format!("Date out of range when rounding {}", rounding_str),
+            })
+        },
+    )
 }
 
 #[cfg(test)]
