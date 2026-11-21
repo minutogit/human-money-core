@@ -120,7 +120,7 @@ pub enum PrivacyMode {
 /// This enum is used to configure the type of encryption when creating
 /// a SecureContainer. It is passed directly through the API layers
 /// down to the wallet level.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "value")]
 pub enum ContainerConfig {
     /// Asymmetric encryption with a single DID and PrivacyMode.
@@ -131,6 +131,35 @@ pub enum ContainerConfig {
     Password(String),
     /// No encryption (cleartext, only for non-financial payloads!).
     Cleartext,
+}
+
+impl std::fmt::Debug for ContainerConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TargetDid(id, mode) => f.debug_tuple("TargetDid").field(id).field(mode).finish(),
+            Self::TargetDids(ids, mode) => {
+                f.debug_tuple("TargetDids").field(ids).field(mode).finish()
+            }
+            Self::Password(_) => f.debug_tuple("Password").field(&"[REDACTED]").finish(),
+            Self::Cleartext => f.write_str("Cleartext"),
+        }
+    }
+}
+
+fn validate_payload_type(content_type: &PayloadType) -> Result<(), VoucherCoreError> {
+    if let PayloadType::Generic(s) = content_type {
+        if s.is_empty()
+            || s.len() > 64
+            || s.chars()
+                .any(|c| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
+        {
+            return Err(VoucherCoreError::ContainerValidation(format!(
+                "Invalid generic payload type: '{}' must be 1..64 characters and contain only [a-zA-Z0-9_-]",
+                s
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// JWE recipient structure (RFC 7516).
@@ -226,18 +255,7 @@ impl SecureContainer {
             return Err(VoucherCoreError::PlaintextNotAllowedForFinancialPayload);
         }
 
-        if let PayloadType::Generic(ref s) = content_type {
-            if s.is_empty()
-                || s.len() > 64
-                || s.chars()
-                    .any(|c| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
-            {
-                return Err(VoucherCoreError::ContainerValidation(format!(
-                    "Invalid generic payload type: '{}' must be 1..64 characters and contain only [a-zA-Z0-9_-]",
-                    s
-                )));
-            }
-        }
+        validate_payload_type(&content_type)?;
 
         let (recipient_ids, privacy_mode) = match config {
             ContainerConfig::TargetDid(id, mode) => (vec![id.clone()], mode.clone()),
@@ -276,9 +294,9 @@ impl SecureContainer {
                 let protected_b64 = encode_base64(protected_json.as_bytes());
 
                 // Generate and encrypt payload key
-                let (recipients_vec, mut payload_key) = {
-                    let mut payload_key = [0u8; 32];
-                    OsRng.fill_bytes(&mut payload_key);
+                let (recipients_vec, payload_key) = {
+                    let mut payload_key = zeroize::Zeroizing::new([0u8; 32]);
+                    OsRng.fill_bytes(payload_key.as_mut_slice());
 
                     let mut recipients = Vec::new();
 
@@ -296,7 +314,7 @@ impl SecureContainer {
                             ));
                         }
                         let kek = derive_kek(shared_secret.as_bytes())?;
-                        let encrypted_payload_key = encrypt_data(&kek, &payload_key)?;
+                        let encrypted_payload_key = encrypt_data(&kek, payload_key.as_slice())?;
 
                         // Set header based on PrivacyMode
                         let header = match privacy_mode {
@@ -325,7 +343,8 @@ impl SecureContainer {
                         ));
                     }
                     let kek_sender = derive_kek(shared_secret_sender.as_bytes())?;
-                    let encrypted_payload_key_sender = encrypt_data(&kek_sender, &payload_key)?;
+                    let encrypted_payload_key_sender =
+                        encrypt_data(&kek_sender, payload_key.as_slice())?;
 
                     // Set header for sender based on PrivacyMode
                     let sender_header = match privacy_mode {
@@ -351,8 +370,6 @@ impl SecureContainer {
                 let (nonce_bytes, ciphertext_bytes, tag_bytes) =
                     encrypt_data_with_aad(&payload_key, payload, protected_b64.as_bytes())
                         .map_err(VoucherCoreError::SymmetricEncryption)?;
-
-                payload_key.zeroize();
 
                 let iv_b64 = encode_base64(&nonce_bytes);
                 let ciphertext_b64 = encode_base64(&ciphertext_bytes);
@@ -476,6 +493,10 @@ impl SecureContainer {
 
     /// Verifies the digital signature of the SecureContainer against a claimed sender ID.
     pub fn verify_container_signature(&self, sender_id: &str) -> Result<(), VoucherCoreError> {
+        if self.signature.len() > 128 {
+            return Err(crate::error::ValidationError::InvalidContainerSignature.into());
+        }
+        self.verify_integrity()?;
         let validated_sender = ValidatedUserId::parse_exact(sender_id)?;
         let sender_pubkey_ed = validated_sender.public_key();
         let signature_bytes = decode_base64(&self.signature)?;
@@ -505,6 +526,7 @@ impl SecureContainer {
         recipient_identity: Option<&UserIdentity>,
         password: Option<&str>,
     ) -> Result<Vec<u8>, VoucherCoreError> {
+        validate_payload_type(&self.c)?;
         if self.recipients.len() > MAX_RECIPIENT_SLOTS {
             return Err(VoucherCoreError::ContainerValidation(format!(
                 "Too many recipients: {} exceeds maximum allowed {}",
@@ -520,6 +542,12 @@ impl SecureContainer {
                             .to_string(),
                     )
                 })?;
+
+                if self.iv.len() > 32 || self.tag.len() > 32 {
+                    return Err(VoucherCoreError::ContainerValidation(
+                        "Asymmetric container IV or tag exceeds maximum length (32)".to_string(),
+                    ));
+                }
 
                 // JWE format for asymmetric encryption
                 let recipient_x25519_sk = ed25519_sk_to_x25519_sk(&recipient_identity.signing_key);
@@ -547,6 +575,16 @@ impl SecureContainer {
                         VoucherCoreError::Crypto(format!("Failed to parse protected header: {}", e))
                     })?;
 
+                if protected_header_json["alg"].as_str() != Some("ECDH-ES+A256KW")
+                    || protected_header_json["enc"].as_str() != Some("C20P")
+                    || protected_header_json["typ"].as_str()
+                        != Some(self.c.to_didcomm_uri().as_str())
+                {
+                    return Err(VoucherCoreError::ContainerValidation(
+                        "Invalid protected header parameters (alg/enc/typ mismatch)".to_string(),
+                    ));
+                }
+
                 let epk_b64 = protected_header_json["epk"].as_str().ok_or_else(|| {
                     VoucherCoreError::Crypto("Missing epk in protected header".to_string())
                 })?;
@@ -556,13 +594,26 @@ impl SecureContainer {
                         |_| VoucherCoreError::Crypto("Invalid ephemeral key length".to_string()),
                     )?);
 
+                // Compute X25519 shared secret and KEK once outside the recipient loop.
+                let shared_secret = recipient_x25519_sk.diffie_hellman(&esk_pub);
+                if !shared_secret.was_contributory() {
+                    log::warn!("Rejecting non-contributory X25519 key exchange (low-order point)");
+                    return Err(VoucherCoreError::NotAnIntendedRecipient);
+                }
+                let kek = derive_kek(shared_secret.as_bytes())?;
+
                 // Search for matching recipient in recipients array
-                let mut decrypted_payload_key: Option<[u8; 32]> = None;
+                let mut decrypted_payload_key: Option<zeroize::Zeroizing<[u8; 32]>> = None;
 
                 // Compute hash of own ID once for HashedRouting
                 let my_hash = get_hash(&recipient_identity.user_id);
 
                 for recipient in &self.recipients {
+                    if recipient.encrypted_key.len() > 128 {
+                        return Err(VoucherCoreError::ContainerValidation(
+                            "Recipient encrypted_key exceeds maximum length (128)".to_string(),
+                        ));
+                    }
                     let should_try_decrypt = match recipient
                         .header
                         .as_ref()
@@ -577,28 +628,20 @@ impl SecureContainer {
 
                     if should_try_decrypt {
                         let encrypted_payload_key = decode_base64(&recipient.encrypted_key)?;
-                        let shared_secret = recipient_x25519_sk.diffie_hellman(&esk_pub);
-                        if !shared_secret.was_contributory() {
-                            // Fail closed for this entry only: skip like a failed
-                            // decrypt attempt so trial decryption over mixed
-                            // recipient lists still works.
-                            log::warn!(
-                                "Skipping non-contributory X25519 key exchange (low-order point) for one recipient entry"
-                            );
-                            continue;
-                        }
-                        let kek = derive_kek(shared_secret.as_bytes())?;
 
-                        if let Ok(payload_key_bytes) = decrypt_data(&kek, &encrypted_payload_key)
-                            && let Ok(key_array) = payload_key_bytes.try_into()
-                        {
-                            decrypted_payload_key = Some(key_array);
-                            break;
+                        if let Ok(payload_key_bytes) = decrypt_data(&kek, &encrypted_payload_key) {
+                            let payload_key_bytes = zeroize::Zeroizing::new(payload_key_bytes);
+                            if let Ok(key_array) =
+                                <[u8; 32]>::try_from(payload_key_bytes.as_slice())
+                            {
+                                decrypted_payload_key = Some(zeroize::Zeroizing::new(key_array));
+                                break;
+                            }
                         }
                     }
                 }
 
-                let mut payload_key =
+                let payload_key =
                     decrypted_payload_key.ok_or(VoucherCoreError::NotAnIntendedRecipient)?;
 
                 // Decode ciphertext and tag
@@ -613,7 +656,6 @@ impl SecureContainer {
                 let plaintext = decrypt_data_with_aad(&payload_key, &iv, &ciphertext, &tag, aad)
                     .map_err(VoucherCoreError::SymmetricEncryption)?;
 
-                payload_key.zeroize();
                 Ok(plaintext)
             }
             EncryptionType::Symmetric => {
@@ -622,6 +664,11 @@ impl SecureContainer {
                 let salt_b64 = self.salt.as_ref().ok_or_else(|| {
                     VoucherCoreError::Crypto("Salt missing for symmetric encryption".to_string())
                 })?;
+                if salt_b64.len() > 32 {
+                    return Err(VoucherCoreError::ContainerValidation(
+                        "Symmetric salt exceeds maximum length (32)".to_string(),
+                    ));
+                }
                 let salt = decode_base64(salt_b64)?;
                 let salt_array: [u8; 16] = salt.try_into().map_err(|_| {
                     VoucherCoreError::Crypto("Invalid salt length (expected 16 bytes)".to_string())
@@ -631,6 +678,9 @@ impl SecureContainer {
                 decrypt_symmetric_password(&encrypted_payload, password, &salt_array)
             }
             EncryptionType::None => {
+                if self.c == PayloadType::TransactionBundle {
+                    return Err(VoucherCoreError::PlaintextNotAllowedForFinancialPayload);
+                }
                 // No encryption (simply base64-decode)
                 decode_base64(&self.ciphertext)
             }
@@ -639,10 +689,10 @@ impl SecureContainer {
 }
 
 /// Derives a Key-Encryption-Key (KEK) from a shared secret via HKDF.
-fn derive_kek(shared_secret: &[u8]) -> Result<[u8; 32], VoucherCoreError> {
+fn derive_kek(shared_secret: &[u8]) -> Result<zeroize::Zeroizing<[u8; 32]>, VoucherCoreError> {
     let hkdf = Hkdf::<Sha256>::new(None, shared_secret);
-    let mut kek = [0u8; 32];
-    hkdf.expand(b"secure-container-kek", &mut kek)
+    let mut kek = zeroize::Zeroizing::new([0u8; 32]);
+    hkdf.expand(b"secure-container-kek", kek.as_mut_slice())
         .map_err(|e| VoucherCoreError::KeyDerivationError(e.to_string()))?;
     Ok(kek)
 }

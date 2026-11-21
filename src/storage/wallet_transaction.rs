@@ -286,6 +286,7 @@ impl FileStorage {
         Ok(())
     }
 
+    #[cfg(all(test, feature = "test-utils", unix))]
     pub(crate) fn record_commit_marker(
         &self,
         auth: &AuthMethod,

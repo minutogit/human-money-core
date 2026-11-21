@@ -10,10 +10,14 @@ use crate::services::crypto::{decode_base64, encode_base64, sign_ed25519, verify
 use ed25519_dalek::{Signature, SigningKey, VerifyingKey as EdPublicKey};
 use serde::{Deserialize, Serialize};
 
+pub const MAX_JWS_PROFILE_BYTES: usize = 65_536;
+const MAX_JWS_HEADER_B64_BYTES: usize = 1024;
+
 /// JWS Protected Header for profile signatures.
 ///
 /// Follows RFC 7515 with standard algorithms for Ed25519.
 #[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
 pub struct JwsHeader {
     /// Algorithm: EdDSA with Ed25519
     pub alg: String,
@@ -77,6 +81,15 @@ pub fn export_profile_as_jws(
 pub fn verify_and_import_jws_profile(
     jws_compact: &str,
 ) -> Result<(PublicProfile, String), VoucherCoreError> {
+    if jws_compact.len() > MAX_JWS_PROFILE_BYTES {
+        return Err(crate::Error::Wallet(crate::error::WalletError::JwsError {
+            reason: format!(
+                "JWS profile exceeds maximum size ({} > {} bytes)",
+                jws_compact.len(),
+                MAX_JWS_PROFILE_BYTES
+            ),
+        }));
+    }
     // 1. Split into three parts
     let parts: Vec<&str> = jws_compact.split('.').collect();
     if parts.len() != 3 {
@@ -89,6 +102,12 @@ pub fn verify_and_import_jws_profile(
     let payload_b64 = parts[1];
     let signature_b64 = parts[2];
 
+    if header_b64.len() > MAX_JWS_HEADER_B64_BYTES || signature_b64.len() != 86 {
+        return Err(crate::Error::Wallet(crate::error::WalletError::JwsError {
+            reason: "Invalid JWS header or signature component length".to_string(),
+        }));
+    }
+
     // 2. Decode header
     let header_bytes = decode_base64(header_b64)?;
     let header: JwsHeader =
@@ -99,6 +118,13 @@ pub fn verify_and_import_jws_profile(
         return Err(VoucherCoreError::Crypto(format!(
             "Unsupported algorithm: {} (expected EdDSA)",
             header.alg
+        )));
+    }
+
+    if header.cty != "application/json" {
+        return Err(VoucherCoreError::Crypto(format!(
+            "Unsupported content-type header: {} (expected application/json)",
+            header.cty
         )));
     }
 
@@ -166,7 +192,9 @@ pub fn verify_and_import_jws_profile(
 /// # Returns
 /// The EdPublicKey or an error.
 fn extract_pubkey_from_did_key(did_key: &str) -> Result<EdPublicKey, VoucherCoreError> {
-    crate::services::crypto::get_pubkey_from_user_id(did_key).map_err(VoucherCoreError::from)
+    crate::services::crypto::ValidatedUserId::parse_exact(did_key)
+        .map(|v| *v.public_key())
+        .map_err(VoucherCoreError::from)
 }
 
 #[cfg(test)]

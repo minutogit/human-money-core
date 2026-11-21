@@ -1,0 +1,792 @@
+#![cfg(not(target_arch = "wasm32"))]
+
+use std::collections::HashMap;
+
+use ed25519_dalek::{Signer, SigningKey};
+use hkdf::Hkdf;
+use human_money_core::error::{AppError, ValidationError, VoucherCoreError};
+use human_money_core::models::layer2_api::{
+    AnchorManifest, GenesisTicket, LockReceipt, LockReceiptKind, QuorumCertificate,
+    ReceiveL2Evidence,
+};
+use human_money_core::models::profile::{PublicProfile, UserIdentity};
+use human_money_core::models::secure_container::{
+    ContainerConfig, EncryptionType, JweRecipient, PayloadType, PrivacyMode, SecureContainer,
+};
+use human_money_core::models::voucher::{NewVoucherData, ValueDefinition};
+use human_money_core::services::bundle_processor::{
+    MAX_CONTAINER_BYTES, create_and_encrypt_bundle_with_sync_locks, open_and_verify_bundle,
+};
+use human_money_core::services::crypto::{
+    create_user_id, ed25519_pub_to_x25519, encode_base64, encrypt_data, encrypt_data_with_aad,
+    generate_ed25519_keypair_for_tests, get_hash, sign_ed25519,
+};
+use human_money_core::services::jws_profile_service::{
+    export_profile_as_jws, verify_and_import_jws_profile,
+};
+use human_money_core::services::utils::to_canonical_json;
+use human_money_core::storage::{AccessMode, SecondaryScope};
+use human_money_core::test_utils::{
+    ACTORS, FREETALER_STANDARD, generate_signed_standard_toml, setup_service_with_profile,
+};
+use human_money_core::wallet::types::{MultiTransferRequest, SourceTransfer};
+use human_money_core::{Error, MnemonicLanguage};
+use humoco_proto::{AnchorAuthority, NominatedBy, ServerEntry, derive_bucket, encode_quarter};
+use sha2::Sha256;
+use tempfile::TempDir;
+
+fn test_identity(seed: &str, prefix: Option<&str>) -> UserIdentity {
+    let (public_key, signing_key) = generate_ed25519_keypair_for_tests(Some(seed));
+    let user_id = create_user_id(&public_key, prefix).expect("create user_id");
+    UserIdentity {
+        user_id,
+        signing_key,
+        public_key,
+        mnemonic_entropy: None,
+        mnemonic_language: None,
+        has_bip39_passphrase: false,
+    }
+}
+
+fn freetaler_map() -> HashMap<String, String> {
+    let toml = generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+    let mut map = HashMap::new();
+    map.insert(FREETALER_STANDARD.0.immutable.identity.uuid.clone(), toml);
+    map
+}
+
+fn build_forged_jwe_with_header(
+    sender: &UserIdentity,
+    recipient: &UserIdentity,
+    payload: &[u8],
+    header_json: serde_json::Value,
+    content_type: PayloadType,
+) -> SecureContainer {
+    let esk_sk = x25519_dalek::StaticSecret::from([0x42u8; 32]);
+    let esk_pub = x25519_dalek::PublicKey::from(&esk_sk);
+    let mut full_header = header_json;
+    full_header["epk"] = serde_json::Value::String(encode_base64(esk_pub.as_bytes()));
+    let protected_json = serde_json::to_string(&full_header).unwrap();
+    let protected_b64 = encode_base64(protected_json.as_bytes());
+
+    let recipient_x = ed25519_pub_to_x25519(&recipient.public_key);
+    let ss = esk_sk.diffie_hellman(&recipient_x);
+    let mut kek = [0u8; 32];
+    Hkdf::<Sha256>::new(None, ss.as_bytes())
+        .expand(b"secure-container-kek", &mut kek)
+        .unwrap();
+    let cek = [0x24u8; 32];
+    let wrapped = encrypt_data(&kek, &cek).unwrap();
+    let (iv, ct, tag) = encrypt_data_with_aad(&cek, payload, protected_b64.as_bytes()).unwrap();
+
+    let mut c = SecureContainer {
+        protected: protected_b64,
+        unprotected: None,
+        recipients: vec![JweRecipient {
+            header: None,
+            encrypted_key: encode_base64(&wrapped),
+        }],
+        iv: encode_base64(&iv),
+        ciphertext: encode_base64(&ct),
+        tag: encode_base64(&tag),
+        signature: String::new(),
+        et: EncryptionType::Asymmetric,
+        salt: None,
+        i: String::new(),
+        c: content_type,
+    };
+    c.i = get_hash(to_canonical_json(&c).unwrap());
+    let sig = sign_ed25519(&sender.signing_key, c.i.as_bytes());
+    c.signature = encode_base64(&sig.to_bytes());
+    c
+}
+
+#[test]
+fn s05_f1_container_open_validates_payload_type_jwe_headers_and_plaintext_financial_rejection() {
+    let alice = test_identity("s05-f1-alice", Some("minuto"));
+    let bob = test_identity("s05-f1-bob", Some("minuto"));
+
+    // 1. Hand-crafted EncryptionType::None + TransactionBundle must be rejected on open()
+    let mut plaintext_bundle = SecureContainer::seal(
+        &alice,
+        &ContainerConfig::Cleartext,
+        b"{}",
+        PayloadType::Generic("ok".into()),
+    )
+    .expect("cleartext generic seals");
+    plaintext_bundle.c = PayloadType::TransactionBundle;
+    let err = plaintext_bundle
+        .open(None, None)
+        .expect_err("open() must reject plaintext TransactionBundle");
+    assert!(
+        matches!(
+            err,
+            VoucherCoreError::PlaintextNotAllowedForFinancialPayload
+        ),
+        "expected PlaintextNotAllowedForFinancialPayload, got {err:?}"
+    );
+
+    // 2. Deserialized container with invalid PayloadType::Generic("../bad") must be rejected on open()
+    let mut bad_generic = SecureContainer::seal(
+        &alice,
+        &ContainerConfig::Cleartext,
+        b"payload",
+        PayloadType::Generic("valid_name".into()),
+    )
+    .unwrap();
+    bad_generic.c = PayloadType::Generic("../bad".into());
+    let err = bad_generic
+        .open(None, None)
+        .expect_err("open() must reject malformed Generic payload type");
+    assert!(
+        matches!(err, VoucherCoreError::ContainerValidation(_)),
+        "expected ContainerValidation, got {err:?}"
+    );
+
+    // 3. Asymmetric JWE header with tampered alg / enc / typ must be rejected on open()
+    let expected_typ = PayloadType::VoucherForSigning.to_didcomm_uri();
+    for tampered_header in [
+        serde_json::json!({ "alg": "none", "enc": "C20P", "typ": expected_typ }),
+        serde_json::json!({ "alg": "ECDH-ES+A256KW", "enc": "A128GCM", "typ": expected_typ }),
+        serde_json::json!({
+            "alg": "ECDH-ES+A256KW",
+            "enc": "C20P",
+            "typ": PayloadType::TrustAssertion.to_didcomm_uri()
+        }),
+    ] {
+        let forged = build_forged_jwe_with_header(
+            &alice,
+            &bob,
+            b"{\"test\":1}",
+            tampered_header.clone(),
+            PayloadType::VoucherForSigning,
+        );
+        let err = forged
+            .open(Some(&bob), None)
+            .expect_err(&format!("tampered JWE header {tampered_header} must fail"));
+        assert!(
+            matches!(err, VoucherCoreError::ContainerValidation(_)),
+            "expected ContainerValidation for tampered header {tampered_header}, got {err:?}"
+        );
+    }
+}
+
+#[test]
+fn s05_f2_container_signature_integrity_and_bounds_and_debug_redaction() {
+    let alice = test_identity("s05-f2-alice", Some("minuto"));
+    let bob = test_identity("s05-f2-bob", Some("minuto"));
+
+    // 1. ContainerConfig::Password Debug redaction
+    let cfg = ContainerConfig::Password("super-secret-password-123".to_string());
+    let dbg = format!("{cfg:?}");
+    assert!(
+        !dbg.contains("super-secret-password-123") && dbg.contains("REDACTED"),
+        "Debug output leaked password: {dbg}"
+    );
+
+    // 2. verify_container_signature rejects oversized signature and tampered metadata failing verify_integrity
+    let mut sealed = SecureContainer::seal(
+        &alice,
+        &ContainerConfig::TargetDid(bob.user_id.clone(), PrivacyMode::TrialDecryption),
+        b"hello",
+        PayloadType::TrustAssertion,
+    )
+    .unwrap();
+    let mut tampered_salt = sealed.clone();
+    tampered_salt.salt = Some("extra-salt".to_string());
+    assert!(
+        matches!(
+            tampered_salt.verify_container_signature(&alice.user_id),
+            Err(VoucherCoreError::Validation(
+                ValidationError::InvalidContainerSignature
+            ))
+        ),
+        "verify_container_signature must check verify_integrity() first"
+    );
+
+    sealed.signature = "A".repeat(129);
+    assert!(
+        matches!(
+            sealed.verify_container_signature(&alice.user_id),
+            Err(VoucherCoreError::Validation(
+                ValidationError::InvalidContainerSignature
+            ))
+        ),
+        "oversized container.signature must be rejected before decode"
+    );
+
+    // 3. open() rejects oversized iv / tag / encrypted_key / salt
+    let mut long_iv = SecureContainer::seal(
+        &alice,
+        &ContainerConfig::TargetDid(bob.user_id.clone(), PrivacyMode::TrialDecryption),
+        b"hello",
+        PayloadType::TrustAssertion,
+    )
+    .unwrap();
+    long_iv.iv = "A".repeat(33);
+    assert!(matches!(
+        long_iv.open(Some(&bob), None),
+        Err(VoucherCoreError::ContainerValidation(_))
+    ));
+
+    let mut long_ek = SecureContainer::seal(
+        &alice,
+        &ContainerConfig::TargetDid(bob.user_id.clone(), PrivacyMode::TrialDecryption),
+        b"hello",
+        PayloadType::TrustAssertion,
+    )
+    .unwrap();
+    long_ek.recipients[0].encrypted_key = "A".repeat(129);
+    assert!(matches!(
+        long_ek.open(Some(&bob), None),
+        Err(VoucherCoreError::ContainerValidation(_))
+    ));
+
+    let mut long_salt = SecureContainer::seal(
+        &alice,
+        &ContainerConfig::Password("pw".to_string()),
+        b"hello",
+        PayloadType::TrustAssertion,
+    )
+    .unwrap();
+    long_salt.salt = Some("A".repeat(33));
+    assert!(matches!(
+        long_salt.open(None, Some("pw")),
+        Err(VoucherCoreError::ContainerValidation(_))
+    ));
+}
+
+#[test]
+fn s05_f3_bundle_processor_caps_tickets_qcs_and_requires_container_sig_on_non_anonymous_bundle() {
+    let alice = test_identity("s05-f3-alice", Some("minuto"));
+    let bob = test_identity("s05-f3-bob", Some("minuto"));
+
+    // 1. Send-side cap: > 5 genesis_tickets rejected
+    let dummy_ticket = GenesisTicket {
+        anchor_id: [1u8; 32],
+        retain_until_quarter: encode_quarter(2035, 1).unwrap(),
+        issued_at: 1_760_000_000,
+        lock_pub: [2u8; 32],
+        sig: [3u8; 64],
+    };
+    let err = create_and_encrypt_bundle_with_sync_locks(
+        &alice,
+        Vec::new(),
+        &bob.user_id,
+        None,
+        Vec::new(),
+        Vec::new(),
+        None,
+        std::collections::BTreeMap::new(),
+        None,
+        vec![dummy_ticket; 6],
+        None,
+        Vec::new(),
+        None,
+        None,
+    )
+    .expect_err("send-side >5 genesis tickets must fail");
+    assert!(matches!(
+        err,
+        VoucherCoreError::Validation(ValidationError::InvalidL2Proof)
+    ));
+
+    // 2. Receive-side requires non-empty container.signature on non-anonymous bundles
+    let (container_bytes, _bundle) = create_and_encrypt_bundle_with_sync_locks(
+        &alice,
+        Vec::new(),
+        &bob.user_id,
+        None,
+        Vec::new(),
+        Vec::new(),
+        None,
+        std::collections::BTreeMap::new(),
+        None,
+        Vec::new(),
+        None,
+        Vec::new(),
+        None,
+        None,
+    )
+    .expect("empty non-anonymous bundle creates cleanly");
+
+    let mut unsigned_container: SecureContainer = serde_json::from_slice(&container_bytes).unwrap();
+    unsigned_container.signature = String::new();
+    unsigned_container.i = String::new();
+    unsigned_container.i = get_hash(to_canonical_json(&unsigned_container).unwrap());
+    let unsigned_bytes = serde_json::to_vec(&unsigned_container).unwrap();
+
+    let err = open_and_verify_bundle(&bob, &unsigned_bytes)
+        .expect_err("non-anonymous bundle with stripped container.signature must be rejected");
+    assert!(
+        matches!(
+            err,
+            VoucherCoreError::Validation(ValidationError::InvalidContainerSignature)
+        ),
+        "expected InvalidContainerSignature, got {err:?}"
+    );
+}
+
+#[test]
+fn s05_f4_jws_profile_bounds_strict_header_and_exact_did_key() {
+    let alice = test_identity("s05-f4-alice", None);
+    let profile = PublicProfile {
+        id: Some(alice.user_id.clone()),
+        first_name: Some("Alice".to_string()),
+        ..Default::default()
+    };
+
+    // Valid roundtrip still works
+    let valid_jws = export_profile_as_jws(&alice.signing_key, &profile).unwrap();
+    verify_and_import_jws_profile(&valid_jws).expect("valid JWS imports cleanly");
+
+    let sign_parts = |header_json: serde_json::Value, prof: &PublicProfile| -> String {
+        let h_b64 = encode_base64(serde_json::to_string(&header_json).unwrap().as_bytes());
+        let p_b64 = encode_base64(serde_json::to_string(prof).unwrap().as_bytes());
+        let signing_input = format!("{h_b64}.{p_b64}");
+        let sig = sign_ed25519(&alice.signing_key, signing_input.as_bytes());
+        let s_b64 = encode_base64(&sig.to_bytes());
+        format!("{signing_input}.{s_b64}")
+    };
+
+    // 1. Unknown header field (e.g. "crit") rejected by deny_unknown_fields
+    let unknown_hdr = sign_parts(
+        serde_json::json!({ "alg": "EdDSA", "cty": "application/json", "typ": "JWT", "crit": ["b64"] }),
+        &profile,
+    );
+    assert!(verify_and_import_jws_profile(&unknown_hdr).is_err());
+
+    // 2. Wrong cty rejected
+    let wrong_cty = sign_parts(
+        serde_json::json!({ "alg": "EdDSA", "cty": "text/plain", "typ": "JWT" }),
+        &profile,
+    );
+    assert!(verify_and_import_jws_profile(&wrong_cty).is_err());
+
+    // 3. Whitespace-padded did:key rejected by ValidatedUserId::parse_exact
+    let mut padded_profile = profile.clone();
+    padded_profile.id = Some(format!(" {} ", alice.user_id));
+    let padded_did_jws = sign_parts(
+        serde_json::json!({ "alg": "EdDSA", "cty": "application/json", "typ": "JWT" }),
+        &padded_profile,
+    );
+    assert!(verify_and_import_jws_profile(&padded_did_jws).is_err());
+
+    // 4. Oversized JWS rejected (> 65_536)
+    let huge_jws = format!("a.b.{}", "c".repeat(65_540));
+    assert!(verify_and_import_jws_profile(&huge_jws).is_err());
+}
+
+#[test]
+fn s05_f5_receive_bundle_access_mode_detached_sig_gating_and_fail_closed_seal() {
+    let dir = TempDir::new().unwrap();
+    let alice_pw = "pw-alice-f5";
+    let bob_pw = "pw-bob-f5";
+    let bob_pin = "112233";
+    let standards = freetaler_map();
+
+    let (mut alice, _) =
+        setup_service_with_profile(&dir.path().join("alice"), &ACTORS.alice, "Alice", alice_pw);
+    let (mut bob, bob_prof) =
+        setup_service_with_profile(&dir.path().join("bob"), &ACTORS.bob, "Bob", bob_pw);
+    let bob_did = bob.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+
+    // Bob logs in with ReceiveOnly secondary PIN
+    bob.enable_secondary_auth(bob_pw, bob_pin, SecondaryScope::ReceiveOnly)
+        .unwrap();
+    bob.logout();
+    let mode = bob
+        .login_with_secondary(&bob_prof.folder_name, bob_pin, false, "test-id".into())
+        .unwrap();
+    assert_eq!(mode, AccessMode::ReceiveOnly);
+
+    // Alice creates an unsigned voucher and sends a signing request -> Bob signs (creates DetachedSignature)
+    let toml_str = standards.values().next().unwrap().clone();
+    let new_data = NewVoucherData {
+        validity_duration: Some("P1Y".to_string()),
+        nominal_value: ValueDefinition {
+            amount: "100.00".to_string(),
+            unit: "FT".to_string(),
+            abbreviation: Some("FT".to_string()),
+            description: None,
+        },
+        non_redeemable_test_voucher: false,
+        creator_profile: PublicProfile::default(),
+        collateral: None,
+        layer2_anchor: None,
+    };
+    let voucher = alice
+        .create_new_voucher(&toml_str, new_data, Some(alice_pw))
+        .unwrap();
+    let alice_did = alice.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let alice_local = alice
+        .with_wallet(|w| w.voucher_store.vouchers.keys().next().unwrap().clone())
+        .unwrap();
+
+    // Even simpler: have Alice also act in DailyPay/Full vs ReceiveOnly on Bob receiving a DetachedSignature
+    // Alice creates a detached signature response container addressed to Bob (whose wallet wouldn't even need the voucher to hit the access gate first!).
+    let detached_bytes = SecureContainer::seal(
+        &ACTORS.alice.identity,
+        &ContainerConfig::TargetDid(bob_did.clone(), PrivacyMode::TrialDecryption),
+        b"{}",
+        PayloadType::DetachedSignature,
+    )
+    .and_then(|c| Ok(serde_json::to_vec(&c)?))
+    .unwrap();
+
+    // 1. Under ReceiveOnly, DetachedSignature MUST be rejected by AccessMode::DailyPay gate
+    let err = bob
+        .receive_bundle_with_companions(
+            &detached_bytes,
+            &standards,
+            None,
+            Some(bob_pin),
+            false,
+            None,
+            |_, _| Ok(Vec::new()),
+        )
+        .expect_err("ReceiveOnly session must reject DetachedSignature bundle");
+    assert!(
+        matches!(err, Error::App(AppError::InsufficientAccessMode { .. })),
+        "expected InsufficientAccessMode, got {err:?}"
+    );
+
+    // 2. Under Alice's Full session, passing non-empty l2_evidence with DetachedSignature must return InvalidL2Proof
+    let dummy_qc = QuorumCertificate {
+        slot: [1u8; 32],
+        child_lock: [2u8; 32],
+        receipts: Vec::new(),
+    };
+    let qcs_slice = [(voucher.transactions[0].t_id.clone(), vec![dummy_qc])];
+    let bad_ev = ReceiveL2Evidence {
+        quorum_certificates: &qcs_slice,
+        competing_entries: &[],
+    };
+    let err = alice
+        .receive_bundle_with_companions(
+            &detached_bytes,
+            &standards,
+            None,
+            Some(alice_pw),
+            false,
+            Some(&bad_ev),
+            |_, _| Ok(Vec::new()),
+        )
+        .expect_err("DetachedSignature with non-empty l2_evidence must fail");
+    assert!(
+        matches!(err, Error::Validation(ValidationError::InvalidL2Proof)),
+        "expected InvalidL2Proof, got {err:?}"
+    );
+
+    // 3. Oversized bundle_data rejected before deserializing
+    let huge = vec![b' '; MAX_CONTAINER_BYTES + 1];
+    assert!(
+        alice
+            .receive_bundle_with_companions(
+                &huge,
+                &standards,
+                None,
+                Some(alice_pw),
+                false,
+                None,
+                |_, _| Ok(Vec::new()),
+            )
+            .is_err()
+    );
+
+    // 4. Corrupt seal.enc must fail closed inside receive_bundle_with_companions (no silent fallback)
+    let seal_path = dir
+        .path()
+        .join("bob")
+        .join(&bob_prof.folder_name)
+        .join("seal.enc");
+    let orig_seal = std::fs::read(&seal_path).unwrap();
+    std::fs::write(&seal_path, b"corrupt-seal").unwrap();
+    let transfer_bytes = alice
+        .create_transfer_bundle(
+            MultiTransferRequest {
+                recipient_id: alice_did,
+                sources: vec![SourceTransfer {
+                    local_instance_id: alice_local,
+                    amount_to_send: "10.00".into(),
+                }],
+                notes: None,
+                sender_profile_name: None,
+                use_privacy_mode: Some(false),
+                wot_sync_json: None,
+                contact_card_json: None,
+            },
+            &standards,
+            None,
+            Some(alice_pw),
+        )
+        .unwrap()
+        .bundle_bytes;
+    let err = bob
+        .receive_bundle_with_companions(
+            &transfer_bytes,
+            &standards,
+            None,
+            Some(bob_pin),
+            false,
+            None,
+            |_, _| Ok(Vec::new()),
+        )
+        .expect_err("corrupt seal.enc must fail closed");
+    assert!(
+        matches!(err, Error::Storage(_)),
+        "expected Storage error, got {err:?}"
+    );
+    std::fs::write(&seal_path, orig_seal).unwrap();
+}
+
+#[test]
+fn s05_f6_open_voucher_signing_request_requires_non_empty_container_signature() {
+    let dir = TempDir::new().unwrap();
+    let alice_pw = "pw-alice-f6";
+    let bob_pw = "pw-bob-f6";
+    let standards = freetaler_map();
+    let toml_str = standards.values().next().unwrap().clone();
+
+    let (mut alice, _) =
+        setup_service_with_profile(&dir.path().join("alice"), &ACTORS.alice, "Alice", alice_pw);
+    let (bob, _) = setup_service_with_profile(&dir.path().join("bob"), &ACTORS.bob, "Bob", bob_pw);
+
+    let voucher = alice
+        .create_new_voucher(
+            &toml_str,
+            NewVoucherData {
+                validity_duration: Some("P1Y".to_string()),
+                nominal_value: ValueDefinition {
+                    amount: "100.00".to_string(),
+                    unit: "FT".to_string(),
+                    abbreviation: Some("FT".to_string()),
+                    description: None,
+                },
+                non_redeemable_test_voucher: false,
+                creator_profile: PublicProfile::default(),
+                collateral: None,
+                layer2_anchor: None,
+            },
+            Some(alice_pw),
+        )
+        .unwrap();
+
+    // Seal a cleartext VoucherForSigning container and strip signature (recomputing i so verify_integrity passes)
+    let mut cleartext = SecureContainer::seal(
+        &test_identity("unsigned-cleartext", Some("minuto")),
+        &ContainerConfig::Cleartext,
+        serde_json::to_string(&voucher).unwrap().as_bytes(),
+        PayloadType::VoucherForSigning,
+    )
+    .unwrap();
+    cleartext.signature = String::new();
+    cleartext.i = String::new();
+    cleartext.i = get_hash(to_canonical_json(&cleartext).unwrap());
+    let cleartext_bytes = serde_json::to_vec(&cleartext).unwrap();
+
+    let err = bob
+        .open_voucher_signing_request(&cleartext_bytes, None)
+        .expect_err("unsigned cleartext signing request must be rejected");
+    assert!(
+        matches!(
+            err,
+            Error::Validation(ValidationError::InvalidContainerSignature)
+        ),
+        "expected InvalidContainerSignature, got {err:?}"
+    );
+}
+
+#[test]
+fn s05_f7_l2_qc_verification_and_anchor_manifest_conflict_at_same_revision() {
+    let dir = TempDir::new().unwrap();
+    let pw = "pw-f7";
+    let (mut alice, _) =
+        setup_service_with_profile(&dir.path().join("alice"), &ACTORS.alice, "Alice", pw);
+
+    let (_, alice_sk) = human_money_core::services::crypto::derive_ed25519_keypair(
+        &ACTORS.alice.mnemonic,
+        ACTORS.alice.passphrase,
+        MnemonicLanguage::English,
+    )
+    .unwrap();
+    let mig_seed = humoco_proto::derive_anchor_mig_seed(&alice_sk.to_bytes(), b"f7-nonce").unwrap();
+    let creator_mig_pub = SigningKey::from_bytes(&mig_seed).verifying_key().to_bytes();
+
+    let server_keys = [
+        SigningKey::from_bytes(&[21u8; 32]),
+        SigningKey::from_bytes(&[22u8; 32]),
+        SigningKey::from_bytes(&[23u8; 32]),
+    ];
+    let retain_q = encode_quarter(2035, 4).unwrap();
+    let make_manifest = |write_url_suffix: &str| AnchorManifest {
+        revision: 1,
+        threshold: 2,
+        servers: server_keys
+            .iter()
+            .enumerate()
+            .map(|(i, sk)| ServerEntry {
+                write_url: format!("https://s{i}.{write_url_suffix}/sync.php"),
+                read_url: format!("https://s{i}.{write_url_suffix}/locks"),
+                admin_pub: sk.verifying_key().to_bytes(),
+                lock_pub: sk.verifying_key().to_bytes(),
+                nominated_by: if i == 0 {
+                    NominatedBy::Creator
+                } else {
+                    NominatedBy::Guarantor(0)
+                },
+            })
+            .collect(),
+        successors: vec![],
+        authority: AnchorAuthority {
+            creator_mig_pub,
+            guarantor_mig_pubs: vec![
+                SigningKey::from_bytes(&[7u8; 32])
+                    .verifying_key()
+                    .to_bytes(),
+            ],
+        },
+        migration_chain: vec![],
+        issued_at_ms: 1_760_000_000_000,
+        retain_until_quarter: retain_q,
+    };
+
+    let manifest = make_manifest("example");
+    let anchor_id = manifest.rev1_anchor_id().unwrap();
+    let tickets: Vec<GenesisTicket> = server_keys
+        .iter()
+        .map(|sk| {
+            let mut t = GenesisTicket {
+                anchor_id,
+                retain_until_quarter: retain_q,
+                issued_at: 1_760_000_000,
+                lock_pub: sk.verifying_key().to_bytes(),
+                sig: [0u8; 64],
+            };
+            t.sig = sk.sign(&t.digest()).to_bytes();
+            t
+        })
+        .collect();
+    alice
+        .register_l2_anchor_template(manifest.clone(), tickets, Some(pw))
+        .unwrap();
+
+    // 1. Forged QC must be rejected by record_l2_quorum_certificates
+    let bogus_qc = QuorumCertificate {
+        slot: [0x11; 32],
+        child_lock: [0x22; 32],
+        receipts: vec![LockReceipt {
+            kind: LockReceiptKind::FirstWrite,
+            lock_pub: server_keys[0].verifying_key().to_bytes(),
+            bucket: derive_bucket(&anchor_id, &server_keys[0].verifying_key().to_bytes()),
+            slot: [0x11; 32],
+            child_lock: [0x22; 32],
+            entry_hash: [0x33; 32],
+            retain_until_quarter: retain_q,
+            write_seq: 1,
+            bucket_head: [0x44; 32],
+            recipient_nonce: [0x55; 32],
+            sig: [0x99; 64], // invalid sig!
+        }],
+    };
+    let err = alice
+        .record_l2_quorum_certificates("some-init-t-id", vec![bogus_qc], Some(pw))
+        .expect_err("forged QC must be rejected");
+    assert!(
+        matches!(err, Error::Validation(ValidationError::InvalidL2Proof)),
+        "expected InvalidL2Proof, got {err:?}"
+    );
+
+    // 2. Identical manifest at same revision succeeds cleanly; conflicting manifest at same revision (rev 2) is rejected
+    assert_eq!(
+        alice
+            .update_l2_anchor_manifest(manifest.clone(), Some(pw))
+            .unwrap(),
+        anchor_id
+    );
+
+    let mig_sk = SigningKey::from_bytes(&mig_seed);
+    let build_rev2 = |ts_secs: u64| {
+        let mut servers_b = manifest.servers.clone();
+        servers_b[0].write_url = format!("https://s0.rot{ts_secs}/sync.php");
+        let proposal = human_money_core::services::l2_rotation::build_creator_rotation_proposal(
+            anchor_id,
+            &manifest,
+            manifest.threshold,
+            servers_b,
+            vec![],
+            ts_secs,
+            &mig_sk,
+        )
+        .unwrap();
+        let prop_hash = proposal.core_digest().unwrap();
+        let empty_state_hash =
+            humoco_proto::compute_import_union_state_hash(&anchor_id, 2, &Default::default())
+                .unwrap();
+        let acks: Vec<humoco_proto::ImportAck> = server_keys
+            .iter()
+            .map(|sk| {
+                let mut ack = humoco_proto::ImportAck {
+                    anchor_id,
+                    proposal_hash: prop_hash,
+                    to_rev: 2,
+                    imported_state_hash: empty_state_hash,
+                    retain_until_quarter: retain_q,
+                    lock_pub: sk.verifying_key().to_bytes(),
+                    acked_at: ts_secs,
+                    sig: [0; 64],
+                };
+                ack.sig = sk.sign(&ack.digest()).to_bytes();
+                ack
+            })
+            .collect();
+        let commit_digest = humoco_proto::MigrationCert::commit_digest(
+            &anchor_id,
+            &prop_hash,
+            2,
+            &empty_state_hash,
+        );
+        let commit_sigs: Vec<humoco_proto::CommitteeSignature> = server_keys
+            .iter()
+            .take(2)
+            .map(|sk| humoco_proto::CommitteeSignature {
+                lock_pub: sk.verifying_key().to_bytes(),
+                committed_at: ts_secs,
+                sig: sk.sign(&commit_digest).to_bytes(),
+            })
+            .collect();
+        human_money_core::services::l2_rotation::assemble_migrated_manifest(
+            &manifest,
+            &anchor_id,
+            proposal,
+            empty_state_hash,
+            acks,
+            commit_sigs,
+        )
+        .unwrap()
+        .0
+    };
+
+    let rev2_a = build_rev2(1_760_000_100);
+    let rev2_b = build_rev2(1_760_000_200);
+    assert_eq!(
+        alice
+            .update_l2_anchor_manifest(rev2_a.clone(), Some(pw))
+            .unwrap(),
+        anchor_id
+    );
+    assert_eq!(
+        alice.update_l2_anchor_manifest(rev2_a, Some(pw)).unwrap(),
+        anchor_id
+    );
+    let err = alice
+        .update_l2_anchor_manifest(rev2_b, Some(pw))
+        .expect_err("conflicting manifest at identical revision must be rejected");
+    assert!(
+        matches!(
+            err,
+            Error::Validation(ValidationError::SecurityViolation(_))
+        ),
+        "expected SecurityViolation, got {err:?}"
+    );
+}

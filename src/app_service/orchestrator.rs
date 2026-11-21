@@ -46,12 +46,31 @@ impl StateMergeHook {
     pub fn apply(ram_wallet: &Wallet, fresh_wallet: &mut Wallet) {
         // Carry unsaved UI events from the live session into the adopted
         // state so a reload cannot silently drop pending history; events
-        // emitted by the load's own sweeps are appended after them.
+        // emitted by the load's own sweeps are appended after them,
+        // deduplicated by event_id and per-instance VoucherExpired.
         if !ram_wallet.pending_events.is_empty() {
-            let mut merged = ram_wallet.pending_events.clone();
-            merged.extend(fresh_wallet.pending_events.iter().cloned());
-            // fresh_wallet.pending_events currently contains events from Wallet::load sweeps.
-            // We want ram events first, then fresh events.
+            let mut seen_ids = std::collections::HashSet::new();
+            let mut seen_expired = std::collections::HashSet::new();
+            let mut merged = Vec::with_capacity(
+                ram_wallet.pending_events.len() + fresh_wallet.pending_events.len(),
+            );
+            for ev in ram_wallet
+                .pending_events
+                .iter()
+                .chain(fresh_wallet.pending_events.iter())
+            {
+                if !seen_ids.insert(ev.event_id.clone()) {
+                    continue;
+                }
+                if matches!(
+                    ev.event_type,
+                    crate::models::wallet_event::WalletEventType::VoucherExpired
+                ) && !seen_expired.insert(ev.local_instance_id.clone())
+                {
+                    continue;
+                }
+                merged.push(ev.clone());
+            }
             fresh_wallet.pending_events = merged;
         }
     }
@@ -355,12 +374,11 @@ impl TransactionOrchestrator {
                 generation,
             })) => {
                 // Commit marker rename succeeded: new state remains installed on disk.
-                // Complete journal cleanup if possible, but adopt the installed state.
+                // Complete journal cleanup if possible, and adopt ONLY the installed disk state.
                 let _ = transaction.abort(&storage);
-                let (mut recovered_wallet, _) =
+                let (recovered_wallet, _) =
                     Wallet::load(&storage, &auth, current_wallet.local_instance_id.clone())?;
                 SealService::verify_state_matches_seal(&storage, &auth, &recovered_wallet)?;
-                StateMergeHook::apply(&current_wallet, &mut recovered_wallet);
                 service.state = AppState::Unlocked {
                     storage,
                     wallet: recovered_wallet,
@@ -392,20 +410,13 @@ impl TransactionOrchestrator {
         }
     }
 
-    /// Executes a seal-metadata-only transaction (no wallet bump).
+    /// Executes an undo-journaled seal-metadata-only transaction (with generation bump).
     ///
-    /// This covers operations like `acknowledge_seal_sync` where only
-    /// `storage.save_seal` is performed without `Wallet::save` or
-    /// `persist_seal_for_wallet_state`. The same 7-stage discipline
-    /// (fork-lock, isolation, file-lock, reload-before-write, seal-gate,
-    /// merge hook) is enforced, but the commit phase only publishes the
-    /// (potentially reloaded) wallet in RAM and lets the closure handle
-    /// seal persistence.
-    ///
-    /// The closure receives `&mut FileStorage`, `&AuthMethod`, `&Wallet` (post-reload)
-    /// and `&UserIdentity` and is responsible for calling `storage.save_seal`
-    /// itself. No generation bump or seal hash update is performed by the
-    /// orchestrator.
+    /// This covers operations like `acknowledge_seal_sync` and remote seal comparison
+    /// where `storage.save_seal` is performed without `Wallet::save` or
+    /// `persist_seal_for_wallet_state`. The same fork-lock, isolation, file-lock,
+    /// reload-before-write, seal-gate, merge hook, and authenticated undo journal
+    /// discipline is enforced; partial disk writes are rolled back if the closure fails.
     pub(crate) fn execute_seal_only<F, R>(
         service: &mut AppService,
         password: Option<&str>,
@@ -447,9 +458,24 @@ impl TransactionOrchestrator {
             base_access_mode,
         } = Self::prepare(service, password, policy)?;
 
+        let transaction = match storage.begin_wallet_transaction(&auth) {
+            Ok(transaction) => transaction,
+            Err(error) => {
+                service.state = AppState::Unlocked {
+                    storage,
+                    wallet: current_wallet,
+                    identity,
+                    session_cache,
+                    base_access_mode,
+                };
+                return Err(error.into());
+            }
+        };
+
         let initial_gen = match storage.read_generation() {
             Ok(g) => g,
             Err(e) => {
+                let _ = transaction.abort(&storage);
                 service.state = AppState::Unlocked {
                     storage,
                     wallet: current_wallet,
@@ -464,19 +490,56 @@ impl TransactionOrchestrator {
 
         match res {
             Ok(val) => {
-                let new_gen = storage.advance_generation(initial_gen)?;
-                storage.record_commit_marker(&auth, new_gen)?;
-                current_wallet.loaded_generation = new_gen;
-                service.state = AppState::Unlocked {
-                    storage,
-                    wallet: current_wallet,
-                    identity,
-                    session_cache,
-                    base_access_mode,
-                };
-                Ok(val)
+                let commit_res = storage
+                    .advance_generation(initial_gen)
+                    .and_then(|new_gen| transaction.commit(&storage).map(|()| new_gen));
+                match commit_res {
+                    Ok(new_gen) => {
+                        current_wallet.loaded_generation = new_gen;
+                        service.state = AppState::Unlocked {
+                            storage,
+                            wallet: current_wallet,
+                            identity,
+                            session_cache,
+                            base_access_mode,
+                        };
+                        Ok(val)
+                    }
+                    Err(crate::error::storage::StorageError::UncertainCommit {
+                        reason,
+                        transaction_id,
+                        generation,
+                    }) => {
+                        let _ = transaction.abort(&storage);
+                        current_wallet.loaded_generation = generation;
+                        service.state = AppState::Unlocked {
+                            storage,
+                            wallet: current_wallet,
+                            identity,
+                            session_cache,
+                            base_access_mode,
+                        };
+                        Err(crate::Error::UncertainOutcome {
+                            reason,
+                            transaction_id,
+                            recovered_generation: generation,
+                        })
+                    }
+                    Err(error) => {
+                        transaction.abort(&storage)?;
+                        service.state = AppState::Unlocked {
+                            storage,
+                            wallet: current_wallet,
+                            identity,
+                            session_cache,
+                            base_access_mode,
+                        };
+                        Err(error.into())
+                    }
+                }
             }
             Err(e) => {
+                transaction.abort(&storage)?;
                 service.state = AppState::Unlocked {
                     storage,
                     wallet: current_wallet,
@@ -562,12 +625,11 @@ impl TransactionOrchestrator {
                         generation,
                     }) => {
                         let _ = transaction.abort(&storage);
-                        let (mut recovered_wallet, _) = Wallet::load(
+                        let (recovered_wallet, _) = Wallet::load(
                             &storage,
                             &auth,
                             current_wallet.local_instance_id.clone(),
                         )?;
-                        StateMergeHook::apply(&current_wallet, &mut recovered_wallet);
                         service.state = AppState::Unlocked {
                             storage,
                             wallet: recovered_wallet,
@@ -653,6 +715,92 @@ mod tests {
                 .load_encrypted_data("h9_test_key", Some(pw))
                 .unwrap(),
             b"value"
+        );
+    }
+
+    #[test]
+    fn s05_f8_execute_seal_only_rolls_back_partial_writes_on_closure_error() {
+        let dir = tempdir().unwrap();
+        let pw = "pw-orchestrator-s05-f8";
+        let (mut service, profile) =
+            setup_service_with_profile(dir.path(), &ACTORS.alice, "OrchF8", pw);
+        let seal_path = dir.path().join(&profile.folder_name).join("seal.enc");
+        let original_seal = std::fs::read(&seal_path).unwrap();
+        let original_gen = service
+            .with_wallet(|w| w.loaded_generation)
+            .expect("wallet unlocked");
+
+        let err = super::TransactionOrchestrator::execute_seal_only(
+            &mut service,
+            Some(pw),
+            |storage, auth, _wallet, _identity| {
+                let mut record = storage.load_seal(auth)?.expect("seal record");
+                record.sync_status = crate::models::seal::SyncStatus::Synced;
+                storage.save_seal(auth, &record)?;
+                Err::<(), _>(crate::Error::SealSyncRaceCondition)
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(err, crate::Error::SealSyncRaceCondition));
+        assert!(
+            service.is_wallet_unlocked(),
+            "Unlocked state must be restored"
+        );
+        assert_eq!(
+            std::fs::read(&seal_path).unwrap(),
+            original_seal,
+            "partial seal write before closure error must be rolled back"
+        );
+        assert_eq!(
+            service.with_wallet(|w| w.loaded_generation).unwrap(),
+            original_gen,
+            "generation must not advance on aborted seal transaction"
+        );
+    }
+
+    #[test]
+    fn s05_f9_state_merge_hook_deduplicates_event_ids_and_voucher_expired() {
+        use crate::models::wallet_event::{EventBffData, WalletEvent, WalletEventType};
+
+        let (pk, sk) = crate::services::crypto::generate_ed25519_keypair_for_tests(Some("f9"));
+        let uid = crate::services::crypto::create_user_id(&pk, None).unwrap();
+        let identity = crate::models::profile::UserIdentity {
+            user_id: uid,
+            signing_key: sk,
+            public_key: pk,
+            mnemonic_entropy: None,
+            mnemonic_language: None,
+            has_bip39_passphrase: false,
+        };
+        let mut ram_wallet = crate::test_utils::setup_in_memory_wallet(&identity);
+        let mut fresh_wallet = ram_wallet.clone();
+
+        let shared_ev = WalletEvent::new(
+            "inst-1".into(),
+            "v-1".into(),
+            WalletEventType::VoucherCreated,
+            EventBffData::default(),
+        );
+        let exp_ram = WalletEvent::new(
+            "inst-2".into(),
+            "v-2".into(),
+            WalletEventType::VoucherExpired,
+            EventBffData::default(),
+        );
+        let exp_fresh_dup = WalletEvent::new(
+            "inst-2".into(),
+            "v-2".into(),
+            WalletEventType::VoucherExpired,
+            EventBffData::default(),
+        );
+        ram_wallet.pending_events = vec![shared_ev.clone(), exp_ram];
+        fresh_wallet.pending_events = vec![shared_ev, exp_fresh_dup];
+
+        super::StateMergeHook::apply(&ram_wallet, &mut fresh_wallet);
+        assert_eq!(
+            fresh_wallet.pending_events.len(),
+            2,
+            "StateMergeHook::apply must deduplicate identical event_id and per-instance VoucherExpired"
         );
     }
 }

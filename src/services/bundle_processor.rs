@@ -14,14 +14,15 @@ use crate::models::secure_container::{
     ContainerConfig, EncryptionType, PayloadType, PrivacyMode, SecureContainer,
 };
 use crate::models::voucher::Voucher;
-use crate::services::crypto::{
-    ValidatedUserId, decode_base64, get_hash, sign_ed25519, verify_ed25519,
-};
+use crate::services::crypto::{ValidatedUserId, get_hash, sign_ed25519, verify_ed25519};
 use crate::services::utils::{get_current_timestamp, to_canonical_json};
+use zeroize::Zeroizing;
 
 pub const MAX_VOUCHERS_PER_BUNDLE: usize = 32;
 pub const MAX_FINGERPRINTS_PER_VOUCHER: usize = 10;
 pub const MAX_QUARANTINE_PAIRS_PER_VOUCHER: usize = 3;
+pub const MAX_GENESIS_TICKETS_PER_BUNDLE: usize = humoco_proto::MAX_COMMITTEE_SIZE;
+pub const MAX_QUORUM_CERTIFICATES_PER_BUNDLE: usize = 256;
 pub const MAX_WOT_SYNC_BYTES: usize = 65_536; // 64 KiB
 pub const MAX_CONTACT_CARD_JSON_BYTES: usize = 8192; // 8 KiB
 
@@ -162,26 +163,31 @@ pub fn create_and_encrypt_bundle_with_sync_locks(
             )),
         ));
     }
-    if wot_sync_json
-        .as_ref()
-        .is_some_and(|s| s.len() > MAX_WOT_SYNC_BYTES)
+    if genesis_tickets.len() > MAX_GENESIS_TICKETS_PER_BUNDLE
+        || quorum_certificates.len() > MAX_QUORUM_CERTIFICATES_PER_BUNDLE
+    {
+        return Err(VoucherCoreError::Validation(
+            ValidationError::InvalidL2Proof,
+        ));
+    }
+    if let Some(ref wot) = wot_sync_json
+        && wot.len() > MAX_WOT_SYNC_BYTES
     {
         return Err(VoucherCoreError::Validation(
             ValidationError::InvalidTransaction(format!(
                 "wot_sync_json exceeds maximum allowed size ({} > {} bytes)",
-                wot_sync_json.as_ref().unwrap().len(),
+                wot.len(),
                 MAX_WOT_SYNC_BYTES
             )),
         ));
     }
-    if contact_card_json
-        .as_ref()
-        .is_some_and(|s| s.len() > MAX_CONTACT_CARD_JSON_BYTES)
+    if let Some(ref card) = contact_card_json
+        && card.len() > MAX_CONTACT_CARD_JSON_BYTES
     {
         return Err(VoucherCoreError::Validation(
             ValidationError::InvalidTransaction(format!(
                 "contact_card_json exceeds maximum allowed size ({} > {} bytes)",
-                contact_card_json.as_ref().unwrap().len(),
+                card.len(),
                 MAX_CONTACT_CARD_JSON_BYTES
             )),
         ));
@@ -215,7 +221,7 @@ pub fn create_and_encrypt_bundle_with_sync_locks(
 
     let signature = sign_ed25519(&identity.signing_key, bundle.bundle_id.as_bytes());
     bundle.sender_signature = bs58::encode(signature.to_bytes()).into_string();
-    let signed_bundle_bytes = serde_json::to_vec(&bundle)?;
+    let signed_bundle_bytes = Zeroizing::new(serde_json::to_vec(&bundle)?);
 
     let mut secure_container = SecureContainer::seal(
         identity,
@@ -312,7 +318,7 @@ pub fn open_and_verify_bundle(
             )),
         ));
     }
-    let mut container: SecureContainer = serde_json::from_slice(container_bytes)?;
+    let container: SecureContainer = serde_json::from_slice(container_bytes)?;
 
     if container.c != PayloadType::TransactionBundle {
         return Err(VoucherCoreError::InvalidPayloadType);
@@ -334,7 +340,7 @@ pub fn open_and_verify_bundle(
     // `(i, signature)` pair can graft it onto different container content.
     container.verify_integrity()?;
 
-    let decrypted_bundle_bytes = container.open(Some(identity), None)?;
+    let decrypted_bundle_bytes = Zeroizing::new(container.open(Some(identity), None)?);
     const MAX_DECRYPTED_BUNDLE_BYTES: usize = 1024 * 1024;
     if decrypted_bundle_bytes.len() > MAX_DECRYPTED_BUNDLE_BYTES {
         return Err(VoucherCoreError::InvalidPayload(
@@ -343,15 +349,13 @@ pub fn open_and_verify_bundle(
     }
     let mut bundle: TransactionBundle = serde_json::from_slice(&decrypted_bundle_bytes)?;
 
-    if bundle
-        .wot_sync_json
-        .as_ref()
-        .is_some_and(|s| s.len() > MAX_WOT_SYNC_BYTES)
+    if let Some(ref wot) = bundle.wot_sync_json
+        && wot.len() > MAX_WOT_SYNC_BYTES
     {
         return Err(VoucherCoreError::Validation(
             ValidationError::InvalidTransaction(format!(
                 "wot_sync_json exceeds maximum allowed size ({} > {} bytes)",
-                bundle.wot_sync_json.as_ref().unwrap().len(),
+                wot.len(),
                 MAX_WOT_SYNC_BYTES
             )),
         ));
@@ -364,6 +368,13 @@ pub fn open_and_verify_bundle(
                 bundle.vouchers.len(),
                 MAX_VOUCHERS_PER_BUNDLE
             )),
+        ));
+    }
+    if bundle.genesis_tickets.len() > MAX_GENESIS_TICKETS_PER_BUNDLE
+        || bundle.quorum_certificates.len() > MAX_QUORUM_CERTIFICATES_PER_BUNDLE
+    {
+        return Err(VoucherCoreError::Validation(
+            ValidationError::InvalidL2Proof,
         ));
     }
     // ARCHITECTURE (KISS-Immune): Base envelope floor (.max(1)) permits pure gossip / security
@@ -414,11 +425,19 @@ pub fn open_and_verify_bundle(
     //    guaranteed exclusively by the inner bundle signature below. A
     //    present signature is always verified against the claimed sender.
     if !container.signature.is_empty() {
-        verify_container_signature(&mut container, &bundle.sender_id)?;
+        container.verify_container_signature(&bundle.sender_id)?;
     }
 
     // 2. Then verify the internal signature of the *bundle*.
     verify_bundle_signature(&bundle)?;
+
+    // S05-F3: Only privacy-mode bundles (containing at least one anonymous/stealth
+    // chain) may omit the container signature; all non-anonymous bundles MUST be
+    // envelope-signed. Checked after verify_bundle_signature so tampered unsigned
+    // bundles continue reporting InvalidBundleSignature.
+    if container.signature.is_empty() && !bundle_contains_anonymous_chain(&bundle) {
+        return Err(ValidationError::InvalidContainerSignature.into());
+    }
 
     // CORE-014: If contact_card_json exceeds MAX_CONTACT_CARD_JSON_BYTES, drop it (None)
     // after the signature and bundle_id have been verified so payment never fails because of an oversized card.
@@ -431,23 +450,6 @@ pub fn open_and_verify_bundle(
     }
 
     Ok(bundle)
-}
-
-/// Verifies the digital signature of the SecureContainer.
-fn verify_container_signature(
-    container: &mut SecureContainer,
-    sender_id: &str,
-) -> Result<(), VoucherCoreError> {
-    let validated_sender = ValidatedUserId::parse_exact(sender_id)?;
-    let sender_pubkey_ed = validated_sender.public_key();
-    let signature_bytes = decode_base64(&container.signature)?;
-    let signature = Signature::from_slice(&signature_bytes)?;
-
-    if !verify_ed25519(sender_pubkey_ed, container.i.as_bytes(), &signature) {
-        return Err(ValidationError::InvalidContainerSignature.into());
-    }
-
-    Ok(())
 }
 
 /// Verifies the digital signature of a `TransactionBundle`.
@@ -473,7 +475,7 @@ mod tests {
     use super::*;
     use crate::models::secure_container::ContainerConfig;
     use crate::services::crypto::{
-        create_user_id, encode_base64, generate_ed25519_keypair_for_tests,
+        create_user_id, decode_base64, encode_base64, generate_ed25519_keypair_for_tests,
     };
 
     #[test]
@@ -504,7 +506,7 @@ mod tests {
         sig_bytes[0] ^= 0xFF; // Flip bits
         container.signature = encode_base64(&sig_bytes);
 
-        let result = verify_container_signature(&mut container, &id1.user_id);
+        let result = container.verify_container_signature(&id1.user_id);
         assert!(result.is_err());
         assert!(matches!(
             result.unwrap_err(),

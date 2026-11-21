@@ -17,9 +17,96 @@ use crate::models::voucher_standard_definition::VoucherStandardDefinition;
 use crate::services::voucher_validation;
 use crate::services::voucher_validation::StandardRegistry;
 use crate::storage::AccessMode;
-use crate::wallet::instance::VoucherStatus;
 use crate::wallet::{CreateBundleResult, MultiTransferRequest, ProcessBundleResult};
 use std::collections::HashMap;
+
+fn verify_and_insert_qcs(
+    wallet: &mut crate::wallet::Wallet,
+    init_t_id: &str,
+    qcs: &[humoco_proto::QuorumCertificate],
+) -> Result<(), Error> {
+    if qcs.is_empty() {
+        return Ok(());
+    }
+    if qcs.len() > crate::services::bundle_processor::MAX_QUORUM_CERTIFICATES_PER_BUNDLE {
+        return Err(Error::Validation(ValidationError::InvalidL2Proof));
+    }
+
+    let matching_anchor_id: Option<[u8; 32]> = wallet
+        .voucher_store
+        .vouchers
+        .values()
+        .find(|v| v.voucher.transactions.first().map(|t| t.t_id.as_str()) == Some(init_t_id))
+        .map(|v| {
+            v.voucher
+                .layer2_anchor
+                .ok_or(Error::Validation(ValidationError::InvalidL2Proof))
+        })
+        .transpose()?;
+
+    if let Some(anchor_id) = matching_anchor_id {
+        let anchor_hex = hex::encode(anchor_id);
+        let manifest = wallet
+            .profile
+            .l2_anchor_manifests
+            .get(&anchor_hex)
+            .ok_or(Error::Validation(ValidationError::InvalidL2Proof))?;
+        let committees = manifest
+            .verified_committees()
+            .map_err(|_| Error::Validation(ValidationError::InvalidL2Proof))?;
+        for qc in qcs {
+            if !committees.iter().any(|c| {
+                qc.verify_with_anchor(c, &anchor_id, manifest.retain_until_quarter)
+                    .is_ok()
+            }) {
+                return Err(Error::Validation(ValidationError::InvalidL2Proof));
+            }
+        }
+    } else {
+        let candidates: Vec<([u8; 32], u16, Vec<humoco_proto::LockCommittee>)> = wallet
+            .profile
+            .l2_anchor_manifests
+            .iter()
+            .filter_map(|(anchor_hex, manifest)| {
+                let anchor_id = humoco_proto::decode_hex_fixed::<32>(anchor_hex).ok()?;
+                let committees = manifest.verified_committees().ok()?;
+                Some((anchor_id, manifest.retain_until_quarter, committees))
+            })
+            .collect();
+        if candidates.is_empty() {
+            return Err(Error::Validation(ValidationError::InvalidL2Proof));
+        }
+        for qc in qcs {
+            let valid = candidates.iter().any(|(aid, retain_q, committees)| {
+                committees
+                    .iter()
+                    .any(|c| qc.verify_with_anchor(c, aid, *retain_q).is_ok())
+            });
+            if !valid {
+                return Err(Error::Validation(ValidationError::InvalidL2Proof));
+            }
+        }
+    }
+
+    let entry = wallet
+        .profile
+        .l2_quorum_certificates
+        .entry(init_t_id.to_string())
+        .or_default();
+    for qc in qcs {
+        if !entry
+            .iter()
+            .any(|existing| existing.slot == qc.slot && existing.child_lock == qc.child_lock)
+        {
+            if entry.len() >= crate::services::bundle_processor::MAX_QUORUM_CERTIFICATES_PER_BUNDLE
+            {
+                return Err(Error::Validation(ValidationError::InvalidL2Proof));
+            }
+            entry.push(qc.clone());
+        }
+    }
+    Ok(())
+}
 
 impl AppService {
     // --- Voucher & Bundle Commands (from command_handler) ---
@@ -218,22 +305,15 @@ impl AppService {
         quorum_certificates: Vec<humoco_proto::QuorumCertificate>,
         password: Option<&str>,
     ) -> Result<(), Error> {
+        self.require_access_mode(AccessMode::ReceiveOnly, password)?;
         let key = init_t_id.to_string();
-        self.with_transactional_mut(password, move |wallet, _, _, _| {
-            let entry = wallet
-                .profile
-                .l2_quorum_certificates
-                .entry(key.clone())
-                .or_default();
-            for qc in quorum_certificates.iter() {
-                if !entry.iter().any(|existing| {
-                    existing.slot == qc.slot && existing.child_lock == qc.child_lock
-                }) {
-                    entry.push(qc.clone());
-                }
-            }
-            TransactionOutcome::Commit(())
-        })
+        self.with_transactional_mut(
+            password,
+            move |wallet, _, _, _| match verify_and_insert_qcs(wallet, &key, &quorum_certificates) {
+                Ok(()) => TransactionOutcome::Commit(()),
+                Err(e) => TransactionOutcome::Rollback(e),
+            },
+        )
     }
 
     /// Validates a new or migrated `AnchorManifest` and monotonically updates the wallet cache
@@ -244,11 +324,15 @@ impl AppService {
         manifest: humoco_proto::AnchorManifest,
         password: Option<&str>,
     ) -> Result<[u8; 32], Error> {
+        self.require_access_mode(AccessMode::ReceiveOnly, password)?;
         let anchor_id = manifest
             .effective_anchor_id()
             .map_err(|e| Error::Validation(ValidationError::SecurityViolation(e.into())))?;
         manifest
             .verify_anchor_id(&anchor_id)
+            .map_err(|e| Error::Validation(ValidationError::SecurityViolation(e.into())))?;
+        manifest
+            .verified_committees()
             .map_err(|e| Error::Validation(ValidationError::SecurityViolation(e.into())))?;
         let anchor_hex = hex::encode(anchor_id);
         let new_committee = manifest
@@ -256,15 +340,26 @@ impl AppService {
             .map_err(|e| Error::Validation(ValidationError::SecurityViolation(e.into())))?;
 
         self.with_transactional_mut(password, move |wallet, _, _, _| {
-            if let Some(existing) = wallet.profile.l2_anchor_manifests.get(&anchor_hex)
-                && manifest.revision < existing.revision
-            {
-                return TransactionOutcome::Rollback(Error::Validation(
-                    ValidationError::SecurityViolation(format!(
-                        "Cannot downgrade AnchorManifest from revision {} to {}",
-                        existing.revision, manifest.revision
-                    )),
-                ));
+            if let Some(existing) = wallet.profile.l2_anchor_manifests.get(&anchor_hex) {
+                if manifest.revision < existing.revision {
+                    return TransactionOutcome::Rollback(Error::Validation(
+                        ValidationError::SecurityViolation(format!(
+                            "Cannot downgrade AnchorManifest from revision {} to {}",
+                            existing.revision, manifest.revision
+                        )),
+                    ));
+                }
+                if manifest.revision == existing.revision {
+                    if *existing == manifest {
+                        return TransactionOutcome::Abort(anchor_id);
+                    }
+                    return TransactionOutcome::Rollback(Error::Validation(
+                        ValidationError::SecurityViolation(format!(
+                            "Conflicting AnchorManifest at identical revision {}",
+                            manifest.revision
+                        )),
+                    ));
+                }
             }
             wallet
                 .profile
@@ -496,14 +591,38 @@ impl AppService {
             &crate::wallet::Wallet,
         ) -> Result<Vec<(String, Vec<u8>)>, Error>,
     {
-        let registry = StandardRegistry::from_toml_map(standard_definitions_toml)?;
-        let epoch_info = self.get_epoch_info(password).ok().flatten();
-        let (epoch_start_time, epoch) = match epoch_info {
-            Some((start_time, ep)) => (Some(start_time), ep),
-            None => (None, 0),
-        };
+        if bundle_data.len() > crate::services::bundle_processor::MAX_CONTAINER_BYTES {
+            return Err(Error::Validation(ValidationError::InvalidTransaction(
+                format!(
+                    "Container exceeds maximum allowed size ({} > {} bytes)",
+                    bundle_data.len(),
+                    crate::services::bundle_processor::MAX_CONTAINER_BYTES
+                ),
+            )));
+        }
+        let is_detached_sig = serde_json::from_slice::<
+            crate::models::secure_container::SecureContainer,
+        >(bundle_data)
+        .is_ok_and(|c| c.c == crate::models::secure_container::PayloadType::DetachedSignature);
+        if is_detached_sig {
+            self.require_access_mode(AccessMode::DailyPay, password)?;
+            if l2_evidence.is_some_and(|ev| {
+                !ev.quorum_certificates.is_empty() || !ev.competing_entries.is_empty()
+            }) {
+                return Err(Error::Validation(ValidationError::InvalidL2Proof));
+            }
+        } else {
+            self.require_access_mode(AccessMode::ReceiveOnly, password)?;
+        }
 
-        self.with_transactional_mut(password, |temp_wallet, identity, _, _| {
+        let registry = StandardRegistry::from_toml_map(standard_definitions_toml)?;
+
+        self.with_transactional_mut(password, |temp_wallet, identity, storage, auth| {
+            let (epoch_start_time, epoch) = match storage.load_seal(auth) {
+                Ok(Some(r)) => (Some(r.seal.payload.epoch_start_time), r.seal.payload.epoch),
+                Ok(None) => (None, 0),
+                Err(e) => return TransactionOutcome::Rollback(e.into()),
+            };
             let proc_result = match temp_wallet.process_bundle_with_registry_inner(
                 identity,
                 bundle_data,
@@ -519,18 +638,8 @@ impl AppService {
 
             if let Some(ev) = l2_evidence {
                 for (init_t_id, qcs) in ev.quorum_certificates {
-                    let entry = temp_wallet
-                        .profile
-                        .l2_quorum_certificates
-                        .entry(init_t_id.clone())
-                        .or_default();
-                    for qc in qcs {
-                        if !entry
-                            .iter()
-                            .any(|e| e.slot == qc.slot && e.child_lock == qc.child_lock)
-                        {
-                            entry.push(qc.clone());
-                        }
+                    if let Err(e) = verify_and_insert_qcs(temp_wallet, init_t_id, qcs) {
+                        return TransactionOutcome::Rollback(e);
                     }
                 }
                 if !ev.competing_entries.is_empty() {
@@ -665,16 +774,12 @@ impl AppService {
                     ))
                 })?;
 
-            if !container.signature.is_empty() {
-                container.verify_container_signature(creator_id)?;
-            } else if matches!(
-                container.et,
-                crate::models::secure_container::EncryptionType::Asymmetric
-            ) {
+            if container.signature.is_empty() {
                 return Err(Error::Validation(
                     crate::error::ValidationError::InvalidContainerSignature,
                 ));
             }
+            container.verify_container_signature(creator_id)?;
 
             Ok(voucher)
         })
@@ -810,73 +915,23 @@ impl AppService {
                     },
                 ));
             };
-            let verified_standard = match VoucherStandardDefinition::from_toml(standard_toml_content)
-            {
-                Ok((std_def, _)) => std_def,
-                Err(e) => return TransactionOutcome::Rollback(e),
-            };
+            let verified_standard =
+                match VoucherStandardDefinition::from_toml(standard_toml_content) {
+                    Ok((std_def, _)) => std_def,
+                    Err(e) => return TransactionOutcome::Rollback(e),
+                };
 
             let validation_result = voucher_validation::validate_voucher_against_standard(
                 &instance.voucher,
                 &verified_standard,
             );
 
-            let new_status = match validation_result {
-                Ok(_) => {
-                    // Validation successful! The voucher is now Active.
-                    VoucherStatus::Active
-                }
-                Err(err @ Error::Validation(ValidationError::StandardUuidMismatch { .. }))
-                | Err(err @ Error::Standard(_)) => {
-                    // Standard definition input mismatch/corruption must abort cleanly without
-                    // mutating wallet status or leaving the signature attached.
-                    return TransactionOutcome::Rollback(err);
-                }
-                Err(Error::Validation(
-                    ref validation_err @ (ValidationError::MissingRequiredSignature { .. }
-                    | ValidationError::CountOutOfBounds { .. }
-                    | ValidationError::FieldValueCountOutOfBounds { .. }),
-                )) if !matches!(
-                    validation_err,
-                    ValidationError::CountOutOfBounds { found, min, .. } if *found >= (*min as usize)
-                ) && !matches!(
-                    validation_err,
-                    ValidationError::FieldValueCountOutOfBounds { found, min, .. } if *found >= *min
-                ) =>
-                {
-                    let reasons = vec![crate::ValidationFailureReason::RequiredSignatureMissing {
-                        role_description: validation_err.to_string(),
-                    }];
-                    VoucherStatus::Incomplete { reasons }
-                }
-                Err(Error::Validation(ValidationError::BusinessRuleViolated(message))) => {
-                    let reasons = vec![crate::ValidationFailureReason::BusinessRule { message }];
-                    VoucherStatus::Incomplete { reasons }
-                }
-                Err(fatal_error) => {
-                    // Reject invalid/excess signatures without quarantining existing vouchers.
-                    return TransactionOutcome::Rollback(fatal_error);
-                }
-            };
-
-            // SECURITY (AUDIT-W4-WC-003): status transitions
-            // triggered by a detached-signature attachment
-            // are only legitimate for vouchers the wallet
-            // itself holds in the issuance/completion flow
-            // (Active/Incomplete). A witness copy stored as
-            // `Endorsed` (e.g. from a third-party signing
-            // request) must never be activated by a mere
-            // voucher_id match — that would bypass every
-            // receive-path ownership gate. Adjudicated
-            // (`Quarantined`) and historical (`Archived`)
-            // states stay final as well (F15 monotonicity).
-            let final_status = if matches!(
-                previous_status,
-                VoucherStatus::Active | VoucherStatus::Incomplete { .. }
+            let final_status = match crate::wallet::Wallet::classify_detached_signature_status(
+                &previous_status,
+                validation_result,
             ) {
-                new_status
-            } else {
-                previous_status
+                Ok(status) => status,
+                Err(fatal_error) => return TransactionOutcome::Rollback(fatal_error),
             };
 
             temp_wallet.update_voucher_status(&updated_instance_id, final_status);
