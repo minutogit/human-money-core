@@ -8,6 +8,7 @@ use rand_core::OsRng;
 use sha2::{Digest, Sha256, Sha512};
 use std::convert::TryInto;
 use x25519_dalek::{EphemeralSecret, PublicKey as X25519PublicKey, StaticSecret};
+use zeroize::Zeroizing;
 
 use super::constants::HKDF_X25519_EXCHANGE_LABEL;
 use super::symmetric::{decrypt_data, encrypt_data};
@@ -148,14 +149,17 @@ pub fn perform_diffie_hellman(
 /// is hashed with SHA-512. The lower 32 bytes of the hash are used. The function
 /// `StaticSecret::from` then performs the clamping required for X25519.
 pub fn ed25519_sk_to_x25519_sk(ed_sk: &SigningKey) -> StaticSecret {
+    let sk_bytes = Zeroizing::new(ed_sk.to_bytes());
     let mut hasher = Sha512::new();
-    hasher.update(ed_sk.to_bytes());
-    let hash = hasher.finalize();
+    hasher.update(sk_bytes.as_slice());
+    let hash: Zeroizing<[u8; 64]> = Zeroizing::new(hasher.finalize().into());
     // We must explicitly specify the target type for `try_into` to the compiler.
-    let key_bytes: [u8; 32] = hash[..32]
-        .try_into()
-        .expect("SHA512 hash is guaranteed to be 64 bytes");
-    StaticSecret::from(key_bytes)
+    let key_bytes: Zeroizing<[u8; 32]> = Zeroizing::new(
+        hash[..32]
+            .try_into()
+            .expect("SHA512 hash is guaranteed to be 64 bytes"),
+    );
+    StaticSecret::from(*key_bytes)
 }
 
 /// Encrypts the Privacy Guard payload for the recipient.
@@ -170,7 +174,11 @@ pub fn encrypt_recipient_payload(
 ) -> Result<String, VoucherCoreError> {
     let (ephemeral_pk, ephemeral_sk) = generate_ephemeral_x25519_keypair();
     let recipient_x_pk = ed25519_pub_to_x25519(recipient_public_key_ed);
-    let shared_secret = perform_diffie_hellman(ephemeral_sk, &recipient_x_pk, recipient_id)?;
+    let shared_secret = Zeroizing::new(perform_diffie_hellman(
+        ephemeral_sk,
+        &recipient_x_pk,
+        recipient_id,
+    )?);
     let encrypted_bytes = encrypt_data(&shared_secret, payload_bytes)?;
 
     let mut privacy_guard_bytes = Vec::new();
@@ -192,6 +200,13 @@ pub fn decrypt_recipient_payload(
     recipient_secret_key: &SigningKey,
     recipient_id: &str,
 ) -> Result<Vec<u8>, VoucherCoreError> {
+    const MAX_PRIVACY_GUARD_B64_BYTES: usize = 65_536;
+    if privacy_guard_base64.len() > MAX_PRIVACY_GUARD_B64_BYTES {
+        return Err(VoucherCoreError::Crypto(
+            "Privacy guard exceeds maximum allowed length".to_string(),
+        ));
+    }
+
     // 1. Decode Base64
     let guard_bytes = decode_base64(privacy_guard_base64)?;
 
@@ -234,8 +249,8 @@ pub fn decrypt_recipient_payload(
     let info = build_hkdf_info(&ephemeral_pk_x, &recipient_public_x, recipient_id);
 
     let hkdf = Hkdf::<Sha256>::new(None, shared_secret_bytes);
-    let mut symmetric_key = [0u8; 32];
-    hkdf.expand(&info, &mut symmetric_key)
+    let mut symmetric_key = Zeroizing::new([0u8; 32]);
+    hkdf.expand(&info, &mut *symmetric_key)
         .map_err(|_| VoucherCoreError::Crypto("HKDF expansion failed".to_string()))?;
 
     // 6. Decrypt

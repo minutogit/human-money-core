@@ -14,7 +14,8 @@ use ed25519_dalek::SigningKey;
 use human_money_core::error::{ValidationError, VoucherCoreError};
 use human_money_core::models::profile::PublicProfile;
 use human_money_core::models::voucher::{
-    CONSOLIDATION_ZONE_THRESHOLD, Transaction, ValueDefinition, Voucher, VoucherStandard,
+    CONSOLIDATION_ZONE_THRESHOLD, Transaction, ValueDefinition, Voucher, VoucherSignature,
+    VoucherStandard,
 };
 use human_money_core::models::voucher_standard_definition::VoucherStandardDefinition;
 use human_money_core::services::crypto::get_hash;
@@ -137,6 +138,24 @@ fn build_base_voucher(
     };
     recompute_tid(&mut init_tx);
     voucher.transactions.push(init_tx);
+
+    let init_tx_hash = get_hash(to_canonical_json(&voucher.transactions[0]).unwrap());
+    let mut creator_sig = VoucherSignature {
+        voucher_id: voucher.voucher_id.clone(),
+        signature_id: String::new(),
+        signer_id: creator_id.clone(),
+        signature: String::new(),
+        signature_time: creation_date,
+        role: "creator".to_string(),
+        details: None,
+    };
+    creator_sig.signature_id = creator_sig.calculate_signature_id(&init_tx_hash).unwrap();
+    let sig_bytes = human_money_core::services::crypto::sign_ed25519(
+        &ACTORS.alice.signing_key,
+        creator_sig.signature_id.as_bytes(),
+    );
+    creator_sig.signature = bs58::encode(sig_bytes.to_bytes()).into_string();
+    voucher.signatures.push(creator_sig);
 
     voucher
 }

@@ -167,12 +167,13 @@ fn new_test_voucher_data(creator_id: String) -> NewVoucherData {
 
 /// Creates a valid personal guarantee for a given voucher.
 fn create_guarantor_signature(
-    _voucher: &Voucher,
+    voucher: &Voucher,
     guarantor_identity: &UserIdentity,
     organization: Option<&str>,
     gender: &str,
 ) -> VoucherSignature {
     let mut sig_obj = VoucherSignature {
+        voucher_id: voucher.voucher_id.clone(),
         signer_id: guarantor_identity.user_id.clone(),
         role: "guarantor".to_string(),
         signature_time: get_current_timestamp(),
@@ -189,7 +190,7 @@ fn create_guarantor_signature(
     let mut sig_obj_for_id = sig_obj.clone();
     sig_obj_for_id.signature_id = "".to_string();
     sig_obj_for_id.signature = "".to_string();
-    let init_t_id = &_voucher.transactions[0].t_id;
+    let init_t_id = &voucher.transactions[0].t_id;
     let id_hash = get_hash_from_slices(&[
         to_canonical_json(&sig_obj_for_id).unwrap().as_bytes(),
         init_t_id.as_bytes(),

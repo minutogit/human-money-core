@@ -387,6 +387,7 @@ fn test_serialization_roundtrip_with_special_chars() {
 
     // **CORRECTED CALL:** Metadata is now passed during creation.
     let guarantor_sig = VoucherSignature {
+        voucher_id: original_voucher.voucher_id.clone(),
         signer_id: g1_identity.user_id.clone(),
         role: "guarantor".to_string(),
         signature_time: get_current_timestamp(),
@@ -418,6 +419,7 @@ fn test_serialization_roundtrip_with_special_chars() {
     // CHANGE: Gender set to "2" to satisfy Minuto standard rule.
     let second_guarantor_identity = &ACTORS.guarantor2;
     let second_guarantor_sig = VoucherSignature {
+        voucher_id: original_voucher.voucher_id.clone(),
         signer_id: second_guarantor_identity.user_id.clone(),
         role: "guarantor".to_string(),
         signature_time: get_current_timestamp(),

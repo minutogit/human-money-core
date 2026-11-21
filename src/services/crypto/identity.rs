@@ -10,6 +10,11 @@ use ed25519_dalek::{SignatureError, VerifyingKey as EdPublicKey};
 use std::convert::TryInto;
 use thiserror::Error;
 
+/// Maximum accepted raw user ID input string length in bytes (pre-parse DoS guard).
+const MAX_USER_ID_INPUT_BYTES: usize = 512;
+/// Maximum Base58 payload length for a 34-byte multicodec Ed25519 DID payload.
+const MAX_DID_KEY_BASE58_LEN: usize = 64;
+
 /// Sanitizes a user ID string by removing all whitespace characters.
 /// DID keys never contain spaces, tabs, or newlines, so this is always safe.
 fn sanitize_user_id(input: &str) -> String {
@@ -52,6 +57,24 @@ pub fn create_user_id(
     public_key: &EdPublicKey,
     user_prefix: Option<&str>,
 ) -> Result<String, ValidationError> {
+    let point = CompressedEdwardsY::from_slice(public_key.as_bytes())
+        .map_err(|_| {
+            ValidationError::InvalidCreatorId(
+                "Identity key is not a prime-order group element".to_string(),
+            )
+        })?
+        .decompress()
+        .ok_or_else(|| {
+            ValidationError::InvalidCreatorId(
+                "Identity key is not a prime-order group element".to_string(),
+            )
+        })?;
+    if point.is_identity() || !point.is_torsion_free() {
+        return Err(ValidationError::InvalidCreatorId(
+            "Identity key is not a prime-order group element".to_string(),
+        ));
+    }
+
     const ED25519_MULTICODEC_PREFIX: [u8; 2] = [0xed, 0x01];
 
     let mut bytes_to_encode = Vec::with_capacity(34);
@@ -111,6 +134,9 @@ pub fn create_user_id(
 ///
 /// `true` if the user ID is valid, `false` otherwise.
 pub fn validate_user_id(user_id: &str) -> bool {
+    if user_id.len() > MAX_USER_ID_INPUT_BYTES {
+        return false;
+    }
     let sanitized = sanitize_user_id(user_id);
     ValidatedUserId::parse_exact(&sanitized).is_ok()
 }
@@ -176,6 +202,9 @@ fn parse_canonical_did_key(did_key_part: &str) -> Result<(String, EdPublicKey), 
     if base58_payload.is_empty() {
         return Err(GetPubkeyError::InvalidDidFormat);
     }
+    if base58_payload.len() > MAX_DID_KEY_BASE58_LEN {
+        return Err(GetPubkeyError::InvalidLength(base58_payload.len()));
+    }
 
     let decoded_bytes = bs58::decode(base58_payload)
         .into_vec()
@@ -224,6 +253,9 @@ impl ValidatedUserId {
     /// Parses and validates a User ID, trimming outer whitespace while rejecting any internal whitespace,
     /// malformed prefixes, missing/invalid checksums, non-canonical Base58, or non-prime-order keys.
     pub fn parse(input: &str) -> Result<Self, GetPubkeyError> {
+        if input.len() > MAX_USER_ID_INPUT_BYTES {
+            return Err(GetPubkeyError::InvalidLength(input.len()));
+        }
         let trimmed = input.trim();
         if trimmed.is_empty() {
             return Err(GetPubkeyError::InvalidDidFormat);
@@ -367,10 +399,11 @@ impl std::str::FromStr for ValidatedUserId {
 ///
 /// A `Result` containing the `EdPublicKey` or a `GetPubkeyError`.
 pub fn get_pubkey_from_user_id(user_id: &str) -> Result<EdPublicKey, GetPubkeyError> {
+    if user_id.len() > MAX_USER_ID_INPUT_BYTES {
+        return Err(GetPubkeyError::InvalidLength(user_id.len()));
+    }
     let sanitized = sanitize_user_id(user_id);
     let user_id = &sanitized;
-    const DID_KEY_PREFIX: &str = "did:key:z";
-    const ED25519_MULTICODEC_PREFIX: [u8; 2] = [0xed, 0x01];
 
     // Isolate the did:key part of the user ID
     let did_key_part = if let Some(pos) = user_id.rfind('@') {
@@ -384,47 +417,7 @@ pub fn get_pubkey_from_user_id(user_id: &str) -> Result<EdPublicKey, GetPubkeyEr
         user_id
     };
 
-    if !did_key_part.starts_with(DID_KEY_PREFIX) {
-        return Err(GetPubkeyError::InvalidDidFormat);
-    }
-
-    let base58_payload = &did_key_part[DID_KEY_PREFIX.len()..];
-    let decoded_bytes = bs58::decode(base58_payload)
-        .into_vec()
-        .map_err(GetPubkeyError::DecodingFailed)?;
-
-    if !decoded_bytes.starts_with(&ED25519_MULTICODEC_PREFIX) {
-        return Err(GetPubkeyError::InvalidMulticodec);
-    }
-
-    let key_bytes = &decoded_bytes[ED25519_MULTICODEC_PREFIX.len()..];
-    let actual_len = key_bytes.len();
-
-    let key_bytes_array: [u8; 32] = key_bytes
-        .try_into()
-        .map_err(|_| GetPubkeyError::InvalidLength(actual_len))?;
-
-    let verifying_key =
-        EdPublicKey::from_bytes(&key_bytes_array).map_err(GetPubkeyError::ConversionFailed)?;
-
-    // HMC-SEC-02-10 (Public-Key-Firewall, SA02-01 invariant): a did:key MUST
-    // denote a cryptographically usable group element. Honestly generated
-    // Ed25519 keys are clamped scalars times the basepoint and therefore
-    // torsion-free; small-order or mixed-torsion points make every DH
-    // exchange non-contributory (outcome collapses to attacker-computable
-    // constants) and are rejected fail-closed here.
-    let point = CompressedEdwardsY::from_slice(verifying_key.as_bytes())
-        .map_err(|_| GetPubkeyError::NonPrimeOrderKey)?
-        .decompress()
-        .ok_or(GetPubkeyError::NonPrimeOrderKey)?;
-    // The neutral element is technically inside the prime-order subgroup,
-    // but its Montgomery image is the all-zero u-coordinate (order-1 DH
-    // collapse), so it must be rejected explicitly.
-    if point.is_identity() || !point.is_torsion_free() {
-        return Err(GetPubkeyError::NonPrimeOrderKey);
-    }
-
-    Ok(verifying_key)
+    parse_canonical_did_key(did_key_part).map(|(_, pk)| pk)
 }
 
 #[cfg(test)]

@@ -5,9 +5,15 @@
 
 use crate::error::VoucherCoreError;
 use bip39::{Language, Mnemonic};
+use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::fmt;
+use zeroize::{Zeroize, Zeroizing};
+
+/// Maximum accepted mnemonic input string length in bytes (pre-parse DoS guard).
+const MAX_MNEMONIC_INPUT_BYTES: usize = 2048;
 
 /// Supported languages for mnemonic generation and validation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -339,9 +345,8 @@ impl MnemonicProcessor {
                     ));
                 }
             };
-            let mut rng = rand::thread_rng();
-            let mut entropy = vec![0u8; entropy_length];
-            rand::RngCore::fill_bytes(&mut rng, &mut entropy);
+            let mut entropy = Zeroizing::new(vec![0u8; entropy_length]);
+            OsRng.fill_bytes(&mut entropy);
 
             let mnemonic = Mnemonic::from_entropy_in(bip39_lang, &entropy)
                 .map_err(|e| VoucherCoreError::Crypto(e.to_string()))?;
@@ -360,8 +365,13 @@ impl MnemonicProcessor {
         phrase: &str,
         language: MnemonicLanguage,
     ) -> Result<Vec<u8>, VoucherCoreError> {
+        if phrase.len() > MAX_MNEMONIC_INPUT_BYTES {
+            return Err(VoucherCoreError::Crypto(
+                "Mnemonic phrase exceeds maximum allowed length".to_string(),
+            ));
+        }
         if let Some(bip39_lang) = language.to_bip39_language() {
-            let mnemonic = Mnemonic::parse_in_normalized(bip39_lang, phrase).map_err(|e| {
+            let mnemonic = Mnemonic::parse_in(bip39_lang, phrase).map_err(|e| {
                 VoucherCoreError::Crypto(format!("Invalid {} mnemonic: {}", language, e))
             })?;
             Ok(mnemonic.to_entropy().to_vec())
@@ -394,7 +404,8 @@ impl MnemonicProcessor {
 
     /// Validates a mnemonic phrase for a given language.
     pub fn validate(phrase: &str, language: MnemonicLanguage) -> Result<(), VoucherCoreError> {
-        Self::to_entropy(phrase, language).map(|_| ())
+        let _entropy = Zeroizing::new(Self::to_entropy(phrase, language)?);
+        Ok(())
     }
 
     /// Derives the 64-byte BIP-39 seed from a mnemonic phrase and passphrase.
@@ -403,24 +414,46 @@ impl MnemonicProcessor {
         passphrase: &str,
         language: MnemonicLanguage,
     ) -> Result<[u8; 64], VoucherCoreError> {
-        // BIP-39 seed derivation is intentionally independent of the wordlist/language
-        // once we have the UTF-8 phrase string.
-        // However, we MUST validate the phrase against the wordlist first to ensure it's a valid mnemonic.
-        Self::validate(phrase, language)?;
+        if phrase.len() > MAX_MNEMONIC_INPUT_BYTES {
+            return Err(VoucherCoreError::Crypto(
+                "Mnemonic phrase exceeds maximum allowed length".to_string(),
+            ));
+        }
 
-        // Standard PBKDF2-HMAC-SHA512 seed derivation
-        let mut seed = [0u8; 64];
-        let salt = format!("mnemonic{}", passphrase);
+        if let Some(bip39_lang) = language.to_bip39_language() {
+            let mnemonic = Mnemonic::parse_in(bip39_lang, phrase).map_err(|e| {
+                VoucherCoreError::Crypto(format!("Invalid {} mnemonic: {}", language, e))
+            })?;
+            // Canonical single-space words + NFKD-normalized passphrase
+            return Ok(mnemonic.to_seed(passphrase));
+        } else if language == MnemonicLanguage::German {
+            let (entropy, canonical_words) = Self::parse_german_words(phrase)?;
+            let _entropy_guard = Zeroizing::new(entropy);
+            let canonical_phrase = Zeroizing::new(canonical_words.join(" "));
 
-        pbkdf2::pbkdf2::<hmac::Hmac<sha2::Sha512>>(
-            phrase.as_bytes(),
-            salt.as_bytes(),
-            2048,
-            &mut seed,
-        )
-        .map_err(|e| VoucherCoreError::Crypto(format!("Seed derivation failed: {}", e)))?;
+            let mut pass_cow = Cow::Borrowed(passphrase);
+            Mnemonic::normalize_utf8_cow(&mut pass_cow);
+            let salt = Zeroizing::new(format!("mnemonic{}", pass_cow));
+            if let Cow::Owned(mut owned) = pass_cow {
+                owned.zeroize();
+            }
 
-        Ok(seed)
+            // Standard PBKDF2-HMAC-SHA512 seed derivation
+            let mut seed = [0u8; 64];
+            pbkdf2::pbkdf2::<hmac::Hmac<sha2::Sha512>>(
+                canonical_phrase.as_bytes(),
+                salt.as_bytes(),
+                2048,
+                &mut seed,
+            )
+            .map_err(|e| VoucherCoreError::Crypto(format!("Seed derivation failed: {}", e)))?;
+
+            return Ok(seed);
+        }
+
+        Err(VoucherCoreError::Crypto(
+            "Language not supported".to_string(),
+        ))
     }
 
     // --- Private Helper Logic for German (Custom Implementation) ---
@@ -435,9 +468,8 @@ impl MnemonicProcessor {
             _ => return Err(VoucherCoreError::Crypto("Invalid word count".to_string())),
         };
 
-        let mut rng = rand::thread_rng();
-        let mut entropy = vec![0u8; entropy_bytes];
-        rand::RngCore::fill_bytes(&mut rng, &mut entropy);
+        let mut entropy = Zeroizing::new(vec![0u8; entropy_bytes]);
+        OsRng.fill_bytes(&mut entropy);
 
         Self::german_from_entropy(&entropy)
     }
@@ -459,7 +491,7 @@ impl MnemonicProcessor {
         let checksum_byte = hash[0];
 
         // 2. Combine Entropy and Checksum bits
-        let mut bits = Vec::with_capacity(entropy_bytes * 8 + checksum_bits);
+        let mut bits = Zeroizing::new(Vec::with_capacity(entropy_bytes * 8 + checksum_bits));
         for byte in entropy {
             for i in (0..8).rev() {
                 bits.push((byte >> i) & 1);
@@ -482,17 +514,29 @@ impl MnemonicProcessor {
         Ok(words.join(" "))
     }
 
-    fn german_to_entropy(phrase: &str) -> Result<Vec<u8>, VoucherCoreError> {
+    fn parse_german_words(phrase: &str) -> Result<(Vec<u8>, Vec<&'static str>), VoucherCoreError> {
+        if phrase.len() > MAX_MNEMONIC_INPUT_BYTES {
+            return Err(VoucherCoreError::Crypto(
+                "Mnemonic phrase exceeds maximum allowed length".to_string(),
+            ));
+        }
+
         let words: Vec<&str> = phrase.split_whitespace().collect();
         let word_count = words.len();
         if ![12, 15, 18, 21, 24].contains(&word_count) {
             return Err(VoucherCoreError::Crypto("Invalid word count".to_string()));
         }
 
-        // 1. Map words back to 11-bit indices
-        let mut bit_stream = Vec::new();
+        // 1. Map words back to 11-bit indices and canonical wordlist strings
+        let mut bit_stream = Zeroizing::new(Vec::with_capacity(word_count * 11));
+        let mut canonical_words = Vec::with_capacity(word_count);
         for (position, word) in words.iter().enumerate() {
-            let word_lower = word.to_lowercase();
+            let mut word_cow = Cow::Borrowed(*word);
+            Mnemonic::normalize_utf8_cow(&mut word_cow);
+            let word_lower = Zeroizing::new(word_cow.to_lowercase());
+            if let Cow::Owned(mut owned) = word_cow {
+                owned.zeroize();
+            }
             // Security (CWE-209): never echo the offending phrase word verbatim;
             // only positional metadata may leave the process. The message is
             // deliberately phrased in German WITHOUT any lowercase English
@@ -502,10 +546,11 @@ impl MnemonicProcessor {
             // disclose phrase material through error text.
             let index = GERMAN_WORDLIST
                 .iter()
-                .position(|&w| w == word_lower)
+                .position(|&w| w == word_lower.as_str())
                 .ok_or_else(|| {
                     VoucherCoreError::Crypto(format!("Ungültiges Wort Nummer {}", position + 1))
                 })?;
+            canonical_words.push(GERMAN_WORDLIST[index]);
             for i in (0..11).rev() {
                 bit_stream.push(((index >> i) & 1) as u8);
             }
@@ -515,7 +560,7 @@ impl MnemonicProcessor {
         let checksum_bits = bit_stream.len() / 33; // 1 bit checksum for every 32 bits entropy
         let entropy_bits = bit_stream.len() - checksum_bits;
 
-        let mut entropy = vec![0u8; entropy_bits / 8];
+        let mut entropy = Zeroizing::new(vec![0u8; entropy_bits / 8]);
         for i in 0..entropy.len() {
             for j in 0..8 {
                 entropy[i] |= bit_stream[i * 8 + j] << (7 - j);
@@ -529,7 +574,7 @@ impl MnemonicProcessor {
 
         // 3. Verify checksum
         let mut hasher = Sha256::new();
-        hasher.update(&entropy);
+        hasher.update(&*entropy);
         let hash = hasher.finalize();
         let calculated_checksum = hash[0] >> (8 - checksum_bits);
 
@@ -539,7 +584,11 @@ impl MnemonicProcessor {
             ));
         }
 
-        Ok(entropy)
+        Ok((std::mem::take(&mut *entropy), canonical_words))
+    }
+
+    fn german_to_entropy(phrase: &str) -> Result<Vec<u8>, VoucherCoreError> {
+        Self::parse_german_words(phrase).map(|(entropy, _)| entropy)
     }
 
     #[allow(dead_code)]

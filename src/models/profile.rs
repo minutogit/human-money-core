@@ -202,15 +202,34 @@ pub struct BundleMetadataStore {
 impl BundleMetadataStore {
     /// Inserts a bundle header into history, enforcing `MAX_BUNDLE_HISTORY` via oldest-first pruning.
     pub fn insert(&mut self, header: TransactionBundleHeader) {
-        if self.history.len() >= MAX_BUNDLE_HISTORY && !self.history.contains_key(&header.bundle_id)
-        {
-            if let Some(oldest_key) = self
+        let updating_existing = self.history.contains_key(&header.bundle_id);
+        let target_max = if updating_existing {
+            MAX_BUNDLE_HISTORY
+        } else {
+            MAX_BUNDLE_HISTORY.saturating_sub(1)
+        };
+        while self.history.len() > target_max {
+            let oldest_key = self
                 .history
                 .iter()
-                .min_by_key(|(_, h)| &h.timestamp)
-                .map(|(k, _)| k.clone())
-            {
-                self.history.remove(&oldest_key);
+                .filter(|(k, _)| !updating_existing || *k != &header.bundle_id)
+                .min_by(|(k1, h1), (k2, h2)| {
+                    let t1 = chrono::DateTime::parse_from_rfc3339(&h1.timestamp)
+                        .ok()
+                        .map(|dt| dt.with_timezone(&chrono::Utc));
+                    let t2 = chrono::DateTime::parse_from_rfc3339(&h2.timestamp)
+                        .ok()
+                        .map(|dt| dt.with_timezone(&chrono::Utc));
+                    t1.cmp(&t2)
+                        .then_with(|| h1.timestamp.cmp(&h2.timestamp))
+                        .then_with(|| k1.cmp(k2))
+                })
+                .map(|(k, _)| k.clone());
+            match oldest_key {
+                Some(key) => {
+                    self.history.remove(&key);
+                }
+                None => break,
             }
         }
         self.history.insert(header.bundle_id.clone(), header);

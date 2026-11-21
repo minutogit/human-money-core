@@ -12,6 +12,7 @@ use pbkdf2::pbkdf2;
 use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use sha2::Sha512;
+use zeroize::Zeroizing;
 
 /// Custom error type for symmetric encryption/decryption functions.
 #[derive(Debug, Clone, thiserror::Error, Serialize, Deserialize, PartialEq, Eq)]
@@ -227,8 +228,8 @@ pub fn encrypt_symmetric_password(
     #[cfg(any(test, feature = "test-utils"))]
     const PBKDF2_ROUNDS: u32 = 1;
 
-    let mut key = [0u8; 32];
-    pbkdf2::<Hmac<Sha512>>(password.as_bytes(), &salt, PBKDF2_ROUNDS, &mut key)
+    let mut key = Zeroizing::new([0u8; 32]);
+    pbkdf2::<Hmac<Sha512>>(password.as_bytes(), &salt, PBKDF2_ROUNDS, &mut *key)
         .map_err(|e| Error::Crypto(format!("PBKDF2 key derivation failed: {}", e)))?;
 
     // 3. Encrypt the data with the derived key
@@ -253,14 +254,18 @@ pub fn decrypt_symmetric_password(
     password: &str,
     salt: &[u8; 16],
 ) -> Result<Vec<u8>, Error> {
+    if password.is_empty() {
+        return Err(Error::Crypto("Password cannot be empty".to_string()));
+    }
+
     // 1. Derive the key via PBKDF2 (same iterations as encryption)
     #[cfg(not(any(test, feature = "test-utils")))]
     const PBKDF2_ROUNDS: u32 = 100_000;
     #[cfg(any(test, feature = "test-utils"))]
     const PBKDF2_ROUNDS: u32 = 1;
 
-    let mut key = [0u8; 32];
-    pbkdf2::<Hmac<Sha512>>(password.as_bytes(), salt, PBKDF2_ROUNDS, &mut key)
+    let mut key = Zeroizing::new([0u8; 32]);
+    pbkdf2::<Hmac<Sha512>>(password.as_bytes(), salt, PBKDF2_ROUNDS, &mut *key)
         .map_err(|e| Error::Crypto(format!("PBKDF2 key derivation failed: {}", e)))?;
 
     // 2. Decrypt the data

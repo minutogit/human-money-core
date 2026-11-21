@@ -6,7 +6,7 @@
 use crate::error::{ValidationError, VoucherCoreError};
 use crate::models::profile::{PublicProfile, UserIdentity};
 use crate::models::voucher::VoucherSignature;
-use crate::services::crypto::{get_pubkey_from_user_id, sign_ed25519, verify_ed25519};
+use crate::services::crypto::{ValidatedUserId, sign_ed25519, verify_ed25519};
 use crate::services::utils::get_current_timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -59,6 +59,13 @@ impl DetachedSignature {
         voucher_id: &str,
         init_t_id: &str,
     ) -> Result<Self, VoucherCoreError> {
+        let role = self.inner().role.as_str();
+        if role == "creator" || role.trim().is_empty() {
+            return Err(VoucherCoreError::MismatchedSignatureData(
+                "Detached signatures must specify a non-empty non-'creator' role".to_string(),
+            ));
+        }
+
         let signer_id = match &mut self {
             DetachedSignature::Signature(sig) => {
                 sig.signer_id = signer_identity.user_id.clone();
@@ -72,40 +79,71 @@ impl DetachedSignature {
                         // Details are provided - merge with existing details or use entirely
                         match &sig.details {
                             Some(sig_details) => {
-                                // Both signature and profile have details - merge giving priority to profile where it has values
+                                // Both signature and profile have details - exhaustively merge all
+                                // fields giving priority to profile where it has values.
+                                let PublicProfile {
+                                    protocol_version,
+                                    id,
+                                    first_name,
+                                    last_name,
+                                    organization,
+                                    community,
+                                    address,
+                                    gender,
+                                    email,
+                                    phone,
+                                    coordinates,
+                                    url,
+                                    service_offer,
+                                    needs,
+                                    picture_url,
+                                } = profile_details;
                                 let mut merged_details = sig_details.clone();
 
-                                if profile_details.first_name.is_some() {
-                                    merged_details.first_name = profile_details.first_name.clone();
+                                if let Some(v) = protocol_version {
+                                    merged_details.protocol_version = Some(v.clone());
                                 }
-                                if profile_details.last_name.is_some() {
-                                    merged_details.last_name = profile_details.last_name.clone();
+                                if let Some(v) = id {
+                                    merged_details.id = Some(v.clone());
                                 }
-                                if profile_details.gender.is_some() {
-                                    merged_details.gender = profile_details.gender.clone();
+                                if let Some(v) = first_name {
+                                    merged_details.first_name = Some(v.clone());
                                 }
-                                if profile_details.organization.is_some() {
-                                    merged_details.organization =
-                                        profile_details.organization.clone();
+                                if let Some(v) = last_name {
+                                    merged_details.last_name = Some(v.clone());
                                 }
-                                if profile_details.community.is_some() {
-                                    merged_details.community = profile_details.community.clone();
+                                if let Some(v) = organization {
+                                    merged_details.organization = Some(v.clone());
                                 }
-                                if profile_details.email.is_some() {
-                                    merged_details.email = profile_details.email.clone();
+                                if let Some(v) = community {
+                                    merged_details.community = Some(v.clone());
                                 }
-                                if profile_details.phone.is_some() {
-                                    merged_details.phone = profile_details.phone.clone();
+                                if let Some(v) = address {
+                                    merged_details.address = Some(v.clone());
                                 }
-                                if profile_details.url.is_some() {
-                                    merged_details.url = profile_details.url.clone();
+                                if let Some(v) = gender {
+                                    merged_details.gender = Some(v.clone());
                                 }
-                                if profile_details.coordinates.is_some() {
-                                    merged_details.coordinates =
-                                        profile_details.coordinates.clone();
+                                if let Some(v) = email {
+                                    merged_details.email = Some(v.clone());
                                 }
-                                if profile_details.address.is_some() {
-                                    merged_details.address = profile_details.address.clone();
+                                if let Some(v) = phone {
+                                    merged_details.phone = Some(v.clone());
+                                }
+                                if let Some(v) = coordinates {
+                                    merged_details.coordinates = Some(v.clone());
+                                }
+                                if let Some(v) = url {
+                                    merged_details.url = Some(v.clone());
+                                }
+                                if let Some(v) = service_offer {
+                                    merged_details.service_offer = Some(v.clone());
+                                }
+                                if let Some(v) = needs {
+                                    merged_details.needs = Some(v.clone());
+                                }
+                                if let Some(v) = picture_url {
+                                    merged_details.picture_url = Some(v.clone());
                                 }
 
                                 sig.details = Some(merged_details);
@@ -167,6 +205,13 @@ impl DetachedSignature {
     /// # Returns
     /// An empty `Result` if validation succeeds.
     pub fn validate(&self, init_t_id: &str) -> Result<(), VoucherCoreError> {
+        let role = self.inner().role.as_str();
+        if role == "creator" || role.trim().is_empty() {
+            return Err(VoucherCoreError::MismatchedSignatureData(
+                "Detached signatures must specify a non-empty non-'creator' role".to_string(),
+            ));
+        }
+
         // --- BYPASS CHECK START ---
         #[cfg(feature = "test-utils")]
         {
@@ -193,7 +238,7 @@ impl DetachedSignature {
             ));
         }
 
-        let public_key = get_pubkey_from_user_id(&signer_id)?;
+        let public_key = *ValidatedUserId::parse_exact(&signer_id)?.public_key();
         let signature_array = crate::services::crypto::decode_bs58_fixed::<64>(
             &signature_b58,
             "signature",

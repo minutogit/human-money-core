@@ -6,6 +6,7 @@ use super::utils::{ed25519_pk_to_curve_point, get_secret_scalar};
 use curve25519_dalek::constants::ED25519_BASEPOINT_POINT;
 use curve25519_dalek::edwards::EdwardsPoint;
 use curve25519_dalek::scalar::Scalar;
+use curve25519_dalek::traits::IsIdentity;
 use ed25519_dalek::{Signer, SigningKey, VerifyingKey as EdPublicKey};
 use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
@@ -15,6 +16,7 @@ use rand_core::{OsRng, RngCore};
 use sha2::Digest;
 use sha2::{Sha256, Sha512};
 use std::convert::TryInto;
+use zeroize::{Zeroize, Zeroizing};
 
 use super::constants::SLIP10_ED25519_SEED_LABEL;
 use crate::error::VoucherCoreError;
@@ -41,20 +43,24 @@ pub fn derive_ed25519_keypair(
     language: MnemonicLanguage,
 ) -> Result<(EdPublicKey, SigningKey), VoucherCoreError> {
     // Generate the standard BIP-39 seed (uses PBKDF2-HMAC-SHA512 with 2048 rounds)
-    let bip39_seed =
-        MnemonicProcessor::to_seed(mnemonic_phrase, passphrase.unwrap_or(""), language)?;
+    let bip39_seed = Zeroizing::new(MnemonicProcessor::to_seed(
+        mnemonic_phrase,
+        passphrase.unwrap_or(""),
+        language,
+    )?);
 
     // Standard SLIP-0010 Master Key Derivation for Ed25519
     // I = HMAC-SHA512(key="ed25519 seed", Data=Seed)
     let mut hmac = <Hmac<Sha512> as hmac::Mac>::new_from_slice(SLIP10_ED25519_SEED_LABEL)
         .map_err(|e| VoucherCoreError::Crypto(format!("HMAC initialization failed: {}", e)))?;
     hmac.update(&bip39_seed[..]);
-    let result = hmac.finalize().into_bytes();
+    let result: Zeroizing<[u8; 64]> = Zeroizing::new(hmac.finalize().into_bytes().into());
 
     // The first 32 bytes (I_L) are used as the secret seed for Ed25519
-    let ed25519_seed: [u8; 32] = result[..32].try_into().map_err(|_| {
-        VoucherCoreError::Crypto("Invalid seed length from HMAC-SHA512".to_string())
-    })?;
+    let ed25519_seed: Zeroizing<[u8; 32]> =
+        Zeroizing::new(result[..32].try_into().map_err(|_| {
+            VoucherCoreError::Crypto("Invalid seed length from HMAC-SHA512".to_string())
+        })?);
 
     // SigningKey::from_bytes takes the 32-byte seed
     let signing_key = SigningKey::from_bytes(&ed25519_seed);
@@ -77,18 +83,18 @@ pub fn derive_ephemeral_key_pair(
     info: &str,
     context_prefix: Option<&str>,
 ) -> Result<(SigningKey, EdPublicKey), VoucherCoreError> {
-    let ikm = master_key.to_bytes();
+    let ikm = Zeroizing::new(master_key.to_bytes());
 
     // 1. HKDF Extract: Master Key + Seed
-    let hkdf = Hkdf::<Sha256>::new(Some(seed), &ikm);
+    let hkdf = Hkdf::<Sha256>::new(Some(seed), &*ikm);
 
     // 2. HKDF Expand: Info (+ Context Binding)
     let mut final_info = info.as_bytes().to_vec();
     final_info.extend_from_slice(b"|");
     final_info.extend_from_slice(context_prefix.unwrap_or("").as_bytes());
 
-    let mut okm = [0u8; 32];
-    hkdf.expand(&final_info, &mut okm)
+    let mut okm = Zeroizing::new([0u8; 32]);
+    hkdf.expand(&final_info, &mut *okm)
         .map_err(|_| VoucherCoreError::Crypto("HKDF expansion failed".to_string()))?;
 
     let signing_key = SigningKey::from_bytes(&okm);
@@ -106,7 +112,11 @@ pub fn derive_deterministic_change_key(
     user_id: &str,
     prev_hash: &str,
 ) -> Result<EphemeralKey, VoucherCoreError> {
-    let seed = derive_deterministic_change_seed(signing_key, user_id, prev_hash)?;
+    let seed = Zeroizing::new(derive_deterministic_change_seed(
+        signing_key,
+        user_id,
+        prev_hash,
+    )?);
     derive_owned_ephemeral_key(signing_key, &seed)
 }
 
@@ -117,9 +127,10 @@ pub fn derive_deterministic_change_seed(
     prev_hash: &str,
 ) -> Result<[u8; 32], VoucherCoreError> {
     let sender_id_prefix = super::utils::get_prefix_from_user_id(user_id);
-    let ikm = signing_key.to_bytes();
-    let (prk, _) = Hkdf::<Sha256>::extract(Some(prev_hash.as_bytes()), &ikm);
-    let hkdf = Hkdf::<Sha256>::from_prk(&prk)
+    let ikm = Zeroizing::new(signing_key.to_bytes());
+    let (prk, _) = Hkdf::<Sha256>::extract(Some(prev_hash.as_bytes()), &*ikm);
+    let prk_bytes: Zeroizing<[u8; 32]> = Zeroizing::new(prk.into());
+    let hkdf = Hkdf::<Sha256>::from_prk(&*prk_bytes)
         .map_err(|_| VoucherCoreError::Crypto("Invalid PRK".to_string()))?;
     let info = if let Some(p) = sender_id_prefix {
         format!("{}change_seed", p)
@@ -139,7 +150,8 @@ pub fn derive_holder_ephemeral_key(
     prefix: Option<&str>,
 ) -> Result<EphemeralKey, VoucherCoreError> {
     let (material, _) = derive_ephemeral_key_pair(master, nonce, "holder", prefix)?;
-    derive_owned_ephemeral_key(master, &material.to_bytes())
+    let material_bytes = Zeroizing::new(material.to_bytes());
+    derive_owned_ephemeral_key(master, &material_bytes)
 }
 
 /// Creates a spend key and retains its private ownership-opening seed.
@@ -171,7 +183,13 @@ pub fn derive_stealth_ephemeral_point(
             recipient_point.compress().as_bytes(),
         ],
     );
-    Ok(recipient_point + h * ED25519_BASEPOINT_POINT)
+    let p_eph = recipient_point + h * ED25519_BASEPOINT_POINT;
+    if p_eph.is_identity() || !p_eph.is_torsion_free() {
+        return Err(VoucherCoreError::Crypto(
+            "Derived stealth ephemeral point is not a prime-order curve point".to_string(),
+        ));
+    }
+    Ok(p_eph)
 }
 
 /// Derives the stealth ephemeral secret key scalar and public key for the recipient.
@@ -182,14 +200,19 @@ pub fn derive_stealth_secret_key(
     recipient_signing_key: &SigningKey,
     recipient_seed: &[u8; 32],
 ) -> Result<(Scalar, EdwardsPoint, EdPublicKey), VoucherCoreError> {
-    let x_bob = get_secret_scalar(recipient_signing_key);
-    let x_bob_point = x_bob * ED25519_BASEPOINT_POINT;
+    let x_bob = Zeroizing::new(get_secret_scalar(recipient_signing_key));
+    let x_bob_point = *x_bob * ED25519_BASEPOINT_POINT;
     let h = crate::services::trap_manager::sst_scalar(
         crate::services::trap_manager::SST_DOMAIN_STEALTH_BLIND,
         &[recipient_seed.as_slice(), x_bob_point.compress().as_bytes()],
     );
-    let x_eph = x_bob + h;
+    let x_eph = *x_bob + h;
     let p_eph = x_eph * ED25519_BASEPOINT_POINT;
+    if x_eph == Scalar::ZERO || p_eph.is_identity() || !p_eph.is_torsion_free() {
+        return Err(VoucherCoreError::Crypto(
+            "Derived stealth ephemeral key is degenerate".to_string(),
+        ));
+    }
     let p_eph_compressed = p_eph.compress();
     let verifying_key = EdPublicKey::from_bytes(&p_eph_compressed.to_bytes()).map_err(|e| {
         VoucherCoreError::Crypto(format!(
@@ -204,7 +227,7 @@ pub fn derive_stealth_secret_key(
 ///
 /// Supports standard RFC 8032 Ed25519 signing keys as well as stealth-derived
 /// scalar keys where only the recipient can derive the secret spending scalar.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub enum EphemeralKey {
     Standard(SigningKey),
     Stealth {
@@ -213,6 +236,38 @@ pub enum EphemeralKey {
         verifying_key: EdPublicKey,
         input_seed: [u8; 32],
     },
+}
+
+impl std::fmt::Debug for EphemeralKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Standard(sk) => f
+                .debug_struct("EphemeralKey::Standard")
+                .field("verifying_key", &sk.verifying_key())
+                .field("signing_key", &"[REDACTED]")
+                .finish(),
+            Self::Stealth { verifying_key, .. } => f
+                .debug_struct("EphemeralKey::Stealth")
+                .field("verifying_key", verifying_key)
+                .field("secret_scalar", &"[REDACTED]")
+                .field("input_seed", &"[REDACTED]")
+                .finish(),
+        }
+    }
+}
+
+impl Drop for EphemeralKey {
+    fn drop(&mut self) {
+        if let Self::Stealth {
+            secret_scalar,
+            input_seed,
+            ..
+        } = self
+        {
+            secret_scalar.zeroize();
+            input_seed.zeroize();
+        }
+    }
 }
 
 impl EphemeralKey {
@@ -225,6 +280,15 @@ impl EphemeralKey {
         public_point: EdwardsPoint,
         input_seed: [u8; 32],
     ) -> Result<Self, VoucherCoreError> {
+        if secret_scalar == Scalar::ZERO
+            || public_point.is_identity()
+            || !public_point.is_torsion_free()
+            || (secret_scalar * ED25519_BASEPOINT_POINT) != public_point
+        {
+            return Err(VoucherCoreError::Crypto(
+                "Invalid stealth scalar or mismatched non-prime-order public point".to_string(),
+            ));
+        }
         let compressed = public_point.compress();
         let verifying_key = EdPublicKey::from_bytes(&compressed.to_bytes()).map_err(|e| {
             VoucherCoreError::Crypto(format!("Invalid public key from EdwardsPoint: {}", e))
