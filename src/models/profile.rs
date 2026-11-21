@@ -114,20 +114,22 @@ pub struct TransactionBundle {
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub causal_outputs: std::collections::BTreeMap<String, humoco_proto::causal::CausalOutputProof>,
 
-    /// Voucher-pinned Sync Lock committee manifest (`Some` iff voucher uses `N >= 1`).
+    /// Voucher-pinned Sync Lock committee manifests, keyed by hex-encoded `effective_anchor_id`.
     ///
     /// **Architectural Invariant (ADR-001):** `bundle_id` hashes canonical JSON of `TransactionBundle`.
     /// Future additive L2 sidecars MUST either use `#[serde(default, skip_serializing_if = "Option::is_none")]`
     /// (preserving byte-identical `bundle_id` for Sync-Lock bundles) or a dedicated `SecureContainer`
     /// `PayloadType`, ensuring older clients fail closed cleanly.
-    pub anchor_manifest: Option<humoco_proto::AnchorManifest>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub anchor_manifests: std::collections::BTreeMap<String, humoco_proto::AnchorManifest>,
 
     /// Server-signed offline `GenesisTicket`s for initial bucket creation.
     pub genesis_tickets: Vec<humoco_proto::GenesisTicket>,
 
-    /// Offline creator migration signature authorizing `depth == 0` (`HUMOCO_ROOT_MIG_AUTH_V1`).
-    #[serde(with = "humoco_proto::types::serde_hex_opt_64")]
-    pub root_mig_sig: Option<[u8; 64]>,
+    /// Offline creator migration signatures authorizing `depth == 0` (`HUMOCO_ROOT_MIG_AUTH_V1`),
+    /// keyed by each voucher's `init.t_id` and hex-encoded (64 bytes).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub root_mig_sigs: std::collections::BTreeMap<String, String>,
 
     /// Verified hop `QuorumCertificate`s carried along offline/online transfers (`0..m`).
     pub quorum_certificates: Vec<humoco_proto::QuorumCertificate>,
@@ -160,6 +162,24 @@ impl TransactionBundle {
             direction,
             sender_profile_name: self.sender_profile_name.clone(),
         }
+    }
+
+    /// Returns the carried `AnchorManifest` matching `anchor_id`, verified via `verify_anchor_id`.
+    pub fn anchor_manifest_for(
+        &self,
+        anchor_id: &[u8; 32],
+    ) -> Option<&humoco_proto::AnchorManifest> {
+        let key = hex::encode(anchor_id);
+        self.anchor_manifests
+            .get(&key)
+            .filter(|m| m.verify_anchor_id(anchor_id).is_ok())
+    }
+
+    /// Returns the decoded `root_mig_sig` for `init_t_id`, if present and valid 64-byte hex.
+    pub fn root_mig_sig_for(&self, init_t_id: &str) -> Option<[u8; 64]> {
+        self.root_mig_sigs
+            .get(init_t_id)
+            .and_then(|s| humoco_proto::types::decode_hex_fixed::<64>(s).ok())
     }
 }
 

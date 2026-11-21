@@ -690,7 +690,7 @@ pub fn handle_sign(ctx: &CliContext, cmd: SignCommand) -> Result<()> {
             target,
             cleartext,
         } => {
-            let (app, _profile_info, _pwd) = ctx.unlock_profile(&profile)?;
+            let (app, _profile_info, pwd) = ctx.unlock_profile(&profile)?;
 
             let local_instance_id = app
                 .with_wallet(|w| {
@@ -715,7 +715,7 @@ pub fn handle_sign(ctx: &CliContext, cmd: SignCommand) -> Result<()> {
             };
 
             let bytes = app
-                .create_signing_request_bundle(&local_instance_id, config)
+                .create_signing_request_bundle(&local_instance_id, config, Some(&pwd))
                 .with_context(|| {
                     format!(
                         "Failed to create signing request for voucher '{}'",

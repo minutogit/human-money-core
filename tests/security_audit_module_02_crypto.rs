@@ -1013,14 +1013,12 @@ mod security_audit_module_02 {
         let m_r_star = (r_b - r_sig_star) * tau_b.invert();
         let m_s_star = (s_b - s_sig_star) * tau_b.invert();
 
-        let witness_b = TrapWitness {
-            r_sig: bs58::encode(r_sig_star.compress().as_bytes()).into_string(),
-            s_sig: bs58::encode(s_sig_star.as_bytes()).into_string(),
-            m_r: bs58::encode(m_r_star.compress().as_bytes()).into_string(),
-            m_s: bs58::encode(m_s_star.as_bytes()).into_string(),
-            input_seed: bs58::encode([0u8; 32]).into_string(),
-            ..Default::default()
-        };
+        let mut witness_b = TrapWitness::default();
+        witness_b.r_sig = bs58::encode(r_sig_star.compress().as_bytes()).into_string();
+        witness_b.s_sig = bs58::encode(s_sig_star.as_bytes()).into_string();
+        witness_b.m_r = bs58::encode(m_r_star.compress().as_bytes()).into_string();
+        witness_b.m_s = bs58::encode(m_s_star.as_bytes()).into_string();
+        witness_b.input_seed = bs58::encode([0u8; 32]).into_string();
         let trap_b = TrapData {
             ds_tag: ds_tag.clone(),
             trap_r: bs58::encode(r_b.compress().as_bytes()).into_string(),

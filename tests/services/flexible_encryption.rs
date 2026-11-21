@@ -10,26 +10,6 @@ use human_money_core::{
     services::crypto::{self, encrypt_symmetric_password},
     test_utils::setup_in_memory_wallet,
 };
-use serde_json;
-
-/// Tests that old containers without the `et` field are correctly parsed as Asymmetric.
-/// DEACTIVATED: Following JWE refactoring this format is no longer supported.
-#[test]
-#[ignore]
-fn test_backward_compatibility_old_containers() {
-    let old_container_json = r#"{
-        "i": "test123",
-        "c": "TransactionBundle",
-        "esk": "testkey",
-        "wk": [],
-        "p": "testpayload",
-        "t": "testsignature"
-    }"#;
-
-    let container: SecureContainer = serde_json::from_str(old_container_json).unwrap();
-    assert_eq!(container.et, EncryptionType::Asymmetric);
-    assert_eq!(container.i, "test123");
-}
 
 /// Tests that plaintext containers are blocked for financial payloads.
 #[test]

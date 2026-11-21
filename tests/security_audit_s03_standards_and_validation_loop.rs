@@ -898,8 +898,26 @@ fn s03_f5_pipeline_rejects_anonymous_redeem_to_non_creator() {
         .unwrap();
 
     // Bob creates a Flexible-mode (anonymous) `redeem` addressed to Charlie (non-creator!).
-    let (spoofed_redeem_voucher, _) = voucher_at_bob
-        .create_redeem_transaction(
+    // Direct creation via `create_redeem_transaction` must now fail closed (S04-Q3).
+    assert!(matches!(
+        voucher_at_bob.create_redeem_transaction(
+            standard,
+            &bob.user_id,
+            &bob.signing_key,
+            &bob_eph,
+            &charlie.user_id,
+            "40.00",
+            Some(true),
+        ),
+        Err(VoucherCoreError::Validation(
+            ValidationError::InvalidRedeemRecipient { .. }
+        ))
+    ));
+
+    // Craft the spoofed non-creator redeem by creating an honest anonymous transfer to Charlie,
+    // switching `t_type` to "redeem", and re-signing so `ValidationPipeline` is still tested.
+    let (mut spoofed_redeem_voucher, _) = voucher_at_bob
+        .create_transaction(
             standard,
             &bob.user_id,
             &bob.signing_key,
@@ -908,7 +926,19 @@ fn s03_f5_pipeline_rejects_anonymous_redeem_to_non_creator() {
             "40.00",
             Some(true),
         )
-        .expect("crafted redeem tx creation");
+        .expect("base transfer tx creation");
+    let l2_v_id =
+        human_money_core::services::l2_gateway::extract_layer2_voucher_id(&spoofed_redeem_voucher)
+            .expect("extract l2 voucher id");
+    let mut forged_tx = spoofed_redeem_voucher.transactions.pop().unwrap();
+    forged_tx.t_type = "redeem".to_string();
+    let forged_tx = human_money_core::test_utils::resign_transaction_ext(
+        forged_tx,
+        &bob.signing_key,
+        &l2_v_id,
+        Some(&bob_eph),
+    );
+    spoofed_redeem_voucher.transactions.push(forged_tx);
 
     let bundle_to_charlie = TransactionBundle {
         sender_id: bob.user_id.clone(),

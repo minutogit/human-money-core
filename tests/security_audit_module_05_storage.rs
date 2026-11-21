@@ -984,7 +984,14 @@ fn sa05_08_legacy_v2_fingerprint_data_must_not_be_silently_degraded() {
             }]
         }
     });
-    let encrypted = encrypt_data(&file_key, legacy_payload.to_string().as_bytes())
+    let own_fp_key = {
+        let mut sub = [0u8; 32];
+        hkdf::Hkdf::<sha2::Sha256>::new(None, &file_key)
+            .expand(b"HMC_FILE_KEY_V1:own_fingerprints.enc", &mut sub)
+            .unwrap();
+        sub
+    };
+    let encrypted = encrypt_data(&own_fp_key, legacy_payload.to_string().as_bytes())
         .expect("payload encryption failed");
     let container = serde_json::json!({
         "encrypted_store_payload": general_purpose::STANDARD.encode(encrypted)
@@ -1028,7 +1035,7 @@ fn sa05_08_legacy_v2_fingerprint_data_must_not_be_silently_degraded() {
             )
             .expect("container is JSON");
             let payload = decrypt_data(
-                &file_key,
+                &own_fp_key,
                 &general_purpose::STANDARD
                     .decode(
                         written["encrypted_store_payload"]

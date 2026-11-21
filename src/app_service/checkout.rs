@@ -257,13 +257,7 @@ impl AppService {
                     .get(&anchor_hex)
                     .filter(|m| m.verify_anchor_id(&anchor_id).is_ok())
                     .cloned();
-                let sidecar_manifest = match bundle.anchor_manifest.clone() {
-                    Some(m) => {
-                        m.verify_anchor_id(&anchor_id).map_err(invalid)?;
-                        Some(m)
-                    }
-                    None => None,
-                };
+                let sidecar_manifest = bundle.anchor_manifest_for(&anchor_id).cloned();
                 let manifest = match (sidecar_manifest, cached_manifest) {
                     (Some(sidecar), Some(cached)) => {
                         if sidecar.revision > cached.revision {
@@ -407,12 +401,16 @@ impl AppService {
             &context.manifest,
             &bundle.quorum_certificates,
         )?;
+        let init_mig_sig = voucher
+            .transactions
+            .first()
+            .and_then(|init| bundle.root_mig_sig_for(&init.t_id));
         let entries = l2_gateway::build_voucher_lock_batch(
             voucher,
             first_unconfirmed,
             &bundle.causal_outputs,
             if first_unconfirmed == 0 {
-                bundle.root_mig_sig
+                init_mig_sig
             } else {
                 None
             },

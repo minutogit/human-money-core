@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 /// additions to the enum. The `Unknown` variant allows
 /// error-resilient deserialization for older clients.
 #[non_exhaustive]
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WalletEventType {
     /// A new voucher was created by the wallet owner.
     VoucherCreated,
@@ -32,8 +32,45 @@ pub enum WalletEventType {
     VoucherVoided,
     /// The validity duration (`valid_until`) of a voucher has expired.
     VoucherExpired,
-    /// Fallback variant for error-resilient deserialization for older clients.
+    /// Fallback variant for error-resilient deserialization of future event types.
     Unknown(String),
+}
+
+impl WalletEventType {
+    fn as_str(&self) -> &str {
+        match self {
+            Self::VoucherCreated => "VoucherCreated",
+            Self::TransferSent => "TransferSent",
+            Self::TransferReceived => "TransferReceived",
+            Self::VoucherQuarantined => "VoucherQuarantined",
+            Self::VoucherActivated => "VoucherActivated",
+            Self::VoucherVoided => "VoucherVoided",
+            Self::VoucherExpired => "VoucherExpired",
+            Self::Unknown(s) => s.as_str(),
+        }
+    }
+}
+
+impl Serialize for WalletEventType {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for WalletEventType {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Ok(match raw.as_str() {
+            "VoucherCreated" => Self::VoucherCreated,
+            "TransferSent" => Self::TransferSent,
+            "TransferReceived" => Self::TransferReceived,
+            "VoucherQuarantined" => Self::VoucherQuarantined,
+            "VoucherActivated" => Self::VoucherActivated,
+            "VoucherVoided" => Self::VoucherVoided,
+            "VoucherExpired" => Self::VoucherExpired,
+            _ => Self::Unknown(raw),
+        })
+    }
 }
 
 /// UI-optimized data ("BFF data") that can be displayed directly in the event history
@@ -96,5 +133,42 @@ impl WalletEvent {
             event_type,
             bff_data,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::WalletEventType;
+
+    #[test]
+    fn s05_q2_wallet_event_type_roundtrips_known_and_unknown_variants_as_strings() {
+        let known = [
+            (WalletEventType::VoucherCreated, "\"VoucherCreated\""),
+            (WalletEventType::TransferSent, "\"TransferSent\""),
+            (WalletEventType::TransferReceived, "\"TransferReceived\""),
+            (
+                WalletEventType::VoucherQuarantined,
+                "\"VoucherQuarantined\"",
+            ),
+            (WalletEventType::VoucherActivated, "\"VoucherActivated\""),
+            (WalletEventType::VoucherVoided, "\"VoucherVoided\""),
+            (WalletEventType::VoucherExpired, "\"VoucherExpired\""),
+        ];
+        for (variant, expected_json) in known {
+            let encoded = serde_json::to_string(&variant).unwrap();
+            assert_eq!(encoded, expected_json);
+            let decoded: WalletEventType = serde_json::from_str(&encoded).unwrap();
+            assert_eq!(decoded, variant);
+        }
+
+        let future: WalletEventType = serde_json::from_str("\"FutureProtocolEventV9\"").unwrap();
+        assert_eq!(
+            future,
+            WalletEventType::Unknown("FutureProtocolEventV9".to_string())
+        );
+        assert_eq!(
+            serde_json::to_string(&future).unwrap(),
+            "\"FutureProtocolEventV9\""
+        );
     }
 }

@@ -54,22 +54,20 @@ fn resign_role_transaction(
         &input.input_seed().unwrap(),
     )
     .unwrap();
-    let payload = human_money_core::models::voucher::RecipientPayload {
-        sender_permanent_did: tx
-            .sender_id
-            .clone()
-            .unwrap_or_else(|| crypto::create_user_id(&owner.verifying_key(), None).unwrap()),
-        next_key_seed: bs58::encode(seed).into_string(),
-        trap_k_point: Some(witness.k_trap.clone()),
-        dleq_c: Some(witness.dleq_c.clone()),
-        dleq_s: Some(witness.dleq_s.clone()),
-        trap_r_sig: Some(witness.r_sig.clone()),
-        trap_s_sig: Some(witness.s_sig.clone()),
-        trap_m_r: Some(witness.m_r.clone()),
-        trap_m_s: Some(witness.m_s.clone()),
-        input_key_seed: Some(witness.input_seed.clone()),
-        ..Default::default()
-    };
+    let mut payload = human_money_core::models::voucher::RecipientPayload::default();
+    payload.sender_permanent_did = tx
+        .sender_id
+        .clone()
+        .unwrap_or_else(|| crypto::create_user_id(&owner.verifying_key(), None).unwrap());
+    payload.next_key_seed = bs58::encode(seed).into_string();
+    payload.trap_k_point = Some(witness.k_trap.clone());
+    payload.dleq_c = Some(witness.dleq_c.clone());
+    payload.dleq_s = Some(witness.dleq_s.clone());
+    payload.trap_r_sig = Some(witness.r_sig.clone());
+    payload.trap_s_sig = Some(witness.s_sig.clone());
+    payload.trap_m_r = Some(witness.m_r.clone());
+    payload.trap_m_s = Some(witness.m_s.clone());
+    payload.input_key_seed = Some(witness.input_seed.clone());
     tx.privacy_guard = Some(
         crypto::encrypt_recipient_payload(
             &serde_json::to_vec(&payload).unwrap(),

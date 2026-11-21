@@ -1223,9 +1223,12 @@ fn checkout_upgrades_incomplete_purchase_manifest_and_completes_on_rev2() {
     for tx in &opened.vouchers[0].transactions {
         all_entries.insert(tx.t_id.clone(), opened.causal_outputs[&tx.t_id].clone());
     }
+    let init_mig_sig = opened.vouchers[0]
+        .transactions
+        .first()
+        .and_then(|init| opened.root_mig_sig_for(&init.t_id));
     let batch =
-        build_voucher_lock_batch(&opened.vouchers[0], 0, &all_entries, opened.root_mig_sig, 0)
-            .unwrap();
+        build_voucher_lock_batch(&opened.vouchers[0], 0, &all_entries, init_mig_sig, 0).unwrap();
     let eh = batch.last().unwrap().entry_hash().unwrap();
 
     let sign_rcpt = |sk: &SigningKey| {

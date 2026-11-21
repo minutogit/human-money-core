@@ -905,7 +905,7 @@ impl Wallet {
             ) else {
                 continue;
             };
-            let Ok(payload) =
+            let Ok(mut payload) =
                 serde_json::from_slice::<crate::models::voucher::RecipientPayload>(&plaintext)
             else {
                 continue;
@@ -920,21 +920,21 @@ impl Wallet {
                 Some(dleq_s),
                 Some(input_seed),
             ) = (
-                payload.trap_r_sig,
-                payload.trap_s_sig,
-                payload.trap_m_r,
-                payload.trap_m_s,
-                payload.trap_k_point,
-                payload.dleq_c,
-                payload.dleq_s,
-                payload.input_key_seed,
+                payload.trap_r_sig.take(),
+                payload.trap_s_sig.take(),
+                payload.trap_m_r.take(),
+                payload.trap_m_s.take(),
+                payload.trap_k_point.take(),
+                payload.dleq_c.take(),
+                payload.dleq_s.take(),
+                payload.input_key_seed.take(),
             )
             else {
                 continue;
             };
             let disclosure = crate::models::conflict::VictimWitnessDisclosure {
                 fingerprint_index: index,
-                sender_permanent_did: payload.sender_permanent_did,
+                sender_permanent_did: std::mem::take(&mut payload.sender_permanent_did),
                 witness: crate::models::voucher::TrapWitness {
                     r_sig,
                     s_sig,

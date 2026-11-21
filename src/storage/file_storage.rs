@@ -33,9 +33,9 @@ use zeroize::{Zeroize, Zeroizing};
 
 // Re-export key-manager helpers for internal crate use (keeps import paths stable)
 use crate::storage::key_manager::{
-    derive_key_from_entropy, derive_key_from_password, derive_key_from_signing_key,
-    derive_scope_auth_key, derive_secondary_key, derive_store_binding_hash,
-    get_file_key_with_secondary,
+    derive_file_subkey, derive_key_from_entropy, derive_key_from_password,
+    derive_key_from_signing_key, derive_scope_auth_key, derive_secondary_key,
+    derive_store_binding_hash, get_file_key_with_secondary,
 };
 
 // --- Internal Constants and Structures ---
@@ -699,12 +699,15 @@ impl FileStorage {
         );
 
         // Decrypt the payload containing the profile and private key.
+        let profile_subkey = derive_file_subkey(&file_key, PROFILE_FILE_NAME);
         let payload_bytes = Zeroizing::new(
-            crypto::decrypt_data(&file_key, &profile_container.encrypted_profile_payload).map_err(
-                |e| {
-                    StorageError::InvalidFormat(format!("Failed to decrypt profile payload: {}", e))
-                },
-            )?,
+            crypto::decrypt_data(
+                &profile_subkey,
+                &profile_container.encrypted_profile_payload,
+            )
+            .map_err(|e| {
+                StorageError::InvalidFormat(format!("Failed to decrypt profile payload: {}", e))
+            })?,
         );
         let mut payload: ProfilePayload = serde_json::from_slice(&payload_bytes)
             .map_err(|e| StorageError::InvalidFormat(e.to_string()))?;
@@ -800,10 +803,12 @@ impl FileStorage {
             let store_container: VoucherStorageContainer =
                 serde_json::from_slice(&store_container_bytes)
                     .map_err(|e| StorageError::InvalidFormat(e.to_string()))?;
+            let store_subkey = derive_file_subkey(&file_key, VOUCHER_STORE_FILE_NAME);
             let store_bytes = Zeroizing::new(
-                crypto::decrypt_data(&file_key, &store_container.encrypted_store_payload).map_err(
-                    |e| StorageError::InvalidFormat(format!("Failed to decrypt store: {}", e)),
-                )?,
+                crypto::decrypt_data(&store_subkey, &store_container.encrypted_store_payload)
+                    .map_err(|e| {
+                        StorageError::InvalidFormat(format!("Failed to decrypt store: {}", e))
+                    })?,
             );
 
             serde_json::from_slice(&store_bytes)
@@ -937,11 +942,10 @@ impl FileStorage {
                     serde_json::to_vec(&payload)
                         .map_err(|e| StorageError::InvalidFormat(e.to_string()))?,
                 );
-                let profile_payload =
-                    crypto::encrypt_data(&file_key, &profile_plain).map_err(|e| {
-                        StorageError::EncryptionFailed {
-                            reason: e.to_string(),
-                        }
+                let profile_subkey = derive_file_subkey(&file_key, PROFILE_FILE_NAME);
+                let profile_payload = crypto::encrypt_data(&profile_subkey, &profile_plain)
+                    .map_err(|e| StorageError::EncryptionFailed {
+                        reason: e.to_string(),
                     })?;
 
                 profile_container = ProfileStorageContainer {
@@ -987,8 +991,9 @@ impl FileStorage {
                     serde_json::to_vec(&payload)
                         .map_err(|e| StorageError::InvalidFormat(e.to_string()))?,
                 );
+                let profile_subkey = derive_file_subkey(&file_key, PROFILE_FILE_NAME);
                 existing_container.encrypted_profile_payload =
-                    crypto::encrypt_data(&file_key, &profile_plain).map_err(|e| {
+                    crypto::encrypt_data(&profile_subkey, &profile_plain).map_err(|e| {
                         StorageError::EncryptionFailed {
                             reason: e.to_string(),
                         }
@@ -1001,7 +1006,8 @@ impl FileStorage {
         let store_plain = Zeroizing::new(
             serde_json::to_vec(store).map_err(|e| StorageError::InvalidFormat(e.to_string()))?,
         );
-        let store_payload = crypto::encrypt_data(&file_key, &store_plain).map_err(|e| {
+        let store_subkey = derive_file_subkey(&file_key, VOUCHER_STORE_FILE_NAME);
+        let store_payload = crypto::encrypt_data(&store_subkey, &store_plain).map_err(|e| {
             StorageError::EncryptionFailed {
                 reason: e.to_string(),
             }
@@ -1275,11 +1281,11 @@ impl FileStorage {
         data: &[u8],
     ) -> Result<(), StorageError> {
         let master_key = self.get_master_key_from_auth(auth)?;
-        let ciphertext = crypto::encrypt_data(&master_key, data).map_err(|e| {
-            StorageError::EncryptionFailed {
+        let subkey = derive_file_subkey(&master_key, filename);
+        let ciphertext =
+            crypto::encrypt_data(&subkey, data).map_err(|e| StorageError::EncryptionFailed {
                 reason: e.to_string(),
-            }
-        })?;
+            })?;
         self.write_atomic(filename, &ciphertext)?;
         Ok(())
     }
@@ -1290,10 +1296,10 @@ impl FileStorage {
         filename: &str,
     ) -> Result<Vec<u8>, StorageError> {
         let master_key = self.get_master_key_from_auth(auth)?;
+        let subkey = derive_file_subkey(&master_key, filename);
         let path = self.user_storage_path.join(filename);
         let ciphertext = read_file_if_exists(&path)?.ok_or(StorageError::NotFound)?;
-        crypto::decrypt_data(&master_key, &ciphertext)
-            .map_err(|_| StorageError::AuthenticationFailed)
+        crypto::decrypt_data(&subkey, &ciphertext).map_err(|_| StorageError::AuthenticationFailed)
     }
 
     /// Stores an arbitrary, named data block encrypted.
@@ -1453,11 +1459,12 @@ impl FileStorage {
 
         // --- 2. Staging: write all remaining containers atomically via tmp+rename ---
 
-        // Helper to stage an encrypted store with the same file_key
+        // Helper to stage an encrypted store with its per-file derived subkey
         let stage_store =
             |this: &Self, rel: &str, plain_bytes: Vec<u8>| -> Result<(), StorageError> {
                 let plain_bytes = Zeroizing::new(plain_bytes);
-                let enc = crypto::encrypt_data(&file_key, &plain_bytes).map_err(|e| {
+                let subkey = derive_file_subkey(&file_key, rel);
+                let enc = crypto::encrypt_data(&subkey, &plain_bytes).map_err(|e| {
                     StorageError::EncryptionFailed {
                         reason: e.to_string(),
                     }

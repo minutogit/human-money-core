@@ -279,9 +279,9 @@ fn sa06_02_received_bundle_content_must_match_signed_bundle_id() {
         sender_profile_name: Some("Alice Support Team".to_string()),
         wot_sync_json: None,
         contact_card_json: None,
-        anchor_manifest: None,
+        anchor_manifests: Default::default(),
         genesis_tickets: Vec::new(),
-        root_mig_sig: None,
+        root_mig_sigs: Default::default(),
         quorum_certificates: Vec::new(),
     };
 
@@ -383,9 +383,9 @@ fn sa06_03_cleartext_financial_containers_must_be_rejected_on_receipt() {
         sender_profile_name: None,
         wot_sync_json: None,
         contact_card_json: None,
-        anchor_manifest: None,
+        anchor_manifests: Default::default(),
         genesis_tickets: Vec::new(),
-        root_mig_sig: None,
+        root_mig_sigs: Default::default(),
         quorum_certificates: Vec::new(),
     };
     bundle.bundle_id = get_hash(to_canonical_json(&bundle).unwrap());
@@ -970,9 +970,9 @@ fn sa06_08_mixed_visibility_bundle_must_not_carry_permanent_key_envelope_signatu
         sender_profile_name: None,
         wot_sync_json: None,
         contact_card_json: None,
-        anchor_manifest: None,
+        anchor_manifests: Default::default(),
         genesis_tickets: Vec::new(),
-        root_mig_sig: None,
+        root_mig_sigs: Default::default(),
         quorum_certificates: Vec::new(),
     };
     let bundle_canonical =

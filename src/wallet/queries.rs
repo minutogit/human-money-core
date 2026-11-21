@@ -265,7 +265,7 @@ impl Wallet {
                         match serde_json::from_slice::<crate::models::voucher::RecipientPayload>(
                             &decrypted_payload_bytes,
                         ) {
-                            Ok(payload) => payload.sender_permanent_did,
+                            Ok(payload) => payload.sender_permanent_did.clone(),
                             Err(_) => {
                                 // JSON parsing failed - insecure state
                                 return Ok(None);

@@ -445,3 +445,38 @@ fn s06_f7_auth_before_optional_read_empty_secret_rejection_and_reset_password_or
         .unwrap();
     assert!(!storage.has_secondary_slot());
 }
+
+#[test]
+fn s06_q1_per_file_hkdf_subkeys_reject_cross_file_ciphertext_swaps() {
+    let dir = tempdir().unwrap();
+    let pw = "pw-s06-q1";
+    let mut storage = setup_initialized_storage(dir.path(), pw, "S06Q1");
+    let auth = AuthMethod::Password(pw);
+
+    // 1. Overwrite `proofs.enc` with valid `vouchers.enc` ciphertext:
+    //    must fail closed on AEAD decryption rather than deserializing an empty ProofStore!
+    let vouchers_bytes = fs::read(storage.user_storage_path.join("vouchers.enc")).unwrap();
+    fs::write(storage.user_storage_path.join("proofs.enc"), vouchers_bytes).unwrap();
+    assert!(
+        storage.load_proofs(&auth).is_err(),
+        "copying vouchers.enc over proofs.enc must fail per-file subkey decryption"
+    );
+
+    // 2. Local sidecar swap (`.local_alpha.enc` copied over `.local_beta.enc`) must also fail.
+    storage
+        .save_local_sidecar_data(&auth, "alpha", b"alpha-secret")
+        .unwrap();
+    storage
+        .save_local_sidecar_data(&auth, "beta", b"beta-secret")
+        .unwrap();
+    let alpha_bytes = fs::read(storage.user_storage_path.join(".local_alpha.enc")).unwrap();
+    fs::write(
+        storage.user_storage_path.join(".local_beta.enc"),
+        alpha_bytes,
+    )
+    .unwrap();
+    assert!(
+        storage.load_local_sidecar_data(&auth, "beta").is_err(),
+        "swapping local sidecar ciphertexts must fail per-file subkey decryption"
+    );
+}

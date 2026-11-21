@@ -304,6 +304,22 @@ pub(crate) fn derive_scope_auth_key(file_key: &[u8; KEY_SIZE]) -> [u8; KEY_SIZE]
     key
 }
 
+/// Derives a domain-separated per-file AEAD subkey from the master `file_key` and
+/// normalized wallet-relative path (`HMC_FILE_KEY_V1:<rel_path>`), preventing cross-file
+/// ciphertext substitution attacks.
+pub(crate) fn derive_file_subkey(
+    master_file_key: &[u8; KEY_SIZE],
+    rel_path: &str,
+) -> zeroize::Zeroizing<[u8; KEY_SIZE]> {
+    let mut subkey = zeroize::Zeroizing::new([0u8; KEY_SIZE]);
+    let normalized = rel_path.replace('\\', "/");
+    let info = format!("HMC_FILE_KEY_V1:{normalized}");
+    hkdf::Hkdf::<sha2::Sha256>::new(None, master_file_key)
+        .expand(info.as_bytes(), subkey.as_mut_slice())
+        .expect("32 bytes is a valid HKDF output length");
+    subkey
+}
+
 /// Derives the account-specific, domain-separated backup recovery key.
 pub fn derive_backup_envelope_key_from_identity(
     identity: &crate::models::profile::UserIdentity,
@@ -314,15 +330,6 @@ pub fn derive_backup_envelope_key_from_identity(
         .expand(b"HMC_BACKUP_ENVELOPE_KEY_V1", &mut key)
         .expect("32 bytes is a valid HKDF output length");
     key
-}
-
-/// Replaces only the exported password slots (`file_key` & `vault_key`), preserving the data encryption keys.
-pub fn repackage_profile_for_backup(
-    bytes: &[u8],
-    auth: &AuthMethod,
-    protection: &crate::models::backup::BackupProtection<'_>,
-) -> Result<Vec<u8>, StorageError> {
-    repackage_profile_for_backup_with_slot(bytes, auth, protection, None)
 }
 
 /// Backup repackaging supporting an optional local `SecondaryKeySlot` when exporting

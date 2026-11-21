@@ -840,6 +840,13 @@ fn test_h12_complete_checkout_with_companions_honors_force_accept_tolerance_bund
     causal.insert(spent.transactions[0].t_id.clone(), init_proof);
     causal.insert(spent.transactions[1].t_id.clone(), proof);
 
+    let mut anchor_manifests = BTreeMap::new();
+    anchor_manifests.insert(hex::encode(anchor_id), manifest);
+    let mut root_mig_sigs = BTreeMap::new();
+    root_mig_sigs.insert(
+        spent.transactions[0].t_id.clone(),
+        hex::encode(root_mig_sig),
+    );
     let (bundle_bytes, _) = create_and_encrypt_bundle_with_sync_locks(
         &test_utils::ACTORS.alice.identity,
         vec![spent],
@@ -849,9 +856,9 @@ fn test_h12_complete_checkout_with_companions_honors_force_accept_tolerance_bund
         Vec::new(),
         None,
         causal,
-        Some(manifest),
+        anchor_manifests,
         tickets,
-        Some(root_mig_sig),
+        root_mig_sigs,
         Vec::new(),
         None,
         None,

@@ -313,7 +313,11 @@ impl SecureContainer {
                                     .to_string(),
                             ));
                         }
-                        let kek = derive_kek(shared_secret.as_bytes())?;
+                        let kek = derive_kek(
+                            shared_secret.as_bytes(),
+                            esk_pub.as_bytes(),
+                            recipient_pubkey_x.as_bytes(),
+                        )?;
                         let encrypted_payload_key = encrypt_data(&kek, payload_key.as_slice())?;
 
                         // Set header based on PrivacyMode
@@ -335,6 +339,7 @@ impl SecureContainer {
 
                     // Double-Key-Wrapping for the sender
                     let sender_static_sk_x = ed25519_sk_to_x25519_sk(&sender_identity.signing_key);
+                    let sender_static_pk_x = x25519_dalek::PublicKey::from(&sender_static_sk_x);
                     let shared_secret_sender = sender_static_sk_x.diffie_hellman(&esk_pub);
                     if !shared_secret_sender.was_contributory() {
                         return Err(VoucherCoreError::Crypto(
@@ -342,7 +347,11 @@ impl SecureContainer {
                                 .to_string(),
                         ));
                     }
-                    let kek_sender = derive_kek(shared_secret_sender.as_bytes())?;
+                    let kek_sender = derive_kek(
+                        shared_secret_sender.as_bytes(),
+                        esk_pub.as_bytes(),
+                        sender_static_pk_x.as_bytes(),
+                    )?;
                     let encrypted_payload_key_sender =
                         encrypt_data(&kek_sender, payload_key.as_slice())?;
 
@@ -457,16 +466,6 @@ impl SecureContainer {
         container.signature = encode_base64(&signature.to_bytes());
 
         Ok(container)
-    }
-
-    /// Alias for `seal` (ergonomics).
-    pub fn create(
-        sender_identity: &UserIdentity,
-        config: &ContainerConfig,
-        payload: &[u8],
-        content_type: PayloadType,
-    ) -> Result<Self, VoucherCoreError> {
-        Self::seal(sender_identity, config, payload, content_type)
     }
 
     /// HMSEC-SA06-09: Verifies the wrapper-vs-payload binding of a
@@ -600,7 +599,12 @@ impl SecureContainer {
                     log::warn!("Rejecting non-contributory X25519 key exchange (low-order point)");
                     return Err(VoucherCoreError::NotAnIntendedRecipient);
                 }
-                let kek = derive_kek(shared_secret.as_bytes())?;
+                let recipient_x25519_pk = x25519_dalek::PublicKey::from(&recipient_x25519_sk);
+                let kek = derive_kek(
+                    shared_secret.as_bytes(),
+                    esk_pub.as_bytes(),
+                    recipient_x25519_pk.as_bytes(),
+                )?;
 
                 // Search for matching recipient in recipients array
                 let mut decrypted_payload_key: Option<zeroize::Zeroizing<[u8; 32]>> = None;
@@ -688,12 +692,24 @@ impl SecureContainer {
     }
 }
 
-/// Derives a Key-Encryption-Key (KEK) from a shared secret via HKDF.
-fn derive_kek(shared_secret: &[u8]) -> Result<zeroize::Zeroizing<[u8; 32]>, VoucherCoreError> {
+/// Derives a Key-Encryption-Key (KEK) from a shared secret via HKDF, bound to the
+/// ephemeral X25519 key and intended recipient's static X25519 key.
+fn derive_kek(
+    shared_secret: &[u8],
+    epk: &[u8; 32],
+    recipient_x25519_pub: &[u8; 32],
+) -> Result<zeroize::Zeroizing<[u8; 32]>, VoucherCoreError> {
     let hkdf = Hkdf::<Sha256>::new(None, shared_secret);
     let mut kek = zeroize::Zeroizing::new([0u8; 32]);
-    hkdf.expand(b"secure-container-kek", kek.as_mut_slice())
-        .map_err(|e| VoucherCoreError::KeyDerivationError(e.to_string()))?;
+    hkdf.expand_multi_info(
+        &[
+            b"secure-container-kek-v2",
+            epk.as_slice(),
+            recipient_x25519_pub.as_slice(),
+        ],
+        kek.as_mut_slice(),
+    )
+    .map_err(|e| VoucherCoreError::KeyDerivationError(e.to_string()))?;
     Ok(kek)
 }
 

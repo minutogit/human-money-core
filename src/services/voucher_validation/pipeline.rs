@@ -356,7 +356,7 @@ impl ValidationPipeline {
                 // Must precede receiver_ephemeral_pub_hash check (`privacy_traceability` test)
                 if payload.sender_permanent_did != bundle.sender_id {
                     return Err(ValidationError::MismatchedPrivacySenderId {
-                        declared: payload.sender_permanent_did,
+                        declared: payload.sender_permanent_did.clone(),
                         actual: bundle.sender_id.clone(),
                     }
                     .into());

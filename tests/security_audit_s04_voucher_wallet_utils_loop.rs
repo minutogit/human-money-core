@@ -498,7 +498,7 @@ fn s04_f2_consolidation_zone_hop_512_and_mock_time_expired_issuance_auto_redeem(
             Some(false),
         )
         .unwrap();
-    let bob_seed: [u8; 32] = bs58::decode(bob_sec.recipient_seed)
+    let bob_seed: [u8; 32] = bs58::decode(&bob_sec.recipient_seed)
         .into_vec()
         .unwrap()
         .try_into()
@@ -1165,9 +1165,9 @@ fn s04_f5_heterogeneous_multi_anchor_bundle_accepted_and_qcs_scoped_by_slot() {
             vec![],
             None,
             bundle_obj.causal_outputs,
-            bundle_obj.anchor_manifest,
+            bundle_obj.anchor_manifests,
             bundle_obj.genesis_tickets,
-            bundle_obj.root_mig_sig,
+            bundle_obj.root_mig_sigs,
             bundle_obj.quorum_certificates,
             None,
             None,
@@ -1202,12 +1202,16 @@ fn s04_f5_heterogeneous_multi_anchor_bundle_accepted_and_qcs_scoped_by_slot() {
     let mut foreign_manifest = _manifest_c;
     // Ensure distinct anchor_id by altering issued_at_ms
     foreign_manifest.issued_at_ms += 1;
+    let foreign_anchor_hex = hex::encode(foreign_manifest.rev1_anchor_id().unwrap());
     let mut bundle_bad_m = human_money_core::services::bundle_processor::open_and_verify_bundle(
         bob,
         &mixed_res.bundle_bytes,
     )
     .unwrap();
-    bundle_bad_m.anchor_manifest = Some(foreign_manifest);
+    bundle_bad_m.anchor_manifests.clear();
+    bundle_bad_m
+        .anchor_manifests
+        .insert(foreign_anchor_hex, foreign_manifest);
     let (bad_m_bytes, _) =
         human_money_core::services::bundle_processor::create_and_encrypt_bundle_with_sync_locks(
             alice,
@@ -1218,9 +1222,9 @@ fn s04_f5_heterogeneous_multi_anchor_bundle_accepted_and_qcs_scoped_by_slot() {
             vec![],
             None,
             bundle_bad_m.causal_outputs,
-            bundle_bad_m.anchor_manifest,
+            bundle_bad_m.anchor_manifests,
             vec![],
-            None,
+            Default::default(),
             vec![],
             None,
             None,
@@ -1234,6 +1238,201 @@ fn s04_f5_heterogeneous_multi_anchor_bundle_accepted_and_qcs_scoped_by_slot() {
         err_foreign,
         VoucherCoreError::Validation(ValidationError::SecurityViolation(_))
     ));
+}
+
+#[test]
+fn s04_q5_multi_anchor_bundle_delivers_all_manifests_tickets_sigs_and_qcs() {
+    use ed25519_dalek::{Signer, SigningKey};
+    use human_money_core::services::l2_gateway::{
+        derive_anchor_mig_signing_key, derive_challenge_tag_bytes, sign_root_mig_auth,
+    };
+    use human_money_core::wallet::types::{MultiTransferRequest, SourceTransfer};
+    use humoco_proto::{derive_slot, encode_quarter};
+
+    human_money_core::set_signature_bypass(false);
+
+    let (standard, std_hash) = &*FREETALER_STANDARD;
+    let std_uuid = standard.immutable.identity.uuid.clone();
+    let standards_map = HashMap::from([(std_uuid.clone(), standard.clone())]);
+
+    let alice = &ACTORS.alice.identity;
+    let bob = &ACTORS.bob.identity;
+
+    let srv_keys = [
+        SigningKey::from_bytes(&[71u8; 32]),
+        SigningKey::from_bytes(&[72u8; 32]),
+        SigningKey::from_bytes(&[73u8; 32]),
+    ];
+    let retain_q = encode_quarter(2035, 4).unwrap();
+    let mig_sk_a = derive_anchor_mig_signing_key(alice, b"s04-q5-a").unwrap();
+    let mig_sk_b = derive_anchor_mig_signing_key(alice, b"s04-q5-b").unwrap();
+    let (manifest_a, tickets_a, anchor_a) =
+        build_test_committee(mig_sk_a.verifying_key().to_bytes(), &srv_keys, retain_q);
+    let (mut manifest_b, _, _) =
+        build_test_committee(mig_sk_b.verifying_key().to_bytes(), &srv_keys, retain_q);
+    manifest_b.issued_at_ms += 1000;
+    let anchor_b = manifest_b.rev1_anchor_id().unwrap();
+    let tickets_b: Vec<humoco_proto::GenesisTicket> = srv_keys
+        .iter()
+        .map(|sk| {
+            let mut t = humoco_proto::GenesisTicket {
+                anchor_id: anchor_b,
+                retain_until_quarter: retain_q,
+                issued_at: manifest_b.issued_at_ms / 1000,
+                lock_pub: sk.verifying_key().to_bytes(),
+                sig: [0; 64],
+            };
+            t.sig = sk.sign(&t.digest()).to_bytes();
+            t
+        })
+        .collect();
+
+    let v_a = Voucher::create(
+        alice,
+        standard,
+        std_hash,
+        NewVoucherData {
+            nominal_value: ValueDefinition {
+                amount: "20.00".into(),
+                ..Default::default()
+            },
+            validity_duration: Some("P2Y".into()),
+            layer2_anchor: Some(anchor_a),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let v_b = Voucher::create(
+        alice,
+        standard,
+        std_hash,
+        NewVoucherData {
+            nominal_value: ValueDefinition {
+                amount: "30.00".into(),
+                ..Default::default()
+            },
+            validity_duration: Some("P2Y".into()),
+            layer2_anchor: Some(anchor_b),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let mut alice_w = setup_in_memory_wallet(alice);
+    alice_w
+        .profile
+        .l2_anchor_manifests
+        .insert(hex::encode(anchor_a), manifest_a.clone());
+    alice_w
+        .profile
+        .l2_anchor_manifests
+        .insert(hex::encode(anchor_b), manifest_b.clone());
+    alice_w
+        .profile
+        .l2_genesis_tickets
+        .insert(hex::encode(anchor_a), tickets_a.clone());
+    alice_w
+        .profile
+        .l2_genesis_tickets
+        .insert(hex::encode(anchor_b), tickets_b.clone());
+
+    for (v, anchor, sk) in [(&v_a, anchor_a, &mig_sk_a), (&v_b, anchor_b, &mig_sk_b)] {
+        let init = &v.transactions[0];
+        let ds = derive_challenge_tag_bytes(init).unwrap();
+        let root_slot = derive_slot(&anchor, &ds);
+        let gen_pub: [u8; 32] = bs58::decode(init.sender_ephemeral_pub.as_deref().unwrap())
+            .into_vec()
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let sig = sign_root_mig_auth(sk, &anchor, &root_slot, &gen_pub);
+        alice_w
+            .profile
+            .l2_root_mig_sigs
+            .insert(init.t_id.clone(), hex::encode(sig));
+    }
+
+    let lid_a = format!("qa-{}", v_a.voucher_id);
+    let lid_b = format!("qb-{}", v_b.voucher_id);
+    alice_w.add_voucher_instance(lid_a.clone(), v_a.clone(), VoucherStatus::Active);
+    alice_w.add_voucher_instance(lid_b.clone(), v_b.clone(), VoucherStatus::Active);
+
+    let sent = alice_w
+        .execute_multi_transfer_and_bundle(
+            alice,
+            &standards_map,
+            MultiTransferRequest {
+                recipient_id: bob.user_id.clone(),
+                sources: vec![
+                    SourceTransfer {
+                        local_instance_id: lid_a,
+                        amount_to_send: "20.00".into(),
+                    },
+                    SourceTransfer {
+                        local_instance_id: lid_b,
+                        amount_to_send: "30.00".into(),
+                    },
+                ],
+                notes: None,
+                sender_profile_name: None,
+                use_privacy_mode: Some(false),
+                wot_sync_json: None,
+                contact_card_json: None,
+            },
+            None,
+        )
+        .unwrap();
+
+    let opened = human_money_core::services::bundle_processor::open_and_verify_bundle(
+        bob,
+        &sent.bundle_bytes,
+    )
+    .unwrap();
+    assert_eq!(opened.anchor_manifest_for(&anchor_a), Some(&manifest_a));
+    assert_eq!(opened.anchor_manifest_for(&anchor_b), Some(&manifest_b));
+    assert!(opened.root_mig_sig_for(&v_a.transactions[0].t_id).is_some());
+    assert!(opened.root_mig_sig_for(&v_b.transactions[0].t_id).is_some());
+
+    let mut bob_w = setup_in_memory_wallet(bob);
+    bob_w
+        .process_encrypted_transaction_bundle(bob, &sent.bundle_bytes, None, &standards_map)
+        .unwrap();
+    assert!(
+        bob_w
+            .profile
+            .l2_anchor_manifests
+            .contains_key(&hex::encode(anchor_a))
+    );
+    assert!(
+        bob_w
+            .profile
+            .l2_anchor_manifests
+            .contains_key(&hex::encode(anchor_b))
+    );
+    assert!(
+        bob_w
+            .profile
+            .l2_genesis_tickets
+            .contains_key(&hex::encode(anchor_a))
+    );
+    assert!(
+        bob_w
+            .profile
+            .l2_genesis_tickets
+            .contains_key(&hex::encode(anchor_b))
+    );
+    assert!(
+        bob_w
+            .profile
+            .l2_root_mig_sigs
+            .contains_key(&v_a.transactions[0].t_id)
+    );
+    assert!(
+        bob_w
+            .profile
+            .l2_root_mig_sigs
+            .contains_key(&v_b.transactions[0].t_id)
+    );
 }
 
 // ===========================================================================

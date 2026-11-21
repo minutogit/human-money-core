@@ -66,21 +66,18 @@ fn malicious_sst_trap(
     let tau = compute_tau(ds_tag, t_id, "");
     let r_i = r_sig + tau * m_r;
     let s_i = s_sig + tau * m_s;
+    let (_, mut witness) = generate_sst_trap(sk, ds_tag, eph, t_id, "", &[0; 32]).unwrap();
+    witness.r_sig = bs58::encode(r_sig.compress().as_bytes()).into_string();
+    witness.s_sig = bs58::encode(s_sig.as_bytes()).into_string();
+    witness.m_r = bs58::encode(m_r.compress().as_bytes()).into_string();
+    witness.m_s = bs58::encode(m_s.as_bytes()).into_string();
     (
         TrapData {
             ds_tag: ds_tag.to_string(),
             trap_r: bs58::encode(r_i.compress().as_bytes()).into_string(),
             trap_s: bs58::encode(s_i.as_bytes()).into_string(),
         },
-        TrapWitness {
-            r_sig: bs58::encode(r_sig.compress().as_bytes()).into_string(),
-            s_sig: bs58::encode(s_sig.as_bytes()).into_string(),
-            m_r: bs58::encode(m_r.compress().as_bytes()).into_string(),
-            m_s: bs58::encode(m_s.as_bytes()).into_string(),
-            ..generate_sst_trap(sk, ds_tag, eph, t_id, "", &[0; 32])
-                .unwrap()
-                .1
-        },
+        witness,
     )
 }
 

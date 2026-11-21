@@ -103,17 +103,17 @@ pub fn create_and_encrypt_bundle_with_causal_outputs_and_wot(
         quarantine_pairs,
         sender_profile_name,
         causal_outputs,
-        None,
+        std::collections::BTreeMap::new(),
         Vec::new(),
-        None,
+        std::collections::BTreeMap::new(),
         Vec::new(),
         wot_sync_json,
         contact_card_json,
     )
 }
 
-/// Creates a `TransactionBundle` carrying full Sync Lock committee sidecars (`AnchorManifest`,
-/// offline `GenesisTicket`s, `root_mig_sig`, and collected hop `QuorumCertificate`s).
+/// Creates a `TransactionBundle` carrying full Sync Lock committee sidecars (`AnchorManifest` map,
+/// offline `GenesisTicket`s, `root_mig_sigs` map, and collected hop `QuorumCertificate`s).
 #[allow(clippy::too_many_arguments)]
 pub fn create_and_encrypt_bundle_with_sync_locks(
     identity: &UserIdentity,
@@ -124,9 +124,9 @@ pub fn create_and_encrypt_bundle_with_sync_locks(
     quarantine_pairs: Vec<[TransactionFingerprint; 2]>,
     sender_profile_name: Option<String>,
     causal_outputs: std::collections::BTreeMap<String, humoco_proto::causal::CausalOutputProof>,
-    anchor_manifest: Option<humoco_proto::AnchorManifest>,
+    anchor_manifests: std::collections::BTreeMap<String, humoco_proto::AnchorManifest>,
     genesis_tickets: Vec<humoco_proto::GenesisTicket>,
-    root_mig_sig: Option<[u8; 64]>,
+    root_mig_sigs: std::collections::BTreeMap<String, String>,
     quorum_certificates: Vec<humoco_proto::QuorumCertificate>,
     wot_sync_json: Option<String>,
     contact_card_json: Option<String>,
@@ -163,7 +163,9 @@ pub fn create_and_encrypt_bundle_with_sync_locks(
             )),
         ));
     }
-    if genesis_tickets.len() > MAX_GENESIS_TICKETS_PER_BUNDLE
+    if anchor_manifests.len() > MAX_VOUCHERS_PER_BUNDLE
+        || root_mig_sigs.len() > MAX_VOUCHERS_PER_BUNDLE
+        || genesis_tickets.len() > anchor_manifests.len().max(1) * MAX_GENESIS_TICKETS_PER_BUNDLE
         || quorum_certificates.len() > MAX_QUORUM_CERTIFICATES_PER_BUNDLE
     {
         return Err(VoucherCoreError::Validation(
@@ -208,9 +210,9 @@ pub fn create_and_encrypt_bundle_with_sync_locks(
         quarantine_pairs,
         sender_profile_name,
         causal_outputs,
-        anchor_manifest,
+        anchor_manifests,
         genesis_tickets,
-        root_mig_sig,
+        root_mig_sigs,
         quorum_certificates,
         wot_sync_json,
         contact_card_json,
@@ -370,7 +372,10 @@ pub fn open_and_verify_bundle(
             )),
         ));
     }
-    if bundle.genesis_tickets.len() > MAX_GENESIS_TICKETS_PER_BUNDLE
+    if bundle.anchor_manifests.len() > MAX_VOUCHERS_PER_BUNDLE
+        || bundle.root_mig_sigs.len() > MAX_VOUCHERS_PER_BUNDLE
+        || bundle.genesis_tickets.len()
+            > bundle.anchor_manifests.len().max(1) * MAX_GENESIS_TICKETS_PER_BUNDLE
         || bundle.quorum_certificates.len() > MAX_QUORUM_CERTIFICATES_PER_BUNDLE
     {
         return Err(VoucherCoreError::Validation(
@@ -533,9 +538,9 @@ mod tests {
             sender_profile_name: None,
             wot_sync_json: None,
             contact_card_json: None,
-            anchor_manifest: None,
+            anchor_manifests: Default::default(),
             genesis_tickets: vec![],
-            root_mig_sig: None,
+            root_mig_sigs: Default::default(),
             quorum_certificates: vec![],
         };
 
@@ -715,9 +720,9 @@ mod tests {
             sender_profile_name: None,
             wot_sync_json: Some(oversized_wot),
             contact_card_json: None,
-            anchor_manifest: None,
+            anchor_manifests: Default::default(),
             genesis_tickets: vec![],
-            root_mig_sig: None,
+            root_mig_sigs: Default::default(),
             quorum_certificates: vec![],
         };
         bundle.bundle_id = get_hash(to_canonical_json(&bundle).unwrap());
@@ -878,9 +883,9 @@ mod tests {
             sender_profile_name: None,
             wot_sync_json: None,
             contact_card_json: Some(oversized_card),
-            anchor_manifest: None,
+            anchor_manifests: Default::default(),
             genesis_tickets: vec![],
-            root_mig_sig: None,
+            root_mig_sigs: Default::default(),
             quorum_certificates: vec![],
         };
         bundle.bundle_id = get_hash(to_canonical_json(&bundle).unwrap());
@@ -988,9 +993,9 @@ mod tests {
             sender_profile_name: None,
             wot_sync_json: None,
             contact_card_json: Some(card_payload),
-            anchor_manifest: None,
+            anchor_manifests: Default::default(),
             genesis_tickets: vec![],
-            root_mig_sig: None,
+            root_mig_sigs: Default::default(),
             quorum_certificates: vec![],
         };
         bundle.bundle_id = get_hash(to_canonical_json(&bundle).unwrap());

@@ -17,9 +17,6 @@ pub enum ReloadPolicy {
     /// Only reload if the on-disk generation differs from `Wallet.loaded_generation`.
     #[default]
     IfGenerationMismatch,
-    /// Always reload from disk (unconditional), even if generations match.
-    /// Required for L2 verdicts where the generation marker alone is forgeable.
-    Always,
     /// Unconditionally reload from disk for rollback reconciliation, bypassing the seal gate
     /// check since the seal was out-of-sync or from a restored backup that is now being reconciled.
     ReconcileReload,
@@ -173,7 +170,7 @@ impl TransactionOrchestrator {
                             let disk_gen = storage.read_generation()?;
                             disk_gen != wallet.loaded_generation
                         }
-                        ReloadPolicy::Always | ReloadPolicy::ReconcileReload => true,
+                        ReloadPolicy::ReconcileReload => true,
                     };
 
                 let reloaded_wallet = if should_reload {
@@ -192,13 +189,11 @@ impl TransactionOrchestrator {
                         }
                         Err(e) => {
                             return Err(match policy {
-                                ReloadPolicy::Always | ReloadPolicy::ReconcileReload => {
-                                    crate::Error::App(
-                                        crate::error::AppError::ReloadFailedBeforeL2Write {
-                                            reason: e.to_string(),
-                                        },
-                                    )
-                                }
+                                ReloadPolicy::ReconcileReload => crate::Error::App(
+                                    crate::error::AppError::ReloadFailedBeforeL2Write {
+                                        reason: e.to_string(),
+                                    },
+                                ),
                                 ReloadPolicy::IfGenerationMismatch => {
                                     crate::Error::App(crate::error::AppError::ReloadFailed {
                                         reason: e.to_string(),

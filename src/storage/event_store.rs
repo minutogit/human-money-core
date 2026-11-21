@@ -18,6 +18,7 @@ use crate::storage::file_storage::{
     EVENTS_DIR_NAME, EncryptedStorageContainer, FileStorage, MAX_STORAGE_FILE_BYTES,
     create_dir_all_restricted, read_file_bounded_if_exists,
 };
+use crate::storage::key_manager::derive_file_subkey;
 
 type EventsStorageContainer = EncryptedStorageContainer;
 
@@ -114,8 +115,10 @@ fn merge_and_write_chunk(
                 .ok_or(StorageError::NotFound)?;
             let c_container: EventsStorageContainer = serde_json::from_slice(&c_bytes)
                 .map_err(|e| StorageError::InvalidFormat(e.to_string()))?;
+            let read_rel = format!("{EVENTS_DIR_NAME}/{last_chunk_name}");
+            let read_key = derive_file_subkey(file_key, &read_rel);
             let c_decrypted = Zeroizing::new(
-                crypto::decrypt_data(file_key, &c_container.encrypted_store_payload)
+                crypto::decrypt_data(&read_key, &c_container.encrypted_store_payload)
                     .map_err(|e| StorageError::InvalidFormat(e.to_string()))?,
             );
             let events: Vec<WalletEvent> = serde_json::from_slice(&c_decrypted)
@@ -144,11 +147,13 @@ fn merge_and_write_chunk(
         }
     }
 
+    let write_rel = format!("{EVENTS_DIR_NAME}/{chunk_file_name}");
+    let write_key = derive_file_subkey(file_key, &write_rel);
     let e_bytes = Zeroizing::new(
         serde_json::to_vec(&all_events).map_err(|e| StorageError::InvalidFormat(e.to_string()))?,
     );
     let e_payload =
-        crypto::encrypt_data(file_key, &e_bytes).map_err(|e| StorageError::EncryptionFailed {
+        crypto::encrypt_data(&write_key, &e_bytes).map_err(|e| StorageError::EncryptionFailed {
             reason: e.to_string(),
         })?;
     let e_container = EventsStorageContainer {
@@ -157,10 +162,7 @@ fn merge_and_write_chunk(
     let e_container_bytes =
         serde_json::to_vec(&e_container).map_err(|e| StorageError::InvalidFormat(e.to_string()))?;
 
-    storage.write_atomic(
-        format!("{}/{}", EVENTS_DIR_NAME, chunk_file_name),
-        &e_container_bytes,
-    )
+    storage.write_atomic(write_rel, &e_container_bytes)
 }
 
 /// Appends `events` to the month-chunked store.
@@ -238,13 +240,15 @@ pub(crate) fn load_events(
             break;
         }
 
-        let chunk_path = events_dir.join(chunk_name);
+        let chunk_path = events_dir.join(&chunk_name);
         let c_bytes = read_file_bounded_if_exists(&chunk_path, MAX_STORAGE_FILE_BYTES)?
             .ok_or(StorageError::NotFound)?;
         let c_container: EventsStorageContainer = serde_json::from_slice(&c_bytes)
             .map_err(|e| StorageError::InvalidFormat(e.to_string()))?;
+        let chunk_subkey =
+            derive_file_subkey(&file_key, &format!("{EVENTS_DIR_NAME}/{chunk_name}"));
         let c_decrypted = Zeroizing::new(
-            crypto::decrypt_data(&file_key, &c_container.encrypted_store_payload)
+            crypto::decrypt_data(&chunk_subkey, &c_container.encrypted_store_payload)
                 .map_err(|e| StorageError::InvalidFormat(e.to_string()))?,
         );
         let mut m_events: Vec<WalletEvent> = serde_json::from_slice(&c_decrypted)
@@ -292,7 +296,8 @@ mod tests {
 
         let write_raw_chunk = |name: &str, evs: Vec<WalletEvent>| {
             let bytes = serde_json::to_vec(&evs).unwrap();
-            let enc = crypto::encrypt_data(&file_key, &bytes).unwrap();
+            let subkey = derive_file_subkey(&file_key, &format!("{EVENTS_DIR_NAME}/{name}"));
+            let enc = crypto::encrypt_data(&subkey, &bytes).unwrap();
             let c = EventsStorageContainer {
                 encrypted_store_payload: enc,
             };

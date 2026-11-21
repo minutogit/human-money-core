@@ -326,7 +326,7 @@ mod security_audit_module_01 {
     use human_money_core::services::crypto::{
         ed25519_pk_to_curve_point, get_hash_from_slices, sign_ed25519,
     };
-    use human_money_core::services::trap_manager::{self, TrapWitness};
+    use human_money_core::services::trap_manager;
     use human_money_core::test_utils::{
         ACTORS, FREETALER_STANDARD, generate_signed_standard_toml, setup_service_with_profile,
     };
@@ -2773,14 +2773,10 @@ mod security_audit_module_01 {
             b[0] ^= 0x01;
             bs58::encode(b).into_string()
         };
-        let w_bad_r = TrapWitness {
-            k_trap: flip_point_str(&witness.k_trap),
-            ..witness.clone()
-        };
-        let w_bad_mr = TrapWitness {
-            dleq_c: flip_point_str(&witness.dleq_c),
-            ..witness.clone()
-        };
+        let mut w_bad_r = witness.clone();
+        w_bad_r.k_trap = flip_point_str(&witness.k_trap);
+        let mut w_bad_mr = witness.clone();
+        w_bad_mr.dleq_c = flip_point_str(&witness.dleq_c);
         let wrong_payer = ACTORS.alice.identity.user_id.clone();
         let wrong_t_id = random_b58_32();
 

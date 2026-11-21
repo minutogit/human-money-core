@@ -404,6 +404,7 @@ fn api_app_service_full_signature_workflow() {
         .create_signing_request_bundle(
             &local_id,
             ContainerConfig::TargetDid(id_guarantor.clone(), PrivacyMode::TrialDecryption),
+            Some(password),
         )
         .unwrap();
 
@@ -655,6 +656,7 @@ fn test_full_guarantor_workflow_via_app_service() {
         .create_signing_request_bundle(
             &local_id,
             ContainerConfig::TargetDid(g1_id.clone(), PrivacyMode::TrialDecryption),
+            Some(password),
         )
         .expect("Failed to create signing request for G1");
 
@@ -710,6 +712,7 @@ fn test_full_guarantor_workflow_via_app_service() {
         .create_signing_request_bundle(
             &local_id,
             ContainerConfig::TargetDid(g2_id.clone(), PrivacyMode::TrialDecryption),
+            Some(password),
         )
         .expect("Failed to create signing request for G2");
 
@@ -924,6 +927,7 @@ fn api_app_service_symmetric_signature_workflow() {
         .create_signing_request_bundle(
             &local_id,
             ContainerConfig::Password(container_password.to_string()),
+            Some(wallet_password),
         )
         .unwrap();
 

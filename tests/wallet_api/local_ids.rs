@@ -103,6 +103,7 @@ fn test_correct_id_for_archived_state() {
 
     let alice_change_seed = secrets
         .change_seed
+        .as_deref()
         .expect("Alice should have received change from split");
     let alice_change_key_bytes = bs58::decode(alice_change_seed).into_vec().unwrap();
     let alice_ephemeral_key = human_money_core::services::crypto::derive_owned_ephemeral_key(

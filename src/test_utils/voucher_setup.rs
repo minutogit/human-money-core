@@ -90,7 +90,7 @@ pub fn create_transaction_with_auto_decrypt(
         None,
     )?;
 
-    let seed_bytes = bs58::decode(secrets.recipient_seed)
+    let seed_bytes = bs58::decode(&secrets.recipient_seed)
         .into_vec()
         .map_err(|e| VoucherCoreError::Crypto(format!("Invalid seed base58: {}", e)))?;
 
@@ -518,13 +518,11 @@ pub fn resign_transaction_ext(
 }
 
 pub fn attach_privacy_guard(tx: &mut Transaction, recipient_id: &str, sender_id: &str) {
-    let payload = crate::models::voucher::RecipientPayload {
-        sender_permanent_did: sender_id.to_string(),
-        target_prefix: recipient_id.split(':').next().unwrap_or("").to_string(),
-        timestamp: chrono::Utc::now().timestamp() as u64,
-        next_key_seed: "test_seed_123".to_string(),
-        ..Default::default()
-    };
+    let mut payload = crate::models::voucher::RecipientPayload::default();
+    payload.sender_permanent_did = sender_id.to_string();
+    payload.target_prefix = recipient_id.split(':').next().unwrap_or("").to_string();
+    payload.timestamp = chrono::Utc::now().timestamp() as u64;
+    payload.next_key_seed = "test_seed_123".to_string();
     let payload_bytes = serde_json::to_vec(&payload).unwrap();
     let recipient_pubkey = crypto::get_pubkey_from_user_id(recipient_id).unwrap();
 

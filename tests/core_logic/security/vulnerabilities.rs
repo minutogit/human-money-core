@@ -38,13 +38,11 @@ fn attach_test_privacy_guard(
     recipient_id: &str,
     sender_id: &str,
 ) {
-    let payload = human_money_core::models::voucher::RecipientPayload {
-        sender_permanent_did: sender_id.to_string(),
-        target_prefix: recipient_id.split(':').next().unwrap_or("").to_string(),
-        timestamp: 1625097600, // 2021-07-01 dummy timestamp
-        next_key_seed: "test_seed_123".to_string(),
-        ..Default::default()
-    };
+    let mut payload = human_money_core::models::voucher::RecipientPayload::default();
+    payload.sender_permanent_did = sender_id.to_string();
+    payload.target_prefix = recipient_id.split(':').next().unwrap_or("").to_string();
+    payload.timestamp = 1625097600; // 2021-07-01 dummy timestamp
+    payload.next_key_seed = "test_seed_123".to_string();
     let payload_bytes = serde_json::to_vec(&payload).unwrap();
     let recipient_pubkey =
         human_money_core::services::crypto::get_pubkey_from_user_id(recipient_id).unwrap();
@@ -225,9 +223,9 @@ fn create_hacked_bundle_and_container(
         sender_profile_name: None,
         wot_sync_json: None,
         contact_card_json: None,
-        anchor_manifest: None,
+        anchor_manifests: Default::default(),
         genesis_tickets: Vec::new(),
-        root_mig_sig: None,
+        root_mig_sigs: Default::default(),
         quorum_certificates: Vec::new(),
     };
     let bundle_json_for_id = to_canonical_json(&bundle).unwrap();
@@ -965,13 +963,11 @@ fn test_attack_inconsistent_split_transaction() {
     ));
     let v_id = human_money_core::services::l2_gateway::extract_layer2_voucher_id(&voucher).unwrap();
     // NEW: Attach a valid Privacy Guard so ingest check passes
-    let payload = human_money_core::models::voucher::RecipientPayload {
-        sender_permanent_did: hacker_identity.user_id.clone(),
-        target_prefix: "victim".to_string(),
-        timestamp: 1625097600,
-        next_key_seed: "test".to_string(),
-        ..Default::default()
-    };
+    let mut payload = human_money_core::models::voucher::RecipientPayload::default();
+    payload.sender_permanent_did = hacker_identity.user_id.clone();
+    payload.target_prefix = "victim".to_string();
+    payload.timestamp = 1625097600;
+    payload.next_key_seed = "test".to_string();
     let _payload_bytes = serde_json::to_vec(&payload).unwrap();
     let inconsistent_tx = create_hacked_tx(
         &holder_key,
@@ -1392,7 +1388,7 @@ fn test_attack_fuzzing_random_mutations() {
     )
     .unwrap();
     master_voucher = mv;
-    let alice_seed = secrets_1.recipient_seed;
+    let alice_seed = secrets_1.recipient_seed.clone();
     let alice_key = human_money_core::test_utils::derive_recipient_holder_key(
         &ACTORS.alice.identity,
         &alice_seed,

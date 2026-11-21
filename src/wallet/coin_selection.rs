@@ -157,12 +157,7 @@ pub fn score_voucher(
         300
     } else if amount > target {
         // Would require split if used as single source -> penalty
-        if is_boomerang {
-            // Boomerang split is less penalized? Keep -100 anyway per spec.
-            -100
-        } else {
-            -100
-        }
+        -100
     } else {
         // amount < target: no fit penalty/bonus unless part of subset
         0
@@ -290,6 +285,14 @@ fn resolve_spendable_amount(
                 tx.sender_remaining_amount
                     .clone()
                     .unwrap_or_else(|| "0".to_string())
+            } else if identity.is_none()
+                && tx.sender_id.is_none()
+                && tx.sender_remaining_amount.is_some()
+            {
+                // Without permanent key context an anonymous split's remaining balance
+                // vs. recipient output is ambiguous; fail closed instead of misreporting
+                // `tx.amount` as change or vice versa.
+                return "0".to_string();
             } else {
                 tx.amount.clone()
             }
@@ -354,17 +357,16 @@ fn rank_vouchers_internal(
             continue;
         }
 
-        let valid_until = DateTime::parse_from_rfc3339(&inst.voucher.valid_until)
+        let Some(vu) = DateTime::parse_from_rfc3339(&inst.voucher.valid_until)
             .ok()
-            .map(|dt| dt.with_timezone(&Utc));
-        if !inst.voucher.valid_until.is_empty() && valid_until.is_none() {
+            .map(|dt| dt.with_timezone(&Utc))
+        else {
+            continue;
+        };
+        if vu <= now {
             continue;
         }
-        if let Some(vu) = valid_until
-            && vu <= now
-        {
-            continue;
-        }
+        let valid_until = Some(vu);
         if inst
             .voucher
             .transactions
@@ -930,6 +932,7 @@ mod tests {
         v1.voucher_standard.uuid = "std-1".to_string();
         v1.nominal_value.amount = "10.00".to_string();
         v1.creation_date = "2024-01-01T00:00:00Z".to_string();
+        v1.valid_until = "2099-01-01T00:00:00Z".to_string();
 
         let mut v2 = v1.clone();
         v2.voucher_id = "v2".to_string();
@@ -998,6 +1001,7 @@ mod tests {
         v1.voucher_standard.uuid = "std-1".to_string();
         v1.nominal_value.amount = "10.00".to_string();
         v1.creation_date = "2024-01-01T00:00:00Z".to_string();
+        v1.valid_until = "2099-01-01T00:00:00Z".to_string();
 
         let mut v2 = v1.clone();
         v2.voucher_id = "v2".to_string();
@@ -1044,6 +1048,7 @@ mod tests {
         v.voucher_standard.uuid = "std-split".to_string();
         v.nominal_value.amount = "100.00".to_string();
         v.creation_date = "2024-01-01T00:00:00Z".to_string();
+        v.valid_until = "2099-01-01T00:00:00Z".to_string();
         let mut tx = crate::Transaction::default();
         tx.t_type = "split".to_string();
         tx.sender_id = Some(bob_id.clone());
@@ -1085,6 +1090,7 @@ mod tests {
         v_real.nominal_value.amount = "50.00".to_string();
         v_real.non_redeemable_test_voucher = false;
         v_real.creation_date = "2024-01-01T00:00:00Z".to_string();
+        v_real.valid_until = "2099-01-01T00:00:00Z".to_string();
 
         let mut v_test = v_real.clone();
         v_test.voucher_id = "v-test".to_string();
@@ -1146,6 +1152,7 @@ mod tests {
         v_trusted.voucher_standard.uuid = "std-wot".to_string();
         v_trusted.nominal_value.amount = "100.00".to_string();
         v_trusted.creation_date = "2024-01-01T00:00:00Z".to_string();
+        v_trusted.valid_until = "2099-01-01T00:00:00Z".to_string();
 
         let mut v_untrusted_exact = v_trusted.clone();
         v_untrusted_exact.voucher_id = "v-untrusted".to_string();
@@ -1194,6 +1201,7 @@ mod tests {
         v_stealth_bob.nominal_value.amount = "20.00".to_string();
         v_stealth_bob.creator_profile.id = Some(bob_id.clone());
         v_stealth_bob.creation_date = "2024-01-01T00:00:00Z".to_string();
+        v_stealth_bob.valid_until = "2099-01-01T00:00:00Z".to_string();
         let mut tx = crate::Transaction::default();
         tx.t_type = "transfer".to_string();
         tx.privacy_guard = Some("encrypted".to_string());
@@ -1210,5 +1218,54 @@ mod tests {
         let ranked = rank_vouchers(&wallet, dec!(20), Some("std-stealth"), &bob_id, &mem);
         assert_eq!(ranked.len(), 1);
         assert_eq!(ranked[0].breakdown.s_boomerang, 10_000);
+    }
+
+    #[test]
+    fn s04_q4_empty_valid_until_and_ambiguous_identityless_stealth_split_fail_closed() {
+        use crate::test_utils::{ACTORS, setup_in_memory_wallet};
+        let alice = &ACTORS.alice.identity;
+        let bob_id = ACTORS.bob.identity.user_id.clone();
+        let mut wallet = setup_in_memory_wallet(alice);
+
+        // 1. Empty `valid_until` must be excluded fail-closed.
+        let mut v_empty_vu = crate::Voucher::default();
+        v_empty_vu.voucher_id = "v-empty-vu".to_string();
+        v_empty_vu.voucher_standard.uuid = "std-q4".to_string();
+        v_empty_vu.nominal_value.amount = "25.00".to_string();
+        v_empty_vu.creation_date = "2024-01-01T00:00:00Z".to_string();
+        wallet.add_voucher_instance(
+            "inst-empty-vu".to_string(),
+            v_empty_vu,
+            crate::wallet::instance::VoucherStatus::Active,
+        );
+
+        // 2. Anonymous split (`sender_id == None` and `sender_remaining_amount.is_some()`)
+        //    must fail closed to Decimal::ZERO / excluded when `identity` is `None`.
+        let mut v_ambig_split = crate::Voucher::default();
+        v_ambig_split.voucher_id = "v-ambig-split".to_string();
+        v_ambig_split.voucher_standard.uuid = "std-q4".to_string();
+        v_ambig_split.nominal_value.amount = "100.00".to_string();
+        v_ambig_split.creation_date = "2024-01-01T00:00:00Z".to_string();
+        v_ambig_split.valid_until = "2099-01-01T00:00:00Z".to_string();
+        v_ambig_split.transactions.push(crate::Transaction {
+            t_type: "split".to_string(),
+            sender_id: None,
+            amount: "10.00".to_string(),
+            sender_remaining_amount: Some("90.00".to_string()),
+            ..Default::default()
+        });
+        wallet.add_voucher_instance(
+            "inst-ambig-split".to_string(),
+            v_ambig_split,
+            crate::wallet::instance::VoucherStatus::Active,
+        );
+
+        let mem = RoutingMemoryStore::new();
+        let ranked = rank_vouchers(&wallet, dec!(10), Some("std-q4"), &bob_id, &mem);
+        assert!(
+            ranked.is_empty(),
+            "Both empty valid_until and ambiguous identityless split must be excluded, got {:?}",
+            ranked
+        );
     }
 }

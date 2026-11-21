@@ -156,34 +156,34 @@ impl Wallet {
                     .map(|proof| (tx.t_id.clone(), proof))
             })
             .collect();
-        let primary_anchored = vouchers.iter().find(|v| v.layer2_anchor.is_some());
-        let anchor_manifest = primary_anchored
-            .and_then(|v| v.layer2_anchor)
-            .and_then(|aid| {
-                self.profile
-                    .l2_anchor_manifests
-                    .get(&hex::encode(aid))
-                    .cloned()
-            });
-        let genesis_tickets = primary_anchored
-            .and_then(|v| v.layer2_anchor)
-            .and_then(|aid| {
-                self.profile
-                    .l2_genesis_tickets
-                    .get(&hex::encode(aid))
-                    .cloned()
-            })
-            .unwrap_or_default();
-        let root_mig_sig = primary_anchored
-            .and_then(|v| v.transactions.first())
-            .and_then(|init| self.profile.l2_root_mig_sigs.get(&init.t_id))
-            .and_then(|h| humoco_proto::types::decode_hex_fixed::<64>(h).ok());
+        let mut anchor_manifests = std::collections::BTreeMap::new();
+        let mut genesis_tickets = Vec::new();
+        let mut seen_tickets = std::collections::HashSet::new();
+        let mut root_mig_sigs = std::collections::BTreeMap::new();
         let mut quorum_certificates = Vec::new();
         for v in &vouchers {
-            if let Some(init) = v.transactions.first()
-                && let Some(qcs) = self.profile.l2_quorum_certificates.get(&init.t_id)
-            {
-                quorum_certificates.extend(qcs.iter().cloned());
+            if let Some(aid) = v.layer2_anchor {
+                let anchor_hex = hex::encode(aid);
+                if let Some(manifest) = self.profile.l2_anchor_manifests.get(&anchor_hex) {
+                    anchor_manifests.insert(anchor_hex.clone(), manifest.clone());
+                }
+                if let Some(tickets) = self.profile.l2_genesis_tickets.get(&anchor_hex) {
+                    for ticket in tickets {
+                        if seen_tickets.insert((ticket.anchor_id, ticket.lock_pub)) {
+                            genesis_tickets.push(ticket.clone());
+                        }
+                    }
+                }
+            }
+            if let Some(init) = v.transactions.first() {
+                if let Some(sig_hex) = self.profile.l2_root_mig_sigs.get(&init.t_id)
+                    && humoco_proto::types::decode_hex_fixed::<64>(sig_hex).is_ok()
+                {
+                    root_mig_sigs.insert(init.t_id.clone(), sig_hex.clone());
+                }
+                if let Some(qcs) = self.profile.l2_quorum_certificates.get(&init.t_id) {
+                    quorum_certificates.extend(qcs.iter().cloned());
+                }
             }
         }
         let (container_bytes, bundle) =
@@ -196,9 +196,9 @@ impl Wallet {
                 quarantine_pairs,
                 sender_profile_name,
                 causal_outputs,
-                anchor_manifest,
+                anchor_manifests,
                 genesis_tickets,
-                root_mig_sig,
+                root_mig_sigs,
                 quorum_certificates,
                 wot_sync_json,
                 contact_card_json,
@@ -408,7 +408,30 @@ impl Wallet {
             .l2_causal_outputs
             .extend(bundle.causal_outputs.clone());
 
-        if let Some(ref manifest) = bundle.anchor_manifest {
+        const MAX_GENESIS_TICKETS_PER_ANCHOR: usize = humoco_proto::MAX_COMMITTEE_SIZE;
+        const MAX_QCS_PER_VOUCHER: usize = 256;
+        if bundle.genesis_tickets.len()
+            > bundle.anchor_manifests.len().max(1) * MAX_GENESIS_TICKETS_PER_ANCHOR
+        {
+            return Err(VoucherCoreError::Validation(
+                ValidationError::InvalidTransaction(format!(
+                    "Too many genesis tickets in bundle: {} exceeds maximum {}",
+                    bundle.genesis_tickets.len(),
+                    bundle.anchor_manifests.len().max(1) * MAX_GENESIS_TICKETS_PER_ANCHOR
+                )),
+            ));
+        }
+        if bundle.quorum_certificates.len() > MAX_QCS_PER_VOUCHER {
+            return Err(VoucherCoreError::Validation(
+                ValidationError::InvalidTransaction(format!(
+                    "Too many quorum certificates in bundle: {} exceeds maximum {}",
+                    bundle.quorum_certificates.len(),
+                    MAX_QCS_PER_VOUCHER
+                )),
+            ));
+        }
+
+        for (anchor_key, manifest) in &bundle.anchor_manifests {
             let expected_anchor = manifest.effective_anchor_id().map_err(|e| {
                 VoucherCoreError::Validation(crate::error::ValidationError::SecurityViolation(
                     format!("invalid AnchorManifest in bundle: {e}"),
@@ -419,6 +442,14 @@ impl Wallet {
                     format!("invalid AnchorManifest migration chain in bundle: {e}"),
                 ))
             })?;
+            let anchor_hex = hex::encode(expected_anchor);
+            if anchor_key != &anchor_hex {
+                return Err(VoucherCoreError::Validation(
+                    crate::error::ValidationError::SecurityViolation(
+                        "bundle AnchorManifest map key mismatches effective_anchor_id".into(),
+                    ),
+                ));
+            }
             let matches_voucher = bundle
                 .vouchers
                 .iter()
@@ -431,27 +462,6 @@ impl Wallet {
                     ),
                 ));
             }
-            const MAX_GENESIS_TICKETS_PER_BUNDLE: usize = humoco_proto::MAX_COMMITTEE_SIZE;
-            const MAX_QCS_PER_VOUCHER: usize = 256;
-            if bundle.genesis_tickets.len() > MAX_GENESIS_TICKETS_PER_BUNDLE {
-                return Err(VoucherCoreError::Validation(
-                    ValidationError::InvalidTransaction(format!(
-                        "Too many genesis tickets in bundle: {} exceeds maximum {}",
-                        bundle.genesis_tickets.len(),
-                        MAX_GENESIS_TICKETS_PER_BUNDLE
-                    )),
-                ));
-            }
-            if bundle.quorum_certificates.len() > MAX_QCS_PER_VOUCHER {
-                return Err(VoucherCoreError::Validation(
-                    ValidationError::InvalidTransaction(format!(
-                        "Too many quorum certificates in bundle: {} exceeds maximum {}",
-                        bundle.quorum_certificates.len(),
-                        MAX_QCS_PER_VOUCHER
-                    )),
-                ));
-            }
-            let anchor_hex = hex::encode(expected_anchor);
             let keep_new = self
                 .profile
                 .l2_anchor_manifests
@@ -480,38 +490,40 @@ impl Wallet {
                     .insert(anchor_hex, valid_tickets);
             }
 
-            if let Some(rms) = bundle.root_mig_sig
-                && let Some(first_anchored) = bundle
-                    .vouchers
-                    .iter()
-                    .find(|v| v.layer2_anchor == Some(expected_anchor))
-                && let Some(init) = first_anchored.transactions.first()
-                && let (Ok(slot_ds), Ok(sender_pub)) = (
-                    crate::services::crypto::decode_bs58_fixed::<32>(&init.t_id, "init.t_id"),
-                    init.sender_ephemeral_pub
-                        .as_deref()
-                        .ok_or(crate::Error::Wallet(
-                            crate::error::WalletError::MissingSenderEphemeralPub,
-                        ))
-                        .and_then(|s| {
-                            crate::services::crypto::decode_bs58_fixed::<32>(
-                                s,
-                                "init.sender_ephemeral_pub",
-                            )
-                        }),
-                )
+            for anchored_v in bundle
+                .vouchers
+                .iter()
+                .filter(|v| v.layer2_anchor == Some(expected_anchor))
             {
-                let root_slot = humoco_proto::derive_slot(&expected_anchor, &slot_ds);
-                if humoco_proto::verify_root_mig_auth(
-                    &expected_anchor,
-                    &root_slot,
-                    &sender_pub,
-                    &manifest.authority.creator_mig_pub,
-                    &rms,
-                ) {
-                    self.profile
-                        .l2_root_mig_sigs
-                        .insert(init.t_id.clone(), hex::encode(rms));
+                if let Some(init) = anchored_v.transactions.first()
+                    && let Some(rms) = bundle.root_mig_sig_for(&init.t_id)
+                    && let (Ok(slot_ds), Ok(sender_pub)) = (
+                        crate::services::crypto::decode_bs58_fixed::<32>(&init.t_id, "init.t_id"),
+                        init.sender_ephemeral_pub
+                            .as_deref()
+                            .ok_or(crate::Error::Wallet(
+                                crate::error::WalletError::MissingSenderEphemeralPub,
+                            ))
+                            .and_then(|s| {
+                                crate::services::crypto::decode_bs58_fixed::<32>(
+                                    s,
+                                    "init.sender_ephemeral_pub",
+                                )
+                            }),
+                    )
+                {
+                    let root_slot = humoco_proto::derive_slot(&expected_anchor, &slot_ds);
+                    if humoco_proto::verify_root_mig_auth(
+                        &expected_anchor,
+                        &root_slot,
+                        &sender_pub,
+                        &manifest.authority.creator_mig_pub,
+                        &rms,
+                    ) {
+                        self.profile
+                            .l2_root_mig_sigs
+                            .insert(init.t_id.clone(), hex::encode(rms));
+                    }
                 }
             }
 
@@ -1105,9 +1117,7 @@ impl Wallet {
             };
             let anchor_hex = hex::encode(anchor_id);
             let creator_mig_pub = bundle
-                .anchor_manifest
-                .as_ref()
-                .filter(|m| m.verify_anchor_id(&anchor_id).is_ok())
+                .anchor_manifest_for(&anchor_id)
                 .map(|m| m.authority.creator_mig_pub)
                 .or_else(|| {
                     self.profile
@@ -1205,12 +1215,10 @@ impl Wallet {
             .iter()
             .filter(|(_, inst)| {
                 fingerprints.iter().any(|fp| {
-                    fp.ds_tag == inst.voucher.voucher_id
-                        || inst
-                            .voucher
-                            .transactions
-                            .iter()
-                            .any(|tx| tx.t_id == fp.t_id)
+                    inst.voucher
+                        .transactions
+                        .iter()
+                        .any(|tx| tx.t_id == fp.t_id)
                 })
             })
             .map(|(lid, inst)| (lid.clone(), inst.status.clone()))
@@ -1496,7 +1504,6 @@ impl Wallet {
         // 1. Create a temporary copy of the wallet. All changes are
         //    initially performed on this copy.
         let mut temp_wallet = self.clone();
-        let _ = &mode;
         if request.sources.is_empty() {
             let _ = crate::services::crypto::ValidatedUserId::parse(&request.recipient_id)?;
         }
@@ -2078,7 +2085,7 @@ impl Wallet {
                 &decrypted_payload_bytes,
             )
         {
-            return Some(payload.sender_permanent_did);
+            return Some(payload.sender_permanent_did.clone());
         }
 
         None
@@ -2426,14 +2433,7 @@ impl Wallet {
         // Note: Full validation against standard requires access to the standard,
         // which is not available at this layer. We conservatively set to Incomplete
         // when signatures are removed. The AppService layer can revalidate as needed.
-        if !matches!(instance.status, VoucherStatus::Incomplete { .. }) {
-            instance.status = VoucherStatus::Incomplete {
-                reasons: vec![crate::ValidationFailureReason::RequiredSignatureMissing {
-                    role_description: "Signature removed, validation against standard required"
-                        .to_string(),
-                }],
-            };
-        }
+        // (`Incomplete` status is already enforced in step 1 above.)
 
         Ok(())
     }

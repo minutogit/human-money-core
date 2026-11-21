@@ -33,11 +33,8 @@ pub enum StorageError {
     #[error("State conflict: {0}")]
     StateConflict(String),
 
-    #[error("Wallet-Sperre fehlgeschlagen: {0}")]
+    #[error("Wallet lock failed: {0}")]
     LockFailed(String),
-
-    #[error("Veraltete Sperre (Stale Lock) gefunden und entfernt: {0}")]
-    StaleLock(String),
 
     // --- Typed replacements for former Generic(String) ---
     /// Item name contains traversal or is otherwise invalid.
@@ -63,10 +60,6 @@ pub enum StorageError {
     /// Key derivation (Argon2 / SHA) failed.
     #[error("Key derivation failed for {method}: {reason}")]
     KeyDerivationFailed { method: String, reason: String },
-
-    /// Lock acquisition failed beyond timeout.
-    #[error("Lock timeout: {reason}")]
-    LockTimeout { reason: String },
 
     /// Lock acquisition failed (generic file lock error).
     #[error("Lock acquisition failed: {reason}")]

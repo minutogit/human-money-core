@@ -448,6 +448,7 @@ fn test_attach_signature_is_transactional_on_save_failure() {
         .create_signing_request_bundle(
             &local_id,
             ContainerConfig::TargetDid(id_signer.clone(), PrivacyMode::TrialDecryption),
+            Some(correct_password),
         )
         .unwrap();
 
@@ -500,6 +501,7 @@ fn test_attach_signature_is_transactional_on_save_failure() {
         .create_signing_request_bundle(
             &local_id,
             ContainerConfig::TargetDid(id_signer.clone(), PrivacyMode::TrialDecryption), // Same ID again, which might cause an error in practice, but only tests rollback here
+            Some(correct_password),
         )
         .unwrap();
 

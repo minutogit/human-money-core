@@ -264,6 +264,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _request_bundle_to_g1 = service_creator.create_signing_request_bundle(
         &local_id,
         ContainerConfig::TargetDid(g1_id.clone(), PrivacyMode::TrialDecryption),
+        Some(password),
     )?;
     // In a real app, request_bundle_to_g1 would be transferred e.g. via QR code.
 
@@ -306,6 +307,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _request_bundle_to_g2 = service_creator.create_signing_request_bundle(
         &local_id,
         ContainerConfig::TargetDid(g2_id.clone(), PrivacyMode::TrialDecryption),
+        Some(password),
     )?;
 
     println!("  -> Bürge 2 empfängt, signiert und sendet zurück...");

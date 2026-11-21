@@ -111,27 +111,5 @@ pub enum AuthMethod<'a> {
     RecoveryIdentity(&'a UserIdentity),
 }
 
-impl<'a> AuthMethod<'a> {
-    /// Extracts the password as `&str` if the method is `Password`.
-    pub fn get_password(&self) -> Result<&'a str, StorageError> {
-        match self {
-            AuthMethod::Password(p) => Ok(p),
-            _ => Err(StorageError::InvalidAuthMethod {
-                reason: "Password not available for this auth method".to_string(),
-            }),
-        }
-    }
-
-    /// Extracts the session key if the method is `SessionKey` or `SecondarySessionKey`.
-    pub fn get_session_key(&self) -> Result<[u8; 32], StorageError> {
-        match self {
-            AuthMethod::SessionKey(key) | AuthMethod::SecondarySessionKey(key) => Ok(*key),
-            _ => Err(StorageError::InvalidAuthMethod {
-                reason: "Session key not available for this auth method".to_string(),
-            }),
-        }
-    }
-}
-
 pub use file_storage::FileStorage;
 pub use lock::WalletLockGuard;

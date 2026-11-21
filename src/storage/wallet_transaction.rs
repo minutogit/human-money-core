@@ -5,7 +5,7 @@
 //! Callers must hold `WalletLockGuard` throughout recovery and mutation.
 
 use super::file_storage::{EncryptedStorageContainer, ProfileStorageContainer};
-use super::key_manager::get_file_key_with_secondary;
+use super::key_manager::{derive_file_subkey, get_file_key_with_secondary};
 use super::{AuthMethod, FileStorage, StorageError};
 use crate::services::crypto;
 use rand_core::RngCore;
@@ -242,8 +242,9 @@ fn load_commit(storage: &FileStorage, key: &[u8; 32]) -> Result<Option<Commit>, 
         return Ok(None);
     }
     let container: EncryptedStorageContainer = decode(&read_bounded(&path, 64 * 1024)?)?;
+    let commit_key = derive_file_subkey(key, MARKER);
     let plain = Zeroizing::new(
-        crypto::decrypt_data(key, &container.encrypted_store_payload)
+        crypto::decrypt_data(&commit_key, &container.encrypted_store_payload)
             .map_err(|_| invalid("commit record authentication failed"))?,
     );
     let record: Commit = decode(&plain)?;
@@ -266,8 +267,9 @@ fn load_seal_record(
         return Ok(None);
     }
     let container: EncryptedStorageContainer = decode(&read_bounded(&path, MAX_FILE_BYTES)?)?;
+    let seal_key = derive_file_subkey(key, super::file_storage::SEAL_FILE_NAME);
     let plain = Zeroizing::new(
-        crypto::decrypt_data(key, &container.encrypted_store_payload)
+        crypto::decrypt_data(&seal_key, &container.encrypted_store_payload)
             .map_err(|_| invalid("seal authentication failed"))?,
     );
     let record: crate::models::seal::LocalSealRecord = decode(&plain)?;
@@ -279,8 +281,9 @@ fn decode_seal_bytes(
     bytes: &[u8],
 ) -> Result<crate::models::seal::LocalSealRecord, StorageError> {
     let container: EncryptedStorageContainer = decode(bytes)?;
+    let seal_key = derive_file_subkey(key, super::file_storage::SEAL_FILE_NAME);
     let plain = Zeroizing::new(
-        crypto::decrypt_data(key, &container.encrypted_store_payload)
+        crypto::decrypt_data(&seal_key, &container.encrypted_store_payload)
             .map_err(|_| invalid("undo seal authentication failed"))?,
     );
     let record: crate::models::seal::LocalSealRecord = decode(&plain)?;
@@ -329,20 +332,21 @@ impl FileStorage {
         Ok(())
     }
 
-    #[cfg(all(test, feature = "test-utils", unix))]
+    #[cfg(all(test, feature = "test-utils", not(target_arch = "wasm32")))]
     pub(crate) fn record_commit_marker(
         &self,
         auth: &AuthMethod,
         generation: u64,
     ) -> Result<(), StorageError> {
         let key = self.get_master_key_from_auth(auth)?;
+        let commit_key = derive_file_subkey(&key, MARKER);
         let commit = Commit {
             version: 1,
             wallet_path: wallet_path(self)?,
             id: uuid::Uuid::new_v4().to_string(),
             generation,
         };
-        let bytes = encrypted(&key, &commit)?;
+        let bytes = encrypted(&commit_key, &commit)?;
         self.write_atomic(MARKER, &bytes)
     }
 
@@ -352,11 +356,11 @@ impl FileStorage {
         &self,
         _auth: &AuthMethod,
     ) -> Result<WalletTransaction, StorageError> {
-        #[cfg(not(unix))]
+        #[cfg(target_arch = "wasm32")]
         return Err(invalid(
-            "durable wallet transactions require directory fsync support",
+            "durable wallet transactions are unavailable on wasm32",
         ));
-        #[cfg(unix)]
+        #[cfg(not(target_arch = "wasm32"))]
         {
             let auth = _auth;
             self.clean_orphaned_transaction_temps()?;
@@ -404,9 +408,12 @@ impl FileStorage {
                 .ok_or_else(|| invalid("missing profile"))?
                 .0
                 .clone();
+            let journal_key = derive_file_subkey(&key, JOURNAL);
             let encrypted_store_payload =
-                crypto::encrypt_data(&key, &plain).map_err(|e| StorageError::EncryptionFailed {
-                    reason: e.to_string(),
+                crypto::encrypt_data(&journal_key, &plain).map_err(|e| {
+                    StorageError::EncryptionFailed {
+                        reason: e.to_string(),
+                    }
                 })?;
             let bytes = encode(&Envelope {
                 key_profile,
@@ -457,8 +464,9 @@ impl FileStorage {
             .try_into()
             .map_err(|_| invalid("invalid journal key length"))?;
         let key = Zeroizing::new(key_arr);
+        let journal_key = derive_file_subkey(&key, JOURNAL);
         let plain = Zeroizing::new(
-            crypto::decrypt_data(&key, &envelope.encrypted_store_payload)
+            crypto::decrypt_data(&journal_key, &envelope.encrypted_store_payload)
                 .map_err(|_| invalid("undo journal authentication failed"))?,
         );
         let undo: Undo = decode(&plain)?;
@@ -573,8 +581,9 @@ impl WalletTransaction {
             return Err(invalid("sealed commit must advance exactly one generation"));
         }
 
+        let commit_key = derive_file_subkey(&self.key, MARKER);
         let commit_data = encrypted(
-            &self.key,
+            &commit_key,
             &Commit {
                 version: 1,
                 wallet_path: self.undo.wallet_path.clone(),
@@ -666,11 +675,13 @@ mod tests {
         let key = storage
             .get_master_key_from_auth(&AuthMethod::Password(PASSWORD))
             .expect("fixture key");
+        let proofs_key = derive_file_subkey(&key, "proofs.enc");
         // Valid empty encrypted stores exercise physical proof deletion.
         storage
             .write_atomic(
                 "proofs.enc",
-                &encrypted(&key, &crate::models::conflict::ProofStore::default()).expect("proofs"),
+                &encrypted(&proofs_key, &crate::models::conflict::ProofStore::default())
+                    .expect("proofs"),
             )
             .expect("seed proofs");
         service.logout();
@@ -1197,9 +1208,10 @@ mod tests {
         tx2.commit(&storage_mut).expect("commit fork-lock tx");
         // Put journal back as if crash occurred right before remove_journal
         let journal_plain = encode(&tx2.undo).expect("encode");
+        let journal_key = derive_file_subkey(&key, JOURNAL);
         let env = Envelope {
             key_profile: tx2.undo.files.get("profile.enc").unwrap().0.clone(),
-            encrypted_store_payload: crypto::encrypt_data(&key, &journal_plain).unwrap(),
+            encrypted_store_payload: crypto::encrypt_data(&journal_key, &journal_plain).unwrap(),
         };
         fs::write(
             storage_mut.user_storage_path.join(JOURNAL),

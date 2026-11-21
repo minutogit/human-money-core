@@ -117,7 +117,7 @@ impl WalletLockGuard {
                 .map_err(|_| StorageError::LockFailed("Process lock table poisoned".to_string()))?;
             if !table.insert(canonical_path.clone()) {
                 return Err(StorageError::LockFailed(format!(
-                    "Wallet wird bereits von einem anderen Vorgang in diesem Prozess verwendet: {:?}",
+                    "Wallet is already in use by another operation in this process: {:?}",
                     canonical_path
                 )));
             }
@@ -184,10 +184,7 @@ impl Drop for WalletLockGuard {
             && let Err(e) = release_lock_at(&self.lock_file_path)
         {
             // IMPORTANT: Never panic in `drop`!
-            eprintln!(
-                "Schwerwiegender Fehler: Wallet-Sperre konnte nicht freigegeben werden: {:?}",
-                e
-            );
+            eprintln!("Fatal error: failed to release wallet lock: {:?}", e);
         }
 
         // 2. Release OS advisory file lock explicitly via flock(LOCK_UN) after releasing
@@ -250,15 +247,12 @@ pub(crate) fn acquire_lock(storage: &FileStorage) -> Result<bool, StorageError> 
                             s.refresh_processes();
                             if s.process(Pid::from_u32(pid_val)).is_some() {
                                 return Err(StorageError::LockFailed(format!(
-                                    "Wallet wird bereits von einem anderen Prozess (PID: {}) verwendet.",
+                                    "Wallet is already in use by another process (PID: {}).",
                                     pid_val
                                 )));
                             }
                         }
-                        eprintln!(
-                            "Veraltete Sperre (Stale Lock) von PID {} gefunden und entfernt.",
-                            pid_val
-                        );
+                        eprintln!("Stale lock from dead PID {} found and removed.", pid_val);
                     }
                     _ => {
                         // Zero PID or corrupt/unparseable lock file content -> treat as stale.
@@ -278,7 +272,7 @@ pub(crate) fn acquire_lock(storage: &FileStorage) -> Result<bool, StorageError> 
             }
             Err(e) => {
                 return Err(StorageError::LockAcquisitionFailed {
-                    reason: format!("Fehler beim Erstellen der Lock-Datei: {}", e),
+                    reason: format!("Failed to create lock file: {}", e),
                 });
             }
         }

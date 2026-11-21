@@ -12,6 +12,7 @@ use rand_core::{OsRng, RngCore};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use std::str::FromStr;
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 pub use crate::wallet::instance::VoucherInstance;
 
@@ -36,7 +37,7 @@ pub struct NewVoucherData {
 /// Contains the sensitive secrets generated during transaction creation.
 /// These MUST be securely stored by the caller (Wallet) as they are only
 /// present in the voucher in encrypted or hashed form.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
 pub struct TransactionSecrets {
     /// Base58 blinding seed; combine with the recipient identity via derive_owned_ephemeral_key.
     pub recipient_seed: String,
@@ -146,7 +147,7 @@ pub struct TrapData {
 /// values $(M_R, m_s)$, the VRF point $K_{trap}$, and the Chaum-Pedersen
 /// DLEQ proof $(c_{dleq}, s_{dleq})$ binding $K_{trap}$ to the payer's identity.
 /// All fields are Base58-encoded 32-byte values.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 pub struct TrapWitness {
     /// Opening of the spent identity-bound output; private until a confirmed conflict.
     pub input_seed: String,
@@ -167,7 +168,7 @@ pub struct TrapWitness {
 }
 
 /// The decrypted payload of the privacy guard.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default, Zeroize, ZeroizeOnDrop)]
 pub struct RecipientPayload {
     /// The sender's full composite DID.
     pub sender_permanent_did: String,
@@ -886,6 +887,13 @@ impl Voucher {
 
         let (t_type, sender_remaining_amount) = match explicit_t_type {
             Some("redeem") => {
+                if !is_to_creator {
+                    return Err(crate::error::ValidationError::InvalidRedeemRecipient {
+                        recipient: recipient_id.to_string(),
+                        creator: self.creator_profile.id.clone().unwrap_or_default(),
+                    }
+                    .into());
+                }
                 if amount_to_send != spendable_balance {
                     return Err(crate::Error::Wallet(
                         crate::error::WalletError::InvariantViolation {
@@ -1674,5 +1682,22 @@ mod tests {
         let json_str = voucher.to_json_string().expect("to_json_string failed");
         let parsed = Voucher::from_json_str(&json_str).expect("from_json_str failed");
         assert_eq!(voucher.voucher_id, parsed.voucher_id);
+    }
+
+    #[test]
+    fn s04_q1_secret_structs_implement_zeroize_on_drop() {
+        use zeroize::{Zeroize, ZeroizeOnDrop};
+        fn assert_z<T: ZeroizeOnDrop + Zeroize>() {}
+        assert_z::<TransactionSecrets>();
+        assert_z::<TrapWitness>();
+        assert_z::<RecipientPayload>();
+
+        let mut sec = TransactionSecrets {
+            recipient_seed: "secret-seed".to_string(),
+            change_seed: Some("secret-change".to_string()),
+        };
+        sec.zeroize();
+        assert!(sec.recipient_seed.is_empty());
+        assert!(sec.change_seed.as_ref().is_none_or(String::is_empty));
     }
 }

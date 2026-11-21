@@ -278,9 +278,9 @@ fn s05_f3_bundle_processor_caps_tickets_qcs_and_requires_container_sig_on_non_an
         Vec::new(),
         None,
         std::collections::BTreeMap::new(),
-        None,
+        std::collections::BTreeMap::new(),
         vec![dummy_ticket; 6],
-        None,
+        std::collections::BTreeMap::new(),
         Vec::new(),
         None,
         None,
@@ -301,9 +301,9 @@ fn s05_f3_bundle_processor_caps_tickets_qcs_and_requires_container_sig_on_non_an
         Vec::new(),
         None,
         std::collections::BTreeMap::new(),
-        None,
+        std::collections::BTreeMap::new(),
         Vec::new(),
-        None,
+        std::collections::BTreeMap::new(),
         Vec::new(),
         None,
         None,
@@ -789,4 +789,203 @@ fn s05_f7_l2_qc_verification_and_anchor_manifest_conflict_at_same_revision() {
         ),
         "expected SecurityViolation, got {err:?}"
     );
+}
+
+#[test]
+fn s05_q1_access_mode_gates_and_root_mig_sig_verification() {
+    let dir = TempDir::new().unwrap();
+    let pw = "s05-q1-master";
+    let pin = "s05-q1-pin";
+    let (mut alice, prof) =
+        setup_service_with_profile(&dir.path().join("alice"), &ACTORS.alice, "Alice", pw);
+
+    let (minuto_def, _) = &*human_money_core::test_utils::MINUTO_STANDARD;
+    let minuto_toml = toml::to_string(minuto_def).unwrap();
+    let srv_keys = [
+        SigningKey::from_bytes(&[81; 32]),
+        SigningKey::from_bytes(&[82; 32]),
+        SigningKey::from_bytes(&[83; 32]),
+    ];
+    let mig_sk = SigningKey::from_bytes(&[84; 32]);
+    let retain_q = encode_quarter(2035, 4).unwrap();
+    let servers = srv_keys
+        .iter()
+        .enumerate()
+        .map(|(i, sk)| ServerEntry {
+            write_url: format!("https://s{i}.example/sync.php"),
+            read_url: format!("https://s{i}.example/locks"),
+            admin_pub: sk.verifying_key().to_bytes(),
+            lock_pub: sk.verifying_key().to_bytes(),
+            nominated_by: if i == 0 {
+                NominatedBy::Creator
+            } else {
+                NominatedBy::Guarantor(0)
+            },
+        })
+        .collect();
+    let manifest = AnchorManifest {
+        revision: 1,
+        threshold: 2,
+        servers,
+        successors: vec![],
+        authority: AnchorAuthority {
+            creator_mig_pub: mig_sk.verifying_key().to_bytes(),
+            guarantor_mig_pubs: vec![SigningKey::from_bytes(&[85; 32]).verifying_key().to_bytes()],
+        },
+        migration_chain: vec![],
+        issued_at_ms: 1_760_000_000_000,
+        retain_until_quarter: retain_q,
+    };
+    let anchor_id = manifest.rev1_anchor_id().unwrap();
+    let tickets: Vec<GenesisTicket> = srv_keys
+        .iter()
+        .map(|sk| {
+            let mut t = GenesisTicket {
+                anchor_id,
+                retain_until_quarter: retain_q,
+                issued_at: 1_760_000_000,
+                lock_pub: sk.verifying_key().to_bytes(),
+                sig: [0; 64],
+            };
+            t.sig = sk.sign(&t.digest()).to_bytes();
+            t
+        })
+        .collect();
+
+    alice
+        .register_l2_anchor_template(manifest, tickets, Some(pw))
+        .unwrap();
+    let v = alice
+        .create_new_voucher(
+            &minuto_toml,
+            NewVoucherData {
+                nominal_value: ValueDefinition {
+                    amount: "50.00".into(),
+                    unit: minuto_def.immutable.blueprint.unit.clone(),
+                    ..Default::default()
+                },
+                layer2_anchor: Some(anchor_id),
+                ..Default::default()
+            },
+            Some(pw),
+        )
+        .unwrap();
+    let init_t_id = v.transactions[0].t_id.clone();
+    let local_id = alice
+        .with_wallet(|w| w.voucher_store.vouchers.keys().next().unwrap().clone())
+        .unwrap();
+
+    // Forged root_mig_sig against known AnchorManifest must be rejected fail-closed.
+    let err_forged = alice
+        .register_l2_root_mig_sig(&init_t_id, [0x99; 64], Some(pw))
+        .expect_err("forged root_mig_sig must be rejected when manifest is registered");
+    assert!(matches!(
+        err_forged,
+        Error::Validation(ValidationError::SecurityViolation(_))
+    ));
+
+    // Switch to ReceiveOnly secondary session.
+    alice
+        .enable_secondary_auth(pw, pin, SecondaryScope::ReceiveOnly)
+        .unwrap();
+    alice.logout();
+    let mode = alice
+        .login_with_secondary(&prof.folder_name, pin, false, "test-id".into())
+        .unwrap();
+    assert_eq!(mode, AccessMode::ReceiveOnly);
+
+    // register_l2_root_mig_sig requires Full access mode.
+    let err_ro_mig = alice
+        .register_l2_root_mig_sig(&init_t_id, [0x11; 64], Some(pin))
+        .expect_err("ReceiveOnly must block register_l2_root_mig_sig");
+    assert!(matches!(
+        err_ro_mig,
+        Error::App(AppError::InsufficientAccessMode { .. })
+    ));
+
+    // create_signing_request_bundle requires DailyPay (blocked under ReceiveOnly, allowed with master override).
+    let req_cfg =
+        ContainerConfig::TargetDid(ACTORS.bob.user_id.clone(), PrivacyMode::TrialDecryption);
+    let err_ro_req = alice
+        .create_signing_request_bundle(&local_id, req_cfg.clone(), Some(pin))
+        .expect_err("ReceiveOnly must block create_signing_request_bundle");
+    assert!(matches!(
+        err_ro_req,
+        Error::App(AppError::InsufficientAccessMode { .. })
+    ));
+    alice
+        .create_signing_request_bundle(&local_id, req_cfg, Some(pw))
+        .expect("master password override must allow create_signing_request_bundle");
+}
+
+#[test]
+fn s05_q3_secure_container_kek_binds_epk_and_recipient_transcript() {
+    let alice = test_identity("s05-q3-alice", None);
+    let bob = test_identity("s05-q3-bob", None);
+    let carol = test_identity("s05-q3-carol", None);
+
+    let honest = SecureContainer::seal(
+        &alice,
+        &ContainerConfig::TargetDid(bob.user_id.clone(), PrivacyMode::TrialDecryption),
+        b"payload",
+        PayloadType::VoucherForSigning,
+    )
+    .unwrap();
+    assert_eq!(honest.open(Some(&bob), None).unwrap(), b"payload");
+
+    // Re-wrap a CEK using Bob's DH secret + epk, but bind the HKDF info to Carol's x25519 pubkey:
+    // Bob's open() must NOT unwrap that slot (verifies recipient_x25519_pub transcript binding).
+    let protected_raw =
+        human_money_core::services::crypto::decode_base64(&honest.protected).unwrap();
+    let protected_json: serde_json::Value = serde_json::from_slice(&protected_raw).unwrap();
+    let epk_bytes: [u8; 32] =
+        human_money_core::services::crypto::decode_base64(protected_json["epk"].as_str().unwrap())
+            .unwrap()
+            .try_into()
+            .unwrap();
+    let bob_x_sk = human_money_core::services::crypto::ed25519_sk_to_x25519_sk(&bob.signing_key);
+    let shared = bob_x_sk.diffie_hellman(&x25519_dalek::PublicKey::from(epk_bytes));
+    let wrong_pub_x = ed25519_pub_to_x25519(&carol.public_key);
+
+    let mut mismatched_kek = [0u8; 32];
+    Hkdf::<Sha256>::new(None, shared.as_bytes())
+        .expand_multi_info(
+            &[
+                b"secure-container-kek-v2",
+                epk_bytes.as_slice(),
+                wrong_pub_x.as_bytes().as_slice(),
+            ],
+            &mut mismatched_kek,
+        )
+        .unwrap();
+    let cek = [0x42u8; 32];
+    let wrapped_cek = encrypt_data(&mismatched_kek, &cek).unwrap();
+    let (iv, ct, tag) =
+        encrypt_data_with_aad(&cek, b"tampered", honest.protected.as_bytes()).unwrap();
+
+    let mut crafted = SecureContainer {
+        protected: honest.protected.clone(),
+        unprotected: None,
+        recipients: vec![JweRecipient {
+            header: None,
+            encrypted_key: encode_base64(&wrapped_cek),
+        }],
+        iv: encode_base64(&iv),
+        ciphertext: encode_base64(&ct),
+        tag: encode_base64(&tag),
+        signature: String::new(),
+        et: EncryptionType::Asymmetric,
+        salt: None,
+        c: PayloadType::VoucherForSigning,
+        i: String::new(),
+    };
+    let canon = to_canonical_json(&crafted).unwrap();
+    crafted.i = get_hash(canon);
+    crafted.signature =
+        encode_base64(&sign_ed25519(&alice.signing_key, crafted.i.as_bytes()).to_bytes());
+
+    let err = crafted
+        .open(Some(&bob), None)
+        .expect_err("KEK bound to another recipient X25519 pubkey must not decrypt for Bob");
+    assert!(matches!(err, VoucherCoreError::NotAnIntendedRecipient));
 }

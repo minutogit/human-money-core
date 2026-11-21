@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use super::{AuthMethod, StorageError};
 use crate::services::crypto;
 use crate::storage::file_storage::{EncryptedStorageContainer, FileStorage};
+use crate::storage::key_manager::derive_file_subkey;
 
 // ---------------------------------------------------------------------------
 // Generic encrypted payload helpers
@@ -32,6 +33,8 @@ where
     T: for<'de> Deserialize<'de>,
 {
     let file_key = storage.get_master_key_from_auth(auth)?;
+    let rel_str = relative_path.as_ref().to_string_lossy();
+    let subkey = derive_file_subkey(&file_key, &rel_str);
     let abs_path = storage.user_storage_path.join(relative_path.as_ref());
     let Some(container_bytes) = crate::storage::file_storage::read_file_if_exists(&abs_path)?
     else {
@@ -40,7 +43,7 @@ where
     let container: EncryptedStorageContainer = serde_json::from_slice(&container_bytes)
         .map_err(|e| StorageError::InvalidFormat(e.to_string()))?;
     let plain = zeroize::Zeroizing::new(
-        crypto::decrypt_data(&file_key, &container.encrypted_store_payload).map_err(|e| {
+        crypto::decrypt_data(&subkey, &container.encrypted_store_payload).map_err(|e| {
             StorageError::InvalidFormat(format!(
                 "Failed to decrypt {}: {}",
                 relative_path.as_ref().display(),
@@ -66,11 +69,13 @@ where
     T: Serialize,
 {
     let file_key = storage.get_master_key_from_auth(auth)?;
+    let rel_str = relative_path.as_ref().to_string_lossy();
+    let subkey = derive_file_subkey(&file_key, &rel_str);
     let plain = zeroize::Zeroizing::new(
         serde_json::to_vec(value).map_err(|e| StorageError::InvalidFormat(e.to_string()))?,
     );
     let encrypted =
-        crypto::encrypt_data(&file_key, &plain).map_err(|e| StorageError::EncryptionFailed {
+        crypto::encrypt_data(&subkey, &plain).map_err(|e| StorageError::EncryptionFailed {
             reason: e.to_string(),
         })?;
     let container = EncryptedStorageContainer {

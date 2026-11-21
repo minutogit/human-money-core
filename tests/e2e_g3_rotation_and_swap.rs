@@ -1508,6 +1508,7 @@ async fn g3_06_total_quorum_death_dead_quorum_swap_deepest_chain_sst_exposure_an
                 bob_id.clone(),
                 human_money_core::models::secure_container::PrivacyMode::TrialDecryption,
             ),
+            Some(pw),
         )
         .unwrap();
     let opened_req = bob_g

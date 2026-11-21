@@ -515,14 +515,17 @@ fn execute_step(
                 let creator_actor = get_or_unlock_actor(actors, known_actors, ctx, &creator)?;
                 let req_config =
                     ContainerConfig::TargetDid(signer_user_id, PrivacyMode::TrialDecryption);
-                match creator_actor
-                    .app
-                    .create_signing_request_bundle(&local_id, req_config)
-                {
+                match creator_actor.app.create_signing_request_bundle(
+                    &local_id,
+                    req_config,
+                    Some(&creator_actor.password),
+                ) {
                     Ok(b) => b,
-                    Err(_) => creator_actor
-                        .app
-                        .create_signing_request_bundle(&local_id, ContainerConfig::Cleartext)?,
+                    Err(_) => creator_actor.app.create_signing_request_bundle(
+                        &local_id,
+                        ContainerConfig::Cleartext,
+                        Some(&creator_actor.password),
+                    )?,
                 }
             };
 

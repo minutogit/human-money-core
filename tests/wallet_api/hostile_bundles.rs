@@ -234,13 +234,11 @@ fn test_rejection_of_inconsistent_split_math() {
     tx2.sender_remaining_amount = Some("80.00".to_string()); // Wrong remaining amount
 
     // NEW: Attach a valid Privacy Guard so ingest check passes
-    let payload = human_money_core::models::voucher::RecipientPayload {
-        sender_permanent_did: identity_sender.user_id.clone(),
-        target_prefix: id_recipient.split(':').next().unwrap_or("").to_string(),
-        timestamp: 1625097600,
-        next_key_seed: "test".to_string(),
-        ..Default::default()
-    };
+    let mut payload = human_money_core::models::voucher::RecipientPayload::default();
+    payload.sender_permanent_did = identity_sender.user_id.clone();
+    payload.target_prefix = id_recipient.split(':').next().unwrap_or("").to_string();
+    payload.timestamp = 1625097600;
+    payload.next_key_seed = "test".to_string();
     let payload_bytes = serde_json::to_vec(&payload).unwrap();
     let recipient_pubkey =
         human_money_core::services::crypto::get_pubkey_from_user_id(&id_recipient).unwrap();
