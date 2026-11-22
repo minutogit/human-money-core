@@ -66,18 +66,12 @@ pub struct Wallet {
 }
 
 impl Wallet {
-    // METHODS FOR lifecycle.rs WERE MOVED
-    // - new_from_mnemonic
-    // - load
-    // - save
-    // - reset_password
-    // - create_new_voucher
-
-    // METHODS FOR transaction_handler.rs WERE MOVED
-    // - create_and_encrypt_transaction_bundle
-    // - process_encrypted_transaction_bundle
-    // - _execute_single_transfer
-    // - execute_multi_transfer_and_bundle
+    // Wallet methods are organized across focused submodules:
+    // - `lifecycle`: wallet creation, loading, persistence, password changes, voucher creation
+    // - `transactions`: transfer execution, bundle processing, guarantor claims, detached signatures
+    // - `reconciliation`: Tier-2 Sync Lock state and historical hop reconciliation
+    // - `conflicts`: double-spend proof storage, offline conflict resolution, 30/70 gossip
+    // - `queries`: read-only balance, summary, and search helpers
 }
 
 mod l2_intents;

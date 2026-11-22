@@ -257,7 +257,6 @@ impl AppService {
                 let mut verified_conflict: Option<(
                     crate::models::voucher::Transaction,
                     crate::models::conflict::TransactionFingerprint,
-                    bool,
                 )> = None;
                 if let Some(comp) = conflicting_entry
                     && let Some(inst) = &resolved_inst_opt
@@ -285,8 +284,7 @@ impl AppService {
                             "competing LockEntry failed proof verification",
                         ));
                     };
-                    let is_upstream_hop = comp.slot != target_entry.slot;
-                    verified_conflict = Some((hop_tx, competing_fp, is_upstream_hop));
+                    verified_conflict = Some((hop_tx, competing_fp));
                 }
                 let observed_child = bs58::encode(conf_r.child_lock).into_string();
                 let res = IntentTerminalResolution::Conflicted {
@@ -332,57 +330,24 @@ impl AppService {
                         },
                     );
                 }
-                if let Some((hop_tx, competing_fp, is_upstream_hop)) = verified_conflict
+                if let Some((hop_tx, competing_fp)) = verified_conflict
                     && let Some(inst) = &resolved_inst_opt
                 {
-                    if is_upstream_hop {
-                        let local_fp = match crate::services::conflict_manager::create_fingerprint_for_transaction(
+                    let local_fp =
+                        match crate::services::conflict_manager::create_fingerprint_for_transaction(
                             &hop_tx,
                             &inst.voucher,
                         ) {
                             Ok(fp) => fp,
                             Err(e) => return TransactionOutcome::Rollback(e),
                         };
-                        wallet.apply_l2_upstream_conflict_and_quarantine(
-                            local_fp,
-                            competing_fp,
-                            &hop_tx,
-                            &inst.voucher,
-                            identity,
-                        );
-                    } else {
-                        let ds_tag_str = competing_fp.ds_tag.clone();
-                        let _ = wallet.admit_foreign_fingerprint(competing_fp);
-                        let sibling_ids: Vec<String> = wallet
-                            .voucher_store
-                            .vouchers
-                            .iter()
-                            .filter(|(_, v)| {
-                                !matches!(
-                                    v.status,
-                                    crate::wallet::instance::VoucherStatus::Quarantined { .. }
-                                ) && v.voucher.transactions.iter().any(|tx| {
-                                    tx.t_id == hop_tx.t_id
-                                        || tx
-                                            .trap_data
-                                            .as_ref()
-                                            .is_some_and(|td| td.ds_tag == ds_tag_str)
-                                })
-                            })
-                            .map(|(lid, _)| lid.clone())
-                            .collect();
-                        for lid in sibling_ids {
-                            wallet.update_voucher_status(
-                                &lid,
-                                crate::wallet::instance::VoucherStatus::Quarantined {
-                                    reason: format!(
-                                        "Sync Lock ConflictSeen observed competing lock {}",
-                                        observed_child
-                                    ),
-                                },
-                            );
-                        }
-                    }
+                    wallet.apply_l2_upstream_conflict_and_quarantine(
+                        local_fp,
+                        competing_fp,
+                        &hop_tx,
+                        &inst.voucher,
+                        identity,
+                    );
                 }
                 return TransactionOutcome::Commit((Some(res), None));
             }

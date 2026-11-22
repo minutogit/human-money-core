@@ -22,7 +22,9 @@ pub const MAX_VOUCHERS_PER_BUNDLE: usize = 32;
 pub const MAX_FINGERPRINTS_PER_VOUCHER: usize = 10;
 pub const MAX_QUARANTINE_PAIRS_PER_VOUCHER: usize = 3;
 pub const MAX_GENESIS_TICKETS_PER_BUNDLE: usize = humoco_proto::MAX_COMMITTEE_SIZE;
-pub const MAX_QUORUM_CERTIFICATES_PER_BUNDLE: usize = 256;
+pub const MAX_QUORUM_CERTIFICATES_PER_VOUCHER: usize = crate::models::voucher::MAX_PATH_DEPTH + 1;
+pub const MAX_QUORUM_CERTIFICATES_PER_BUNDLE: usize =
+    MAX_VOUCHERS_PER_BUNDLE * MAX_QUORUM_CERTIFICATES_PER_VOUCHER;
 pub const MAX_WOT_SYNC_BYTES: usize = 65_536; // 64 KiB
 pub const MAX_CONTACT_CARD_JSON_BYTES: usize = 8192; // 8 KiB
 
@@ -166,7 +168,7 @@ pub fn create_and_encrypt_bundle_with_sync_locks(
     if anchor_manifests.len() > MAX_VOUCHERS_PER_BUNDLE
         || root_mig_sigs.len() > MAX_VOUCHERS_PER_BUNDLE
         || genesis_tickets.len() > anchor_manifests.len().max(1) * MAX_GENESIS_TICKETS_PER_BUNDLE
-        || quorum_certificates.len() > MAX_QUORUM_CERTIFICATES_PER_BUNDLE
+        || quorum_certificates.len() > vouchers.len().max(1) * MAX_QUORUM_CERTIFICATES_PER_VOUCHER
     {
         return Err(VoucherCoreError::Validation(
             ValidationError::InvalidL2Proof,
@@ -376,7 +378,8 @@ pub fn open_and_verify_bundle(
         || bundle.root_mig_sigs.len() > MAX_VOUCHERS_PER_BUNDLE
         || bundle.genesis_tickets.len()
             > bundle.anchor_manifests.len().max(1) * MAX_GENESIS_TICKETS_PER_BUNDLE
-        || bundle.quorum_certificates.len() > MAX_QUORUM_CERTIFICATES_PER_BUNDLE
+        || bundle.quorum_certificates.len()
+            > bundle.vouchers.len().max(1) * MAX_QUORUM_CERTIFICATES_PER_VOUCHER
     {
         return Err(VoucherCoreError::Validation(
             ValidationError::InvalidL2Proof,

@@ -368,13 +368,14 @@ impl ValidationPipeline {
                 let bypass_missing_anchor = false;
 
                 if let Some(expected_recv_hash) = last_tx.receiver_ephemeral_pub_hash.as_deref() {
-                    let seed_arr = crate::services::crypto::decode_bs58_fixed::<32>(
-                        &payload.next_key_seed,
-                        "next_key_seed",
-                    )?;
+                    let seed_arr =
+                        zeroize::Zeroizing::new(crate::services::crypto::decode_bs58_fixed::<32>(
+                            &payload.next_key_seed,
+                            "next_key_seed",
+                        )?);
                     let mut matched = false;
-                    if let Ok((_, p_eph, _)) = crate::services::crypto::derive_stealth_secret_key(
-                        &identity.signing_key,
+                    if let Ok(p_eph) = crate::services::crypto::derive_stealth_ephemeral_point(
+                        &identity.public_key,
                         &seed_arr,
                     ) {
                         let candidate_hash =

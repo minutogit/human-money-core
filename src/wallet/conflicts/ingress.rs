@@ -1202,7 +1202,6 @@ impl Wallet {
             }
         }
         for source in [
-            &self.own_fingerprints.active_fingerprints,
             &self.own_fingerprints.history,
             &self.known_fingerprints.local_history,
         ] {

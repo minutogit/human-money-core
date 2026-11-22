@@ -120,6 +120,57 @@ impl Wallet {
         })
     }
 
+    fn verify_confirmed_empty_slot(
+        &self,
+        voucher: &crate::models::voucher::Voucher,
+        responded_404: usize,
+        total_servers: usize,
+        threshold: u16,
+        anchor_manifest: Option<&AnchorManifest>,
+        allow_historical_committee: bool,
+    ) -> Result<(), String> {
+        ObservedSlotState::verify_quorum_404_coverage(responded_404, total_servers, threshold)?;
+
+        let Some(anchor_id) = voucher.layer2_anchor else {
+            return Err("offline N=0 voucher cannot reconcile Sync Lock entry".to_string());
+        };
+        let anchor_hex = hex::encode(anchor_id);
+        let manifest = anchor_manifest
+            .or_else(|| self.profile.l2_anchor_manifests.get(&anchor_hex))
+            .ok_or_else(|| {
+                "missing AnchorManifest for anchored voucher ConfirmedEmpty verification"
+                    .to_string()
+            })?;
+
+        if let Err(err) = manifest.verify_anchor_id(&anchor_id) {
+            return Err(format!("invalid AnchorManifest for voucher anchor: {err}"));
+        }
+
+        if allow_historical_committee {
+            let committees = manifest
+                .verified_committees()
+                .map_err(|err| format!("invalid AnchorManifest committees: {err}"))?;
+            if !committees
+                .iter()
+                .any(|c| c.members.len() == total_servers && u16::from(c.threshold) == threshold)
+            {
+                return Err(format!(
+                    "ConfirmedEmpty geometry ({total_servers}, threshold {threshold}) matches no verified committee in AnchorManifest"
+                ));
+            }
+        } else if total_servers != manifest.servers.len()
+            || threshold != u16::from(manifest.threshold)
+        {
+            return Err(format!(
+                "ConfirmedEmpty geometry ({total_servers}, threshold {threshold}) does not match AnchorManifest ({}, threshold {})",
+                manifest.servers.len(),
+                manifest.threshold
+            ));
+        }
+
+        Ok(())
+    }
+
     /// Reconciles an individual voucher's status against an observed Sync Lock slot state
     /// read from the voucher's next outgoing spend slot.
     pub fn reconcile_voucher_state(
@@ -145,10 +196,13 @@ impl Wallet {
                 responded_404,
                 total_servers,
                 threshold,
-            } => match ObservedSlotState::verify_quorum_404_coverage(
+            } => match self.verify_confirmed_empty_slot(
+                &instance.voucher,
                 responded_404,
                 total_servers,
                 threshold,
+                anchor_manifest,
+                false,
             ) {
                 Ok(()) => Ok(VoucherReconciliationResult::UnspentSafe),
                 Err(reason) => Ok(VoucherReconciliationResult::Inconclusive { reason }),
@@ -221,47 +275,11 @@ impl Wallet {
 
     /// Reconciles a historical hop (`hop_index < voucher.transactions.len()`) against an observed
     /// Sync Lock slot state from its committee. If a valid competing `child_lock` is found on
-    /// that slot, quarantines the voucher and returns `ConflictDetected`.
+    /// that slot, quarantines affected local vouchers, records upstream double-spend proof + gossip
+    /// (unless it is an own-slot collision), and returns `ConflictDetected`.
     pub fn reconcile_voucher_hop_entry(
         &mut self,
-        voucher_id_or_local_id: &str,
-        hop_index: usize,
-        observed_slot: ObservedSlotState<'_>,
-        anchor_manifest: Option<&AnchorManifest>,
-        pow_base_bits: u32,
-    ) -> Result<VoucherReconciliationResult, VoucherCoreError> {
-        self.reconcile_voucher_hop_entry_inner(
-            None,
-            voucher_id_or_local_id,
-            hop_index,
-            observed_slot,
-            anchor_manifest,
-            pow_base_bits,
-        )
-    }
-
-    pub(crate) fn reconcile_voucher_hop_entry_with_identity(
-        &mut self,
         identity: &UserIdentity,
-        voucher_id_or_local_id: &str,
-        hop_index: usize,
-        observed_slot: ObservedSlotState<'_>,
-        anchor_manifest: Option<&AnchorManifest>,
-        pow_base_bits: u32,
-    ) -> Result<VoucherReconciliationResult, VoucherCoreError> {
-        self.reconcile_voucher_hop_entry_inner(
-            Some(identity),
-            voucher_id_or_local_id,
-            hop_index,
-            observed_slot,
-            anchor_manifest,
-            pow_base_bits,
-        )
-    }
-
-    fn reconcile_voucher_hop_entry_inner(
-        &mut self,
-        identity: Option<&UserIdentity>,
         voucher_id_or_local_id: &str,
         hop_index: usize,
         observed_slot: ObservedSlotState<'_>,
@@ -284,10 +302,13 @@ impl Wallet {
                 total_servers,
                 threshold,
             } => {
-                return match ObservedSlotState::verify_quorum_404_coverage(
+                return match self.verify_confirmed_empty_slot(
+                    &instance.voucher,
                     responded_404,
                     total_servers,
                     threshold,
+                    anchor_manifest,
+                    true,
                 ) {
                     Ok(()) => Ok(VoucherReconciliationResult::UnspentSafe),
                     Err(reason) => Ok(VoucherReconciliationResult::Inconclusive { reason }),
@@ -345,45 +366,32 @@ impl Wallet {
         let local_hop_t_id =
             crate::services::crypto::decode_bs58_fixed::<32>(&hop_tx.t_id, "hop_tx.t_id")?;
         if entry.child_lock != local_hop_t_id {
-            if let Some(id) = identity {
-                let competing_fp = l2_gateway::verify_competing_entry_and_build_fingerprint(
-                    &anchor_id,
-                    &ds_tag_bytes,
-                    entry,
-                    &instance.voucher,
-                    creator_mig_pub.as_ref(),
-                    pow_base_bits,
-                )?;
-                let local_fp =
-                    crate::services::conflict_manager::create_fingerprint_for_transaction(
-                        &hop_tx,
-                        &instance.voucher,
-                    )?;
-                let is_own_hop = self.own_fingerprints.history.contains_key(&local_fp.ds_tag)
-                    || self
-                        .own_fingerprints
-                        .active_fingerprints
-                        .contains_key(&local_fp.ds_tag);
-                if is_own_hop {
-                    let _ = self.admit_foreign_fingerprint(competing_fp);
-                    self.update_voucher_status(
-                        &local_id,
-                        VoucherStatus::Quarantined {
-                            reason: format!(
-                                "Upstream double-spend detected via Sync Lock entry at hop {hop_index}"
-                            ),
-                        },
-                    );
-                } else {
-                    self.apply_l2_upstream_conflict_and_quarantine(
-                        local_fp,
-                        competing_fp,
-                        &hop_tx,
-                        &instance.voucher,
-                        id,
-                    );
-                }
-            } else {
+            let competing_fp = l2_gateway::verify_competing_entry_and_build_fingerprint(
+                &anchor_id,
+                &ds_tag_bytes,
+                entry,
+                &instance.voucher,
+                creator_mig_pub.as_ref(),
+                pow_base_bits,
+            )?;
+            let local_fp = crate::services::conflict_manager::create_fingerprint_for_transaction(
+                &hop_tx,
+                &instance.voucher,
+            )?;
+            self.apply_l2_upstream_conflict_and_quarantine(
+                local_fp,
+                competing_fp,
+                &hop_tx,
+                &instance.voucher,
+                identity,
+            );
+            if !matches!(
+                self.voucher_store
+                    .vouchers
+                    .get(&local_id)
+                    .map(|v| &v.status),
+                Some(VoucherStatus::Quarantined { .. })
+            ) {
                 self.update_voucher_status(
                     &local_id,
                     VoucherStatus::Quarantined {

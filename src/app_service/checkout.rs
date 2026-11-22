@@ -163,6 +163,7 @@ impl AppService {
         now_ms: u64,
         password: Option<&str>,
     ) -> Result<CheckoutChallengeContext, Error> {
+        self.require_access_mode(crate::storage::AccessMode::ReceiveOnly, password)?;
         if purchase_id.is_empty()
             || purchase_id.len() > 128
             || bundle_data.len() > crate::services::bundle_processor::MAX_CONTAINER_BYTES
@@ -386,6 +387,7 @@ impl AppService {
         ),
         Error,
     > {
+        self.require_access_mode(crate::storage::AccessMode::ReceiveOnly, password)?;
         let context = self.begin_checkout_purchase(purchase_id, bundle_data, now_ms, password)?;
         let bundle = self.with_unlocked_ref(|_wallet, identity, _storage| {
             bundle_processor::open_and_verify_bundle(identity, bundle_data)
@@ -475,6 +477,7 @@ impl AppService {
             &crate::wallet::Wallet,
         ) -> Result<Vec<(String, Vec<u8>)>, Error>,
     {
+        self.require_access_mode(crate::storage::AccessMode::ReceiveOnly, password)?;
         if bundle_data.len() > crate::services::bundle_processor::MAX_CONTAINER_BYTES {
             return Err(invalid("purchase bundle too large"));
         }

@@ -54,15 +54,6 @@ impl LocalIntegrityRecord {
         })
     }
 
-    /// Alias for `create_record`.
-    pub fn create_integrity_record(
-        identity: &UserIdentity,
-        current_seal: &WalletSeal,
-        item_hashes: HashMap<String, String>,
-    ) -> Result<Self, VoucherCoreError> {
-        Self::create_record(identity, current_seal, item_hashes)
-    }
-
     /// Verifies an Integrity Record and creates an integrity report.
     pub fn verify(
         &self,
@@ -134,16 +125,6 @@ impl LocalIntegrityRecord {
                 Ok(IntegrityReport::UnknownItems(unknown))
             }
         }
-    }
-
-    /// Alias for `verify`.
-    pub fn verify_integrity(
-        &self,
-        current_seal: &WalletSeal,
-        actual_item_hashes: HashMap<String, String>,
-        expected_pubkey_user_id: &str,
-    ) -> Result<IntegrityReport, VoucherCoreError> {
-        self.verify(current_seal, actual_item_hashes, expected_pubkey_user_id)
     }
 }
 

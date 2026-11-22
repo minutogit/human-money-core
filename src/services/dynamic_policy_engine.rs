@@ -39,9 +39,9 @@ const MAX_RULE_NESTING_DEPTH: usize = 8;
 const MAX_AST_RECURSION_DEPTH: usize = 64;
 
 /// Maximum total comprehension iterations per rule evaluation.
-/// Real-world standards comprehend over tiny lists (signature roles);
-/// 1_000 is far above any legitimate use while capping quadratic blowup.
-const MAX_COMPREHENSION_ITERATIONS: usize = 1_000;
+/// Comfortably covers a full-depth voucher chain (`MAX_PATH_DEPTH + 1 = 257`)
+/// while capping quadratic blowup on maliciously nested lists.
+const MAX_COMPREHENSION_ITERATIONS: usize = 512;
 
 /// Maximum characters accepted for a regex pattern in CEL `matches` (ReDoS prevention).
 const MAX_REGEX_PATTERN_CHARS: usize = 128;
@@ -95,28 +95,40 @@ impl<'a> AstEnv<'a> {
 pub struct DynamicPolicyEngine;
 
 impl DynamicPolicyEngine {
+    /// Checks static expression budgets, compiles & parses `expression` while shielding callers
+    /// from internal `antlr4rust`/`cel-parser` panics on malformed tokens, and validates the AST.
+    fn compile_and_validate_ast(
+        expression: &str,
+    ) -> Result<(Program, cel_parser::Expression), PolicyEngineError> {
+        Self::check_expression_budget(expression)?;
+
+        let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let program = Program::compile(expression)
+                .map_err(|e| PolicyEngineError::CompilationError(format!("{:?}", e)))?;
+            let ast = cel_parser::Parser::new()
+                .parse(expression)
+                .map_err(|e| PolicyEngineError::CompilationError(format!("{:?}", e)))?;
+            Ok::<_, PolicyEngineError>((program, ast))
+        }))
+        .map_err(|_| {
+            PolicyEngineError::CompilationError(
+                "CEL parser aborted on malformed syntax or invalid tokens".into(),
+            )
+        })??;
+
+        // S03-F3: statically validate the entire AST (including short-circuited
+        // branches) before execution so unsupported syntax/types cannot hide
+        // behind dead branches.
+        Self::validate_ast_static(&parsed.1, 0)?;
+        Ok(parsed)
+    }
+
     /// Evaluates a single CEL expression against the provided voucher JSON state.
     pub fn evaluate_rule(
         expression: &str,
         voucher_state: &JsonValue,
     ) -> Result<bool, PolicyEngineError> {
-        // AUDIT-M03-005: static budget check BEFORE any parsing — the
-        // third-party parser aborts the process on deeply nested input, so it
-        // must never see unbounded expressions.
-        Self::check_expression_budget(expression)?;
-
-        let program = Program::compile(expression)
-            .map_err(|e| PolicyEngineError::CompilationError(format!("{:?}", e)))?;
-
-        // Parse AST with cel_parser to perform static validation and fail-closed parity evaluation
-        let ast = cel_parser::Parser::new()
-            .parse(expression)
-            .map_err(|e| PolicyEngineError::CompilationError(format!("{:?}", e)))?;
-
-        // S03-F3: statically validate the entire AST (including short-circuited
-        // branches) before execution so unsupported syntax/types cannot hide
-        // behind dead branches.
-        Self::validate_ast_static(&ast, 0)?;
+        let (program, ast) = Self::compile_and_validate_ast(expression)?;
 
         let env = AstEnv::Root {
             voucher: voucher_state,
@@ -159,13 +171,7 @@ impl DynamicPolicyEngine {
     /// Validates CEL syntax and enforces the static expression length, nesting,
     /// and AST recursion/construct budgets before invoking `cel_interpreter::Program::compile`.
     pub fn validate_cel_syntax(expression: &str) -> Result<(), PolicyEngineError> {
-        Self::check_expression_budget(expression)?;
-        Program::compile(expression)
-            .map_err(|e| PolicyEngineError::CompilationError(e.to_string()))?;
-        let ast = cel_parser::Parser::new()
-            .parse(expression)
-            .map_err(|e| PolicyEngineError::CompilationError(format!("{:?}", e)))?;
-        Self::validate_ast_static(&ast, 0)
+        Self::compile_and_validate_ast(expression).map(|_| ())
     }
 
     fn scan_cel_string(

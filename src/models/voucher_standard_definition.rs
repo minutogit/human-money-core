@@ -333,15 +333,32 @@ impl VoucherStandardDefinition {
     }
 
     /// Validates structural bounds and numeric invariants of the standard definition,
-    /// including a strictly canonical `issuer_id`.
+    /// including a strictly canonical `issuer_id` and non-empty UUID / custom rules.
     pub fn validate_invariants(&self) -> Result<(), VoucherCoreError> {
         // Authoritative issuer identity must always be present and strictly canonical.
         ValidatedUserId::parse_exact(&self.immutable.identity.issuer_id)?;
+        if self.immutable.identity.uuid.trim().is_empty() {
+            return Err(VoucherCoreError::Standard(
+                StandardDefinitionError::InvalidFormat(
+                    "standard uuid must not be empty".to_string(),
+                ),
+            ));
+        }
+        for (rule_id, rule) in &self.immutable.custom_rules {
+            if rule.expression.trim().is_empty() {
+                return Err(VoucherCoreError::Standard(
+                    StandardDefinitionError::InvalidFormat(format!(
+                        "custom_rules entry '{}' expression must not be empty",
+                        rule_id
+                    )),
+                ));
+            }
+        }
         self.validate_draft_invariants()
     }
 
     /// Validates structural bounds and numeric invariants of an unsigned draft standard
-    /// definition without requiring `issuer_id` to already be signed/bound.
+    /// definition without requiring `issuer_id` or `uuid` to already be populated.
     pub fn validate_draft_invariants(&self) -> Result<(), VoucherCoreError> {
         // Fail-Fast validation for amount_decimal_places (AUDIT-W5-HARDEN)
         if self.immutable.features.amount_decimal_places > 18 {
@@ -353,13 +370,45 @@ impl VoucherStandardDefinition {
             ));
         }
 
-        // Fail-Fast validation for standard UUID delimiter injection (AUDIT-W5-HARDEN)
-        if self.immutable.identity.uuid.contains("::") {
+        // Fail-Fast validation for standard UUID delimiter/whitespace injection (AUDIT-W5-HARDEN / P1-OP-09)
+        let uuid = &self.immutable.identity.uuid;
+        if uuid.contains("::") {
             return Err(VoucherCoreError::Standard(
                 StandardDefinitionError::InvalidFormat(
                     "standard uuid must not contain '::'".to_string(),
                 ),
             ));
+        }
+        if !uuid.is_empty()
+            && (uuid.trim() != uuid || uuid.chars().any(|c| c.is_whitespace() || c.is_control()))
+        {
+            return Err(VoucherCoreError::Standard(
+                StandardDefinitionError::InvalidFormat(
+                    "standard uuid must not contain whitespace or control characters".to_string(),
+                ),
+            ));
+        }
+
+        // Fail-Fast validation for custom_rules CEL syntax on non-empty expressions
+        for (rule_id, rule) in &self.immutable.custom_rules {
+            if rule_id.trim().is_empty() {
+                return Err(VoucherCoreError::Standard(
+                    StandardDefinitionError::InvalidFormat(
+                        "custom_rules identifier must not be empty".to_string(),
+                    ),
+                ));
+            }
+            if !rule.expression.trim().is_empty() {
+                crate::services::dynamic_policy_engine::DynamicPolicyEngine::validate_cel_syntax(
+                    &rule.expression,
+                )
+                .map_err(|e| {
+                    VoucherCoreError::Standard(StandardDefinitionError::InvalidFormat(format!(
+                        "invalid CEL syntax in custom rule '{}': {:?}",
+                        rule_id, e
+                    )))
+                })?;
+            }
         }
 
         // Fail-Fast validation for min_transfer_amount (AUDIT-WC-EABA-02)

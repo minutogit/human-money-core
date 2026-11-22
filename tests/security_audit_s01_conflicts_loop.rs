@@ -1028,8 +1028,7 @@ fn s01_f6_expired_foreign_fingerprint_must_not_wipe_non_expired_own_or_local_his
 }
 
 #[test]
-fn s01_f7_rebuild_derived_stores_populates_active_fingerprints_local_history_and_purges_forged_foreign()
- {
+fn s01_f7_rebuild_derived_stores_populates_own_history_local_history_and_purges_forged_foreign() {
     let alice = &ACTORS.alice.identity;
     let mut wallet = setup_in_memory_wallet(alice);
     add_voucher_to_wallet(&mut wallet, alice, "100", &FREETALER_STANDARD.0, true).unwrap();
@@ -1058,8 +1057,8 @@ fn s01_f7_rebuild_derived_stores_populates_active_fingerprints_local_history_and
     wallet.rebuild_derived_stores().unwrap();
 
     assert!(
-        !wallet.own_fingerprints.active_fingerprints.is_empty(),
-        "S01-F7: rebuild_derived_stores must populate own_fingerprints.active_fingerprints for Active vouchers"
+        !wallet.own_fingerprints.history.is_empty(),
+        "S01-F7: rebuild_derived_stores must populate own_fingerprints.history for Active vouchers"
     );
     assert!(
         !wallet.known_fingerprints.local_history.is_empty(),

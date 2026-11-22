@@ -103,9 +103,7 @@ pub(crate) fn get_all_item_hashes(
         }
 
         // Ignore seal files (these are already logically protected via the seal_hash in the IntegrityRecord)
-        if name_str == crate::storage::file_storage::SEAL_FILE_NAME
-            || (name_str.starts_with("seal_") && name_str.ends_with(".json"))
-        {
+        if name_str == crate::storage::file_storage::SEAL_FILE_NAME {
             continue;
         }
 

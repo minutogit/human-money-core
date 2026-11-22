@@ -102,13 +102,9 @@ pub struct KnownFingerprints {
 /// essential for reliably preventing accidental double-spending.
 #[derive(Serialize, Deserialize, Debug, Default, Clone)]
 pub struct OwnFingerprints {
-    /// **Active (ephemeral):** Fingerprints of spendable transactions. Used for
-    /// fast in-memory checks before creating a new transaction.
-    #[serde(default)]
-    pub active_fingerprints: HashMap<String, Vec<TransactionFingerprint>>,
     /// **History (persistent):** A complete and immutable history
     /// of all fingerprints of transactions where the user was the sender.
-    /// This is the critical component for backups and conflict verification.
+    /// This is the critical component for spend guards, backups, and conflict verification.
     #[serde(default)]
     pub history: HashMap<String, Vec<TransactionFingerprint>>,
 }

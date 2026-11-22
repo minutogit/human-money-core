@@ -422,24 +422,17 @@ impl AppService {
                     }
                 }
 
-                // Load existing seal to advance nonce and chain
+                // Load existing seal and initiate a fresh recovery epoch (`epoch + 1`) so
+                // reconciled rollback states are unmistakably separated from normal epochs.
                 let record_opt = storage.load_seal(auth)?;
-                let (epoch, next_nonce, prev_hash) = match &record_opt {
-                    Some(r) => {
-                        let ep = r.seal.payload.epoch as u64;
-                        let target_nonce = match remote_nonce {
-                            Some(n) => n,
-                            None => r.seal.payload.tx_nonce.checked_add(1).ok_or_else(|| {
-                                Error::Storage(crate::StorageError::IntegrityViolation(
-                                    "WalletSeal tx_nonce overflow during reconciliation"
-                                        .to_string(),
-                                ))
-                            })?,
-                        };
-                        let h = r.seal.compute_hash()?;
-                        (ep, target_nonce, h)
-                    }
-                    None => (0, remote_nonce.unwrap_or(0), "".to_string()),
+                let next_nonce = remote_nonce.unwrap_or(0);
+                let next_epoch = match &record_opt {
+                    Some(r) => u64::from(r.seal.payload.epoch.checked_add(1).ok_or_else(|| {
+                        Error::Storage(crate::StorageError::IntegrityViolation(
+                            "WalletSeal epoch overflow during reconciliation".to_string(),
+                        ))
+                    })?),
+                    None => 1,
                 };
 
                 let merkle_root = crate::models::seal::calculate_voucher_merkle_root(
@@ -450,51 +443,25 @@ impl AppService {
                 )?;
                 let consolidated_hash =
                     crate::storage::seal_service::SealService::calculate_comprehensive_state_hash(
-                        epoch,
+                        next_epoch,
                         next_nonce,
                         &merkle_root,
                         &of_hash,
                     );
 
-                // Create updated seal matching L2 reality
-                let (updated_seal, mut recent_seal_hashes) = match record_opt {
-                    Some(record) => {
-                        let mut s = record.seal.clone();
-                        s.payload.tx_nonce = next_nonce;
-                        s.payload.state_hash = consolidated_hash.clone();
-                        s.payload.timestamp = crate::services::utils::get_current_timestamp();
-                        s.payload.prev_seal_hash = prev_hash;
-                        // Re-sign with updated payload
-                        let canonical = crate::services::utils::to_canonical_json(&s.payload)?;
-                        let hash = crate::services::crypto::get_hash(canonical.as_bytes());
-                        let sig = crate::services::crypto::sign_ed25519(
-                            &identity.signing_key,
-                            hash.as_bytes(),
-                        );
-                        s.signature = bs58::encode(sig.to_bytes()).into_string();
-                        (s, record.recent_seal_hashes)
-                    }
-                    None => {
-                        let mut s = crate::models::seal::WalletSeal::create_initial(
-                            &identity.user_id,
-                            identity,
-                            &consolidated_hash,
-                            &temp_wallet.local_instance_id,
-                        )?;
-                        if s.payload.tx_nonce != next_nonce {
-                            s.payload.tx_nonce = next_nonce;
-                            let canonical = crate::services::utils::to_canonical_json(&s.payload)?;
-                            let hash = crate::services::crypto::get_hash(canonical.as_bytes());
-                            let sig = crate::services::crypto::sign_ed25519(
-                                &identity.signing_key,
-                                hash.as_bytes(),
-                            );
-                            s.signature = bs58::encode(sig.to_bytes()).into_string();
-                        }
-                        (s, Vec::new())
-                    }
-                };
+                let updated_seal = WalletSeal::recover_epoch_with_nonce(
+                    record_opt.as_ref().map(|r| &r.seal),
+                    &identity.user_id,
+                    identity,
+                    &consolidated_hash,
+                    &temp_wallet.local_instance_id,
+                    next_nonce,
+                )?;
 
+                let mut recent_seal_hashes = record_opt
+                    .as_ref()
+                    .map(|r| r.recent_seal_hashes.clone())
+                    .unwrap_or_default();
                 let mut new_record = crate::models::seal::LocalSealRecord {
                     seal: updated_seal.clone(),
                     sync_status: SyncStatus::PendingUpload,
@@ -502,6 +469,11 @@ impl AppService {
                     recent_seal_hashes: Vec::new(),
                 };
                 new_record.recent_seal_hashes = std::mem::take(&mut recent_seal_hashes);
+                if new_record.recent_seal_hashes.is_empty()
+                    && let Some(prev) = record_opt.as_ref()
+                {
+                    new_record.push_seal_hash(prev.seal.compute_hash()?);
+                }
                 new_record.push_seal_hash(updated_seal.compute_hash()?);
                 storage.save_seal(auth, &new_record)?;
 
@@ -751,14 +723,18 @@ impl AppService {
         &self,
         standard_toml: &str,
         config: ContainerConfig,
+        password: Option<&str>,
     ) -> Result<Vec<u8>, Error> {
-        // 1. Verify that the TOML content is a valid, signed standard definition.
+        // 1. Require at least DailyPay access mode before signing/sealing containers.
+        self.require_access_mode(AccessMode::DailyPay, password)?;
+
+        // 2. Verify that the TOML content is a valid, signed standard definition.
         let _ = VoucherStandardDefinition::from_toml(standard_toml)?;
 
-        // 2. Ensure wallet is unlocked to get sender identity.
+        // 3. Ensure wallet is unlocked to get sender identity.
         let identity = self.get_identity()?;
 
-        // 3. Create the secure container with VoucherStandardDefinition payload type.
+        // 4. Create the secure container with VoucherStandardDefinition payload type.
         let container = SecureContainer::seal(
             identity,
             &config,
@@ -766,7 +742,7 @@ impl AppService {
             PayloadType::VoucherStandardDefinition,
         )?;
 
-        // 4. Serialize container to JSON bytes.
+        // 5. Serialize container to JSON bytes.
         serde_json::to_vec(&container).map_err(Error::from)
     }
 
@@ -1183,7 +1159,10 @@ impl AppService {
         &self,
         payload: &[u8],
         config: ContainerConfig,
+        password: Option<&str>,
     ) -> Result<Vec<u8>, Error> {
+        self.require_access_mode(AccessMode::DailyPay, password)?;
+
         if matches!(config, ContainerConfig::Cleartext) {
             return Err(Error::PlaintextNotAllowedForFinancialPayload);
         }
@@ -1320,7 +1299,7 @@ signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevgg
         let target_standards_dir = temp_dir.join("voucher_standards");
 
         let container_bytes = app
-            .export_voucher_standard(SAMPLE_TOML, ContainerConfig::Cleartext)
+            .export_voucher_standard(SAMPLE_TOML, ContainerConfig::Cleartext, None)
             .expect("Export cleartext standard failed");
         assert!(!container_bytes.is_empty());
 
@@ -1356,7 +1335,11 @@ signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevgg
 
         let password = "SecretStandardPassword123";
         let container_bytes = app
-            .export_voucher_standard(SAMPLE_TOML, ContainerConfig::Password(password.to_string()))
+            .export_voucher_standard(
+                SAMPLE_TOML,
+                ContainerConfig::Password(password.to_string()),
+                None,
+            )
             .expect("Export password standard failed");
 
         let wrong_inspect =
@@ -1650,6 +1633,7 @@ signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevgg
                     bob_id.clone(),
                     crate::models::secure_container::PrivacyMode::TrialDecryption,
                 ),
+                None,
             )
             .expect("Alice seal trust container must succeed");
 
@@ -1688,7 +1672,11 @@ signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevgg
         let password = "WotContainerPassword999";
 
         let container_bytes = alice
-            .seal_trust_container(payload, ContainerConfig::Password(password.to_string()))
+            .seal_trust_container(
+                payload,
+                ContainerConfig::Password(password.to_string()),
+                None,
+            )
             .expect("Alice seal trust container with password must succeed");
 
         // Wrong password fails
@@ -1734,7 +1722,11 @@ signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevgg
 
         // Alice seals container
         let container_bytes = alice
-            .seal_trust_container(payload, ContainerConfig::Password(password.to_string()))
+            .seal_trust_container(
+                payload,
+                ContainerConfig::Password(password.to_string()),
+                None,
+            )
             .expect("Alice seal container must succeed");
 
         // Bob opens container, but extract_sender_id claims the sender was Bob!
@@ -1759,7 +1751,8 @@ signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevgg
     #[test]
     fn test_seal_trust_container_rejects_cleartext() {
         let (alice, _alice_dir) = setup_test_app("test_wot_cleartext");
-        let result = alice.seal_trust_container(b"cleartext_data", ContainerConfig::Cleartext);
+        let result =
+            alice.seal_trust_container(b"cleartext_data", ContainerConfig::Cleartext, None);
         assert!(result.is_err());
         assert!(matches!(
             result.unwrap_err(),

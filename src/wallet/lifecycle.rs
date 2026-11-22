@@ -391,23 +391,12 @@ impl Wallet {
 
             // Case 1: Missing signatures (Incomplete)
             Err(VoucherCoreError::Validation(
-                ref validation_err @ (ValidationError::MissingRequiredSignature { .. }
-                | ValidationError::CountOutOfBounds { .. }
-                | ValidationError::FieldValueCountOutOfBounds { .. }),
-            )) if !matches!(
-                validation_err,
-                ValidationError::CountOutOfBounds { found, min, .. } if *found >= (*min as usize)
-            ) && !matches!(
-                validation_err,
-                ValidationError::FieldValueCountOutOfBounds { found, min, .. } if *found >= *min
-            ) =>
-            {
-                VoucherStatus::Incomplete {
-                    reasons: vec![ValidationFailureReason::RequiredSignatureMissing {
-                        role_description: validation_err.to_string(),
-                    }],
-                }
-            }
+                ref validation_err @ ValidationError::CountOutOfBounds { found, min, .. },
+            )) if found < (min as usize) => VoucherStatus::Incomplete {
+                reasons: vec![ValidationFailureReason::RequiredSignatureMissing {
+                    role_description: validation_err.to_string(),
+                }],
+            },
 
             // Case 2: Business rules violated (Incomplete)
             Err(VoucherCoreError::Validation(ValidationError::BusinessRuleViolated(msg))) => {

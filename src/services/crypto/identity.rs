@@ -21,30 +21,19 @@ fn sanitize_user_id(input: &str) -> String {
     input.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
-/// Extracts the prefix from a user ID string.
-/// Returns None for Root-Accounts (pure did:key without @).
+/// Extracts the prefix from a user ID string in canonical `[prefix:checksum@]did:key:...` form.
+/// Returns `None` for Root-Accounts (pure `did:key:...`) or malformed multi-`@` / missing-checksum strings.
 pub fn get_prefix_from_user_id(user_id: &str) -> Option<&str> {
     let user_id = user_id.trim();
-    if let Some(pos) = user_id.rfind('@') {
-        let prefix_part = &user_id[..pos];
-        // Extract only the prefix part before the checksum (e.g., "prefix" from "prefix:checksum")
-        if let Some(colon_pos) = prefix_part.rfind(':') {
-            let prefix = &prefix_part[..colon_pos];
-            if prefix.is_empty() {
-                None
-            } else {
-                Some(prefix)
-            }
-        } else {
-            // No checksum format, just return the whole prefix part
-            if prefix_part.is_empty() {
-                None
-            } else {
-                Some(prefix_part)
-            }
-        }
+    let (prefix_part, did_part) = user_id.split_once('@')?;
+    if did_part.contains('@') {
+        return None;
+    }
+    let (prefix, checksum) = prefix_part.split_once(':')?;
+    if prefix.is_empty() || checksum.is_empty() || checksum.contains(':') {
+        None
     } else {
-        None // Root-Account (pure did:key)
+        Some(prefix)
     }
 }
 

@@ -112,20 +112,16 @@ pub fn derive_deterministic_change_key(
     user_id: &str,
     prev_hash: &str,
 ) -> Result<EphemeralKey, VoucherCoreError> {
-    let seed = Zeroizing::new(derive_deterministic_change_seed(
-        signing_key,
-        user_id,
-        prev_hash,
-    )?);
+    let seed = derive_deterministic_change_seed(signing_key, user_id, prev_hash)?;
     derive_owned_ephemeral_key(signing_key, &seed)
 }
 
 /// Derives the private, context-bound blinding seed for a change output.
-pub fn derive_deterministic_change_seed(
+pub(crate) fn derive_deterministic_change_seed(
     signing_key: &SigningKey,
     user_id: &str,
     prev_hash: &str,
-) -> Result<[u8; 32], VoucherCoreError> {
+) -> Result<Zeroizing<[u8; 32]>, VoucherCoreError> {
     let sender_id_prefix = super::utils::get_prefix_from_user_id(user_id);
     let ikm = Zeroizing::new(signing_key.to_bytes());
     let (prk, _) = Hkdf::<Sha256>::extract(Some(prev_hash.as_bytes()), &*ikm);
@@ -137,8 +133,8 @@ pub fn derive_deterministic_change_seed(
     } else {
         "change_seed".to_string()
     };
-    let mut change_seed = [0u8; 32];
-    hkdf.expand(info.as_bytes(), &mut change_seed)
+    let mut change_seed = Zeroizing::new([0u8; 32]);
+    hkdf.expand(info.as_bytes(), change_seed.as_mut())
         .map_err(|e| VoucherCoreError::Crypto(e.to_string()))?;
     Ok(change_seed)
 }

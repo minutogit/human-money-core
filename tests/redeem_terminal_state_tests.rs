@@ -3,7 +3,7 @@
 //! Comprehensive integration tests for the 'redeem' transaction type and terminal state invariants:
 //! 1. Terminal State: No transactions allowed after 'redeem'.
 //! 2. Invalid Redeem Recipient: 'redeem' targeting a non-creator is rejected.
-//! 3. Consolidation Zone: Transfers to creator at depth >= 512 must be 'redeem'.
+//! 3. Consolidation Zone: Transfers to creator at depth >= 128 must be 'redeem'.
 //! 4. Expired Issuance: Transfers to creator with remaining validity < issuance_minimum_validity_duration must be 'redeem'.
 //! 5. Split before Redeem (Partial Redemption): Split change remains spendable, redeemed branch is consumed (0 balance).
 //! 6. Spendable Balance: Returns Decimal::ZERO for redeemed vouchers.
@@ -428,8 +428,8 @@ fn test_consolidation_zone_to_creator_requires_redeem() {
     let creator_id = ACTORS.alice.identity.user_id.clone();
     let mut prev_recv_key = key_for_index(2);
 
-    // Build chain up to depth 511 (512 total transactions with init)
-    for i in 1..512 {
+    // Build chain up to depth 127 (128 total transactions with init)
+    for i in 1..128 {
         let sender_key = prev_recv_key;
         let receiver_key = key_for_index(1000 + i);
         let receiver_hash = get_hash(receiver_key.verifying_key().to_bytes());
@@ -473,9 +473,9 @@ fn test_consolidation_zone_to_creator_requires_redeem() {
         prev_recv_key = receiver_key;
     }
 
-    assert_eq!(voucher.hop_depth(), 511);
+    assert_eq!(voucher.hop_depth(), 127);
 
-    // Transaction at index 512 (Consolidation zone threshold >= 512) to Creator as 'transfer'
+    // Transaction at index 128 (Consolidation zone threshold >= 128) to Creator as 'transfer'
     let sender_key = prev_recv_key;
     let creator_recv_key = key_for_index(9999);
     let creator_recv_hash = get_hash(creator_recv_key.verifying_key().to_bytes());
@@ -486,7 +486,7 @@ fn test_consolidation_zone_to_creator_requires_redeem() {
         t_id: String::new(),
         prev_hash: prev_hash.clone(),
         t_type: "transfer".to_string(),
-        t_time: t_time_for(512),
+        t_time: t_time_for(128),
         sender_id: Some(ACTORS.charlie.identity.user_id.clone()),
         recipient_id: creator_id.clone(),
         amount: "100.00".to_string(),
@@ -507,14 +507,14 @@ fn test_consolidation_zone_to_creator_requires_redeem() {
 
     let err =
         human_money_core::services::voucher_validation::verify_transactions(&voucher, standard)
-            .expect_err("Transfer to creator at consolidation depth >= 512 must fail");
+            .expect_err("Transfer to creator at consolidation depth >= 128 must fail");
 
     match err {
         VoucherCoreError::Validation(ValidationError::RedeemRequiredInConsolidationZone {
             depth,
             threshold,
         }) => {
-            assert_eq!(depth, 512);
+            assert_eq!(depth, 128);
             assert_eq!(threshold, CONSOLIDATION_ZONE_THRESHOLD);
         }
         other => panic!(
@@ -529,7 +529,7 @@ fn test_consolidation_zone_to_creator_requires_redeem() {
         t_id: String::new(),
         prev_hash,
         t_type: "redeem".to_string(),
-        t_time: t_time_for(512),
+        t_time: t_time_for(128),
         sender_id: Some(ACTORS.charlie.identity.user_id.clone()),
         recipient_id: creator_id.clone(),
         amount: "100.00".to_string(),
@@ -549,7 +549,7 @@ fn test_consolidation_zone_to_creator_requires_redeem() {
     voucher.transactions.push(redeem_tx);
 
     human_money_core::services::voucher_validation::verify_transactions(&voucher, standard)
-        .expect("Redeem to creator at consolidation depth >= 512 must succeed");
+        .expect("Redeem to creator at consolidation depth >= 128 must succeed");
 }
 
 #[test]

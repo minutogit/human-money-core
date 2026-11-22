@@ -28,7 +28,7 @@ fn verify_and_insert_qcs(
     if qcs.is_empty() {
         return Ok(());
     }
-    if qcs.len() > crate::services::bundle_processor::MAX_QUORUM_CERTIFICATES_PER_BUNDLE {
+    if qcs.len() > crate::services::bundle_processor::MAX_QUORUM_CERTIFICATES_PER_VOUCHER {
         return Err(Error::Validation(ValidationError::InvalidL2Proof));
     }
 
@@ -98,7 +98,7 @@ fn verify_and_insert_qcs(
             .iter()
             .any(|existing| existing.slot == qc.slot && existing.child_lock == qc.child_lock)
         {
-            if entry.len() >= crate::services::bundle_processor::MAX_QUORUM_CERTIFICATES_PER_BUNDLE
+            if entry.len() >= crate::services::bundle_processor::MAX_QUORUM_CERTIFICATES_PER_VOUCHER
             {
                 return Err(Error::Validation(ValidationError::InvalidL2Proof));
             }
@@ -874,19 +874,13 @@ impl AppService {
             let mut bundle: crate::models::signature::SigningRequestBundle =
                 serde_json::from_slice(&payload).map_err(Error::from)?;
 
-            // SECURITY (AUDIT-00-WILDCARD-37 / S05-F6): Verify container envelope signature against voucher creator.
+            // SECURITY (AUDIT-00-WILDCARD-37 / S05-F6 / P1-OP-07): Fail closed whenever creator_profile.id is missing,
+            // and verify container envelope signature against the creator identity.
             let creator_id = bundle
                 .voucher
                 .creator_profile
                 .id
                 .as_deref()
-                .or_else(|| {
-                    bundle
-                        .voucher
-                        .transactions
-                        .first()
-                        .map(|tx| tx.recipient_id.as_str())
-                })
                 .ok_or_else(|| {
                     Error::Validation(crate::error::ValidationError::InvalidTransaction(
                         "Voucher for signing is missing creator identity".to_string(),

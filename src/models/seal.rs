@@ -212,12 +212,32 @@ impl WalletSeal {
     /// * `identity` - The cryptographic identity for signing.
     /// * `current_state_hash` - Hash of current OwnFingerprints store after recovery.
     /// * `local_instance_id` - Unique ID of the local device.
+    /// Initiates a new epoch (Recovery). Epoch is strictly incremented and `tx_nonce` resets to `0`.
     pub fn recover_epoch(
         last_known_seal: Option<&Self>,
         user_id: &str,
         identity: &UserIdentity,
         current_state_hash: &str,
         local_instance_id: &str,
+    ) -> Result<Self, VoucherCoreError> {
+        Self::recover_epoch_with_nonce(
+            last_known_seal,
+            user_id,
+            identity,
+            current_state_hash,
+            local_instance_id,
+            0,
+        )
+    }
+
+    /// Initiates a new epoch with an explicit starting `tx_nonce` (e.g. from L2 rollback reconciliation).
+    pub fn recover_epoch_with_nonce(
+        last_known_seal: Option<&Self>,
+        user_id: &str,
+        identity: &UserIdentity,
+        current_state_hash: &str,
+        local_instance_id: &str,
+        initial_tx_nonce: u64,
     ) -> Result<Self, VoucherCoreError> {
         if local_instance_id.trim().is_empty() {
             return Err(VoucherCoreError::Validation(
@@ -255,7 +275,7 @@ impl WalletSeal {
             user_id: user_id.to_string(),
             epoch: new_epoch,
             epoch_start_time: now.clone(),
-            tx_nonce: 0,
+            tx_nonce: initial_tx_nonce,
             prev_seal_hash: prev_hash,
             state_hash: current_state_hash.to_string(),
             timestamp: now,

@@ -312,10 +312,14 @@ fn test_get_proof_id_for_voucher_all_heuristics() {
 
     let local_id = "test_voucher_instance";
 
-    // Helper to generate a base voucher
+    // Helper to generate a base voucher with non-empty unrelated IDs
     let mut voucher = human_money_core::models::voucher::Voucher::default();
     voucher.voucher_id = "v123".to_string();
-    voucher.transactions = vec![human_money_core::models::voucher::Transaction::default()];
+    voucher.transactions = vec![human_money_core::models::voucher::Transaction {
+        t_id: "base_tx_unrelated".to_string(),
+        prev_hash: "base_prev_unrelated".to_string(),
+        ..Default::default()
+    }];
 
     // Helper to clear proofs and voucher store
     let reset_wallet = |w: &mut Wallet, v: Voucher| {
@@ -421,10 +425,10 @@ fn test_get_proof_id_for_voucher_all_heuristics() {
         );
     }
 
-    // Test Case 4: Match 4 (Offender & Chain Link match)
+    // Test Case 4: Match 3b (Fork Point linked to ancestor transaction t_id)
     {
         let mut v = voucher.clone();
-        v.transactions[0].sender_id = Some("offender4".to_string());
+        v.transactions[0].t_id = "fork_hash_123".to_string();
         reset_wallet(&mut wallet, v);
 
         let mut proof = create_mock_proof("offender4");
@@ -447,7 +451,7 @@ fn test_get_proof_id_for_voucher_all_heuristics() {
         );
     }
 
-    // Test Case 5: Match 5 (Recipient match)
+    // Test Case 5: Unrelated voucher sharing only recipient_id must NOT false-match (P1-OP-02)
     {
         let mut v = voucher.clone();
         v.transactions[0].recipient_id = "victim5".to_string();
@@ -468,9 +472,6 @@ fn test_get_proof_id_for_voucher_all_heuristics() {
             },
         );
 
-        assert_eq!(
-            wallet.get_proof_id_for_voucher(local_id),
-            Some("proof_case_5".to_string())
-        );
+        assert_eq!(wallet.get_proof_id_for_voucher(local_id), None);
     }
 }

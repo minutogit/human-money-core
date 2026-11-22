@@ -751,7 +751,10 @@ pub fn verify_transaction_basics(
             )
             .into());
         }
-        if tx.sender_id.is_some() && tx.sender_id == Some(tx.recipient_id.clone()) {
+        if tx.t_type != "split"
+            && tx.sender_id.is_some()
+            && tx.sender_id == Some(tx.recipient_id.clone())
+        {
             return Err(ValidationError::InvalidTransaction(
                 "Sender and recipient cannot be the same in a non-init transaction.".to_string(),
             )

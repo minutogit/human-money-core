@@ -773,9 +773,32 @@ impl FileStorage {
                     MnemonicVaultPayload::default()
                 }
             }
-            AuthMethod::Secondary(_)
-            | AuthMethod::SecondarySessionKey(_)
-            | AuthMethod::RecoveryIdentity(_) => MnemonicVaultPayload::default(),
+            AuthMethod::Secondary(_) | AuthMethod::SecondarySessionKey(_) => {
+                MnemonicVaultPayload::default()
+            }
+            AuthMethod::RecoveryIdentity(rec_id) => {
+                if let Some(ref entropy) = rec_id.mnemonic_entropy {
+                    let ent_key = Zeroizing::new(derive_key_from_entropy(
+                        entropy,
+                        &profile_container.mnemonic_kdf_salt,
+                    ));
+                    if let Ok(vault_key_bytes) = crypto::decrypt_data(
+                        &ent_key,
+                        &profile_container.entropy_wrapped_vault_key_with_nonce,
+                    ) {
+                        let vault_key_bytes = Zeroizing::new(vault_key_bytes);
+                        Self::decrypt_mnemonic_vault(&profile_container, &vault_key_bytes)?
+                    } else {
+                        MnemonicVaultPayload {
+                            mnemonic_entropy: Some(entropy.clone()),
+                            mnemonic_language: rec_id.mnemonic_language,
+                            has_bip39_passphrase: rec_id.has_bip39_passphrase,
+                        }
+                    }
+                } else {
+                    MnemonicVaultPayload::default()
+                }
+            }
         };
 
         // Load the VoucherStore.

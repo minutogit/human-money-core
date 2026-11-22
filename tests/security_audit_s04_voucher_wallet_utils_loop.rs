@@ -396,7 +396,7 @@ fn s04_f2_consolidation_zone_hop_512_and_mock_time_expired_issuance_auto_redeem(
     )]))
     .unwrap();
 
-    // --- Part A: Consolidation zone off-by-one at transactions.len() == 512 ---
+    // --- Part A: Consolidation zone off-by-one at transactions.len() == 128 ---
     let base_time = Utc::now() - Duration::seconds(600);
     set_mock_time(Some(
         base_time.to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
@@ -417,7 +417,7 @@ fn s04_f2_consolidation_zone_hop_512_and_mock_time_expired_issuance_auto_redeem(
     .unwrap();
     let mut holder_key = derive_holder_key(&voucher, &alice.signing_key);
     let mut current_holder = alice;
-    for idx in 1..512usize {
+    for idx in 1..128usize {
         let next_holder = if idx % 2 == 1 { bob } else { charlie };
         let ts = (base_time + Duration::seconds(idx as i64))
             .to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
@@ -431,14 +431,14 @@ fn s04_f2_consolidation_zone_hop_512_and_mock_time_expired_issuance_auto_redeem(
         );
         current_holder = next_holder;
     }
-    assert_eq!(voucher.transactions.len(), 512);
+    assert_eq!(voucher.transactions.len(), 128);
     set_mock_time(Some(
-        (base_time + Duration::seconds(520)).to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
+        (base_time + Duration::seconds(140)).to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
     ));
 
-    // At len == 512 (next tx index == 512 == CONSOLIDATION_ZONE_THRESHOLD), returning to creator
+    // At len == 128 (next tx index == 128 == CONSOLIDATION_ZONE_THRESHOLD), returning to creator
     // MUST auto-select "redeem" and pass ValidationPipeline.
-    let (redeemed_512, _) = voucher
+    let (redeemed_128, _) = voucher
         .create_transaction(
             standard,
             &current_holder.user_id,
@@ -448,20 +448,20 @@ fn s04_f2_consolidation_zone_hop_512_and_mock_time_expired_issuance_auto_redeem(
             "100.00",
             Some(false),
         )
-        .expect("hop 512 return to creator must build cleanly");
+        .expect("hop 128 return to creator must build cleanly");
     assert_eq!(
-        redeemed_512.transactions.last().unwrap().t_type,
+        redeemed_128.transactions.last().unwrap().t_type,
         "redeem",
-        "S04-F2 FAIL: tx index 512 back to creator must auto-select 'redeem'"
+        "S04-F2 FAIL: tx index 128 back to creator must auto-select 'redeem'"
     );
-    let bundle_512 = TransactionBundle {
+    let bundle_128 = TransactionBundle {
         sender_id: current_holder.user_id.clone(),
         recipient_id: alice.user_id.clone(),
-        vouchers: vec![redeemed_512],
+        vouchers: vec![redeemed_128],
         ..Default::default()
     };
-    ValidationPipeline::validate_incoming_bundle(&bundle_512, alice, &registry, None, 0, false)
-        .expect("hop 512 auto-redeem must pass ValidationPipeline");
+    ValidationPipeline::validate_incoming_bundle(&bundle_128, alice, &registry, None, 0, false)
+        .expect("hop 128 auto-redeem must pass ValidationPipeline");
 
     // --- Part B: Mock-time expired issuance consistency ---
     // P1Y validity from now, then mock time to 15 days before valid_until (< P1M minimum).

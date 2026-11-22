@@ -368,6 +368,7 @@ impl AppService {
         pow_base_bits: u32,
         password: Option<&str>,
     ) -> Result<VoucherReconciliationResult, Error> {
+        self.require_access_mode(AccessMode::ReceiveOnly, password)?;
         let local_id = local_instance_id.to_string();
         TransactionOrchestrator::execute_with_policy(
             self,
@@ -396,13 +397,14 @@ impl AppService {
         pow_base_bits: u32,
         password: Option<&str>,
     ) -> Result<VoucherReconciliationResult, Error> {
+        self.require_access_mode(AccessMode::ReceiveOnly, password)?;
         let local_id = local_instance_id.to_string();
         TransactionOrchestrator::execute_with_policy(
             self,
             password,
             ReloadPolicy::ReconcileReload,
             move |temp_wallet, identity, _storage, _auth| match temp_wallet
-                .reconcile_voucher_hop_entry_with_identity(
+                .reconcile_voucher_hop_entry(
                     identity,
                     &local_id,
                     hop_index,

@@ -48,8 +48,8 @@ pub struct TransactionSecrets {
 /// The ID used for anonymous participants in transactions.
 pub const ANONYMOUS_ID: &str = "anonymous";
 
-pub const MAX_PATH_DEPTH: usize = 1024;
-pub const CONSOLIDATION_ZONE_THRESHOLD: usize = 512;
+pub const MAX_PATH_DEPTH: usize = 256;
+pub const CONSOLIDATION_ZONE_THRESHOLD: usize = 128;
 
 /// Defines the standard to which a voucher belongs.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
@@ -749,10 +749,10 @@ impl Voucher {
         )
     }
 
-    /// Creates a 'claim' transaction immediately following an internal self-split, guaranteeing
-    /// strict timestamp monotonicity even under frozen or sub-microsecond clocks.
+    /// Creates a 'claim' transaction guaranteeing strict timestamp monotonicity relative to the
+    /// preceding transaction, even under frozen or sub-microsecond clocks.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn create_claim_transaction_after_split(
+    pub(crate) fn create_claim_transaction_monotonic(
         &self,
         standard: &VoucherStandardDefinition,
         sender_id: &str,
@@ -771,6 +771,32 @@ impl Voucher {
             amount_to_send_str,
             use_privacy_mode,
             Some("claim"),
+            true,
+        )
+    }
+
+    /// Creates a Wallet-initiated transaction guaranteeing strict timestamp monotonicity relative to
+    /// the preceding transaction, even under frozen or sub-microsecond clocks.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn create_transaction_monotonic(
+        &self,
+        standard: &VoucherStandardDefinition,
+        sender_id: &str,
+        sender_permanent_key: &SigningKey,
+        sender_ephemeral_key: impl Into<crate::services::crypto::EphemeralKey>,
+        recipient_id: &str,
+        amount_to_send_str: &str,
+        use_privacy_mode: Option<bool>,
+    ) -> Result<(Voucher, TransactionSecrets), VoucherCoreError> {
+        self.create_transaction_internal(
+            standard,
+            sender_id,
+            sender_permanent_key,
+            &sender_ephemeral_key.into(),
+            recipient_id,
+            amount_to_send_str,
+            use_privacy_mode,
+            None,
             true,
         )
     }
@@ -1394,9 +1420,10 @@ impl Voucher {
                 )
                 .map(zeroize::Zeroizing::new)
             {
-                if let Ok((_, p_eph, _)) =
-                    crate::services::crypto::derive_stealth_secret_key(&id.signing_key, &seed_arr)
-                {
+                if let Ok(p_eph) = crate::services::crypto::derive_stealth_ephemeral_point(
+                    &id.public_key,
+                    &seed_arr,
+                ) {
                     let candidate_hash =
                         crate::services::crypto::get_hash(p_eph.compress().as_bytes());
                     if Some(&candidate_hash) == last_tx.receiver_ephemeral_pub_hash.as_ref() {

@@ -377,24 +377,7 @@ pub fn scan_and_rebuild_fingerprints(
                     .iter()
                     .any(|e| same_spend_evidence(e, &fingerprint))
                 {
-                    own_entry.push(fingerprint.clone());
-                }
-
-                // If the voucher is also active, it is added to the "Hot-List".
-                if matches!(
-                    instance.status,
-                    crate::wallet::instance::VoucherStatus::Active
-                ) {
-                    let active_entry = own
-                        .active_fingerprints
-                        .entry(fingerprint.ds_tag.clone())
-                        .or_default();
-                    if !active_entry
-                        .iter()
-                        .any(|e| same_spend_evidence(e, &fingerprint))
-                    {
-                        active_entry.push(fingerprint);
-                    }
+                    own_entry.push(fingerprint);
                 }
             }
         }
@@ -1047,15 +1030,6 @@ pub(crate) fn verify_resolution_endorsement_for_proof_key(
     let endorser_pk = verify_resolution_endorsement_integrity(endorsement)?;
     verify_resolution_endorsement_authorization(proof, endorsement, &endorser_pk)?;
     Ok(endorser_pk)
-}
-
-/// Verifies integrity, proof binding, and authorization of a [`ResolutionEndorsement`]
-/// for a target [`ProofOfDoubleSpend`].
-pub fn verify_resolution_endorsement_for_proof(
-    proof: &ProofOfDoubleSpend,
-    endorsement: &ResolutionEndorsement,
-) -> Result<(), VoucherCoreError> {
-    verify_resolution_endorsement_for_proof_key(proof, endorsement).map(|_| ())
 }
 
 /// Removes all expired fingerprints from non-critical stores.

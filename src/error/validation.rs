@@ -24,9 +24,6 @@ pub enum StandardDefinitionError {
     /// Error during signature decoding (e.g. Base58).
     #[error("Failed to decode signature: {0}")]
     SignatureDecode(String),
-    /// The specified privacy mode in the standard is invalid.
-    #[error("Invalid privacy mode: {0}")]
-    InvalidMode(String),
     /// SECURITY (AUDIT-W4-CEL-102): the definition is self-consistently
     /// signed, but its issuer identity does not match the caller's pinned
     /// issuer for this standard uuid (trust-on-first-use violation — the
@@ -64,10 +61,6 @@ pub enum ValidationError {
         found: usize,
     },
 
-    /// A signature required by the standard is missing or invalid.
-    #[error("A required signature is missing for role: '{role}'.")]
-    MissingRequiredSignature { role: String },
-
     /// The value of a field does not match the value defined in the standard.
     #[error("Field '{field}' has a mismatched value. Expected: {expected}, Found: {found}.")]
     FieldValueMismatch {
@@ -81,19 +74,6 @@ pub enum ValidationError {
     TransactionTypeNotAllowed {
         t_type: String,
         allowed: Vec<String>,
-    },
-
-    /// A field value in a group of objects did not occur with the expected frequency (min/max).
-    #[error(
-        "Field group validation failed for field '{field}' at path '{path}': Expected value '{value}' to appear between {min} and {max} times, but found {found}."
-    )]
-    FieldValueCountOutOfBounds {
-        path: String,
-        field: String,
-        value: String,
-        min: u32,
-        max: u32,
-        found: u32,
     },
 
     /// An attempt was made to split a non-divisible voucher.
@@ -267,10 +247,6 @@ pub enum ValidationError {
     #[error("Voucher validity duration is too long. Maximum allowed is {max_allowed}.")]
     ValidityDurationTooLong { max_allowed: String },
 
-    /// An amount string could not be parsed into a valid Decimal number.
-    #[error("Failed to parse amount string at path '{path}': Found '{found}'.")]
-    InvalidAmountFormat { path: String, found: String },
-
     /// An amount field has more decimal places than the standard allows.
     #[error(
         "Invalid amount precision at path '{path}'. Standard allows max {max_places} decimal places, but found {found}."
@@ -280,14 +256,6 @@ pub enum ValidationError {
         max_places: u8,
         found: u32,
     },
-
-    /// The creator of the voucher is also listed as an additional signer.
-    #[error("The creator of the voucher ('{creator_id}') cannot also be an additional signer.")]
-    CreatorAsAdditionalSigner { creator_id: String },
-
-    /// JSON parsing error within validation context
-    #[error("JSON validation error: {0}")]
-    Json(String),
 
     /// A timestamp is too far in the future.
     #[error(
@@ -327,20 +295,6 @@ pub enum ValidationError {
     PrefixHasConsecutiveSeparators,
 
     // --- Phase 4: Typed transaction / chain errors ---
-    /// Invalid split balance: previous balance does not equal sent + remaining.
-    #[error(
-        "Invalid split balance: previous balance ({previous}) does not equal sent amount ({sent}) + remaining amount ({remaining})."
-    )]
-    InvalidSplitBalance {
-        previous: String,
-        sent: String,
-        remaining: String,
-    },
-
-    /// Missing layer2_signature.
-    #[error("Missing layer2_signature")]
-    MissingLayer2Signature,
-
     /// Voucher has no transactions.
     #[error("Voucher has no transactions")]
     VoucherHasNoTransactions,
@@ -451,11 +405,5 @@ pub enum ValidationError {
 impl From<GetPubkeyError> for ValidationError {
     fn from(err: GetPubkeyError) -> Self {
         ValidationError::InvalidCreatorId(err.to_string())
-    }
-}
-
-impl From<serde_json::Error> for ValidationError {
-    fn from(err: serde_json::Error) -> Self {
-        ValidationError::Json(err.to_string())
     }
 }

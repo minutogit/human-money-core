@@ -7,6 +7,12 @@ last_updated: "2026-11-22"
 blocks: []
 blocked_by: []
 priority_tasks:
+  - id: "CORE-026"
+    title: "Resolved Audit Open Points (`P1-OP-*`, `P2-OP-*`), 128/256 Chain Limits & `zero-compat` Removals"
+    status: "completed"
+    priority: "high"
+    depends_on: ["CORE-025"]
+    description: "Implemented all maintainer-approved Pass 1 & Pass 2 Open Points and `zero-compat` removals across `human-money-core` and lockstep `human-money-app`: 1) Chain & CEL alignment (`CONSOLIDATION_ZONE_THRESHOLD = 128`, `MAX_PATH_DEPTH = 256`, `MAX_COMPREHENSION_ITERATIONS = 512`, `MAX_QUORUM_CERTIFICATES_PER_VOUCHER = 257` with linear per-voucher bundle QC scaling, `DynamicPolicyEngine::validate_cel_syntax` inside `validate_draft_invariants` via `catch_unwind` `compile_and_validate_ast`, non-empty `uuid` + `custom_rules` in `validate_invariants`); 2) Conflict, crypto & L1 hardening (omitted own-slot self-accusing `ProofOfDoubleSpend`, deleted `OwnFingerprints.active_fingerprints` while preserving `KnownFingerprints`/`ActiveGossipState` 30/70 immune system, removed `Match 4` heuristic + guarded empty IDs, added `identity` directly to `Wallet::reconcile_voucher_hop_entry`, added 30/70 gossip + `TransferSent` in `execute_guarantor_claim`, `pub(crate)` `Zeroizing` change seed + public-point stealth checks, fail-closed `creator_profile.id` in `open_voucher_signing_request`, exempt `split` in `chain.rs` for Public partial guarantor claims, monotonic `+1ms` Wallet transfers, mandatory outer container signature verified against `signer_id` in `process_and_attach_signature`); 3) Auth & Seal/Recovery invariants (`AccessMode::DailyPay` on `export_voucher_standard`/`seal_trust_container` & `AccessMode::ReceiveOnly` prechecks on checkout/reconciliation mutators synced with `human-money-app`, rollback `epoch + 1` via `WalletSeal::recover_epoch_with_nonce`, fail-closed pre-reset `load_seal` in `recover_wallet_and_set_new_password`, `ConfirmedEmpty` `AnchorManifest` cross-check, mnemonic vault preservation on `RecoveryIdentity` + lockstep `human-money-app` `backup_service.rs`); 4) Executed `P1-REM-01`–`03` and `P2-REM-01` deletions and added regression tests in `tests/security_audit_s01_s06_recheck_loop.rs` (`mod open_points_and_removals`)."
   - id: "CORE-025"
     title: "Two-Pass Security Audit ReCheck (`S01`–`S06` & Cross-Slice `S13` `F2`–`F4`)"
     status: "completed"

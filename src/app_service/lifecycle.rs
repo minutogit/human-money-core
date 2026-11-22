@@ -450,13 +450,16 @@ impl AppService {
             wallet.save(&mut storage, &identity, &auth_method)?;
         }
 
-        // 2. Reset the password by opening the mnemonic lock and rewriting the password lock.
+        // 2. Load any pre-existing seal fail-closed BEFORE mutating password/profile so a corrupt
+        // or tampered seal.enc cannot silently reset the epoch counter back to 1.
+        let existing_seal = storage.load_seal(&auth_method)?;
+
+        // 3. Reset the password by opening the mnemonic lock and rewriting the password lock.
         Wallet::reset_password(&mut storage, &identity, new_password)?;
 
         // --- WALLET SEAL: Initiate new epoch (Recovery) ---
         {
             let auth_for_seal = AuthMethod::Password(new_password);
-            let existing_seal = storage.load_seal(&auth_for_seal).ok().flatten();
 
             let merkle_root =
                 crate::models::seal::calculate_voucher_merkle_root(&wallet.voucher_store.vouchers);

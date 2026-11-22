@@ -197,8 +197,8 @@ fn verify(
 
 #[test]
 fn test_constants_and_hop_depth() {
-    assert_eq!(MAX_PATH_DEPTH, 1024);
-    assert_eq!(CONSOLIDATION_ZONE_THRESHOLD, 512);
+    assert_eq!(MAX_PATH_DEPTH, 256);
+    assert_eq!(CONSOLIDATION_ZONE_THRESHOLD, 128);
     let mut v = Voucher::default();
     assert_eq!(v.hop_depth(), 0);
     v.transactions.push(Transaction::default());
@@ -208,25 +208,25 @@ fn test_constants_and_hop_depth() {
     let (std, hash) = get_standard_with_min(None);
     let v3 = build_voucher(3, std.clone(), hash.clone());
     assert_eq!(v3.hop_depth(), 3);
-    let v1024 = build_voucher(1024, std, hash);
-    assert_eq!(v1024.hop_depth(), 1024);
+    let v256 = build_voucher(256, std, hash);
+    assert_eq!(v256.hop_depth(), 256);
 }
 
 #[test]
 fn test_hop_limit_boundary() {
     enable_bypass();
     let (std, hash) = get_standard_with_min(None);
-    let voucher_ok = build_voucher(1024, std.clone(), hash.clone());
+    let voucher_ok = build_voucher(256, std.clone(), hash.clone());
     let res_ok = verify(&voucher_ok, &std);
-    assert!(res_ok.is_ok(), "depth 1024 should pass, got {:?}", res_ok);
+    assert!(res_ok.is_ok(), "depth 256 should pass, got {:?}", res_ok);
 
-    let voucher_fail = build_voucher(1025, std.clone(), hash.clone());
+    let voucher_fail = build_voucher(257, std.clone(), hash.clone());
     let res_fail = verify(&voucher_fail, &std);
     match res_fail {
         Err(human_money_core::VoucherCoreError::Validation(
             ValidationError::HopLimitExceeded { depth, max },
         )) => {
-            assert_eq!(depth, 1025);
+            assert_eq!(depth, 257);
             assert_eq!(max, MAX_PATH_DEPTH);
         }
         _ => panic!("expected HopLimitExceeded, got {:?}", res_fail),
@@ -238,66 +238,66 @@ fn test_consolidation_split_forbidden() {
     enable_bypass();
     let (std, hash) = get_standard_with_min(None);
 
-    // depth 511 split allowed
-    let mut voucher_511 = build_voucher(511, std.clone(), hash.clone());
+    // depth 127 split allowed
+    let mut voucher_127 = build_voucher(127, std.clone(), hash.clone());
     {
-        let last = voucher_511.transactions.last_mut().unwrap();
+        let last = voucher_127.transactions.last_mut().unwrap();
         last.t_type = "split".to_string();
         last.amount = "60.00".to_string();
         last.sender_remaining_amount = Some("40.00".to_string());
-        let change_key = key_for_index(9000 + 511);
+        let change_key = key_for_index(9000 + 127);
         last.change_ephemeral_pub_hash = Some(get_hash(change_key.verifying_key().to_bytes()));
         recompute_tid(last);
     }
-    let res_511 = verify(&voucher_511, &std);
+    let res_127 = verify(&voucher_127, &std);
     assert!(
-        res_511.is_ok(),
-        "split at 511 should be allowed, got {:?}",
-        res_511
+        res_127.is_ok(),
+        "split at 127 should be allowed, got {:?}",
+        res_127
     );
 
-    // depth 512 split forbidden
-    let mut voucher_512 = build_voucher(512, std.clone(), hash.clone());
+    // depth 128 split forbidden
+    let mut voucher_128 = build_voucher(128, std.clone(), hash.clone());
     {
-        let last = voucher_512.transactions.last_mut().unwrap();
+        let last = voucher_128.transactions.last_mut().unwrap();
         last.t_type = "split".to_string();
         last.amount = "60.00".to_string();
         last.sender_remaining_amount = Some("40.00".to_string());
-        let change_key = key_for_index(9000 + 512);
+        let change_key = key_for_index(9000 + 128);
         last.change_ephemeral_pub_hash = Some(get_hash(change_key.verifying_key().to_bytes()));
         recompute_tid(last);
     }
-    let res_512 = verify(&voucher_512, &std);
-    match res_512 {
+    let res_128 = verify(&voucher_128, &std);
+    match res_128 {
         Err(human_money_core::VoucherCoreError::Validation(
             ValidationError::SplitForbiddenInConsolidationZone {
                 depth,
                 max_split_depth,
             },
         )) => {
-            assert_eq!(depth, 512);
+            assert_eq!(depth, 128);
             assert_eq!(max_split_depth, CONSOLIDATION_ZONE_THRESHOLD);
         }
         _ => panic!(
-            "expected SplitForbiddenInConsolidationZone at 512, got {:?}",
-            res_512
+            "expected SplitForbiddenInConsolidationZone at 128, got {:?}",
+            res_128
         ),
     }
 
-    // depth 600 split also forbidden
-    let mut voucher_600 = build_voucher(600, std.clone(), hash.clone());
+    // depth 180 split also forbidden
+    let mut voucher_180 = build_voucher(180, std.clone(), hash.clone());
     {
-        let last = voucher_600.transactions.last_mut().unwrap();
+        let last = voucher_180.transactions.last_mut().unwrap();
         last.t_type = "split".to_string();
         last.amount = "60.00".to_string();
         last.sender_remaining_amount = Some("40.00".to_string());
-        let change_key = key_for_index(9000 + 600);
+        let change_key = key_for_index(9000 + 180);
         last.change_ephemeral_pub_hash = Some(get_hash(change_key.verifying_key().to_bytes()));
         recompute_tid(last);
     }
-    let res_600 = verify(&voucher_600, &std);
+    let res_180 = verify(&voucher_180, &std);
     assert!(matches!(
-        res_600,
+        res_180,
         Err(human_money_core::VoucherCoreError::Validation(
             ValidationError::SplitForbiddenInConsolidationZone { .. }
         ))
@@ -308,12 +308,12 @@ fn test_consolidation_split_forbidden() {
 fn test_consolidation_split_allowed_before_threshold_with_transfer() {
     enable_bypass();
     let (std, hash) = get_standard_with_min(None);
-    let voucher = build_voucher(512, std.clone(), hash.clone());
+    let voucher = build_voucher(128, std.clone(), hash.clone());
     // last is transfer (default) so should pass
     let res = verify(&voucher, &std);
     assert!(
         res.is_ok(),
-        "transfer at 512 should be allowed, got {:?}",
+        "transfer at 128 should be allowed, got {:?}",
         res
     );
 }
@@ -324,48 +324,48 @@ fn test_issuer_recirculation_forbidden() {
     let (std, hash) = get_standard_with_min(None);
     let creator_id = ACTORS.alice.identity.user_id.clone();
 
-    let mut voucher_511 = build_voucher(511, std.clone(), hash.clone());
+    let mut voucher_127 = build_voucher(127, std.clone(), hash.clone());
     {
-        let last = voucher_511.transactions.last_mut().unwrap();
+        let last = voucher_127.transactions.last_mut().unwrap();
         last.sender_id = Some(creator_id.clone());
         recompute_tid(last);
     }
-    let res_511 = verify(&voucher_511, &std);
+    let res_127 = verify(&voucher_127, &std);
     assert!(
-        res_511.is_ok(),
-        "issuer at 511 should be allowed, got {:?}",
-        res_511
+        res_127.is_ok(),
+        "issuer at 127 should be allowed, got {:?}",
+        res_127
     );
 
-    let mut voucher_512 = build_voucher(512, std.clone(), hash.clone());
+    let mut voucher_128 = build_voucher(128, std.clone(), hash.clone());
     {
-        let last = voucher_512.transactions.last_mut().unwrap();
+        let last = voucher_128.transactions.last_mut().unwrap();
         last.sender_id = Some(creator_id.clone());
         recompute_tid(last);
     }
-    let res_512 = verify(&voucher_512, &std);
-    match res_512 {
+    let res_128 = verify(&voucher_128, &std);
+    match res_128 {
         Err(human_money_core::VoucherCoreError::Validation(
             ValidationError::IssuerRecirculationForbidden { depth, threshold },
         )) => {
-            assert_eq!(depth, 512);
+            assert_eq!(depth, 128);
             assert_eq!(threshold, CONSOLIDATION_ZONE_THRESHOLD);
         }
         _ => panic!(
-            "expected IssuerRecirculationForbidden at 512, got {:?}",
-            res_512
+            "expected IssuerRecirculationForbidden at 128, got {:?}",
+            res_128
         ),
     }
 
-    let mut voucher_700 = build_voucher(700, std.clone(), hash.clone());
+    let mut voucher_200 = build_voucher(200, std.clone(), hash.clone());
     {
-        let last = voucher_700.transactions.last_mut().unwrap();
+        let last = voucher_200.transactions.last_mut().unwrap();
         last.sender_id = Some(creator_id.clone());
         recompute_tid(last);
     }
-    let res_700 = verify(&voucher_700, &std);
+    let res_200 = verify(&voucher_200, &std);
     assert!(matches!(
-        res_700,
+        res_200,
         Err(human_money_core::VoucherCoreError::Validation(
             ValidationError::IssuerRecirculationForbidden { .. }
         ))
@@ -512,7 +512,7 @@ fn test_min_transfer_amount() {
 fn test_min_transfer_and_consolidation_combined() {
     enable_bypass();
     let (std_min, hash_min) = get_standard_with_min(Some("10.00"));
-    let mut voucher = build_voucher(512, std_min.clone(), hash_min);
+    let mut voucher = build_voucher(128, std_min.clone(), hash_min);
     {
         let last = voucher.transactions.last_mut().unwrap();
         last.t_type = "split".to_string();

@@ -178,38 +178,4 @@ impl SealService {
 
         Ok(())
     }
-
-    /// Compensates a half-committed transaction whose seal update failed
-    /// AFTER the wallet data files were durably persisted.
-    ///
-    /// Re-persists the PRE-transaction wallet state (with the generation
-    /// counter aligned to the value the aborted commit wrote) so that the
-    /// on-disk data matches the untouched seal again. `save_seal` writes via
-    /// tmp+rename, therefore a failed seal update always leaves the previous,
-    /// fully intact seal behind - restoring the matching data re-establishes
-    /// the invariant checked by `verify_seal_on_login` and keeps the wallet
-    /// loginable.
-    ///
-    /// Best effort: if the compensating write itself fails (active I/O
-    /// breakdown), the divergence remains and the next login will require
-    /// recovery - nothing more can be done at this point.
-    pub fn compensate_failed_seal_phase(
-        storage: &mut FileStorage,
-        pre_tx_wallet: &Wallet,
-        identity: &UserIdentity,
-        auth: &AuthMethod<'_>,
-    ) -> Wallet {
-        let mut rollback_wallet = pre_tx_wallet.clone();
-        if let Ok(disk_gen) = storage.read_generation() {
-            rollback_wallet.loaded_generation = disk_gen;
-        }
-        // Decoupled: use FileStorage atomic commit directly
-        if let Err(e) = storage.commit_wallet_atomic(&mut rollback_wallet, identity, auth) {
-            eprintln!(
-                "Wallet seal compensation failed; manual recovery may be required: {}",
-                e
-            );
-        }
-        rollback_wallet
-    }
 }

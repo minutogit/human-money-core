@@ -156,12 +156,13 @@ impl Wallet {
         let mut entries: Vec<_> = self.proof_store.proofs.values().collect();
         entries.sort_by(|a, b| a.proof.proof_id.cmp(&b.proof.proof_id));
 
-        // Match 1: Direct transaction ID match (Checks all transactions in the voucher)
+        // Match 1: Direct transaction ID match (Checks all non-empty transaction IDs in the voucher)
         for entry in &entries {
             let proof = &entry.proof;
             if proof
                 .conflicting_transactions
                 .iter()
+                .filter(|tx| !tx.t_id.is_empty())
                 .any(|tx| voucher_txs.iter().any(|vtx| vtx.t_id == tx.t_id))
             {
                 log::info!("  ✅ Match 1 (t_id) found!");
@@ -175,7 +176,12 @@ impl Wallet {
             let proof_ds_tags: Vec<&str> = proof
                 .conflicting_transactions
                 .iter()
-                .filter_map(|tx| tx.trap_data.as_ref().map(|td| td.ds_tag.as_str()))
+                .filter_map(|tx| {
+                    tx.trap_data
+                        .as_ref()
+                        .map(|td| td.ds_tag.as_str())
+                        .filter(|tag| !tag.is_empty())
+                })
                 .collect();
             if voucher_txs.iter().any(|vtx| {
                 vtx.trap_data
@@ -190,31 +196,14 @@ impl Wallet {
         // Match 3: Deep Fork Point match (Scans entire chain)
         for entry in &entries {
             let proof = &entry.proof;
-            if voucher_txs.iter().any(|vtx| {
-                vtx.prev_hash == proof.fork_point_prev_hash
-                    || vtx.t_id == proof.fork_point_prev_hash
-            }) {
+            if !proof.fork_point_prev_hash.is_empty()
+                && voucher_txs.iter().any(|vtx| {
+                    vtx.prev_hash == proof.fork_point_prev_hash
+                        || vtx.t_id == proof.fork_point_prev_hash
+                })
+            {
                 log::info!("  ✅ Match 3 (fork_point) found!");
                 return Some(proof.proof_id.to_string());
-            }
-        }
-
-        // Match 4: Recipient match (Targeted at the victim; exclude anonymous/empty Stealth placeholders)
-        let voucher_last_recipient = voucher_txs
-            .last()
-            .map(|tx| tx.recipient_id.as_str())
-            .filter(|r| !r.is_empty() && *r != crate::models::voucher::ANONYMOUS_ID);
-        if let Some(recipient) = voucher_last_recipient {
-            for entry in &entries {
-                let proof = &entry.proof;
-                if proof
-                    .conflicting_transactions
-                    .iter()
-                    .any(|tx| tx.recipient_id == recipient)
-                {
-                    log::info!("  ✅ Match 4 (recipient_id) found!");
-                    return Some(proof.proof_id.to_string());
-                }
             }
         }
 
