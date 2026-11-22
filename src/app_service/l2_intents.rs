@@ -131,7 +131,7 @@ impl AppService {
         if *expected_nonce == [0u8; 32] {
             return Err(invalid("expected_nonce must be non-zero"));
         }
-        self.with_transactional_mut(password, |wallet, _, _, _| {
+        self.with_transactional_mut(password, |wallet, identity, _, _| {
             let Some(intent_snapshot) = wallet.profile.l2_send_intents.get(local_id).cloned()
             else {
                 return TransactionOutcome::Rollback(invalid("intent disappeared"));
@@ -147,6 +147,26 @@ impl AppService {
                 Some(e) => e.clone(),
                 None => return TransactionOutcome::Rollback(invalid("intent missing LockEntry")),
             };
+            let target_child_b58 = bs58::encode(target_entry.child_lock).into_string();
+            let resolved_inst_opt = wallet
+                .voucher_store
+                .vouchers
+                .get(local_id)
+                .or_else(|| {
+                    intent_snapshot
+                        .created_change_local_id
+                        .as_deref()
+                        .and_then(|cid| wallet.voucher_store.vouchers.get(cid))
+                })
+                .or_else(|| {
+                    wallet.voucher_store.vouchers.values().find(|v| {
+                        v.voucher
+                            .transactions
+                            .last()
+                            .is_some_and(|t| t.t_id == target_child_b58)
+                    })
+                })
+                .cloned();
 
             let mut valid_incoming = Vec::new();
             let mut conflict_receipt: Option<LockReceipt> = None;
@@ -195,15 +215,28 @@ impl AppService {
                     intent_mut.collected_receipts = combined;
                     intent_mut.terminal_resolution = Some(res.clone());
                 }
+                let q_reason = format!(
+                    "Sync Lock equivocation observed conflicting lock {}",
+                    observed_child
+                );
                 if wallet.voucher_store.vouchers.contains_key(local_id) {
                     wallet.update_voucher_status(
                         local_id,
                         crate::wallet::instance::VoucherStatus::Quarantined {
-                            reason: format!(
-                                "Sync Lock equivocation observed conflicting lock {}",
-                                observed_child
-                            ),
+                            reason: q_reason.clone(),
                         },
+                    );
+                }
+                if let Some(inst) = &resolved_inst_opt
+                    && wallet
+                        .voucher_store
+                        .vouchers
+                        .contains_key(&inst.local_instance_id)
+                    && inst.local_instance_id != local_id
+                {
+                    wallet.update_voucher_status(
+                        &inst.local_instance_id,
+                        crate::wallet::instance::VoucherStatus::Quarantined { reason: q_reason },
                     );
                 }
                 if let Some(change_id) = &intent_snapshot.created_change_local_id
@@ -221,54 +254,39 @@ impl AppService {
             }
 
             if let Some(conf_r) = conflict_receipt {
-                if let Some(comp) = conflicting_entry {
-                    let target_child_b58 = bs58::encode(target_entry.child_lock).into_string();
-                    let inst_opt = wallet
-                        .voucher_store
-                        .vouchers
-                        .get(local_id)
-                        .or_else(|| {
-                            intent_snapshot
-                                .created_change_local_id
-                                .as_deref()
-                                .and_then(|cid| wallet.voucher_store.vouchers.get(cid))
+                let mut verified_conflict: Option<(
+                    crate::models::voucher::Transaction,
+                    crate::models::conflict::TransactionFingerprint,
+                    bool,
+                )> = None;
+                if let Some(comp) = conflicting_entry
+                    && let Some(inst) = &resolved_inst_opt
+                {
+                    let Some((hop_tx, hop_ds_tag)) =
+                        inst.voucher.transactions.iter().rev().find_map(|hop_tx| {
+                            let ds = l2_gateway::derive_challenge_tag_bytes(hop_tx).ok()?;
+                            (derive_slot(&intent_snapshot.anchor_id, &ds) == comp.slot)
+                                .then(|| (hop_tx.clone(), ds))
                         })
-                        .or_else(|| {
-                            wallet.voucher_store.vouchers.values().find(|v| {
-                                v.voucher
-                                    .transactions
-                                    .last()
-                                    .is_some_and(|t| t.t_id == target_child_b58)
-                            })
-                        })
-                        .cloned();
-                    if let Some(inst) = inst_opt {
-                        let Some(hop_ds_tag) =
-                            inst.voucher.transactions.iter().rev().find_map(|hop_tx| {
-                                let ds = l2_gateway::derive_challenge_tag_bytes(hop_tx).ok()?;
-                                (derive_slot(&intent_snapshot.anchor_id, &ds) == comp.slot)
-                                    .then_some(ds)
-                            })
-                        else {
-                            return TransactionOutcome::Rollback(invalid(
-                                "competing LockEntry slot does not match voucher",
-                            ));
-                        };
-                        if l2_gateway::verify_competing_entry_and_build_fingerprint(
-                            &intent_snapshot.anchor_id,
-                            &hop_ds_tag,
-                            comp,
-                            &inst.voucher,
-                            Some(&intent_snapshot.manifest.authority.creator_mig_pub),
-                            pow_base_bits,
-                        )
-                        .is_err()
-                        {
-                            return TransactionOutcome::Rollback(invalid(
-                                "competing LockEntry failed proof verification",
-                            ));
-                        }
-                    }
+                    else {
+                        return TransactionOutcome::Rollback(invalid(
+                            "competing LockEntry slot does not match voucher",
+                        ));
+                    };
+                    let Ok(competing_fp) = l2_gateway::verify_competing_entry_and_build_fingerprint(
+                        &intent_snapshot.anchor_id,
+                        &hop_ds_tag,
+                        comp,
+                        &inst.voucher,
+                        Some(&intent_snapshot.manifest.authority.creator_mig_pub),
+                        pow_base_bits,
+                    ) else {
+                        return TransactionOutcome::Rollback(invalid(
+                            "competing LockEntry failed proof verification",
+                        ));
+                    };
+                    let is_upstream_hop = comp.slot != target_entry.slot;
+                    verified_conflict = Some((hop_tx, competing_fp, is_upstream_hop));
                 }
                 let observed_child = bs58::encode(conf_r.child_lock).into_string();
                 let res = IntentTerminalResolution::Conflicted {
@@ -279,15 +297,28 @@ impl AppService {
                     intent_mut.collected_receipts = combined;
                     intent_mut.terminal_resolution = Some(res.clone());
                 }
+                let q_reason = format!(
+                    "Sync Lock ConflictSeen observed competing lock {}",
+                    observed_child
+                );
                 if wallet.voucher_store.vouchers.contains_key(local_id) {
                     wallet.update_voucher_status(
                         local_id,
                         crate::wallet::instance::VoucherStatus::Quarantined {
-                            reason: format!(
-                                "Sync Lock ConflictSeen observed competing lock {}",
-                                observed_child
-                            ),
+                            reason: q_reason.clone(),
                         },
+                    );
+                }
+                if let Some(inst) = &resolved_inst_opt
+                    && wallet
+                        .voucher_store
+                        .vouchers
+                        .contains_key(&inst.local_instance_id)
+                    && inst.local_instance_id != local_id
+                {
+                    wallet.update_voucher_status(
+                        &inst.local_instance_id,
+                        crate::wallet::instance::VoucherStatus::Quarantined { reason: q_reason },
                     );
                 }
                 if let Some(change_id) = &intent_snapshot.created_change_local_id
@@ -300,6 +331,58 @@ impl AppService {
                                 .to_string(),
                         },
                     );
+                }
+                if let Some((hop_tx, competing_fp, is_upstream_hop)) = verified_conflict
+                    && let Some(inst) = &resolved_inst_opt
+                {
+                    if is_upstream_hop {
+                        let local_fp = match crate::services::conflict_manager::create_fingerprint_for_transaction(
+                            &hop_tx,
+                            &inst.voucher,
+                        ) {
+                            Ok(fp) => fp,
+                            Err(e) => return TransactionOutcome::Rollback(e),
+                        };
+                        wallet.apply_l2_upstream_conflict_and_quarantine(
+                            local_fp,
+                            competing_fp,
+                            &hop_tx,
+                            &inst.voucher,
+                            identity,
+                        );
+                    } else {
+                        let ds_tag_str = competing_fp.ds_tag.clone();
+                        let _ = wallet.admit_foreign_fingerprint(competing_fp);
+                        let sibling_ids: Vec<String> = wallet
+                            .voucher_store
+                            .vouchers
+                            .iter()
+                            .filter(|(_, v)| {
+                                !matches!(
+                                    v.status,
+                                    crate::wallet::instance::VoucherStatus::Quarantined { .. }
+                                ) && v.voucher.transactions.iter().any(|tx| {
+                                    tx.t_id == hop_tx.t_id
+                                        || tx
+                                            .trap_data
+                                            .as_ref()
+                                            .is_some_and(|td| td.ds_tag == ds_tag_str)
+                                })
+                            })
+                            .map(|(lid, _)| lid.clone())
+                            .collect();
+                        for lid in sibling_ids {
+                            wallet.update_voucher_status(
+                                &lid,
+                                crate::wallet::instance::VoucherStatus::Quarantined {
+                                    reason: format!(
+                                        "Sync Lock ConflictSeen observed competing lock {}",
+                                        observed_child
+                                    ),
+                                },
+                            );
+                        }
+                    }
                 }
                 return TransactionOutcome::Commit((Some(res), None));
             }

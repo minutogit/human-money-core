@@ -87,8 +87,18 @@ pub fn sst_encoded_parts(tag: &[u8], parts: &[&[u8]]) -> Vec<u8> {
 
 /// Derives a deterministic scalar from a domain tag and raw parts
 /// (SHA-512 followed by modular reduction).
+///
+/// Streams the length-prefixed encoding directly into the SHA-512 state without
+/// allocating a temporary heap `Vec<u8>`, preventing secret scalar/seed copies on the heap.
 pub fn sst_scalar(tag: &[u8], parts: &[&[u8]]) -> Scalar {
-    hash_to_scalar(&sst_encoded_parts(tag, parts))
+    let mut hasher = Sha512::default();
+    hasher.update((tag.len() as u32).to_le_bytes());
+    hasher.update(tag);
+    for part in parts {
+        hasher.update((part.len() as u32).to_le_bytes());
+        hasher.update(part);
+    }
+    Scalar::from_hash(hasher)
 }
 
 /// Computes the SST trap message $\mu$ that binds the shared signature to the

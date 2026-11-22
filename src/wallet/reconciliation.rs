@@ -230,6 +230,44 @@ impl Wallet {
         anchor_manifest: Option<&AnchorManifest>,
         pow_base_bits: u32,
     ) -> Result<VoucherReconciliationResult, VoucherCoreError> {
+        self.reconcile_voucher_hop_entry_inner(
+            None,
+            voucher_id_or_local_id,
+            hop_index,
+            observed_slot,
+            anchor_manifest,
+            pow_base_bits,
+        )
+    }
+
+    pub(crate) fn reconcile_voucher_hop_entry_with_identity(
+        &mut self,
+        identity: &UserIdentity,
+        voucher_id_or_local_id: &str,
+        hop_index: usize,
+        observed_slot: ObservedSlotState<'_>,
+        anchor_manifest: Option<&AnchorManifest>,
+        pow_base_bits: u32,
+    ) -> Result<VoucherReconciliationResult, VoucherCoreError> {
+        self.reconcile_voucher_hop_entry_inner(
+            Some(identity),
+            voucher_id_or_local_id,
+            hop_index,
+            observed_slot,
+            anchor_manifest,
+            pow_base_bits,
+        )
+    }
+
+    fn reconcile_voucher_hop_entry_inner(
+        &mut self,
+        identity: Option<&UserIdentity>,
+        voucher_id_or_local_id: &str,
+        hop_index: usize,
+        observed_slot: ObservedSlotState<'_>,
+        anchor_manifest: Option<&AnchorManifest>,
+        pow_base_bits: u32,
+    ) -> Result<VoucherReconciliationResult, VoucherCoreError> {
         let (local_id, instance) = self
             .voucher_store
             .vouchers
@@ -270,7 +308,8 @@ impl Wallet {
                 VoucherCoreError::Validation(crate::error::ValidationError::InvalidTransaction(
                     format!("hop_index {hop_index} out of bounds"),
                 ))
-            })?;
+            })?
+            .clone();
         let creator_mig_pub = anchor_manifest
             .or_else(|| {
                 self.profile
@@ -280,7 +319,7 @@ impl Wallet {
             .map(|m| m.authority.creator_mig_pub);
 
         let expected_l2_voucher_id = l2_gateway::extract_layer2_voucher_id(&instance.voucher)?;
-        let ds_tag_bytes = l2_gateway::derive_challenge_tag_bytes(hop_tx)?;
+        let ds_tag_bytes = l2_gateway::derive_challenge_tag_bytes(&hop_tx)?;
         let expected_sender = hop_tx
             .sender_ephemeral_pub
             .as_deref()
@@ -306,14 +345,54 @@ impl Wallet {
         let local_hop_t_id =
             crate::services::crypto::decode_bs58_fixed::<32>(&hop_tx.t_id, "hop_tx.t_id")?;
         if entry.child_lock != local_hop_t_id {
-            self.update_voucher_status(
-                &local_id,
-                VoucherStatus::Quarantined {
-                    reason: format!(
-                        "Upstream double-spend detected via Sync Lock entry at hop {hop_index}"
-                    ),
-                },
-            );
+            if let Some(id) = identity {
+                let competing_fp = l2_gateway::verify_competing_entry_and_build_fingerprint(
+                    &anchor_id,
+                    &ds_tag_bytes,
+                    entry,
+                    &instance.voucher,
+                    creator_mig_pub.as_ref(),
+                    pow_base_bits,
+                )?;
+                let local_fp =
+                    crate::services::conflict_manager::create_fingerprint_for_transaction(
+                        &hop_tx,
+                        &instance.voucher,
+                    )?;
+                let is_own_hop = self.own_fingerprints.history.contains_key(&local_fp.ds_tag)
+                    || self
+                        .own_fingerprints
+                        .active_fingerprints
+                        .contains_key(&local_fp.ds_tag);
+                if is_own_hop {
+                    let _ = self.admit_foreign_fingerprint(competing_fp);
+                    self.update_voucher_status(
+                        &local_id,
+                        VoucherStatus::Quarantined {
+                            reason: format!(
+                                "Upstream double-spend detected via Sync Lock entry at hop {hop_index}"
+                            ),
+                        },
+                    );
+                } else {
+                    self.apply_l2_upstream_conflict_and_quarantine(
+                        local_fp,
+                        competing_fp,
+                        &hop_tx,
+                        &instance.voucher,
+                        id,
+                    );
+                }
+            } else {
+                self.update_voucher_status(
+                    &local_id,
+                    VoucherStatus::Quarantined {
+                        reason: format!(
+                            "Upstream double-spend detected via Sync Lock entry at hop {hop_index}"
+                        ),
+                    },
+                );
+            }
             Ok(VoucherReconciliationResult::ConflictDetected {
                 conflicting_entry: entry.clone(),
             })

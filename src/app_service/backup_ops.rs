@@ -516,14 +516,16 @@ impl AppService {
         let staging = self
             .base_storage_path
             .join(format!("{}.restore_tmp", folder_name));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            fs::DirBuilder::new().mode(0o700).create(&staging)?;
+        }
+        #[cfg(not(unix))]
         fs::create_dir(&staging)?;
         let stage_storage = FileStorage::new(staging.clone());
         let result = (|| {
             for (name, path) in &payload.blob_map {
-                let target = staging.join(path);
-                if let Some(parent) = target.parent() {
-                    fs::create_dir_all(parent)?;
-                }
                 stage_storage.write_atomic(path, &blobs[name])?;
             }
             let mut storage = FileStorage::new(staging.clone());

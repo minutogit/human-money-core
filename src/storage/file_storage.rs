@@ -52,6 +52,7 @@ pub(crate) const ACTIVE_GOSSIP_FILE_NAME: &str = "active_gossip.enc";
 pub(crate) const SEAL_FILE_NAME: &str = "seal.enc";
 pub(crate) const EVENTS_DIR_NAME: &str = "events";
 pub(crate) const MAX_STORAGE_FILE_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const AEAD_OVERHEAD_BYTES: usize = 28;
 const MAX_GENERATION_FILE_BYTES: usize = 64;
 const MAX_SECONDARY_AUTH_FILE_BYTES: usize = 64 * 1024;
 
@@ -1257,7 +1258,7 @@ impl FileStorage {
         self.save_encrypted_payload(ACTIVE_GOSSIP_FILE_NAME, auth, gossip)
     }
 
-    fn validate_data_block_name(name: &str) -> Result<(), StorageError> {
+    pub(crate) fn validate_data_block_name(name: &str) -> Result<(), StorageError> {
         if name.is_empty()
             || name.len() > 200
             || name.starts_with('.')
@@ -1280,6 +1281,16 @@ impl FileStorage {
         filename: &str,
         data: &[u8],
     ) -> Result<(), StorageError> {
+        if data
+            .len()
+            .checked_add(AEAD_OVERHEAD_BYTES)
+            .is_none_or(|n| n > MAX_STORAGE_FILE_BYTES)
+        {
+            return Err(StorageError::InvalidFormat(format!(
+                "Encrypted blob '{}' exceeds {} byte limit",
+                filename, MAX_STORAGE_FILE_BYTES
+            )));
+        }
         let master_key = self.get_master_key_from_auth(auth)?;
         let subkey = derive_file_subkey(&master_key, filename);
         let ciphertext =

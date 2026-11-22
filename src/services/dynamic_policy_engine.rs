@@ -156,22 +156,104 @@ impl DynamicPolicyEngine {
         }
     }
 
-    /// Validates CEL syntax and enforces the static expression length and nesting budgets
-    /// before invoking `cel_interpreter::Program::compile`.
+    /// Validates CEL syntax and enforces the static expression length, nesting,
+    /// and AST recursion/construct budgets before invoking `cel_interpreter::Program::compile`.
     pub fn validate_cel_syntax(expression: &str) -> Result<(), PolicyEngineError> {
         Self::check_expression_budget(expression)?;
         Program::compile(expression)
-            .map(|_| ())
-            .map_err(|e| PolicyEngineError::CompilationError(e.to_string()))
+            .map_err(|e| PolicyEngineError::CompilationError(e.to_string()))?;
+        let ast = cel_parser::Parser::new()
+            .parse(expression)
+            .map_err(|e| PolicyEngineError::CompilationError(format!("{:?}", e)))?;
+        Self::validate_ast_static(&ast, 0)
     }
 
-    /// AUDIT-M03-005 / S03-F1: cheap lexer-accurate static budget scan over the raw
+    fn scan_cel_string(
+        expression: &str,
+        bytes: &[u8],
+        idx: &mut usize,
+        is_raw: bool,
+    ) -> Result<(), PolicyEngineError> {
+        let mut i = *idx;
+        let q = bytes[i];
+        let is_triple = bytes.get(i..i + 3) == Some(&[q, q, q]);
+
+        if is_triple {
+            i += 3;
+            let mut closed = false;
+            while i < bytes.len() {
+                if !is_raw && bytes[i] == b'\\' {
+                    i += 1;
+                    if i >= bytes.len() {
+                        return Err(PolicyEngineError::CompilationError(
+                            "Unterminated escape in string literal".into(),
+                        ));
+                    }
+                    let ch_len = expression[i..].chars().next().map_or(1, char::len_utf8);
+                    i += ch_len;
+                    continue;
+                }
+                if bytes.get(i..i + 3) == Some(&[q, q, q]) {
+                    i += 3;
+                    closed = true;
+                    break;
+                }
+                i += 1;
+            }
+            if !closed {
+                return Err(PolicyEngineError::CompilationError(
+                    "Unterminated triple-quoted string literal".into(),
+                ));
+            }
+        } else {
+            i += 1;
+            let mut closed = false;
+            while i < bytes.len() {
+                if !is_raw && bytes[i] == b'\\' {
+                    i += 1;
+                    if i >= bytes.len() {
+                        return Err(PolicyEngineError::CompilationError(
+                            "Unterminated escape in string literal".into(),
+                        ));
+                    }
+                    if bytes[i] == b'\n' || bytes[i] == b'\r' {
+                        return Err(PolicyEngineError::CompilationError(
+                            "Unescaped newline in single-line string literal".into(),
+                        ));
+                    }
+                    let ch_len = expression[i..].chars().next().map_or(1, char::len_utf8);
+                    i += ch_len;
+                    continue;
+                }
+                if bytes[i] == b'\n' || bytes[i] == b'\r' {
+                    return Err(PolicyEngineError::CompilationError(
+                        "Unterminated single-line string literal".into(),
+                    ));
+                }
+                if bytes[i] == q {
+                    i += 1;
+                    closed = true;
+                    break;
+                }
+                i += 1;
+            }
+            if !closed {
+                return Err(PolicyEngineError::CompilationError(
+                    "Unterminated string literal".into(),
+                ));
+            }
+        }
+        *idx = i;
+        Ok(())
+    }
+
+    /// AUDIT-M03-005 / S03-F1 / S03-R1: cheap lexer-accurate static budget scan over the raw
     /// expression string, executed in a single pass BEFORE `Program::compile`.
     /// Bounds expression length, structural bracket nesting, and ternary depth while
-    /// accurately skipping `//` comments, raw strings (`r'...'`, `r"..."`, `br'...'`),
-    /// triple-quoted strings (`'''...'''`, `"""..."""`), and standard escaped strings
-    /// so that neither the third-party parser nor the interpreter can recurse into
-    /// an uncatchable stack overflow.
+    /// accurately skipping `//` comments, backtick-escaped identifiers (`` `...` ``),
+    /// numeric tokens, raw strings (`r'...'`, `r"..."`, `br'...'`), triple-quoted strings
+    /// (`'''...'''`, `"""..."""`), and standard escaped strings so that neither the
+    /// third-party parser nor the interpreter can recurse into an uncatchable stack overflow.
     fn check_expression_budget(expression: &str) -> Result<(), PolicyEngineError> {
         if expression.chars().count() > MAX_RULE_EXPRESSION_CHARS {
             return Err(PolicyEngineError::CompilationError(format!(
@@ -194,84 +276,98 @@ impl DynamicPolicyEngine {
                 continue;
             }
 
-            if bytes[i] == b'\'' || bytes[i] == b'"' {
-                let q = bytes[i];
-                let is_raw = if i >= 1 && matches!(bytes[i - 1], b'r' | b'R') {
-                    i == 1
-                        || (!bytes[i - 2].is_ascii_alphanumeric() && bytes[i - 2] != b'_')
-                        || (matches!(bytes[i - 2], b'b' | b'B')
-                            && (i == 2
-                                || (!bytes[i - 3].is_ascii_alphanumeric() && bytes[i - 3] != b'_')))
-                } else {
-                    false
-                };
-                let is_triple = bytes.get(i..i + 3) == Some(&[q, q, q]);
-
-                if is_triple {
-                    i += 3;
-                    let mut closed = false;
-                    while i < bytes.len() {
-                        if !is_raw && bytes[i] == b'\\' {
-                            i += 1;
-                            if i >= bytes.len() {
-                                return Err(PolicyEngineError::CompilationError(
-                                    "Unterminated escape in string literal".into(),
-                                ));
-                            }
-                            let ch_len = expression[i..].chars().next().map_or(1, char::len_utf8);
-                            i += ch_len;
-                            continue;
-                        }
-                        if bytes.get(i..i + 3) == Some(&[q, q, q]) {
-                            i += 3;
-                            closed = true;
-                            break;
-                        }
-                        i += 1;
-                    }
-                    if !closed {
+            // Skip backtick-escaped identifiers (`...`) so contained `//`, `(`, `?`, quotes
+            // cannot desynchronize comment/nesting/quote tracking.
+            if bytes[i] == b'`' {
+                i += 1;
+                let mut closed = false;
+                while i < bytes.len() {
+                    if bytes[i] == b'\n' || bytes[i] == b'\r' {
                         return Err(PolicyEngineError::CompilationError(
-                            "Unterminated triple-quoted string literal".into(),
+                            "Unterminated backtick identifier".into(),
                         ));
                     }
-                } else {
+                    if bytes[i] == b'`' {
+                        i += 1;
+                        closed = true;
+                        break;
+                    }
                     i += 1;
-                    let mut closed = false;
-                    while i < bytes.len() {
-                        if !is_raw && bytes[i] == b'\\' {
-                            i += 1;
-                            if i >= bytes.len() {
-                                return Err(PolicyEngineError::CompilationError(
-                                    "Unterminated escape in string literal".into(),
-                                ));
-                            }
-                            if bytes[i] == b'\n' || bytes[i] == b'\r' {
-                                return Err(PolicyEngineError::CompilationError(
-                                    "Unescaped newline in single-line string literal".into(),
-                                ));
-                            }
-                            let ch_len = expression[i..].chars().next().map_or(1, char::len_utf8);
-                            i += ch_len;
-                            continue;
-                        }
-                        if bytes[i] == b'\n' || bytes[i] == b'\r' {
-                            return Err(PolicyEngineError::CompilationError(
-                                "Unterminated single-line string literal".into(),
-                            ));
-                        }
-                        if bytes[i] == q {
-                            i += 1;
-                            closed = true;
-                            break;
-                        }
+                }
+                if !closed {
+                    return Err(PolicyEngineError::CompilationError(
+                        "Unterminated backtick identifier".into(),
+                    ));
+                }
+                continue;
+            }
+
+            // Consume numeric literals so preceding digits (e.g. `1r'\'`) do not get glued onto
+            // a standalone `r`/`br` raw string prefix.
+            if bytes[i].is_ascii_digit() {
+                if bytes[i] == b'0' && matches!(bytes.get(i + 1), Some(b'x' | b'X')) {
+                    i += 2;
+                    while bytes.get(i).is_some_and(|b| b.is_ascii_hexdigit()) {
                         i += 1;
                     }
-                    if !closed {
-                        return Err(PolicyEngineError::CompilationError(
-                            "Unterminated string literal".into(),
-                        ));
+                    if matches!(bytes.get(i), Some(b'u' | b'U')) {
+                        i += 1;
+                    }
+                } else {
+                    while bytes.get(i).is_some_and(|b| b.is_ascii_digit()) {
+                        i += 1;
+                    }
+                    let mut is_float = false;
+                    if bytes.get(i) == Some(&b'.')
+                        && bytes.get(i + 1).is_some_and(|b| b.is_ascii_digit())
+                    {
+                        is_float = true;
+                        i += 1;
+                        while bytes.get(i).is_some_and(|b| b.is_ascii_digit()) {
+                            i += 1;
+                        }
+                    }
+                    if matches!(bytes.get(i), Some(b'e' | b'E')) {
+                        let exp_digit_pos = if matches!(bytes.get(i + 1), Some(b'+' | b'-')) {
+                            i + 2
+                        } else {
+                            i + 1
+                        };
+                        if bytes.get(exp_digit_pos).is_some_and(|b| b.is_ascii_digit()) {
+                            is_float = true;
+                            i = exp_digit_pos;
+                            while bytes.get(i).is_some_and(|b| b.is_ascii_digit()) {
+                                i += 1;
+                            }
+                        }
+                    }
+                    if !is_float && matches!(bytes.get(i), Some(b'u' | b'U')) {
+                        i += 1;
                     }
                 }
+                continue;
+            }
+
+            // Consume ASCII identifiers and check whether an immediately following quote uses
+            // standalone `(b|B)?(r|R)` raw-string prefix semantics.
+            if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
+                let start = i;
+                while bytes
+                    .get(i)
+                    .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                {
+                    i += 1;
+                }
+                if matches!(bytes.get(i), Some(b'\'' | b'"')) {
+                    let is_raw =
+                        matches!(&bytes[start..i], [b'r' | b'R'] | [b'b' | b'B', b'r' | b'R']);
+                    Self::scan_cel_string(expression, bytes, &mut i, is_raw)?;
+                }
+                continue;
+            }
+
+            if bytes[i] == b'\'' || bytes[i] == b'"' {
+                Self::scan_cel_string(expression, bytes, &mut i, false)?;
                 continue;
             }
 

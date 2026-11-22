@@ -316,9 +316,9 @@ impl AppService {
         password: Option<&str>,
     ) -> Result<(), Error> {
         self.require_access_mode(AccessMode::Full, password)?;
-        if init_t_id.trim().is_empty() {
+        if init_t_id.trim().is_empty() || init_t_id.trim() != init_t_id {
             return Err(Error::Validation(ValidationError::InvalidTransaction(
-                "init_t_id must not be empty".into(),
+                "init_t_id must not be empty or contain leading/trailing whitespace".into(),
             )));
         }
         let key = init_t_id.to_string();

@@ -358,13 +358,13 @@ impl AppService {
                 {
                     wallet.save(&mut storage, &identity, &auth)?;
 
-                    let new_hashes = storage.get_all_item_hashes().unwrap_or_default();
-                    let seal = storage.load_seal(&auth).unwrap_or(None).map(|s| s.seal);
-                    if let Some(s) = seal
-                        && let Ok(ir) =
-                            StorageIntegrityRecord::create_record(&identity, &s, new_hashes)
-                    {
-                        storage.save_integrity(&ir)?;
+                    if storage.load_seal(&auth)?.is_some() {
+                        crate::storage::seal_service::SealService::persist_seal_for_wallet_state(
+                            &mut storage,
+                            &identity,
+                            &auth,
+                            &wallet,
+                        )?;
                     }
                 }
             } else {
@@ -759,13 +759,13 @@ impl AppService {
                 {
                     wallet.save(&mut storage, &identity, &auth)?;
 
-                    let new_hashes = storage.get_all_item_hashes().unwrap_or_default();
-                    let seal = storage.load_seal(&auth).unwrap_or(None).map(|s| s.seal);
-                    if let Some(s) = seal
-                        && let Ok(ir) =
-                            StorageIntegrityRecord::create_record(&identity, &s, new_hashes)
-                    {
-                        storage.save_integrity(&ir)?;
+                    if storage.load_seal(&auth)?.is_some() {
+                        crate::storage::seal_service::SealService::persist_seal_for_wallet_state(
+                            &mut storage,
+                            &identity,
+                            &auth,
+                            &wallet,
+                        )?;
                     }
                 }
             } else {

@@ -527,7 +527,12 @@ pub fn select_source_transfers(
     let total_available = candidates
         .iter()
         .try_fold(Decimal::ZERO, |acc, (_, amt)| acc.checked_add(*amt))
-        .ok_or_else(|| anyhow!("Decimal overflow summing available '{}' voucher amounts", standard_name))?;
+        .ok_or_else(|| {
+            anyhow!(
+                "Decimal overflow summing available '{}' voucher amounts",
+                standard_name
+            )
+        })?;
     if total_available < target {
         bail!(
             "Insufficient funds in active '{}' vouchers: available {}, requested {}",
@@ -574,8 +579,10 @@ pub fn select_source_transfers(
     }
 
     // Bounded exact subset-sum fallback avoids greedy traps (e.g. [60, 50, 50] for target 100).
-    let eligible: Vec<&(String, Decimal)> =
-        candidates.iter().filter(|(_, amt)| *amt <= target).collect();
+    let eligible: Vec<&(String, Decimal)> = candidates
+        .iter()
+        .filter(|(_, amt)| *amt <= target)
+        .collect();
     let mut suffix_sums = vec![Decimal::ZERO; eligible.len() + 1];
     for i in (0..eligible.len()).rev() {
         suffix_sums[i] = suffix_sums[i + 1]
@@ -601,7 +608,14 @@ pub fn select_source_transfers(
         let amt = eligible[idx].1;
         if amt <= remaining {
             picked.push(idx);
-            if search_exact(idx + 1, remaining - amt, eligible, suffix_sums, picked, steps) {
+            if search_exact(
+                idx + 1,
+                remaining - amt,
+                eligible,
+                suffix_sums,
+                picked,
+                steps,
+            ) {
                 return true;
             }
             picked.pop();

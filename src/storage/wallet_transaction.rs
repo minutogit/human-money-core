@@ -350,6 +350,101 @@ impl FileStorage {
         self.write_atomic(MARKER, &bytes)
     }
 
+    /// Pre-checks companion blob names, encrypted per-file bounds (`<= MAX_FILE_BYTES`),
+    /// and projected post-commit managed storage footprint (`<= MAX_JOURNAL_BYTES / 4`)
+    /// BEFORE any wallet mutation hits disk.
+    pub(crate) fn precheck_companion_blobs(
+        &self,
+        _blobs: &[(String, Vec<u8>)],
+    ) -> Result<(), StorageError> {
+        #[cfg(target_arch = "wasm32")]
+        return Ok(());
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let blobs = _blobs;
+            if blobs.is_empty() {
+                return Ok(());
+            }
+            let mut managed_sizes: BTreeMap<String, usize> = BTreeMap::new();
+            for name in list_managed(self)? {
+                let meta = fs::symlink_metadata(self.user_storage_path.join(&name))?;
+                if !meta.file_type().is_file() {
+                    return Err(invalid("expected a regular file"));
+                }
+                let len = usize::try_from(meta.len())
+                    .map_err(|_| invalid("managed file exceeds platform size limit"))?;
+                if len > MAX_FILE_BYTES {
+                    return Err(invalid("existing managed file exceeds limit"));
+                }
+                managed_sizes.insert(name, len);
+            }
+            for (name, bytes) in blobs {
+                Self::validate_data_block_name(name)?;
+                let enc_len = bytes
+                    .len()
+                    .checked_add(super::file_storage::AEAD_OVERHEAD_BYTES)
+                    .ok_or_else(|| {
+                        StorageError::InvalidFormat("companion blob size overflow".into())
+                    })?;
+                if enc_len > MAX_FILE_BYTES {
+                    return Err(StorageError::InvalidFormat(format!(
+                        "Companion blob '{}' exceeds {} byte encrypted file limit ({} bytes)",
+                        name, MAX_FILE_BYTES, enc_len
+                    )));
+                }
+                managed_sizes.insert(format!("generic_{name}.enc"), enc_len);
+            }
+            if managed_sizes.len() > MAX_FILES {
+                return Err(invalid("companion blobs exceed managed file count limit"));
+            }
+            let mut total = 0usize;
+            for len in managed_sizes.into_values() {
+                total = total
+                    .checked_add(len)
+                    .ok_or_else(|| invalid("snapshot size overflow"))?;
+                if total > MAX_JOURNAL_BYTES / 4 {
+                    return Err(StorageError::InvalidFormat(format!(
+                        "Companion batch would exceed undo snapshot limit ({total} > {} bytes)",
+                        MAX_JOURNAL_BYTES / 4
+                    )));
+                }
+            }
+            Ok(())
+        }
+    }
+
+    /// Verifies post-write that all managed wallet files remain within the per-file and
+    /// `MAX_JOURNAL_BYTES / 4` undo-journal recovery budget before committing the transaction.
+    pub(crate) fn verify_managed_snapshot_budget(&self) -> Result<(), StorageError> {
+        #[cfg(target_arch = "wasm32")]
+        return Ok(());
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut total = 0usize;
+            for name in list_managed(self)? {
+                let meta = fs::symlink_metadata(self.user_storage_path.join(&name))?;
+                if !meta.file_type().is_file() {
+                    return Err(invalid("expected a regular file"));
+                }
+                let len = usize::try_from(meta.len())
+                    .map_err(|_| invalid("managed file exceeds platform size limit"))?;
+                if len > MAX_FILE_BYTES {
+                    return Err(invalid("managed file exceeds transaction size limit"));
+                }
+                total = total
+                    .checked_add(len)
+                    .ok_or_else(|| invalid("snapshot size overflow"))?;
+                if total > MAX_JOURNAL_BYTES / 4 {
+                    return Err(StorageError::InvalidFormat(format!(
+                        "Wallet transaction exceeds undo snapshot limit ({total} > {} bytes)",
+                        MAX_JOURNAL_BYTES / 4
+                    )));
+                }
+            }
+            Ok(())
+        }
+    }
+
     /// Starts a bounded undo transaction before invoking a mutating closure.
     /// Requires the caller's exclusive `WalletLockGuard`.
     pub(crate) fn begin_wallet_transaction(

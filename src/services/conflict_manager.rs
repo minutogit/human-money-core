@@ -1066,12 +1066,15 @@ pub fn verify_resolution_endorsement_for_proof(
 /// must never participate in instant-proof conflict resolution.
 /// Returns the number of removed entries.
 pub fn cleanup_known_fingerprints(known_fingerprints: &mut KnownFingerprints) -> usize {
-    let now = get_current_timestamp();
+    let now = chrono::Utc::now();
     let mut count: usize = 0;
     known_fingerprints.foreign_fingerprints.retain(|_, fps| {
         let before = fps.len();
         fps.retain(|fp| {
-            fp.deletable_at > now && !is_init_fingerprint(fp) && verify_fingerprint_signature(fp)
+            DateTime::parse_from_rfc3339(&fp.deletable_at)
+                .is_ok_and(|dt| dt.with_timezone(&chrono::Utc) > now)
+                && !is_init_fingerprint(fp)
+                && verify_fingerprint_signature(fp)
         });
         count += before - fps.len();
         !fps.is_empty()
@@ -1094,8 +1097,10 @@ pub fn cleanup_expired_histories(
             if let Ok(valid_until) = DateTime::parse_from_rfc3339(&fp.deletable_at)
                 .map(|dt| dt.with_timezone(&chrono::Utc))
             {
-                let purge_date = valid_until + *grace_period;
-                return *now < purge_date;
+                return match valid_until.checked_add_signed(*grace_period) {
+                    Some(purge_date) => *now < purge_date,
+                    None => true,
+                };
             }
             true // In case of a parse error, keep it to be safe
         });
@@ -1108,8 +1113,10 @@ pub fn cleanup_expired_histories(
             if let Ok(valid_until) = DateTime::parse_from_rfc3339(&fp.deletable_at)
                 .map(|dt| dt.with_timezone(&chrono::Utc))
             {
-                let purge_date = valid_until + *grace_period;
-                return *now < purge_date;
+                return match valid_until.checked_add_signed(*grace_period) {
+                    Some(purge_date) => *now < purge_date,
+                    None => true,
+                };
             }
             true // In case of a parse error, keep it to be safe
         });

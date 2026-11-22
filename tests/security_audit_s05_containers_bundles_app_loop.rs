@@ -480,18 +480,23 @@ fn s05_f5_receive_bundle_access_mode_detached_sig_gating_and_fail_closed_seal() 
 
     // 3. Oversized bundle_data rejected before deserializing
     let huge = vec![b' '; MAX_CONTAINER_BYTES + 1];
+    let huge_err = alice
+        .receive_bundle_with_companions(
+            &huge,
+            &standards,
+            None,
+            Some(alice_pw),
+            false,
+            None,
+            |_, _| Ok(Vec::new()),
+        )
+        .expect_err("Oversized bundle_data must fail closed");
     assert!(
-        alice
-            .receive_bundle_with_companions(
-                &huge,
-                &standards,
-                None,
-                Some(alice_pw),
-                false,
-                None,
-                |_, _| Ok(Vec::new()),
-            )
-            .is_err()
+        matches!(
+            huge_err,
+            Error::Validation(ValidationError::InvalidTransaction(_))
+        ),
+        "expected InvalidTransaction on oversized bundle_data, got {huge_err:?}"
     );
 
     // 4. Corrupt seal.enc must fail closed inside receive_bundle_with_companions (no silent fallback)

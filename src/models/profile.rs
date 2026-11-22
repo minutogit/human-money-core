@@ -365,8 +365,7 @@ impl UserProfile {
             if purchase.completed {
                 purchase.context.root_valid_until_ms > now_ms
             } else {
-                purchase.expires_at_ms > now_ms
-                    && purchase.context.root_valid_until_ms > now_ms
+                purchase.expires_at_ms > now_ms && purchase.context.root_valid_until_ms > now_ms
             }
         });
         previous_len != self.l2_checkout_purchases.len()
@@ -493,8 +492,20 @@ mod tests {
         );
 
         assert!(profile.prune_expired_checkout_purchases(1_000));
-        assert!(!profile.l2_checkout_purchases.contains_key("completed-expired"));
-        assert!(profile.l2_checkout_purchases.contains_key("completed-valid"));
-        assert!(!profile.l2_checkout_purchases.contains_key("pending-expired"));
+        assert!(
+            !profile
+                .l2_checkout_purchases
+                .contains_key("completed-expired")
+        );
+        assert!(
+            profile
+                .l2_checkout_purchases
+                .contains_key("completed-valid")
+        );
+        assert!(
+            !profile
+                .l2_checkout_purchases
+                .contains_key("pending-expired")
+        );
     }
 }

@@ -160,7 +160,7 @@ fn write_atomic_archive(dest: &Path, data: &[u8]) -> Result<(), StorageError> {
         return Err(err);
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(not(target_arch = "wasm32"), unix))]
     if let Some(parent) = dest.parent() {
         fs::File::open(parent)?.sync_all()?;
     }
@@ -842,32 +842,26 @@ impl FileVoucherArchive {
             Err(e) => return Err(e.into()),
         };
 
-        if !dir_existed {
-            create_dir_all_restricted(&voucher_dir)?;
-            #[cfg(not(target_arch = "wasm32"))]
-            fs::File::open(&self.archive_directory)?.sync_all()?;
-        }
-
-        let file_path = voucher_dir.join(format!("{}.json", &last_tx.t_id));
-        match fs::symlink_metadata(&file_path) {
-            Ok(meta) if meta.file_type().is_file() => {
-                // Already archived, all good — still verify/sync the sealed manifest.
-                self.sync_manifest(&voucher_dir)?;
-                return Ok(());
-            }
-            Ok(_) => {
-                return Err(StorageError::IntegrityViolation(format!(
-                    "Archive record path {} is a symlink or non-regular file.",
-                    file_path.display()
-                )));
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.into()),
-        }
-
-        // Fail closed before sealing or writing if an existing manifest disagrees
-        // with disk contents (content substitution, deletion, or symlinked manifest).
         if dir_existed {
+            let file_path = voucher_dir.join(format!("{}.json", &last_tx.t_id));
+            match fs::symlink_metadata(&file_path) {
+                Ok(meta) if meta.file_type().is_file() => {
+                    // Already archived, all good — still verify/sync the sealed manifest.
+                    self.sync_manifest(&voucher_dir)?;
+                    return Ok(());
+                }
+                Ok(_) => {
+                    return Err(StorageError::IntegrityViolation(format!(
+                        "Archive record path {} is a symlink or non-regular file.",
+                        file_path.display()
+                    )));
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+
+            // Fail closed before sealing or writing if an existing manifest disagrees
+            // with disk contents (content substitution, deletion, or symlinked manifest).
             let manifest_path = voucher_dir.join(MANIFEST_FILE_NAME);
             match fs::symlink_metadata(&manifest_path) {
                 Ok(_) => self.sync_manifest(&voucher_dir)?,
@@ -876,14 +870,27 @@ impl FileVoucherArchive {
             }
         }
 
-        // Seal the canonical voucher JSON into an encrypted envelope before it
-        // touches the disk (encryption at rest, HMSEC-SA05-01).
+        // Seal the canonical voucher JSON into an encrypted envelope BEFORE creating
+        // any new voucher directory (encryption at rest, HMSEC-SA05-01).
         let json_content = Zeroizing::new(to_canonical_json(voucher)?);
         let envelope = self.seal_record(json_content.as_bytes())?;
         let envelope_bytes = serde_json::to_vec(&envelope)?;
 
+        if !dir_existed {
+            create_dir_all_restricted(&voucher_dir)?;
+            #[cfg(all(not(target_arch = "wasm32"), unix))]
+            fs::File::open(&self.archive_directory)?.sync_all()?;
+        }
+
+        let file_path = voucher_dir.join(format!("{}.json", &last_tx.t_id));
+
         // Atomic write with random nonce + O_EXCL + 0o600 + fsync (AUDIT-00-WILDCARD-07)
-        write_atomic_archive(&file_path, &envelope_bytes)?;
+        if let Err(e) = write_atomic_archive(&file_path, &envelope_bytes) {
+            if !dir_existed {
+                let _ = fs::remove_dir(&voucher_dir);
+            }
+            return Err(e);
+        }
 
         // Manifest bookkeeping (HMSEC-SA05-09): keep the sealed record list and
         // per-record SHA-3 hashes in sync with disk contents.

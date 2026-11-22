@@ -1233,4 +1233,146 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn s04_r1d_direct_process_bundle_inner_failure_leaves_profile_l2_clean() {
+        use crate::models::layer2_api::{AnchorManifest, GenesisTicket};
+        use crate::models::secure_container::{
+            ContainerConfig, PayloadType, PrivacyMode, SecureContainer,
+        };
+        use crate::models::voucher::{NewVoucherData, ValueDefinition, Voucher};
+        use crate::services::bundle_processor::{
+            create_and_encrypt_bundle_with_sync_locks, open_and_verify_bundle,
+        };
+        use crate::test_utils::{ACTORS, FREETALER_STANDARD};
+        use ed25519_dalek::{Signer, SigningKey};
+        use humoco_proto::{AnchorAuthority, NominatedBy, ServerEntry, encode_quarter};
+        use std::collections::BTreeMap;
+
+        let alice = &ACTORS.alice.identity;
+        let bob = &ACTORS.bob.identity;
+        let charlie = &ACTORS.charlie.identity;
+        let (std_def, std_hash) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
+
+        let srv_keys = [
+            SigningKey::from_bytes(&[71; 32]),
+            SigningKey::from_bytes(&[72; 32]),
+            SigningKey::from_bytes(&[73; 32]),
+        ];
+        let retain_q = encode_quarter(2035, 4).unwrap();
+        let manifest = AnchorManifest {
+            revision: 1,
+            threshold: 2,
+            servers: srv_keys
+                .iter()
+                .enumerate()
+                .map(|(i, sk)| ServerEntry {
+                    write_url: format!("https://s{i}.example/sync.php"),
+                    read_url: format!("https://s{i}.example/locks"),
+                    admin_pub: sk.verifying_key().to_bytes(),
+                    lock_pub: sk.verifying_key().to_bytes(),
+                    nominated_by: if i == 0 {
+                        NominatedBy::Creator
+                    } else {
+                        NominatedBy::Guarantor(0)
+                    },
+                })
+                .collect(),
+            successors: vec![],
+            authority: AnchorAuthority {
+                creator_mig_pub: SigningKey::from_bytes(&[74; 32]).verifying_key().to_bytes(),
+                guarantor_mig_pubs: vec![
+                    SigningKey::from_bytes(&[75; 32]).verifying_key().to_bytes(),
+                ],
+            },
+            migration_chain: vec![],
+            issued_at_ms: 1_760_000_000_000,
+            retain_until_quarter: retain_q,
+        };
+        let anchor_id = manifest.rev1_anchor_id().unwrap();
+        let mut ticket = GenesisTicket {
+            anchor_id,
+            retain_until_quarter: retain_q,
+            issued_at: 1_760_000_000,
+            lock_pub: srv_keys[0].verifying_key().to_bytes(),
+            sig: [0; 64],
+        };
+        ticket.sig = srv_keys[0].sign(&ticket.digest()).to_bytes();
+
+        let v = Voucher::create(
+            alice,
+            std_def,
+            std_hash,
+            NewVoucherData {
+                nominal_value: ValueDefinition {
+                    amount: "25.00".into(),
+                    ..Default::default()
+                },
+                validity_duration: Some("P2Y".into()),
+                layer2_anchor: Some(anchor_id),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut manifests = BTreeMap::new();
+        manifests.insert(hex::encode(anchor_id), manifest);
+
+        let (wrong_bytes, _) = create_and_encrypt_bundle_with_sync_locks(
+            alice,
+            vec![v],
+            &charlie.user_id,
+            None,
+            Vec::new(),
+            Vec::new(),
+            None,
+            BTreeMap::new(),
+            manifests,
+            vec![ticket],
+            BTreeMap::new(),
+            Vec::new(),
+            None,
+            None,
+        )
+        .unwrap();
+        let raw = open_and_verify_bundle(charlie, &wrong_bytes).unwrap();
+        let wrapped_for_bob = SecureContainer::seal(
+            alice,
+            &ContainerConfig::TargetDid(bob.user_id.clone(), PrivacyMode::TrialDecryption),
+            serde_json::to_vec(&raw).unwrap().as_slice(),
+            PayloadType::TransactionBundle,
+        )
+        .unwrap();
+        let wrapped_bytes = serde_json::to_vec(&wrapped_for_bob).unwrap();
+
+        let mut bob_wallet = crate::Wallet::new_from_mnemonic(
+            &ACTORS.bob.mnemonic,
+            ACTORS.bob.passphrase,
+            ACTORS.bob.prefix,
+            crate::MnemonicLanguage::English,
+            "bob-dev".into(),
+            false,
+        )
+        .unwrap()
+        .0;
+        let err = bob_wallet
+            .process_bundle_with_registry_inner(
+                bob,
+                &wrapped_bytes,
+                None,
+                &crate::services::voucher_validation::StandardRegistry::new(),
+                None,
+                0,
+                false,
+            )
+            .expect_err("Bundle addressed to Charlie must fail Layer 0 check");
+        assert!(matches!(
+            err,
+            VoucherCoreError::BundleRecipientMismatch { .. }
+        ));
+        assert!(
+            bob_wallet.profile.l2_anchor_manifests.is_empty()
+                && bob_wallet.profile.l2_genesis_tickets.is_empty(),
+            "Direct process_bundle_with_registry_inner failure must not leave L2 sidecars staged in Wallet.profile"
+        );
+    }
 }

@@ -650,6 +650,7 @@ impl AppService {
         pow_base_bits: u32,
         password: Option<&str>,
     ) -> Result<bool, Error> {
+        self.require_access_mode(crate::storage::AccessMode::ReceiveOnly, password)?;
         let bundle = self.with_unlocked_ref(|_wallet, identity, _storage| {
             bundle_processor::open_and_verify_bundle(identity, bundle_data)
         })?;

@@ -9,7 +9,7 @@ use crate::archive::FileVoucherArchive;
 use crate::error::VoucherCoreError;
 use crate::models::voucher::{Transaction, Voucher};
 use crate::services::jws_profile_service::export_profile_as_jws;
-use crate::wallet::instance::{VoucherInstance, VoucherStatus};
+use crate::wallet::instance::VoucherStatus;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::Zero;
 use std::collections::HashMap;
@@ -533,12 +533,13 @@ impl Wallet {
         }
 
         resolved_overrides.sort_by(|a, b| a.0.cmp(b.0));
-        let latest_resolved = resolved_overrides
-            .pop()
-            .map(|(proof_id, note)| TrustStatus::Resolved {
-                proof_id: proof_id.to_string(),
-                note,
-            });
+        let latest_resolved =
+            resolved_overrides
+                .pop()
+                .map(|(proof_id, note)| TrustStatus::Resolved {
+                    proof_id: proof_id.to_string(),
+                    note,
+                });
 
         if let Some(local) = latest_resolved {
             return local;
@@ -671,17 +672,6 @@ impl Wallet {
         }
 
         Ok(None)
-    }
-
-    /// Finds the local ID and status of a voucher by a contained transaction ID.
-    pub(super) fn find_local_voucher_by_tx_id(&self, tx_id: &str) -> Option<&VoucherInstance> {
-        self.voucher_store.vouchers.values().find(|instance| {
-            instance
-                .voucher
-                .transactions
-                .iter()
-                .any(|tx| tx.t_id == tx_id)
-        })
     }
 
     /// Ranks all active vouchers for a transfer target using gravitational scoring.

@@ -827,7 +827,14 @@ pub fn verify_transaction_basics(
             }
             .into());
         }
-    } else if !is_init {
+    } else if is_init {
+        if tx.sender_remaining_amount.is_some() {
+            return Err(ValidationError::InvalidTransaction(
+                "Transaction of type 'init' must not have a sender_remaining_amount.".to_string(),
+            )
+            .into());
+        }
+    } else {
         return Err(ValidationError::InvalidTransaction(format!(
             "Unknown transaction type: {}",
             tx.t_type

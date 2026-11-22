@@ -15,7 +15,170 @@ use crate::wallet::instance::VoucherStatus;
 use crate::wallet::{DoubleSpendCheckResult, ProofImportOutcome, Wallet};
 use std::collections::HashMap;
 
+/// Decrypts a transaction's `privacy_guard` as victim and verifies an SST V4
+/// `VictimWitnessDisclosure` against `fingerprints`, returning `(did, disclosure)` on match.
+pub(crate) fn extract_victim_witness_from_tx(
+    tx: &crate::models::voucher::Transaction,
+    fingerprint_index: usize,
+    fingerprints: &[TransactionFingerprint],
+    identity: &UserIdentity,
+) -> Result<Option<(String, crate::models::conflict::VictimWitnessDisclosure)>, VoucherCoreError> {
+    let Some(guard) = tx.privacy_guard.as_deref() else {
+        return Ok(None);
+    };
+    let Ok(plaintext) = crate::services::crypto::decrypt_recipient_payload(
+        guard,
+        &identity.signing_key,
+        &identity.user_id,
+    ) else {
+        return Ok(None);
+    };
+    let Ok(mut payload) =
+        serde_json::from_slice::<crate::models::voucher::RecipientPayload>(&plaintext)
+    else {
+        return Ok(None);
+    };
+    let (
+        Some(r_sig),
+        Some(s_sig),
+        Some(m_r),
+        Some(m_s),
+        Some(k_trap),
+        Some(dleq_c),
+        Some(dleq_s),
+        Some(input_seed),
+    ) = (
+        payload.trap_r_sig.take(),
+        payload.trap_s_sig.take(),
+        payload.trap_m_r.take(),
+        payload.trap_m_s.take(),
+        payload.trap_k_point.take(),
+        payload.dleq_c.take(),
+        payload.dleq_s.take(),
+        payload.input_key_seed.take(),
+    )
+    else {
+        return Ok(None);
+    };
+    let disclosure = crate::models::conflict::VictimWitnessDisclosure {
+        fingerprint_index,
+        sender_permanent_did: std::mem::take(&mut payload.sender_permanent_did),
+        witness: crate::models::voucher::TrapWitness {
+            r_sig,
+            s_sig,
+            m_r,
+            m_s,
+            k_trap,
+            dleq_c,
+            dleq_s,
+            input_seed,
+        },
+    };
+    if let Ok(point) =
+        crate::services::trap_manager::verify_victim_witness_disclosure(&disclosure, fingerprints)
+    {
+        let pk = ed25519_dalek::VerifyingKey::from_bytes(&point.compress().to_bytes())
+            .map_err(|e| VoucherCoreError::Crypto(e.to_string()))?;
+        let did = crate::services::crypto::create_user_id(&pk, None)?;
+        return Ok(Some((did, disclosure)));
+    }
+    Ok(None)
+}
+
 impl Wallet {
+    /// Admits a verified foreign fingerprint under global/per-bucket caps and `same_spend_evidence` dedup.
+    pub(crate) fn admit_foreign_fingerprint(&mut self, fp: TransactionFingerprint) -> bool {
+        let total_foreign: usize = self
+            .known_fingerprints
+            .foreign_fingerprints
+            .values()
+            .map(Vec::len)
+            .sum();
+        if total_foreign >= conflict_manager::MAX_TOTAL_FOREIGN_FINGERPRINTS {
+            return false;
+        }
+        let entry = self
+            .known_fingerprints
+            .foreign_fingerprints
+            .entry(fp.ds_tag.clone())
+            .or_default();
+        if entry.len() >= conflict_manager::MAX_FOREIGN_BUCKET_CAP {
+            return false;
+        }
+        if entry
+            .iter()
+            .any(|existing| conflict_manager::same_spend_evidence(existing, &fp))
+        {
+            return false;
+        }
+        entry.push(fp);
+        true
+    }
+
+    /// Inserts or merges a locally derived `ProofStoreEntry`, enforcing `MAX_PROOFS` eviction
+    /// while keeping existing `local_override`, `local_note`, and `resolutions` immutable.
+    pub(crate) fn insert_or_merge_local_proof(
+        &mut self,
+        mut entry: crate::models::conflict::ProofStoreEntry,
+    ) {
+        if let Some(existing) = self.proof_store.proofs.get(&entry.proof.proof_id) {
+            entry.local_override = existing.local_override;
+            entry.local_note = existing.local_note.clone();
+            entry.proof.resolutions = existing.proof.resolutions.clone();
+            if entry.proof.victim_witnesses.is_empty()
+                && !existing.proof.victim_witnesses.is_empty()
+            {
+                entry.proof.victim_witnesses = existing.proof.victim_witnesses.clone();
+            }
+        }
+        self.insert_proof_entry_with_cap(entry);
+    }
+
+    /// Inserts a `ProofStoreEntry` while enforcing `MAX_PROOFS` tiered chronological eviction.
+    pub(crate) fn insert_proof_entry_with_cap(
+        &mut self,
+        entry: crate::models::conflict::ProofStoreEntry,
+    ) {
+        const MAX_PROOFS: usize = 1000;
+        if self.proof_store.proofs.len() >= MAX_PROOFS
+            && !self.proof_store.proofs.contains_key(&entry.proof.proof_id)
+        {
+            let tier = |e: &crate::models::conflict::ProofStoreEntry| -> u8 {
+                if e.conflict_role != crate::models::conflict::ConflictRole::Witness {
+                    return 3;
+                }
+                if crate::services::crypto::get_pubkey_from_user_id(&e.proof.offender_id).is_err() {
+                    return 0; // Ephemeral / non-DID soft proof
+                }
+                if e.local_override { 1 } else { 2 }
+            };
+            let ts_key = |ts: &str| -> (i64, u32) {
+                chrono::DateTime::parse_from_rfc3339(ts)
+                    .map(|dt| (dt.timestamp(), dt.timestamp_subsec_nanos()))
+                    .unwrap_or((i64::MIN, 0))
+            };
+
+            let oldest_id = self
+                .proof_store
+                .proofs
+                .iter()
+                .min_by(|(id_a, a), (id_b, b)| {
+                    (tier(a), ts_key(&a.proof.report_timestamp), id_a.as_str()).cmp(&(
+                        tier(b),
+                        ts_key(&b.proof.report_timestamp),
+                        id_b.as_str(),
+                    ))
+                })
+                .map(|(k, _)| k.clone());
+            if let Some(id) = oldest_id {
+                self.proof_store.proofs.remove(&id);
+            }
+        }
+
+        let proof_id = entry.proof.proof_id.clone();
+        self.proof_store.proofs.insert(proof_id, entry);
+    }
+
     /// Scans all own vouchers and updates the `own_fingerprints` store.
     /// IMPORTANT: This function preserves already imported `foreign_fingerprints`.
     ///
@@ -651,7 +814,7 @@ impl Wallet {
         let mut has_quarantined = false;
 
         for tx in &proof.conflicting_transactions {
-            if let Some(instance) = self.find_local_voucher_by_tx_id(&tx.t_id) {
+            for instance in self.voucher_store.vouchers.values() {
                 let same_input = instance.voucher.transactions.iter().any(|local| {
                     local.t_id == tx.t_id
                         && local.sender_ephemeral_pub == tx.sender_ephemeral_pub
@@ -696,35 +859,8 @@ impl Wallet {
             conflict_role,
         };
 
-        // SECURITY (AUDIT-00-WILDCARD-42 & AUDIT-01-V051-04): Enforce upper bound on stored proofs
-        // with tiered eviction to protect permanent-DID KnownOffenders from ephemeral flood DoS
-        const MAX_PROOFS: usize = 1000;
-        if self.proof_store.proofs.len() >= MAX_PROOFS
-            && !self.proof_store.proofs.contains_key(&entry.proof.proof_id)
-        {
-            let tier = |e: &crate::models::conflict::ProofStoreEntry| -> u8 {
-                if e.conflict_role != crate::models::conflict::ConflictRole::Witness {
-                    return 3;
-                }
-                if crate::services::crypto::get_pubkey_from_user_id(&e.proof.offender_id).is_err() {
-                    return 0; // Ephemeral / non-DID soft proof
-                }
-                if e.local_override { 1 } else { 2 }
-            };
-
-            let oldest_id = self
-                .proof_store
-                .proofs
-                .iter()
-                .min_by_key(|(_, e)| (tier(e), e.proof.report_timestamp.as_str()))
-                .map(|(k, _)| k.clone());
-            if let Some(id) = oldest_id {
-                self.proof_store.proofs.remove(&id);
-            }
-        }
-
         let proof_id = entry.proof.proof_id.clone();
-        self.proof_store.proofs.insert(proof_id.clone(), entry);
+        self.insert_proof_entry_with_cap(entry);
         Ok(ProofImportOutcome {
             proof_id,
             already_known: false,
@@ -895,64 +1031,9 @@ impl Wallet {
 
         let mut victim_witnesses = Vec::new();
         for (index, tx) in conflicting_transactions.iter().enumerate() {
-            let Some(guard) = tx.privacy_guard.as_deref() else {
-                continue;
-            };
-            let Ok(plaintext) = crate::services::crypto::decrypt_recipient_payload(
-                guard,
-                &identity.signing_key,
-                &identity.user_id,
-            ) else {
-                continue;
-            };
-            let Ok(mut payload) =
-                serde_json::from_slice::<crate::models::voucher::RecipientPayload>(&plaintext)
-            else {
-                continue;
-            };
-            let (
-                Some(r_sig),
-                Some(s_sig),
-                Some(m_r),
-                Some(m_s),
-                Some(k_trap),
-                Some(dleq_c),
-                Some(dleq_s),
-                Some(input_seed),
-            ) = (
-                payload.trap_r_sig.take(),
-                payload.trap_s_sig.take(),
-                payload.trap_m_r.take(),
-                payload.trap_m_s.take(),
-                payload.trap_k_point.take(),
-                payload.dleq_c.take(),
-                payload.dleq_s.take(),
-                payload.input_key_seed.take(),
-            )
-            else {
-                continue;
-            };
-            let disclosure = crate::models::conflict::VictimWitnessDisclosure {
-                fingerprint_index: index,
-                sender_permanent_did: std::mem::take(&mut payload.sender_permanent_did),
-                witness: crate::models::voucher::TrapWitness {
-                    r_sig,
-                    s_sig,
-                    m_r,
-                    m_s,
-                    k_trap,
-                    dleq_c,
-                    dleq_s,
-                    input_seed,
-                },
-            };
-            if let Ok(point) = crate::services::trap_manager::verify_victim_witness_disclosure(
-                &disclosure,
-                fingerprints,
-            ) {
-                let pk = ed25519_dalek::VerifyingKey::from_bytes(&point.compress().to_bytes())
-                    .map_err(|e| VoucherCoreError::Crypto(e.to_string()))?;
-                let did = crate::services::crypto::create_user_id(&pk, None)?;
+            if let Some((did, disclosure)) =
+                extract_victim_witness_from_tx(tx, index, fingerprints, identity)?
+            {
                 offender_id = did.clone();
                 suspected_identity = Some(did);
                 victim_witnesses.push(disclosure);
@@ -1044,7 +1125,7 @@ impl Wallet {
         quarantine_pairs: &[[TransactionFingerprint; 2]],
     ) -> Result<(), VoucherCoreError> {
         // --- Ingress Firewall: Hard rejection if quarantine pairs exceed V * 3 ---
-        let max_allowed_q_pairs = vouchers.len() * 3;
+        let max_allowed_q_pairs = vouchers.len().max(1) * 3;
         if quarantine_pairs.len() > max_allowed_q_pairs {
             return Err(VoucherCoreError::Validation(
                 ValidationError::SecurityViolation(format!(

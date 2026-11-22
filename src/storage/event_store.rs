@@ -83,28 +83,38 @@ fn merge_and_write_chunk(
 
     // Find all existing chunks for this month
     let mut matching_chunks: Vec<(String, u32)> = Vec::new();
-    if events_dir.exists() {
-        let dir_meta = fs::symlink_metadata(&events_dir)?;
-        if !dir_meta.file_type().is_dir() {
-            return Err(StorageError::IntegrityViolation(
-                "events path must be a regular directory".to_string(),
-            ));
-        }
-        for entry in fs::read_dir(&events_dir)? {
-            let entry = entry?;
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if let Some((chunk_month, idx)) = parse_chunk_sort_key(&name)
-                && chunk_month == month
-            {
-                if !entry.file_type()?.is_file() {
+    match fs::symlink_metadata(&events_dir) {
+        Ok(dir_meta) => {
+            if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+                return Err(StorageError::IntegrityViolation(
+                    "events path must be a regular directory".to_string(),
+                ));
+            }
+            for entry in fs::read_dir(&events_dir)? {
+                let entry = entry?;
+                let ft = entry.file_type()?;
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if ft.is_symlink() {
                     return Err(StorageError::IntegrityViolation(format!(
-                        "Event chunk {} is not a regular file",
+                        "Event entry {} is a symlink",
                         name
                     )));
                 }
-                matching_chunks.push((name, idx));
+                if let Some((chunk_month, idx)) = parse_chunk_sort_key(&name)
+                    && chunk_month == month
+                {
+                    if !ft.is_file() {
+                        return Err(StorageError::IntegrityViolation(format!(
+                            "Event chunk {} is not a regular file",
+                            name
+                        )));
+                    }
+                    matching_chunks.push((name, idx));
+                }
             }
         }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
     }
     matching_chunks.sort_by(|a, b| a.1.cmp(&b.1));
 
@@ -208,27 +218,37 @@ pub(crate) fn load_events(
     // 1. List all valid month chunks
     let events_dir = storage.user_storage_path.join(EVENTS_DIR_NAME);
     let mut chunks: Vec<(String, String, u32)> = Vec::new();
-    if events_dir.exists() {
-        let dir_meta = fs::symlink_metadata(&events_dir)?;
-        if !dir_meta.file_type().is_dir() {
-            return Err(StorageError::IntegrityViolation(
-                "events path must be a regular directory".to_string(),
-            ));
-        }
-        let entries = fs::read_dir(&events_dir).map_err(StorageError::from)?;
-        for entry in entries {
-            let entry = entry.map_err(StorageError::from)?;
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if let Some((month, idx)) = parse_chunk_sort_key(&name) {
-                if !entry.file_type()?.is_file() {
+    match fs::symlink_metadata(&events_dir) {
+        Ok(dir_meta) => {
+            if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+                return Err(StorageError::IntegrityViolation(
+                    "events path must be a regular directory".to_string(),
+                ));
+            }
+            let entries = fs::read_dir(&events_dir).map_err(StorageError::from)?;
+            for entry in entries {
+                let entry = entry.map_err(StorageError::from)?;
+                let ft = entry.file_type()?;
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if ft.is_symlink() {
                     return Err(StorageError::IntegrityViolation(format!(
-                        "Event chunk {} is not a regular file",
+                        "Event entry {} is a symlink",
                         name
                     )));
                 }
-                chunks.push((name.clone(), month.to_string(), idx));
+                if let Some((month, idx)) = parse_chunk_sort_key(&name) {
+                    if !ft.is_file() {
+                        return Err(StorageError::IntegrityViolation(format!(
+                            "Event chunk {} is not a regular file",
+                            name
+                        )));
+                    }
+                    chunks.push((name.clone(), month.to_string(), idx));
+                }
             }
         }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(StorageError::from(e)),
     }
 
     // Sort descending (newest month and highest numeric chunk index first)

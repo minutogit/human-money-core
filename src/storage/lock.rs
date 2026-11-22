@@ -125,6 +125,18 @@ impl WalletLockGuard {
 
         #[cfg(not(target_arch = "wasm32"))]
         let transaction_lock = (|| {
+            let tx_lock_path = storage.user_storage_path.join(".wallet.transaction.lock");
+            match fs::symlink_metadata(&tx_lock_path) {
+                Ok(meta) if !meta.file_type().is_file() => {
+                    return Err(StorageError::IntegrityViolation(format!(
+                        "Refusing non-regular lock file or symlink at {}",
+                        tx_lock_path.display()
+                    )));
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(StorageError::from(e)),
+            }
             let mut opts = fs::OpenOptions::new();
             opts.read(true).write(true).create(true).truncate(false);
             #[cfg(unix)]
@@ -132,7 +144,7 @@ impl WalletLockGuard {
                 use std::os::unix::fs::OpenOptionsExt;
                 opts.mode(0o600);
             }
-            let file = opts.open(storage.user_storage_path.join(".wallet.transaction.lock"))?;
+            let file = opts.open(&tx_lock_path)?;
             file.try_lock().map_err(|e| {
                 StorageError::LockFailed(format!("Wallet transaction is busy: {e}"))
             })?;

@@ -150,9 +150,10 @@ impl DetachedSignature {
         init_t_id: &str,
     ) -> Result<Self, VoucherCoreError> {
         let role = self.inner().role.as_str();
-        if role == "creator" || role.trim().is_empty() {
+        if role.is_empty() || role.trim() != role || role.eq_ignore_ascii_case("creator") {
             return Err(VoucherCoreError::MismatchedSignatureData(
-                "Detached signatures must specify a non-empty non-'creator' role".to_string(),
+                "Detached signatures must specify a non-empty, trimmed, non-'creator' role"
+                    .to_string(),
             ));
         }
 
@@ -288,9 +289,10 @@ impl DetachedSignature {
     /// An empty `Result` if validation succeeds.
     pub fn validate(&self, init_t_id: &str) -> Result<(), VoucherCoreError> {
         let role = self.inner().role.as_str();
-        if role == "creator" || role.trim().is_empty() {
+        if role.is_empty() || role.trim() != role || role.eq_ignore_ascii_case("creator") {
             return Err(VoucherCoreError::MismatchedSignatureData(
-                "Detached signatures must specify a non-empty non-'creator' role".to_string(),
+                "Detached signatures must specify a non-empty, trimmed, non-'creator' role"
+                    .to_string(),
             ));
         }
 

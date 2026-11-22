@@ -98,36 +98,92 @@ impl Wallet {
             let target_removal_count =
                 (current_total_count as f32 * CLEANUP_PERCENTAGE).ceil() as usize;
 
-            let mut candidates: Vec<(String, String, String)> = Vec::new();
+            let parse_ts = |s: &str| -> (i64, u32) {
+                DateTime::parse_from_rfc3339(s)
+                    .map(|dt| (dt.timestamp(), dt.timestamp_subsec_nanos()))
+                    .unwrap_or((i64::MIN, 0))
+            };
+
+            // Track exact `(is_foreign, ds_tag, vec_idx)` targets rather than deleting by `t_id`
+            // globally so same-`t_id` equivocation siblings are never collaterally wiped.
+            struct Phase2EvictCandidate {
+                ts: (i64, u32),
+                is_foreign: bool,
+                ds_tag: String,
+                vec_idx: usize,
+                t_id: String,
+            }
+            let mut candidates: Vec<Phase2EvictCandidate> = Vec::new();
             for (tag, fps) in &self.known_fingerprints.foreign_fingerprints {
-                for fp in fps {
-                    candidates.push((fp.t_id.clone(), tag.clone(), fp.deletable_at.clone()));
+                for (idx, fp) in fps.iter().enumerate() {
+                    candidates.push(Phase2EvictCandidate {
+                        ts: parse_ts(&fp.deletable_at),
+                        is_foreign: true,
+                        ds_tag: tag.clone(),
+                        vec_idx: idx,
+                        t_id: fp.t_id.clone(),
+                    });
                 }
             }
             for (tag, fps) in &self.known_fingerprints.local_history {
-                for fp in fps {
-                    candidates.push((fp.t_id.clone(), tag.clone(), fp.deletable_at.clone()));
+                for (idx, fp) in fps.iter().enumerate() {
+                    candidates.push(Phase2EvictCandidate {
+                        ts: parse_ts(&fp.deletable_at),
+                        is_foreign: false,
+                        ds_tag: tag.clone(),
+                        vec_idx: idx,
+                        t_id: fp.t_id.clone(),
+                    });
                 }
             }
-            // Sort chronologically: oldest deletable_at first, t_id tie-breaker for determinism
-            candidates.sort_by(|a, b| a.2.cmp(&b.2).then(a.0.cmp(&b.0)));
+            candidates.sort_by(|a, b| {
+                a.ts.cmp(&b.ts)
+                    .then_with(|| a.t_id.cmp(&b.t_id))
+                    .then_with(|| a.is_foreign.cmp(&b.is_foreign))
+                    .then_with(|| a.ds_tag.cmp(&b.ds_tag))
+                    .then_with(|| a.vec_idx.cmp(&b.vec_idx))
+            });
 
-            let t_ids_to_remove: std::collections::HashSet<String> = candidates
-                .into_iter()
-                .take(target_removal_count)
-                .map(|(t_id, _, _)| t_id)
-                .collect();
+            let mut foreign_drop: std::collections::HashMap<
+                String,
+                std::collections::HashSet<usize>,
+            > = std::collections::HashMap::new();
+            let mut local_drop: std::collections::HashMap<
+                String,
+                std::collections::HashSet<usize>,
+            > = std::collections::HashMap::new();
+            for c in candidates.into_iter().take(target_removal_count) {
+                if c.is_foreign {
+                    foreign_drop.entry(c.ds_tag).or_default().insert(c.vec_idx);
+                } else {
+                    local_drop.entry(c.ds_tag).or_default().insert(c.vec_idx);
+                }
+            }
 
             let mut removed_count = 0;
-            for fps in self.known_fingerprints.local_history.values_mut() {
-                let before = fps.len();
-                fps.retain(|fp| !t_ids_to_remove.contains(&fp.t_id));
-                removed_count += before - fps.len();
+            for (tag, fps) in self.known_fingerprints.local_history.iter_mut() {
+                if let Some(drop_set) = local_drop.get(tag) {
+                    let before = fps.len();
+                    let mut idx = 0usize;
+                    fps.retain(|_| {
+                        let keep = !drop_set.contains(&idx);
+                        idx += 1;
+                        keep
+                    });
+                    removed_count += before - fps.len();
+                }
             }
-            for fps in self.known_fingerprints.foreign_fingerprints.values_mut() {
-                let before = fps.len();
-                fps.retain(|fp| !t_ids_to_remove.contains(&fp.t_id));
-                removed_count += before - fps.len();
+            for (tag, fps) in self.known_fingerprints.foreign_fingerprints.iter_mut() {
+                if let Some(drop_set) = foreign_drop.get(tag) {
+                    let before = fps.len();
+                    let mut idx = 0usize;
+                    fps.retain(|_| {
+                        let keep = !drop_set.contains(&idx);
+                        idx += 1;
+                        keep
+                    });
+                    removed_count += before - fps.len();
+                }
             }
 
             // Clean up now-empty buckets
@@ -142,7 +198,8 @@ impl Wallet {
         }
 
         // --- Phase 3: Archive cleanup ---
-        let grace_period = Duration::days(archive_grace_period_years * 365);
+        let grace_days = archive_grace_period_years.max(0).saturating_mul(365);
+        let grace_period = Duration::try_days(grace_days).unwrap_or(Duration::MAX);
         let mut archived_removed = 0;
 
         // 1. Clean up volatile stores via ConflictManager (uses internal grace period)
@@ -162,8 +219,13 @@ impl Wallet {
                 return true;
             }
             if let Ok(valid_until) = DateTime::parse_from_rfc3339(&instance.voucher.valid_until) {
-                let purge_date = valid_until.with_timezone(&Utc) + grace_period;
-                return now < purge_date;
+                return match valid_until
+                    .with_timezone(&Utc)
+                    .checked_add_signed(grace_period)
+                {
+                    Some(purge_date) => now < purge_date,
+                    None => true,
+                };
             }
             true
         });
@@ -173,8 +235,13 @@ impl Wallet {
         let before_proofs = self.proof_store.proofs.len();
         self.proof_store.proofs.retain(|_, entry| {
             if let Ok(valid_until) = DateTime::parse_from_rfc3339(&entry.proof.deletable_at) {
-                let purge_date = valid_until.with_timezone(&Utc) + grace_period;
-                return now < purge_date;
+                return match valid_until
+                    .with_timezone(&Utc)
+                    .checked_add_signed(grace_period)
+                {
+                    Some(purge_date) => now < purge_date,
+                    None => true,
+                };
             }
             true
         });

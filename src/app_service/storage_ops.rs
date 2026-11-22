@@ -497,7 +497,7 @@ impl AppService {
 
                 let mut new_record = crate::models::seal::LocalSealRecord {
                     seal: updated_seal.clone(),
-                    sync_status: SyncStatus::Synced,
+                    sync_status: SyncStatus::PendingUpload,
                     lock_reason: None,
                     recent_seal_hashes: Vec::new(),
                 };

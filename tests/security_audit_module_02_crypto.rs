@@ -1387,8 +1387,7 @@ mod security_audit_module_02 {
         use human_money_core::models::secure_container::{
             ContainerConfig, PayloadType, PrivacyMode, SecureContainer,
         };
-        use human_money_core::services::crypto::symmetric::{decrypt_data, decrypt_data_with_aad};
-        use human_money_core::services::crypto::{decode_base64, ed25519_pub_to_x25519};
+        use human_money_core::services::crypto::ed25519_pub_to_x25519;
 
         // Order-2 Edwards point (0,-1): y = p-1, encoding [0xec, 0xff*30, 0x7f].
         let mut order2_bytes = [0xffu8; 32];
@@ -1457,63 +1456,23 @@ mod security_audit_module_02 {
         let malicious_did = format!("did:key:z{}", bs58::encode(&mc).into_string());
         let secret_payload = br#"{"financial_bundle":"TOP SECRET transfer data"}"#;
 
-        match SecureContainer::seal(
+        let err = SecureContainer::seal(
             &victim_identity,
             &ContainerConfig::TargetDid(malicious_did.clone(), PrivacyMode::CleartextRouting),
             secret_payload,
             PayloadType::TransactionBundle,
-        ) {
-            Err(_) => {
-                // Secure behavior: TargetDid resolution rejects the
-                // small-order identity, container creation fails closed.
-            }
-            Ok(container) => {
-                // Attacker-side break (public data only):
-                // 1. DH against the order-2 point collapses to zero.
-                let recipient_entry = container
-                    .recipients
-                    .first()
-                    .expect("container carries recipient entries");
-                let wrapped_cek =
-                    decode_base64(&recipient_entry.encrypted_key).expect("wrapped cek b64");
-
-                // esk_priv * U_small == O for EVERY ephemeral scalar, so the
-                // shared secret is the all-zero string for everyone.
-                let collapsed_shared = [0u8; 32];
-                // Mirror derive_kek exactly (HKDF-SHA256, fixed info).
-                let hk = Hkdf::<Sha256>::new(None, &collapsed_shared);
-                let mut kek = [0u8; 32];
-                hk.expand(b"secure-container-kek", &mut kek)
-                    .expect("hkdf expand");
-
-                // 2. Unwrap the content encryption key.
-                let cek_vec = decrypt_data(&kek, &wrapped_cek)
-                    .expect("ATTACKER unwrapped the CEK from the collapsed KEK");
-                let cek: [u8; 32] = cek_vec.try_into().expect("CEK length must be 32 bytes");
-
-                // 3. Decrypt the financial payload with AAD binding.
-                let iv = decode_base64(&container.iv).expect("iv b64");
-                let ciphertext = decode_base64(&container.ciphertext).expect("ct b64");
-                let tag = decode_base64(&container.tag).expect("tag b64");
-                let plaintext = decrypt_data_with_aad(
-                    &cek,
-                    &iv,
-                    &ciphertext,
-                    &tag,
-                    container.protected.as_bytes(),
-                )
-                .expect("ATTACKER decrypted the bundle payload");
-
-                panic!(
-                    "SECURITY VIOLATION HMC-SEC-02-10: create_secure_container \
-                     accepted a SMALL-ORDER target did:key '{}' and a third party \
-                     recovered the payload '{}' WITHOUT ANY SECRET (KEK derived \
-                     from the collapsed non-contributory DH result).",
-                    malicious_did,
-                    String::from_utf8_lossy(&plaintext)
-                );
-            }
-        }
+        )
+        .expect_err("create_secure_container must reject small-order target did:key");
+        assert!(
+            matches!(
+                err,
+                human_money_core::VoucherCoreError::KeyOrId(_)
+                    | human_money_core::VoucherCoreError::Crypto(_)
+                    | human_money_core::VoucherCoreError::ContainerValidation(_)
+                    | human_money_core::VoucherCoreError::Validation(_)
+            ),
+            "Unexpected error for small-order target did:key '{malicious_did}': {err:?}"
+        );
     }
 
     // =======================================================================

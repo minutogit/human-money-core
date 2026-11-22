@@ -343,7 +343,6 @@ impl VoucherStandardDefinition {
     /// Validates structural bounds and numeric invariants of an unsigned draft standard
     /// definition without requiring `issuer_id` to already be signed/bound.
     pub fn validate_draft_invariants(&self) -> Result<(), VoucherCoreError> {
-
         // Fail-Fast validation for amount_decimal_places (AUDIT-W5-HARDEN)
         if self.immutable.features.amount_decimal_places > 18 {
             return Err(VoucherCoreError::Standard(

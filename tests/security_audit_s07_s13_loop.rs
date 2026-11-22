@@ -310,7 +310,10 @@ mod s07_s13_open_points_regressions {
             sidecar_err,
             Error::App(AppError::InsufficientAccessMode { .. })
         ));
-        assert!(svc.cleanup_terminal_intents(10, 100, Some("sec-recv")).is_ok());
+        assert!(
+            svc.cleanup_terminal_intents(10, 100, Some("sec-recv"))
+                .is_ok()
+        );
         assert!(
             svc.persist_seal_lock_reason(SealLockReason::ForkDetected, Some("sec-recv"))
                 .unwrap()
@@ -325,16 +328,14 @@ mod s07_s13_open_points_regressions {
             setup_service_with_profile(&dir.path().join("alice"), &ACTORS.alice, "Alice", PW);
         let (mut bob, _) =
             setup_service_with_profile(&dir.path().join("bob"), &ACTORS.bob, "Bob", PW);
-        let (mut charlie, _) = setup_service_with_profile(
-            &dir.path().join("charlie"),
-            &ACTORS.charlie,
-            "Charlie",
-            PW,
-        );
+        let (mut charlie, _) =
+            setup_service_with_profile(&dir.path().join("charlie"), &ACTORS.charlie, "Charlie", PW);
 
         let alice_id = alice.with_wallet(|w| w.get_user_id().to_string()).unwrap();
         let bob_id = bob.with_wallet(|w| w.get_user_id().to_string()).unwrap();
-        let charlie_id = charlie.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+        let charlie_id = charlie
+            .with_wallet(|w| w.get_user_id().to_string())
+            .unwrap();
 
         let std_toml =
             generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
@@ -430,7 +431,13 @@ mod s07_s13_open_points_regressions {
             )
             .unwrap();
         alice
-            .receive_bundle(&back_to_alice.bundle_bytes, &standards, None, Some(PW), false)
+            .receive_bundle(
+                &back_to_alice.bundle_bytes,
+                &standards,
+                None,
+                Some(PW),
+                false,
+            )
             .unwrap();
 
         let returned_lid = alice
@@ -640,7 +647,8 @@ mod s07_s13_open_points_regressions {
                     )
                     .unwrap();
                 let redeem_tx = redeemed_v.transactions.last().unwrap();
-                let redeem_proof = l2_causality::create_output_proof(&redeemed_v, &bob_eph).unwrap();
+                let redeem_proof =
+                    l2_causality::create_output_proof(&redeemed_v, &bob_eph).unwrap();
                 let mut causal = opened_bob.causal_outputs.clone();
                 causal.insert(redeem_tx.t_id.clone(), redeem_proof);
                 (redeemed_v, causal, bob_identity.clone())
@@ -719,16 +727,14 @@ mod s07_s13_open_points_regressions {
             setup_service_with_profile(&dir.path().join("alice"), &ACTORS.alice, "Alice", PW);
         let (mut bob, _) =
             setup_service_with_profile(&dir.path().join("bob"), &ACTORS.bob, "Bob", PW);
-        let (mut charlie, _) = setup_service_with_profile(
-            &dir.path().join("charlie"),
-            &ACTORS.charlie,
-            "Charlie",
-            PW,
-        );
+        let (mut charlie, _) =
+            setup_service_with_profile(&dir.path().join("charlie"), &ACTORS.charlie, "Charlie", PW);
 
         let alice_id = alice.with_wallet(|w| w.get_user_id().to_string()).unwrap();
         let bob_id = bob.with_wallet(|w| w.get_user_id().to_string()).unwrap();
-        let charlie_id = charlie.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+        let charlie_id = charlie
+            .with_wallet(|w| w.get_user_id().to_string())
+            .unwrap();
 
         let std_toml =
             generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
@@ -811,7 +817,13 @@ mod s07_s13_open_points_regressions {
             )
             .unwrap();
         charlie
-            .receive_bundle(&bob_to_charlie.bundle_bytes, &standards, None, Some(PW), false)
+            .receive_bundle(
+                &bob_to_charlie.bundle_bytes,
+                &standards,
+                None,
+                Some(PW),
+                false,
+            )
             .unwrap();
         let charlie_lid = charlie
             .with_wallet(|w| w.voucher_store.vouchers.keys().next().unwrap().clone())
@@ -836,7 +848,13 @@ mod s07_s13_open_points_regressions {
             )
             .unwrap();
         alice
-            .receive_bundle(&charlie_to_alice.bundle_bytes, &standards, None, Some(PW), false)
+            .receive_bundle(
+                &charlie_to_alice.bundle_bytes,
+                &standards,
+                None,
+                Some(PW),
+                false,
+            )
             .unwrap();
 
         // Ensure later timestamp so `redeem` loses the offline race to `bob_to_charlie`
@@ -880,7 +898,9 @@ mod s07_s13_open_points_regressions {
         // conflict quarantine runs first so the `redeem` instance must be Quarantined, not Archived!
         alice
             .receive_bundle(&redeem_bytes, &standards, None, Some(PW), false)
-            .expect("double-spend bundle ingestion should record quarantine rather than rolling back");
+            .expect(
+                "double-spend bundle ingestion should record quarantine rather than rolling back",
+            );
         alice
             .with_wallet(|w| {
                 let statuses: Vec<_> = w
@@ -1007,9 +1027,18 @@ mod s07_s13_open_points_regressions {
                 local_note: None,
                 conflict_role: ConflictRole::Witness,
             };
-            wallet.proof_store.proofs.insert("p_z".into(), mk_entry("p_z"));
-            wallet.proof_store.proofs.insert("p_a".into(), mk_entry("p_a"));
-            wallet.proof_store.proofs.insert("p_m".into(), mk_entry("p_m"));
+            wallet
+                .proof_store
+                .proofs
+                .insert("p_z".into(), mk_entry("p_z"));
+            wallet
+                .proof_store
+                .proofs
+                .insert("p_a".into(), mk_entry("p_a"));
+            wallet
+                .proof_store
+                .proofs
+                .insert("p_m".into(), mk_entry("p_m"));
         }
         let status = svc2.check_reputation(&ACTORS.bob.user_id).unwrap();
         assert_eq!(

@@ -74,8 +74,16 @@ pub(crate) fn get_all_item_hashes(
         let file_name = entry.file_name();
         let name_str = file_name.to_string_lossy();
 
-        // Ignore non-regular files (directories, symlinks, etc.)
-        if !entry.file_type().map_err(StorageError::from)?.is_file() {
+        let ft = entry.file_type().map_err(StorageError::from)?;
+        if ft.is_symlink() {
+            return Err(StorageError::IntegrityViolation(format!(
+                "Refusing symlink inside wallet directory at {}",
+                name_str
+            )));
+        }
+
+        // Ignore non-regular files (directories, etc.)
+        if !ft.is_file() {
             continue;
         }
 
@@ -105,18 +113,30 @@ pub(crate) fn get_all_item_hashes(
         hashes.insert(name_str.to_string(), hash);
     }
 
-    // Scan events subdirectory
+    // Scan events subdirectory (fail-closed if symlinked or non-regular)
     let events_dir = storage
         .user_storage_path
         .join(crate::storage::file_storage::EVENTS_DIR_NAME);
-    if events_dir.exists() && events_dir.is_dir() {
-        let event_entries = fs::read_dir(&events_dir).map_err(StorageError::from)?;
-        for entry in event_entries {
-            let entry = entry.map_err(StorageError::from)?;
-            if entry.file_type().map_err(StorageError::from)?.is_file() {
+    match fs::symlink_metadata(&events_dir) {
+        Ok(dir_meta) => {
+            if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+                return Err(StorageError::IntegrityViolation(
+                    "events path must be a regular directory".to_string(),
+                ));
+            }
+            let event_entries = fs::read_dir(&events_dir).map_err(StorageError::from)?;
+            for entry in event_entries {
+                let entry = entry.map_err(StorageError::from)?;
+                let ft = entry.file_type().map_err(StorageError::from)?;
                 let file_name = entry.file_name();
                 let name_str = file_name.to_string_lossy();
-                if name_str.ends_with(".json.enc") {
+                if ft.is_symlink() {
+                    return Err(StorageError::IntegrityViolation(format!(
+                        "Refusing symlink inside events directory at {}",
+                        name_str
+                    )));
+                }
+                if ft.is_file() && name_str.ends_with(".json.enc") {
                     let relative_path = format!(
                         "{}/{}",
                         crate::storage::file_storage::EVENTS_DIR_NAME,
@@ -127,6 +147,8 @@ pub(crate) fn get_all_item_hashes(
                 }
             }
         }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(StorageError::from(e)),
     }
 
     Ok(hashes)

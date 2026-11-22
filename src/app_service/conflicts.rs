@@ -233,15 +233,21 @@ impl AppService {
     /// or an error if the process fails.
     pub fn run_storage_cleanup(&mut self, password: Option<&str>) -> Result<CleanupReport, Error> {
         self.require_access_mode(AccessMode::ReceiveOnly, password)?;
-        if let AppState::Unlocked { wallet, .. } = &mut self.state {
-            let report =
-                wallet.run_storage_cleanup(None, super::DEFAULT_ARCHIVE_GRACE_PERIOD_YEARS)?;
-            // Note: Saving the wallet after cleanup is left to the caller
-            // (e.g. at the end of an operation) to avoid multiple writes.
-            Ok(report)
-        } else {
-            Err(Error::WalletLocked)
-        }
+        self.with_transactional_mut(password, |wallet, _, _, _| {
+            match wallet.run_storage_cleanup(None, super::DEFAULT_ARCHIVE_GRACE_PERIOD_YEARS) {
+                Ok(report) => {
+                    if report.expired_fingerprints_removed > 0
+                        || report.limit_based_fingerprints_removed > 0
+                        || report.archived_items_removed > 0
+                    {
+                        TransactionOutcome::Commit(report)
+                    } else {
+                        TransactionOutcome::Abort(report)
+                    }
+                }
+                Err(e) => TransactionOutcome::Rollback(e),
+            }
+        })
     }
 
     /// Finds the associated double-spend conflict proof ID for a voucher using cascading match strategies.
@@ -395,8 +401,9 @@ impl AppService {
             self,
             password,
             ReloadPolicy::ReconcileReload,
-            move |temp_wallet, _identity, _storage, _auth| match temp_wallet
-                .reconcile_voucher_hop_entry(
+            move |temp_wallet, identity, _storage, _auth| match temp_wallet
+                .reconcile_voucher_hop_entry_with_identity(
+                    identity,
                     &local_id,
                     hop_index,
                     observed_slot,

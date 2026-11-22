@@ -720,6 +720,7 @@ impl Voucher {
             amount_to_send_str,
             use_privacy_mode,
             Some("redeem"),
+            false,
         )
     }
 
@@ -744,6 +745,33 @@ impl Voucher {
             amount_to_send_str,
             use_privacy_mode,
             Some("claim"),
+            false,
+        )
+    }
+
+    /// Creates a 'claim' transaction immediately following an internal self-split, guaranteeing
+    /// strict timestamp monotonicity even under frozen or sub-microsecond clocks.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn create_claim_transaction_after_split(
+        &self,
+        standard: &VoucherStandardDefinition,
+        sender_id: &str,
+        sender_permanent_key: &SigningKey,
+        sender_ephemeral_key: impl Into<crate::services::crypto::EphemeralKey>,
+        guarantor_id: &str,
+        amount_to_send_str: &str,
+        use_privacy_mode: Option<bool>,
+    ) -> Result<(Voucher, TransactionSecrets), VoucherCoreError> {
+        self.create_transaction_internal(
+            standard,
+            sender_id,
+            sender_permanent_key,
+            &sender_ephemeral_key.into(),
+            guarantor_id,
+            amount_to_send_str,
+            use_privacy_mode,
+            Some("claim"),
+            true,
         )
     }
 
@@ -768,6 +796,7 @@ impl Voucher {
             amount_to_send_str,
             use_privacy_mode,
             Some("transfer"),
+            false,
         )
     }
 
@@ -792,6 +821,7 @@ impl Voucher {
             amount_to_send_str,
             use_privacy_mode,
             None,
+            false,
         )
     }
 
@@ -806,6 +836,7 @@ impl Voucher {
         amount_to_send_str: &str,
         use_privacy_mode: Option<bool>,
         explicit_t_type: Option<&str>,
+        monotonic_after_prev: bool,
     ) -> Result<(Voucher, TransactionSecrets), VoucherCoreError> {
         crate::services::voucher_validation::validate_voucher_against_standard(self, standard)?;
 
@@ -852,14 +883,28 @@ impl Voucher {
         let in_consolidation_zone =
             self.transactions.len() >= crate::models::voucher::CONSOLIDATION_ZONE_THRESHOLD;
 
-        let t_time = crate::services::utils::get_current_timestamp();
-        let t_time_dt = chrono::DateTime::parse_from_rfc3339(&t_time)
+        let mut t_time = crate::services::utils::get_current_timestamp();
+        let mut t_time_dt = chrono::DateTime::parse_from_rfc3339(&t_time)
             .map_err(|e| {
                 crate::Error::Wallet(crate::error::WalletError::InvalidTimestamp {
                     reason: format!("Failed to parse transaction timestamp: {}", e),
                 })
             })?
             .with_timezone(&chrono::Utc);
+        if monotonic_after_prev
+            && let Some(prev_last) = self.transactions.last()
+            && let Ok(prev_dt) = crate::services::voucher_validation::parse_rfc3339_instant(
+                &prev_last.t_time,
+                "Transaction",
+                &prev_last.t_id,
+            )
+        {
+            let prev_utc = prev_dt.with_timezone(&chrono::Utc);
+            if t_time_dt <= prev_utc {
+                t_time_dt = prev_utc + chrono::Duration::milliseconds(1);
+                t_time = t_time_dt.format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string();
+            }
+        }
         let created_at_ms = crate::services::utils::parse_timestamp_ms(&t_time)?;
 
         let min_duration_str = &standard
@@ -1105,7 +1150,8 @@ impl Voucher {
             &eph_pub_32,
         )?;
 
-        let encoded_recipient_seed = bs58::encode(&*recipient_seed).into_string();
+        let encoded_recipient_seed =
+            zeroize::Zeroizing::new(bs58::encode(&*recipient_seed).into_string());
 
         let privacy_guard = if recipient_id.contains(":z") {
             let target_prefix = recipient_id
@@ -1118,7 +1164,7 @@ impl Voucher {
                 sender_permanent_did: sender_id.to_string(),
                 target_prefix,
                 timestamp: created_at_ms / 1000,
-                next_key_seed: encoded_recipient_seed.clone(),
+                next_key_seed: (*encoded_recipient_seed).clone(),
                 trap_k_point: Some(sst_witness.k_trap.clone()),
                 dleq_c: Some(sst_witness.dleq_c.clone()),
                 dleq_s: Some(sst_witness.dleq_s.clone()),
@@ -1132,11 +1178,12 @@ impl Voucher {
             let (ephemeral_pk, ephemeral_sk) =
                 crate::services::crypto::generate_ephemeral_x25519_keypair();
             let recipient_x_pk = crate::services::crypto::ed25519_pub_to_x25519(&recipient_ed_pk);
-            let shared_secret = crate::services::crypto::perform_diffie_hellman(
-                ephemeral_sk,
-                &recipient_x_pk,
-                recipient_id,
-            )?;
+            let shared_secret =
+                zeroize::Zeroizing::new(crate::services::crypto::perform_diffie_hellman(
+                    ephemeral_sk,
+                    &recipient_x_pk,
+                    recipient_id,
+                )?);
             let payload_json =
                 zeroize::Zeroizing::new(crate::services::utils::to_canonical_json(&payload)?);
             let encrypted_bytes =
@@ -1216,7 +1263,7 @@ impl Voucher {
         )?;
 
         let secrets = TransactionSecrets {
-            recipient_seed: encoded_recipient_seed,
+            recipient_seed: (*encoded_recipient_seed).clone(),
             change_seed: change_key_seed_opt,
         };
 
@@ -1345,6 +1392,7 @@ impl Voucher {
                     &payload.next_key_seed,
                     "next_key_seed",
                 )
+                .map(zeroize::Zeroizing::new)
             {
                 if let Ok((_, p_eph, _)) =
                     crate::services::crypto::derive_stealth_secret_key(&id.signing_key, &seed_arr)

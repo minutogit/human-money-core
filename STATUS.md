@@ -3,10 +3,16 @@ project: human-money-core
 version: "0.5.7"
 phase: "active-development"
 health: "green"
-last_updated: "2026-11-21"
+last_updated: "2026-11-22"
 blocks: []
 blocked_by: []
 priority_tasks:
+  - id: "CORE-025"
+    title: "Two-Pass Security Audit ReCheck (`S01`–`S06` & Cross-Slice `S13` `F2`–`F4`)"
+    status: "completed"
+    priority: "high"
+    depends_on: ["CORE-024"]
+    description: "Completed two parallel audit passes across slices `S01`–`S06` (`🟡 ReCheck`) and remaining Cross-Slice `S13` flows `F2`–`F4`: 1) Fixed clear Pass 1 defects (`S01`–`S03`, `S13-F3`: tiered `get_proof_id_for_voucher`, instant-ordered conflict cleanup without sibling wipe & overflow-safe grace period, upstream conflict attribution/witness extraction/`Archived` full-spend quarantine in `record_intent_server_receipts` & `reconcile_voucher_hop_entry_with_identity`, genesis competing fingerprint verification, `run_storage_cleanup` atomic commit & `cleanup_on_login` seal sync, streaming `sst_scalar`, `DetachedSignature` case/whitespace role rejection, `validate_cel_syntax` AST validation, backtick/digit-raw CEL budget fixes, `Incomplete` status on missing additional signatures, `init` `sender_remaining_amount` rejection); 2) Fixed clear Pass 2 defects (`S04`–`S06`, `S13-F2`/`F4`: pre-validation staged L2 bundle sidecars, 0-voucher sidecar rejection, `GenesisTicket` committee check & non-destructive merge, outbound QC slot filtering/dedup, guarantor claim `VoucherLockedUntil` + monotonic `split -> claim` timestamp + `display_standard_name` + `Zeroizing`, canonical recipient & deterministic `process_and_attach_signature`, pre/post-commit companion AEAD size & snapshot undo budget, `TrialDecryption` malformed-base64 skip, untrimmed `init_t_id` rejection, `sync_l2` `Confirmed` arm, `reconcile_rollback` `PendingUpload`, `0o700` backup restore & archive seal-before-mkdir / `cfg(unix)` fsync, fail-closed symlink checks in `integrity`/`event_store`/`lock`, `e2e_g3::g3_02` cold `pre_freeze` `404` alignment with `SYNC-S02-05`); 3) Logged Open Points & Planned Removals for maintainer review in `prompts/reports/2026-11-22_recheck_s01_s06.md` and `prompts/AUDIT_STATE.md`. Verified with `cargo fmt --all -- --check`, `cargo nextest run --workspace --offline`, `cargo test --workspace --doc --offline` (4 passed), `cargo clippy --workspace --all-targets --offline -- -D warnings` (0 warnings), `wasm32-unknown-unknown` core + bindings checks, `--release --lib --no-default-features`, and `git diff --check`."
   - id: "CORE-024"
     title: "Systemic Audit Remediation: Transactional Companion Blobs, Lock Lifecycle & Precision Guards (`v0.5.7`)"
     status: "completed"

@@ -847,7 +847,11 @@ pub fn verify_competing_entry_and_build_fingerprint(
             bs58::encode(pt.trap_s).into_string(),
         )
     };
-    let deletable_at = if let Some(ms) = pt.deletable_at_ms {
+    let deletable_at = if pt.is_genesis
+        && let Some(del_str) = genesis_del
+    {
+        del_str.to_string()
+    } else if let Some(ms) = pt.deletable_at_ms {
         i64::try_from(ms)
             .ok()
             .and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis)
@@ -866,7 +870,11 @@ pub fn verify_competing_entry_and_build_fingerprint(
         deletable_at,
         trap_r,
         trap_s,
-        layer2_voucher_id: expected_voucher_id,
+        layer2_voucher_id: if pt.is_genesis {
+            TRAP_NONE_PLACEHOLDER.to_string()
+        } else {
+            expected_voucher_id
+        },
         privacy_guard_hash: pt
             .privacy_guard_hash
             .map(|h| bs58::encode(h).into_string())

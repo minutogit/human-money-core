@@ -631,7 +631,10 @@ impl SecureContainer {
                     };
 
                     if should_try_decrypt {
-                        let encrypted_payload_key = decode_base64(&recipient.encrypted_key)?;
+                        let Ok(encrypted_payload_key) = decode_base64(&recipient.encrypted_key)
+                        else {
+                            continue;
+                        };
 
                         if let Ok(payload_key_bytes) = decrypt_data(&kek, &encrypted_payload_key) {
                             let payload_key_bytes = zeroize::Zeroizing::new(payload_key_bytes);

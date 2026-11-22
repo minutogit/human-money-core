@@ -963,7 +963,30 @@ async fn g3_02_rotation_crash_and_resume_in_every_phase_plus_pre_freeze_ttl_expi
         )
         .unwrap();
 
-    // Part A: pre_freeze blocks POST ?lock temporarily, then expires automatically after 2s TTL (no permanent DoS!)
+    // Part A: Cold uninitialized bucket rejects unauthenticated pre_freeze with 404 (SYNC-S02-05);
+    // once initialized via signed CreatorHeartbeat, pre_freeze blocks POST ?lock temporarily and expires after 2s TTL.
+    let (cold_pf_code, _) = s1
+        .post_freeze(&serde_json::json!({
+            "action": "pre_freeze",
+            "anchor_id": hex::encode(anchor_id),
+            "current_manifest": rev1,
+        }))
+        .await;
+    assert_eq!(
+        cold_pf_code, 404,
+        "cold uninitialized bucket must reject unauthenticated pre_freeze"
+    );
+
+    let hb = build_creator_heartbeat(anchor_id, unix_now_secs(), &creator_mig_sk).unwrap();
+    let (hb_code, _) = s1
+        .post_freeze(&serde_json::json!({
+            "action": "heartbeat",
+            "heartbeat": hb,
+            "current_manifest": rev1,
+        }))
+        .await;
+    assert_eq!(hb_code, 200);
+
     let (pf_code, _) = s1
         .post_freeze(&serde_json::json!({
             "action": "pre_freeze",

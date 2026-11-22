@@ -1001,6 +1001,11 @@ fn sync_l2(ctx: &CliContext, profile: &str, local_id: &str) -> Result<()> {
         }) => L2ProcessingOutcome::Quarantined {
             reason: format!("ConflictSeen: {observed_child}"),
         },
+        Some(human_money_core::models::l2_intent::IntentTerminalResolution::Confirmed {
+            ..
+        }) => L2ProcessingOutcome::Confirmed {
+            quorum_certificates: Vec::new(),
+        },
         _ => {
             let trusted: Vec<_> = intent.manifest.servers.iter().map(|s| s.lock_pub).collect();
             let voucher =
