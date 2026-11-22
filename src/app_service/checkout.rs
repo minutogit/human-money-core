@@ -16,6 +16,9 @@ use std::collections::HashMap;
 const MAX_ACTIVE_CHECKOUT_PURCHASES: usize = 256;
 const CHECKOUT_CHALLENGE_TTL_MS: u64 = 30_000;
 
+/// Single wave of per-server `SyncLockBatchRequest` payloads (each bounded to `<= 64` entries).
+pub type CheckoutRequestWave = Vec<(ServerEntry, SyncLockBatchRequest)>;
+
 /// Authoritative recipient-owned Sync Lock challenge context (`CORE-020`).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CheckoutChallengeContext {
@@ -259,26 +262,20 @@ impl AppService {
                     .filter(|m| m.verify_anchor_id(&anchor_id).is_ok())
                     .cloned();
                 let sidecar_manifest = bundle.anchor_manifest_for(&anchor_id).cloned();
-                let manifest = match (sidecar_manifest, cached_manifest) {
+                let (manifest, manifest_to_cache) = match (sidecar_manifest, cached_manifest) {
                     (Some(sidecar), Some(cached)) => {
                         if sidecar.revision > cached.revision {
-                            wallet
-                                .profile
-                                .l2_anchor_manifests
-                                .insert(anchor_hex, sidecar.clone());
-                            sidecar
+                            let staged = Some((anchor_hex.clone(), sidecar.clone()));
+                            (sidecar, staged)
                         } else {
-                            cached
+                            (cached, None)
                         }
                     }
                     (Some(sidecar), None) => {
-                        wallet
-                            .profile
-                            .l2_anchor_manifests
-                            .insert(anchor_hex, sidecar.clone());
-                        sidecar
+                        let staged = Some((anchor_hex.clone(), sidecar.clone()));
+                        (sidecar, staged)
                     }
-                    (None, Some(cached)) => cached,
+                    (None, Some(cached)) => (cached, None),
                     (None, None) => {
                         return Err(invalid("bundle missing AnchorManifest sidecar"));
                     }
@@ -346,6 +343,12 @@ impl AppService {
                     manifest,
                     root_valid_until_ms,
                 };
+                if let Some((anchor_key, validated_manifest)) = manifest_to_cache {
+                    wallet
+                        .profile
+                        .l2_anchor_manifests
+                        .insert(anchor_key, validated_manifest);
+                }
                 wallet.profile.l2_checkout_purchases.insert(
                     purchase_id.into(),
                     CheckoutPurchase {
@@ -370,20 +373,18 @@ impl AppService {
         })
     }
 
-    /// Prepares per-server `SyncLockBatchRequest` payloads (Leap-Lock `m..=k` from the first
-    /// hop without a verified QC) bound to the durable `CheckoutChallengeContext`.
-    pub fn prepare_checkout_requests(
+    fn prepare_checkout_entries(
         &mut self,
         purchase_id: &str,
         bundle_data: &[u8],
         pow_base_bits: u32,
         now_ms: u64,
-        known_head_receipts: &HashMap<LockPubKey, LockReceipt>,
         password: Option<&str>,
     ) -> Result<
         (
             CheckoutChallengeContext,
-            Vec<(ServerEntry, SyncLockBatchRequest)>,
+            Vec<humoco_proto::GenesisTicket>,
+            Vec<humoco_proto::LockEntry>,
         ),
         Error,
     > {
@@ -415,15 +416,71 @@ impl AppService {
             if batch_start == 0 { init_mig_sig } else { None },
             pow_base_bits,
         )?;
+        Ok((context, bundle.genesis_tickets, entries))
+    }
+
+    /// Prepares per-server `SyncLockBatchRequest` payloads (Leap-Lock `m..=k` from the first
+    /// hop without a verified QC) bound to the durable `CheckoutChallengeContext`.
+    pub fn prepare_checkout_requests(
+        &mut self,
+        purchase_id: &str,
+        bundle_data: &[u8],
+        pow_base_bits: u32,
+        now_ms: u64,
+        known_head_receipts: &HashMap<LockPubKey, LockReceipt>,
+        password: Option<&str>,
+    ) -> Result<
+        (
+            CheckoutChallengeContext,
+            Vec<(ServerEntry, SyncLockBatchRequest)>,
+        ),
+        Error,
+    > {
+        let (context, genesis_tickets, entries) = self.prepare_checkout_entries(
+            purchase_id,
+            bundle_data,
+            pow_base_bits,
+            now_ms,
+            password,
+        )?;
         let requests = l2_gateway::build_committee_batch_requests(
             &context.anchor_id,
             &context.manifest,
-            &bundle.genesis_tickets,
+            &genesis_tickets,
             &entries,
             &context.recipient_nonce,
             known_head_receipts,
         )?;
         Ok((context, requests))
+    }
+
+    /// Prepares sequential `<= 64`-entry `SyncLockBatchRequest` waves per server for deep offline
+    /// chains exceeding one single HTTP batch packet (`SPEC.md` §6.6).
+    pub fn prepare_checkout_request_chunks(
+        &mut self,
+        purchase_id: &str,
+        bundle_data: &[u8],
+        pow_base_bits: u32,
+        now_ms: u64,
+        known_head_receipts: &HashMap<LockPubKey, LockReceipt>,
+        password: Option<&str>,
+    ) -> Result<(CheckoutChallengeContext, Vec<CheckoutRequestWave>), Error> {
+        let (context, genesis_tickets, entries) = self.prepare_checkout_entries(
+            purchase_id,
+            bundle_data,
+            pow_base_bits,
+            now_ms,
+            password,
+        )?;
+        let waves = l2_gateway::build_chunked_committee_batch_requests(
+            &context.anchor_id,
+            &context.manifest,
+            &genesis_tickets,
+            &entries,
+            &context.recipient_nonce,
+            known_head_receipts,
+        )?;
+        Ok((context, waves))
     }
 
     /// Evaluates committee receipts under the Green-Rule and retention policy (`evaluate_checkout_with_policy`),
@@ -483,8 +540,6 @@ impl AppService {
         }
         let hash = *blake3::hash(bundle_data).as_bytes();
         let registry = StandardRegistry::from_toml_map(standards)?;
-        let epoch_info = self.get_epoch_info(password)?.unwrap_or_default();
-        let (epoch_start, epoch) = epoch_info;
         let bundle = self.with_unlocked_ref(|_wallet, identity, _storage| {
             bundle_processor::open_and_verify_bundle(identity, bundle_data)
         })?;
@@ -494,7 +549,12 @@ impl AppService {
         let voucher_for_eval = bundle.vouchers[0].clone();
 
         let (newly_committed, confirmed_outcome) =
-            self.with_transactional_mut(password, |wallet, identity, _, _| {
+            self.with_transactional_mut(password, |wallet, identity, storage, auth| {
+                let (epoch_start_time, epoch) = match storage.load_seal(auth) {
+                    Ok(Some(r)) => (Some(r.seal.payload.epoch_start_time), r.seal.payload.epoch),
+                    Ok(None) => (None, 0),
+                    Err(e) => return TransactionOutcome::Rollback(e.into()),
+                };
                 let purchase = match wallet.profile.l2_checkout_purchases.get(purchase_id) {
                     Some(p) => p.clone(),
                     None => {
@@ -560,7 +620,7 @@ impl AppService {
                     bundle_data,
                     None,
                     &registry,
-                    Some(epoch_start.as_str()),
+                    epoch_start_time.as_deref(),
                     epoch,
                     force_accept_tolerance_bundle,
                 ) {
@@ -585,15 +645,15 @@ impl AppService {
                         "imported purchase voucher missing from store",
                     ));
                 };
-                let is_valid_redeem_archive = voucher_instance.status
+                let is_valid_terminal_archive = voucher_instance.status
                     == crate::wallet::instance::VoucherStatus::Archived
                     && voucher_instance
                         .voucher
                         .transactions
                         .last()
-                        .is_some_and(|tx| tx.t_type == "redeem");
+                        .is_some_and(|tx| tx.t_type == "redeem" || tx.t_type == "claim");
                 if voucher_instance.status != crate::wallet::instance::VoucherStatus::Active
-                    && !is_valid_redeem_archive
+                    && !is_valid_terminal_archive
                 {
                     return TransactionOutcome::Rollback(invalid(
                         "imported purchase voucher is not active",
@@ -610,6 +670,13 @@ impl AppService {
                             .iter()
                             .any(|e| e.slot == qc.slot && e.child_lock == qc.child_lock)
                         {
+                            if entry.len()
+                                >= crate::services::bundle_processor::MAX_QUORUM_CERTIFICATES_PER_VOUCHER
+                            {
+                                return TransactionOutcome::Rollback(invalid(
+                                    "quorum certificate capacity exceeded",
+                                ));
+                            }
                             entry.push(qc);
                         }
                     }

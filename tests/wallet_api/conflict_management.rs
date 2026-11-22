@@ -258,17 +258,54 @@ fn test_conflict_override_persistence() {
     // Import a proof directly. SECURITY: imports must be properly signed and
     // structurally valid (import_proof enforces the gates).
     let fork_point_prev_hash = bs58::encode([4u8; 32]).into_string();
-    let ephemeral_pub = bs58::encode([9u8; 32]).into_string();
-    let mk_tx = |id: &str| Transaction {
-        t_id: id.to_string(),
-        prev_hash: fork_point_prev_hash.clone(),
-        sender_ephemeral_pub: Some(ephemeral_pub.clone()),
-        ..Default::default()
+    let eph_sk = ed25519_dalek::SigningKey::from_bytes(&[9u8; 32]);
+    let eph_pub_32 = eph_sk.verifying_key().to_bytes();
+    let ephemeral_pub = bs58::encode(eph_pub_32).into_string();
+    let ds_tag = crypto::get_ds_tag(&fork_point_prev_hash, &ephemeral_pub).unwrap();
+    let mk_tx = |seed: u8| {
+        let t_id_32 = [seed; 32];
+        let trap_r = format!("r_{seed}");
+        let trap_s = format!("s_{seed}");
+        let mut tx = Transaction {
+            t_id: bs58::encode(t_id_32).into_string(),
+            t_type: "transfer".to_string(),
+            prev_hash: fork_point_prev_hash.clone(),
+            sender_ephemeral_pub: Some(ephemeral_pub.clone()),
+            t_time: "2026-08-24T12:00:00Z".to_string(),
+            amount: "5.00".to_string(),
+            recipient_id: "did:key:zSomeRecipient".to_string(),
+            trap_data: Some(human_money_core::models::voucher::TrapData {
+                ds_tag: ds_tag.clone(),
+                trap_r: trap_r.clone(),
+                trap_s: trap_s.clone(),
+            }),
+            ..Default::default()
+        };
+        let enc_ts =
+            human_money_core::services::conflict_manager::encrypt_transaction_timestamp(&tx)
+                .unwrap();
+        let created_ms = human_money_core::services::utils::parse_timestamp_ms(&tx.t_time).unwrap();
+        let payload_hash = human_money_core::services::l2_gateway::calculate_l2_payload_hash_raw(
+            "",
+            &ds_tag,
+            &t_id_32,
+            &eph_pub_32,
+            &trap_r,
+            &trap_s,
+            enc_ts,
+            created_ms,
+            None,
+            "",
+        );
+        tx.layer2_signature = Some(
+            bs58::encode(crypto::sign_ed25519(&eph_sk, &payload_hash).to_bytes()).into_string(),
+        );
+        tx
     };
     let genuine_proof = human_money_core::services::conflict_manager::create_proof_of_double_spend(
-        "bad_guy".to_string(),
+        format!("ephemeral:{ephemeral_pub}"),
         fork_point_prev_hash.clone(),
-        vec![mk_tx("tx123"), mk_tx("tx456")],
+        vec![mk_tx(0x41), mk_tx(0x42)],
         "2050-01-01T00:00:00Z".to_string(),
         &ACTORS.bob.identity,
         false,

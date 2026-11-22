@@ -43,6 +43,20 @@ const MAX_AST_RECURSION_DEPTH: usize = 64;
 /// while capping quadratic blowup on maliciously nested lists.
 const MAX_COMPREHENSION_ITERATIONS: usize = 512;
 
+/// Maximum total operator / field-select tokens in a single rule expression.
+/// Prevents unparenthesized left-recursive chains (`1+1+...`, `a.b.c...`) from
+/// recursing `cel-parser` beyond `MAX_AST_RECURSION_DEPTH`.
+const MAX_RULE_OPERATOR_TOKENS: usize = 64;
+
+/// Maximum byte size of an intermediate or concatenated CEL string value.
+const MAX_CEL_STRING_BYTES: usize = 65_536;
+
+/// Maximum number of elements in an intermediate or concatenated CEL array value.
+const MAX_CEL_ARRAY_LEN: usize = 1024;
+
+/// Maximum cumulative estimated byte budget for intermediate CEL composite values.
+const MAX_CEL_VALUE_BYTES: usize = 262_144;
+
 /// Maximum characters accepted for a regex pattern in CEL `matches` (ReDoS prevention).
 const MAX_REGEX_PATTERN_CHARS: usize = 128;
 
@@ -174,8 +188,78 @@ impl DynamicPolicyEngine {
         Self::compile_and_validate_ast(expression).map(|_| ())
     }
 
+    fn validate_cel_escape(bytes: &[u8], i: &mut usize) -> Result<(), PolicyEngineError> {
+        *i += 1;
+        if *i >= bytes.len() {
+            return Err(PolicyEngineError::CompilationError(
+                "Unterminated escape in string literal".into(),
+            ));
+        }
+        match bytes[*i] {
+            b'a' | b'b' | b'f' | b'n' | b'r' | b't' | b'v' | b'"' | b'\'' | b'\\' | b'?' | b'`' => {
+                *i += 1;
+                Ok(())
+            }
+            b'x' | b'X' => {
+                if bytes
+                    .get(*i + 1..*i + 3)
+                    .is_some_and(|s| s.iter().all(u8::is_ascii_hexdigit))
+                {
+                    *i += 3;
+                    Ok(())
+                } else {
+                    Err(PolicyEngineError::CompilationError(
+                        "Invalid hex escape sequence in string literal".into(),
+                    ))
+                }
+            }
+            b'u' => {
+                if bytes
+                    .get(*i + 1..*i + 5)
+                    .is_some_and(|s| s.iter().all(u8::is_ascii_hexdigit))
+                {
+                    *i += 5;
+                    Ok(())
+                } else {
+                    Err(PolicyEngineError::CompilationError(
+                        "Invalid \\u escape sequence in string literal".into(),
+                    ))
+                }
+            }
+            b'U' => {
+                if bytes
+                    .get(*i + 1..*i + 9)
+                    .is_some_and(|s| s.iter().all(u8::is_ascii_hexdigit))
+                {
+                    *i += 9;
+                    Ok(())
+                } else {
+                    Err(PolicyEngineError::CompilationError(
+                        "Invalid \\U escape sequence in string literal".into(),
+                    ))
+                }
+            }
+            b'0'..=b'3' => {
+                if bytes
+                    .get(*i + 1..*i + 3)
+                    .is_some_and(|s| s.iter().all(|b| matches!(b, b'0'..=b'7')))
+                {
+                    *i += 3;
+                    Ok(())
+                } else {
+                    Err(PolicyEngineError::CompilationError(
+                        "Invalid octal escape sequence in string literal".into(),
+                    ))
+                }
+            }
+            _ => Err(PolicyEngineError::CompilationError(
+                "Invalid escape sequence in string literal".into(),
+            )),
+        }
+    }
+
     fn scan_cel_string(
-        expression: &str,
+        _expression: &str,
         bytes: &[u8],
         idx: &mut usize,
         is_raw: bool,
@@ -189,14 +273,7 @@ impl DynamicPolicyEngine {
             let mut closed = false;
             while i < bytes.len() {
                 if !is_raw && bytes[i] == b'\\' {
-                    i += 1;
-                    if i >= bytes.len() {
-                        return Err(PolicyEngineError::CompilationError(
-                            "Unterminated escape in string literal".into(),
-                        ));
-                    }
-                    let ch_len = expression[i..].chars().next().map_or(1, char::len_utf8);
-                    i += ch_len;
+                    Self::validate_cel_escape(bytes, &mut i)?;
                     continue;
                 }
                 if bytes.get(i..i + 3) == Some(&[q, q, q]) {
@@ -216,19 +293,7 @@ impl DynamicPolicyEngine {
             let mut closed = false;
             while i < bytes.len() {
                 if !is_raw && bytes[i] == b'\\' {
-                    i += 1;
-                    if i >= bytes.len() {
-                        return Err(PolicyEngineError::CompilationError(
-                            "Unterminated escape in string literal".into(),
-                        ));
-                    }
-                    if bytes[i] == b'\n' || bytes[i] == b'\r' {
-                        return Err(PolicyEngineError::CompilationError(
-                            "Unescaped newline in single-line string literal".into(),
-                        ));
-                    }
-                    let ch_len = expression[i..].chars().next().map_or(1, char::len_utf8);
-                    i += ch_len;
+                    Self::validate_cel_escape(bytes, &mut i)?;
                     continue;
                 }
                 if bytes[i] == b'\n' || bytes[i] == b'\r' {
@@ -255,11 +320,10 @@ impl DynamicPolicyEngine {
 
     /// AUDIT-M03-005 / S03-F1 / S03-R1: cheap lexer-accurate static budget scan over the raw
     /// expression string, executed in a single pass BEFORE `Program::compile`.
-    /// Bounds expression length, structural bracket nesting, and ternary depth while
-    /// accurately skipping `//` comments, backtick-escaped identifiers (`` `...` ``),
-    /// numeric tokens, raw strings (`r'...'`, `r"..."`, `br'...'`), triple-quoted strings
-    /// (`'''...'''`, `"""..."""`), and standard escaped strings so that neither the
-    /// third-party parser nor the interpreter can recurse into an uncatchable stack overflow.
+    /// Bounds expression length, structural bracket nesting, ternary depth, and operator chain
+    /// length while validating `//` comments, backtick-escaped identifiers (`` `...` ``),
+    /// numeric tokens, raw strings (`r'...'`, `r"..."`, `br'...'`, `rb'...'`), triple-quoted
+    /// strings (`'''...'''`, `"""..."""`), and standard escaped strings against `CEL.g4`.
     fn check_expression_budget(expression: &str) -> Result<(), PolicyEngineError> {
         if expression.chars().count() > MAX_RULE_EXPRESSION_CHARS {
             return Err(PolicyEngineError::CompilationError(format!(
@@ -271,6 +335,7 @@ impl DynamicPolicyEngine {
         let mut i = 0usize;
         let mut depth = 0usize;
         let mut ternary_count = 0usize;
+        let mut op_count = 0usize;
 
         while i < bytes.len() {
             // Skip CEL line comments (`// ... \n`) without altering quote state.
@@ -282,21 +347,28 @@ impl DynamicPolicyEngine {
                 continue;
             }
 
-            // Skip backtick-escaped identifiers (`...`) so contained `//`, `(`, `?`, quotes
-            // cannot desynchronize comment/nesting/quote tracking.
+            // Validate backtick-escaped identifiers (`...`) strictly against `CEL.g4` (`ESC_IDENTIFIER`).
             if bytes[i] == b'`' {
                 i += 1;
+                let start = i;
                 let mut closed = false;
                 while i < bytes.len() {
-                    if bytes[i] == b'\n' || bytes[i] == b'\r' {
-                        return Err(PolicyEngineError::CompilationError(
-                            "Unterminated backtick identifier".into(),
-                        ));
-                    }
                     if bytes[i] == b'`' {
+                        if i == start {
+                            return Err(PolicyEngineError::CompilationError(
+                                "Empty backtick identifier".into(),
+                            ));
+                        }
                         i += 1;
                         closed = true;
                         break;
+                    }
+                    if !(bytes[i].is_ascii_alphanumeric()
+                        || matches!(bytes[i], b'_' | b'.' | b'-' | b'/' | b' '))
+                    {
+                        return Err(PolicyEngineError::CompilationError(
+                            "Invalid character in backtick identifier".into(),
+                        ));
                     }
                     i += 1;
                 }
@@ -355,7 +427,7 @@ impl DynamicPolicyEngine {
             }
 
             // Consume ASCII identifiers and check whether an immediately following quote uses
-            // standalone `(b|B)?(r|R)` raw-string prefix semantics.
+            // standalone `(b|B)?(r|R)` / `(r|R)(b|B)` raw-string prefix semantics.
             if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
                 let start = i;
                 while bytes
@@ -365,8 +437,10 @@ impl DynamicPolicyEngine {
                     i += 1;
                 }
                 if matches!(bytes.get(i), Some(b'\'' | b'"')) {
-                    let is_raw =
-                        matches!(&bytes[start..i], [b'r' | b'R'] | [b'b' | b'B', b'r' | b'R']);
+                    let is_raw = matches!(
+                        &bytes[start..i],
+                        [b'r' | b'R'] | [b'b' | b'B', b'r' | b'R'] | [b'r' | b'R', b'b' | b'B']
+                    );
                     Self::scan_cel_string(expression, bytes, &mut i, is_raw)?;
                 }
                 continue;
@@ -374,6 +448,20 @@ impl DynamicPolicyEngine {
 
             if bytes[i] == b'\'' || bytes[i] == b'"' {
                 Self::scan_cel_string(expression, bytes, &mut i, false)?;
+                continue;
+            }
+
+            if matches!(
+                bytes.get(i..i + 2),
+                Some(b"&&" | b"||" | b"==" | b"!=" | b"<=" | b">=")
+            ) {
+                op_count += 1;
+                if op_count > MAX_RULE_OPERATOR_TOKENS {
+                    return Err(PolicyEngineError::CompilationError(format!(
+                        "Rule expression exceeds maximum operator count of {MAX_RULE_OPERATOR_TOKENS}"
+                    )));
+                }
+                i += 2;
                 continue;
             }
 
@@ -390,10 +478,26 @@ impl DynamicPolicyEngine {
                 b')' | b']' | b'}' => depth = depth.saturating_sub(1),
                 b'?' => {
                     ternary_count += 1;
+                    op_count += 1;
                     if depth + ternary_count > MAX_RULE_NESTING_DEPTH {
                         return Err(PolicyEngineError::CompilationError(format!(
                             "Rule expression exceeds maximum nesting depth of \
                              {MAX_RULE_NESTING_DEPTH}"
+                        )));
+                    }
+                    if op_count > MAX_RULE_OPERATOR_TOKENS {
+                        return Err(PolicyEngineError::CompilationError(format!(
+                            "Rule expression exceeds maximum operator count of \
+                             {MAX_RULE_OPERATOR_TOKENS}"
+                        )));
+                    }
+                }
+                b'.' | b'+' | b'-' | b'*' | b'/' | b'%' | b'<' | b'>' | b'!' => {
+                    op_count += 1;
+                    if op_count > MAX_RULE_OPERATOR_TOKENS {
+                        return Err(PolicyEngineError::CompilationError(format!(
+                            "Rule expression exceeds maximum operator count of \
+                             {MAX_RULE_OPERATOR_TOKENS}"
                         )));
                     }
                 }
@@ -403,6 +507,53 @@ impl DynamicPolicyEngine {
         }
 
         Ok(())
+    }
+
+    fn check_json_value_size(
+        val: &JsonValue,
+        max_bytes: usize,
+    ) -> Result<usize, PolicyEngineError> {
+        let mut total = 0usize;
+        let mut stack = vec![val];
+        while let Some(v) = stack.pop() {
+            match v {
+                JsonValue::String(s) => {
+                    if s.len() > MAX_CEL_STRING_BYTES {
+                        return Err(PolicyEngineError::EvaluationError(format!(
+                            "CEL string value exceeds maximum allowed size ({MAX_CEL_STRING_BYTES} bytes)"
+                        )));
+                    }
+                    total = total.saturating_add(32).saturating_add(s.len());
+                }
+                JsonValue::Array(arr) => {
+                    if arr.len() > MAX_CEL_ARRAY_LEN {
+                        return Err(PolicyEngineError::EvaluationError(format!(
+                            "CEL array length exceeds maximum allowed limit ({MAX_CEL_ARRAY_LEN})"
+                        )));
+                    }
+                    total = total.saturating_add(24);
+                    for item in arr {
+                        stack.push(item);
+                    }
+                }
+                JsonValue::Object(map) => {
+                    total = total.saturating_add(48);
+                    for (k, v) in map {
+                        total = total.saturating_add(32).saturating_add(k.len());
+                        stack.push(v);
+                    }
+                }
+                _ => {
+                    total = total.saturating_add(16);
+                }
+            }
+            if total > max_bytes {
+                return Err(PolicyEngineError::EvaluationError(format!(
+                    "CEL intermediate value exceeds maximum allowed byte budget ({max_bytes} bytes)"
+                )));
+            }
+        }
+        Ok(total)
     }
 
     /// S03-F3: unconditional whole-AST static validation executed BEFORE
@@ -883,9 +1034,26 @@ impl DynamicPolicyEngine {
                             }
                         }
                         (JsonValue::String(s1), JsonValue::String(s2)) if func_name == "_+_" => {
+                            if s1.len().saturating_add(s2.len()) > MAX_CEL_STRING_BYTES {
+                                return Err(PolicyEngineError::EvaluationError(format!(
+                                    "CEL concatenated string exceeds maximum size ({MAX_CEL_STRING_BYTES} bytes)"
+                                )));
+                            }
                             Ok(JsonValue::String(format!("{}{}", s1, s2)))
                         }
                         (JsonValue::Array(a1), JsonValue::Array(a2)) if func_name == "_+_" => {
+                            if a1.len().saturating_add(a2.len()) > MAX_CEL_ARRAY_LEN {
+                                return Err(PolicyEngineError::EvaluationError(format!(
+                                    "CEL concatenated array exceeds maximum length ({MAX_CEL_ARRAY_LEN})"
+                                )));
+                            }
+                            let sz1 = Self::check_json_value_size(&lhs, MAX_CEL_VALUE_BYTES)?;
+                            let sz2 = Self::check_json_value_size(&rhs, MAX_CEL_VALUE_BYTES)?;
+                            if sz1.saturating_add(sz2) > MAX_CEL_VALUE_BYTES {
+                                return Err(PolicyEngineError::EvaluationError(format!(
+                                    "CEL concatenated array exceeds byte budget ({MAX_CEL_VALUE_BYTES} bytes)"
+                                )));
+                            }
                             let mut combined = a1.clone();
                             combined.extend(a2.iter().cloned());
                             Ok(JsonValue::Array(combined))
@@ -1081,11 +1249,18 @@ impl DynamicPolicyEngine {
                 }
             }
             Expr::List(list) => {
+                if list.elements.len() > MAX_CEL_ARRAY_LEN {
+                    return Err(PolicyEngineError::EvaluationError(format!(
+                        "CEL list literal exceeds maximum length ({MAX_CEL_ARRAY_LEN})"
+                    )));
+                }
                 let mut elements = Vec::with_capacity(list.elements.len());
                 for elem in &list.elements {
                     elements.push(Self::eval_and_check_ast(elem, env, depth + 1, iter_budget)?);
                 }
-                Ok(JsonValue::Array(elements))
+                let val = JsonValue::Array(elements);
+                Self::check_json_value_size(&val, MAX_CEL_VALUE_BYTES)?;
+                Ok(val)
             }
             Expr::Map(map) => {
                 let mut obj = serde_json::Map::with_capacity(map.entries.len());
@@ -1111,7 +1286,9 @@ impl DynamicPolicyEngine {
                         }
                     }
                 }
-                Ok(JsonValue::Object(obj))
+                let val = JsonValue::Object(obj);
+                Self::check_json_value_size(&val, MAX_CEL_VALUE_BYTES)?;
+                Ok(val)
             }
             Expr::Comprehension(comp) => {
                 let range_val =
@@ -1149,6 +1326,7 @@ impl DynamicPolicyEngine {
 
                 let mut accu =
                     Self::eval_and_check_ast(&comp.accu_init, env, depth + 1, iter_budget)?;
+                Self::check_json_value_size(&accu, MAX_CEL_VALUE_BYTES)?;
                 for item in &arr {
                     // AUDIT-M03-005: Enforce a hard total-iteration budget.
                     if *iter_budget == 0 {
@@ -1192,6 +1370,7 @@ impl DynamicPolicyEngine {
                         depth + 1,
                         iter_budget,
                     )?;
+                    Self::check_json_value_size(&accu, MAX_CEL_VALUE_BYTES)?;
                 }
 
                 let final_env = AstEnv::Scope {

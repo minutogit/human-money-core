@@ -384,7 +384,7 @@ fn w4_wc_002_endorsed_voucher_must_not_pollute_own_fingerprints_at_load_rebuild(
             trap_s: bs58::encode([10u8; 32]).into_string(),
         }),
         layer2_signature: None,
-        deletable_at: Some(hostile.valid_until.clone()),
+        deletable_at: None,
     };
     // Honestly (re-)signed over canonical bytes incl. the hostile claim.
     let signed_tx2 = resign_transaction_ext(tx2, &attacker.signing_key, "", Some(&eph_key));

@@ -273,6 +273,7 @@ fn test_p2pkh_recipient_match() {
 
     // Fake a transfer from Alice to Bob
     let mut tx2 = tx1.clone();
+    tx2.deletable_at = None;
     tx2.layer2_signature = None;
     tx2.sender_identity_signature = None;
     tx2.t_id = "".to_string();
@@ -426,6 +427,7 @@ fn test_p2pkh_recipient_id_fallback() {
     // Create an invalid transfer where "Charlie" tries to spend "Bob's" money (recipient of tx1).
     // Using explicit IDs (Public Mode).
     let mut tx2 = bad_voucher.transactions[0].clone();
+    tx2.deletable_at = None;
     tx2.layer2_signature = None;
     tx2.sender_identity_signature = None;
     tx2.t_id = "".to_string();

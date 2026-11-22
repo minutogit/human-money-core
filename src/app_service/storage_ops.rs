@@ -9,13 +9,51 @@
 use super::{AppService, AppState, TransactionOutcome};
 use crate::Error;
 use crate::app_service::orchestrator::TransactionOrchestrator;
-use crate::models::seal::{LocalSealRecord, SealSyncState, SyncStatus, WalletSeal};
+use crate::models::seal::{SealSyncState, SyncStatus, WalletSeal};
 use crate::models::secure_container::{ContainerConfig, PayloadType, SecureContainer};
 use crate::models::storage_integrity::StorageIntegrityRecord;
 use crate::models::voucher_standard_definition::VoucherStandardDefinition;
 use crate::storage::{AccessMode, AuthMethod, FileStorage, WalletLockGuard};
 use std::fs;
 use std::path::Path;
+
+fn is_single_normal_path_component(s: &str) -> bool {
+    if s.is_empty() || s.contains('/') || s.contains('\\') || s.contains('\0') {
+        return false;
+    }
+    let mut comps = Path::new(s).components();
+    matches!(comps.next(), Some(std::path::Component::Normal(_))) && comps.next().is_none()
+}
+
+fn write_standard_file_atomic(dest: &Path, data: &[u8]) -> Result<(), Error> {
+    use rand_core::{OsRng, RngCore};
+    use std::io::Write;
+    let mut nonce_bytes = [0u8; 16];
+    OsRng.fill_bytes(&mut nonce_bytes);
+    let mut tmp_os = dest.as_os_str().to_os_string();
+    tmp_os.push(".tmp.");
+    tmp_os.push(hex::encode(nonce_bytes));
+    let tmp = std::path::PathBuf::from(tmp_os);
+    let write_res = (|| -> Result<(), Error> {
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(&tmp)?;
+        file.write_all(data)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        file.sync_all()?;
+        fs::rename(&tmp, dest)?;
+        Ok(())
+    })();
+    if write_res.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    write_res
+}
 
 impl AppService {
     // --- Seal & Integrity (from seal_handler) ---
@@ -92,6 +130,7 @@ impl AppService {
                     *base_access_mode,
                     storage,
                 )?;
+                let _guard = crate::storage::WalletLockGuard::new(storage)?;
 
                 // 1. Load current seal (base point for the integrity record)
                 let record = storage.load_seal(&auth)?.ok_or_else(|| {
@@ -232,26 +271,26 @@ impl AppService {
         self.compare_remote_seal_inner(&remote_seal, None, password)
     }
 
-    /// Compares a verified remote seal and its bounded history chain against the local seal.
-    pub fn compare_remote_seal_with_history(
+    /// Compares a verified remote seal and its signed linear seal chain against the local seal.
+    pub fn compare_remote_seal_with_chain(
         &mut self,
         remote_seal: &WalletSeal,
-        remote_history: &[String],
+        remote_chain: &[WalletSeal],
         password: Option<&str>,
     ) -> Result<SealSyncState, Error> {
-        self.compare_remote_seal_inner(remote_seal, Some(remote_history), password)
+        self.compare_remote_seal_inner(remote_seal, Some(remote_chain), password)
     }
 
     fn compare_remote_seal_inner(
         &mut self,
         remote_seal: &WalletSeal,
-        remote_history: Option<&[String]>,
+        remote_chain: Option<&[WalletSeal]>,
         password: Option<&str>,
     ) -> Result<SealSyncState, Error> {
         self.require_access_mode(AccessMode::ReceiveOnly, password)?;
         let remote_seal = remote_seal.clone();
-        let remote_history_owned = remote_history.map(|h| h.to_vec());
-        TransactionOrchestrator::execute_seal_only(
+        let remote_chain_owned = remote_chain.map(|c| c.to_vec());
+        TransactionOrchestrator::execute_seal_lock_latch(
             self,
             password,
             |storage, auth, wallet, identity| {
@@ -279,24 +318,27 @@ impl AppService {
                     None => return Err(Error::App(crate::error::AppError::MissingLocalSeal)),
                 };
 
-                let sync_state = match remote_history_owned.as_deref() {
-                    Some(hist) => WalletSeal::compare_seals_with_history(
+                let sync_state = match remote_chain_owned.as_deref() {
+                    Some(chain) => WalletSeal::compare_seals_with_chain(
                         &record.seal,
-                        &record.recent_seal_hashes,
+                        &record.recent_seals,
                         &remote_seal,
-                        hist,
+                        chain,
                     ),
                     None => record.seal.compare_with(&remote_seal),
                 };
 
-                if sync_state == SealSyncState::ForkDetected {
+                let wrote_lock = if sync_state == SealSyncState::ForkDetected {
                     let mut locked_record = record;
                     locked_record.lock_reason =
                         Some(crate::models::seal::SealLockReason::ForkDetected);
                     storage.save_seal(auth, &locked_record)?;
-                }
+                    true
+                } else {
+                    false
+                };
 
-                Ok(sync_state)
+                Ok((sync_state, wrote_lock))
             },
         )
     }
@@ -308,16 +350,16 @@ impl AppService {
         password: Option<&str>,
     ) -> Result<bool, Error> {
         self.require_access_mode(AccessMode::ReceiveOnly, password)?;
-        TransactionOrchestrator::execute_seal_only(
+        TransactionOrchestrator::execute_seal_lock_latch(
             self,
             password,
             |storage, auth, _wallet, _identity| {
                 if let Some(mut record) = storage.load_seal(auth)? {
                     record.lock_reason = Some(reason);
                     storage.save_seal(auth, &record)?;
-                    return Ok(true);
+                    return Ok((true, true));
                 }
-                Ok(false)
+                Ok((false, false))
             },
         )
     }
@@ -367,6 +409,7 @@ impl AppService {
     }
 
     /// Explicitly triggers a transaction rollback for testing failure paths and state merge.
+    #[cfg(any(test, feature = "test-utils"))]
     #[doc(hidden)]
     pub fn rollback_transaction_for_test(&mut self, password: Option<&str>) -> Result<(), Error> {
         self.with_transactional_mut(password, |_temp_wallet, _, _, _| {
@@ -458,29 +501,24 @@ impl AppService {
                     next_nonce,
                 )?;
 
-                let mut recent_seal_hashes = record_opt
+                let mut recent_seals = record_opt
                     .as_ref()
-                    .map(|r| r.recent_seal_hashes.clone())
+                    .map(|r| r.recent_seals.clone())
                     .unwrap_or_default();
                 let mut new_record = crate::models::seal::LocalSealRecord {
                     seal: updated_seal.clone(),
                     sync_status: SyncStatus::PendingUpload,
                     lock_reason: None,
-                    recent_seal_hashes: Vec::new(),
+                    recent_seals: Vec::new(),
                 };
-                new_record.recent_seal_hashes = std::mem::take(&mut recent_seal_hashes);
-                if new_record.recent_seal_hashes.is_empty()
+                new_record.recent_seals = std::mem::take(&mut recent_seals);
+                if new_record.recent_seals.is_empty()
                     && let Some(prev) = record_opt.as_ref()
                 {
-                    new_record.push_seal_hash(prev.seal.compute_hash()?);
+                    new_record.push_seal(prev.seal.clone());
                 }
-                new_record.push_seal_hash(updated_seal.compute_hash()?);
+                new_record.push_seal(updated_seal.clone());
                 storage.save_seal(auth, &new_record)?;
-
-                let item_hashes = storage.get_all_item_hashes()?;
-                let integrity_record =
-                    StorageIntegrityRecord::create_record(identity, &updated_seal, item_hashes)?;
-                storage.save_integrity(&integrity_record)?;
 
                 let report = crate::models::seal::RollbackReconciliationReport {
                     quarantined_voucher_ids: quarantined,
@@ -532,183 +570,80 @@ impl AppService {
         Self::verify_seal_on_login_with_auth(storage, &auth, local_instance_id)
     }
 
+    pub(super) fn verify_raw_state_matches_seal(
+        storage: &FileStorage,
+        auth: &AuthMethod<'_>,
+        seal: &WalletSeal,
+    ) -> Result<(), Error> {
+        let raw_own_fingerprints = storage.load_own_fingerprints(auth)?;
+        let own_fp_hash =
+            crate::storage::seal_service::SealService::calculate_state_hash(&raw_own_fingerprints)?;
+        let (_, voucher_store, _) = storage.load_wallet(auth)?;
+        let merkle_root =
+            crate::models::seal::calculate_voucher_merkle_root(&voucher_store.vouchers);
+        let comp_hash =
+            crate::storage::seal_service::SealService::calculate_comprehensive_state_hash(
+                seal.payload.epoch as u64,
+                seal.payload.tx_nonce,
+                &merkle_root,
+                &own_fp_hash,
+            );
+        if seal.payload.state_hash != comp_hash {
+            return Err(Error::StateRollbackDetected);
+        }
+        Ok(())
+    }
+
     pub(super) fn verify_seal_on_login_with_auth(
         storage: &FileStorage,
         auth: &AuthMethod<'_>,
         local_instance_id: &str,
     ) -> Result<(), Error> {
-        let seal_record = storage.load_seal(auth)?;
+        let record = storage
+            .load_seal(auth)?
+            .ok_or(Error::App(crate::error::AppError::MissingLocalSeal))?;
 
-        if let Some(record) = &seal_record {
-            // Check fork / handover / concurrent clone lock
-            if record.is_locked() {
-                if let Some(reason) = &record.lock_reason {
-                    match reason {
-                        crate::models::seal::SealLockReason::SupersededByHandover {
-                            target_epoch,
-                            ..
-                        } => {
-                            return Err(Error::WalletSupersededByHandover {
-                                target_epoch: *target_epoch,
-                                is_seed_recovery: false,
-                            });
-                        }
-                        crate::models::seal::SealLockReason::ConcurrentCloneDetected { .. } => {
-                            return Err(Error::WalletConcurrentCloneDetected);
-                        }
-                        crate::models::seal::SealLockReason::ForkDetected => {
-                            return Err(Error::WalletLockedDueToFork);
-                        }
-                    }
-                }
-                return Err(Error::WalletLockedDueToFork);
+        // Check fork / handover / concurrent clone lock
+        if record.is_locked() {
+            if let Some(reason) = &record.lock_reason {
+                return Err(reason.to_error());
             }
+            return Err(Error::WalletLockedDueToFork);
+        }
 
-            // Check seal integrity and instance ID
-            let validation = record.seal.verify_integrity(
-                &record.seal.payload.user_id,
-                &record.seal.payload.user_id,
-                local_instance_id,
-            )?;
+        // Check seal integrity and instance ID
+        let validation = record.seal.verify_integrity(
+            &record.seal.payload.user_id,
+            &record.seal.payload.user_id,
+            local_instance_id,
+        )?;
 
-            match validation {
-                crate::models::seal::SealValidationResult::Valid => {}
-                crate::models::seal::SealValidationResult::DeviceMismatch { expected, actual } => {
-                    let err_msg = format!(
-                        "Device Mismatch: This wallet is bound to device '{}', but you are on '{}'. \
-                        To prevent double-spending and permanent reputation loss, a wallet profile (specific User Prefix) \
-                        must only be active on ONE device at a time.\n\n\
-                        - OPTION A (Move): Perform a 'Device Handover' to permanently move the wallet here. \
-                        IMPORTANT: Once handed over, you MUST NOT use this profile on the old device anymore. Please delete the wallet folder on the old device to prevent accidental usage.\n\
-                        - OPTION B (Concurrent): Create a NEW profile on this device \
-                        with the same Seed Phrase but a DIFFERENT 'User Prefix', then transfer vouchers between them.",
-                        expected, actual
-                    );
-                    return Err(Error::App(crate::error::AppError::DeviceMismatch {
-                        message: err_msg,
-                    }));
-                }
-                other => {
-                    return Err(Error::App(crate::error::AppError::SealIntegrityFailed {
-                        details: format!("{:?}", other),
-                    }));
-                }
-            }
-
-            // Load the RAW own_fingerprints store directly from storage
-            let raw_own_fingerprints = storage.load_own_fingerprints(auth)?;
-
-            let own_fp_hash = crate::storage::seal_service::SealService::calculate_state_hash(
-                &raw_own_fingerprints,
-            )?;
-
-            let (_, voucher_store, _) = storage.load_wallet(auth)?;
-            let merkle_root =
-                crate::models::seal::calculate_voucher_merkle_root(&voucher_store.vouchers);
-            let comp_hash =
-                crate::storage::seal_service::SealService::calculate_comprehensive_state_hash(
-                    record.seal.payload.epoch as u64,
-                    record.seal.payload.tx_nonce,
-                    &merkle_root,
-                    &own_fp_hash,
+        match validation {
+            crate::models::seal::SealValidationResult::Valid => {}
+            crate::models::seal::SealValidationResult::DeviceMismatch { expected, actual } => {
+                let err_msg = format!(
+                    "Device Mismatch: This wallet is bound to device '{}', but you are on '{}'. \
+                    To prevent double-spending and permanent reputation loss, a wallet profile (specific User Prefix) \
+                    must only be active on ONE device at a time.\n\n\
+                    - OPTION A (Move): Perform a 'Device Handover' to permanently move the wallet here. \
+                    IMPORTANT: Once handed over, you MUST NOT use this profile on the old device anymore. Please delete the wallet folder on the old device to prevent accidental usage.\n\
+                    - OPTION B (Concurrent): Create a NEW profile on this device \
+                    with the same Seed Phrase but a DIFFERENT 'User Prefix', then transfer vouchers between them.",
+                    expected, actual
                 );
-
-            if record.seal.payload.state_hash != comp_hash {
-                return Err(Error::StateRollbackDetected);
+                return Err(Error::App(crate::error::AppError::DeviceMismatch {
+                    message: err_msg,
+                }));
+            }
+            other => {
+                return Err(Error::App(crate::error::AppError::SealIntegrityFailed {
+                    details: format!("{:?}", other),
+                }));
             }
         }
+
+        Self::verify_raw_state_matches_seal(storage, auth, &record.seal)?;
         Ok(())
-    }
-
-    pub(super) fn initialize_seal_if_missing(
-        storage: &mut FileStorage,
-        wallet: &crate::wallet::Wallet,
-        identity: &crate::models::profile::UserIdentity,
-        password: &str,
-    ) -> Result<(), Error> {
-        let auth = AuthMethod::Password(password);
-        Self::initialize_seal_if_missing_with_auth(storage, wallet, identity, &auth)
-    }
-
-    pub(super) fn initialize_seal_if_missing_with_auth(
-        storage: &mut FileStorage,
-        wallet: &crate::wallet::Wallet,
-        identity: &crate::models::profile::UserIdentity,
-        auth: &AuthMethod<'_>,
-    ) -> Result<(), Error> {
-        let seal_record = storage.load_seal(auth)?;
-
-        if seal_record.is_none() {
-            let merkle_root =
-                crate::models::seal::calculate_voucher_merkle_root(&wallet.voucher_store.vouchers);
-            let own_fp_hash = crate::storage::seal_service::SealService::calculate_state_hash(
-                &wallet.own_fingerprints,
-            )?;
-
-            let genesis_hash =
-                crate::storage::seal_service::SealService::calculate_comprehensive_state_hash(
-                    0,
-                    0,
-                    &merkle_root,
-                    &own_fp_hash,
-                );
-            // Completely new seal (Genesis)
-            let new_seal = WalletSeal::create_initial(
-                &identity.user_id,
-                identity,
-                &genesis_hash,
-                &wallet.local_instance_id,
-            )?;
-            let new_seal_hash = new_seal.compute_hash()?;
-
-            let new_record = LocalSealRecord {
-                seal: new_seal.clone(),
-                sync_status: SyncStatus::PendingUpload,
-                lock_reason: None,
-                recent_seal_hashes: vec![new_seal_hash],
-            };
-            storage.save_seal(auth, &new_record)?;
-
-            // Initialize integrity for the new seal
-            let hashes = storage.get_all_item_hashes().unwrap_or_default();
-            if let Ok(ir) = StorageIntegrityRecord::create_record(identity, &new_seal, hashes) {
-                let _ = storage.save_integrity(&ir);
-            }
-        }
-        Ok(())
-    }
-
-    #[allow(unused_variables)]
-    pub(crate) fn get_epoch_info(
-        &self,
-        password: Option<&str>,
-    ) -> Result<Option<(String, u32)>, Error> {
-        match &self.state {
-            AppState::Unlocked {
-                storage,
-                identity,
-                session_cache,
-                base_access_mode,
-                ..
-            } => {
-                let auth = Self::resolve_auth_method_for_state(
-                    password,
-                    session_cache,
-                    *base_access_mode,
-                    storage,
-                )?;
-                let record = storage.load_seal(&auth)?;
-
-                match record {
-                    Some(r) => Ok(Some((
-                        r.seal.payload.epoch_start_time.clone(),
-                        r.seal.payload.epoch,
-                    ))),
-                    None => Ok(None),
-                }
-            }
-            AppState::Locked => Err(Error::WalletLocked),
-        }
     }
 
     pub fn update_seal_after_state_change(&mut self, password: Option<&str>) -> Result<(), Error> {
@@ -860,41 +795,62 @@ impl AppService {
         let (verified_standard, _) = VoucherStandardDefinition::from_toml(&toml_str)?;
         let standard_uuid = verified_standard.immutable.identity.uuid;
 
-        if standard_uuid.is_empty()
-            || standard_uuid.contains('/')
-            || standard_uuid.contains('\\')
-            || standard_uuid.contains("..")
-        {
+        if !is_single_normal_path_component(&standard_uuid) {
             return Err(Error::App(crate::error::AppError::InvalidStandardUuid {
                 uuid: standard_uuid,
             }));
         }
 
         let standard_folder = target_dir.join(&standard_uuid);
-        fs::create_dir_all(&standard_folder).map_err(Error::from)?;
+        match fs::symlink_metadata(&standard_folder) {
+            Ok(meta) => {
+                if !meta.is_dir() {
+                    return Err(Error::Storage(
+                        crate::storage::StorageError::IntegrityViolation(format!(
+                            "Standard folder '{}' is a symlink or non-directory",
+                            standard_folder.display()
+                        )),
+                    ));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                crate::storage::file_storage::create_dir_all_restricted(&standard_folder)?;
+            }
+            Err(e) => return Err(Error::from(e)),
+        }
 
         let file_path = standard_folder.join("standard.toml");
 
-        if file_path.exists() {
-            let existing_content = fs::read_to_string(&file_path).map_err(|e| {
-                crate::storage::StorageError::Io(format!(
-                    "Installed standard.toml for uuid '{}' exists but cannot be read: {}",
-                    standard_uuid, e
-                ))
-            })?;
-            if existing_content != toml_str {
-                return Err(Error::App(
-                    crate::error::AppError::StandardAlreadyInstalled {
-                        uuid: standard_uuid.clone(),
-                    },
-                ));
+        match fs::symlink_metadata(&file_path) {
+            Ok(meta) => {
+                if !meta.file_type().is_file() {
+                    return Err(Error::Storage(
+                        crate::storage::StorageError::IntegrityViolation(format!(
+                            "Standard file '{}' is a symlink or non-regular file",
+                            file_path.display()
+                        )),
+                    ));
+                }
+                let existing_content = fs::read_to_string(&file_path).map_err(|e| {
+                    crate::storage::StorageError::Io(format!(
+                        "Installed standard.toml for uuid '{}' exists but cannot be read: {}",
+                        standard_uuid, e
+                    ))
+                })?;
+                if existing_content != toml_str {
+                    return Err(Error::App(
+                        crate::error::AppError::StandardAlreadyInstalled {
+                            uuid: standard_uuid.clone(),
+                        },
+                    ));
+                }
+                return Ok(standard_uuid);
             }
-            return Ok(standard_uuid);
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(Error::from(e)),
         }
 
-        let temp_path = standard_folder.join("standard.toml.tmp");
-        fs::write(&temp_path, &toml_str).map_err(Error::from)?;
-        fs::rename(&temp_path, &file_path).map_err(Error::from)?;
+        write_standard_file_atomic(&file_path, toml_str.as_bytes())?;
 
         Ok(standard_uuid)
     }
@@ -920,19 +876,26 @@ impl AppService {
         }
 
         // 1. Path-traversal validation
-        if standard_id.is_empty()
-            || standard_id.contains('/')
-            || standard_id.contains('\\')
-            || standard_id.contains("..")
-        {
+        if !is_single_normal_path_component(standard_id) {
             return Err(Error::App(
                 crate::error::AppError::InvalidStandardIdForDeletion,
             ));
         }
 
         let standard_folder = target_dir.join(standard_id);
-        if !standard_folder.exists() {
-            return Ok(());
+        match fs::symlink_metadata(&standard_folder) {
+            Ok(meta) => {
+                if !meta.is_dir() {
+                    return Err(Error::Storage(
+                        crate::storage::StorageError::IntegrityViolation(format!(
+                            "Standard folder '{}' is a symlink or non-directory",
+                            standard_folder.display()
+                        )),
+                    ));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(Error::from(e)),
         }
 
         // 2. Enforce wallet unlock to verify active vouchers
@@ -942,14 +905,27 @@ impl AppService {
         // 3. Determine standard UUIDs to check
         let mut uuid_to_check = vec![standard_id.to_string()];
         let toml_file = standard_folder.join("standard.toml");
-        if toml_file.exists()
-            && let Ok(toml_str) = fs::read_to_string(&toml_file)
-            && let Ok((def, _)) = VoucherStandardDefinition::from_toml(&toml_str)
-        {
-            let parsed_uuid = def.immutable.identity.uuid;
-            if parsed_uuid != standard_id {
-                uuid_to_check.push(parsed_uuid);
+        match fs::symlink_metadata(&toml_file) {
+            Ok(meta) => {
+                if !meta.file_type().is_file() {
+                    return Err(Error::Storage(
+                        crate::storage::StorageError::IntegrityViolation(format!(
+                            "Standard file '{}' is a symlink or non-regular file",
+                            toml_file.display()
+                        )),
+                    ));
+                }
+                if let Ok(toml_str) = fs::read_to_string(&toml_file)
+                    && let Ok((def, _)) = VoucherStandardDefinition::from_toml(&toml_str)
+                {
+                    let parsed_uuid = def.immutable.identity.uuid;
+                    if parsed_uuid != standard_id {
+                        uuid_to_check.push(parsed_uuid);
+                    }
+                }
             }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(Error::from(e)),
         }
 
         // 4. Query wallet vouchers matching resolved UUIDs

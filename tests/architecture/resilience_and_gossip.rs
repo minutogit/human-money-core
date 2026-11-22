@@ -220,11 +220,18 @@ mod tests {
             std::fs::remove_file(seal_path).unwrap();
         }
 
-        service
+        let login_err = service
             .login(&profile.folder_name, PASSWORD, false, "test-id".to_string())
-            .unwrap();
+            .unwrap_err();
+        assert!(matches!(
+            login_err,
+            human_money_core::Error::App(human_money_core::error::AppError::MissingLocalSeal)
+        ));
 
-        let wallet = service.get_unlocked_mut_for_test().0;
+        let storage = human_money_core::storage::FileStorage::new(&wallet_path);
+        let auth = human_money_core::storage::AuthMethod::Password(PASSWORD);
+        let (wallet, _identity) =
+            human_money_core::wallet::Wallet::load(&storage, &auth, "test-id".to_string()).unwrap();
         assert_eq!(wallet.own_fingerprints.history.len(), 1);
     }
 

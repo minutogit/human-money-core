@@ -168,9 +168,16 @@ pub fn save_snapshot_internal(
             data_dir.display()
         );
     }
-    check_no_active_lock(&profile_dir, &profile.profile_name)?;
+    let _tx_lock = acquire_snapshot_tx_lock(&profile_dir, &profile.profile_name)?;
 
-    let snapshots_base = data_dir.join(SNAPSHOT_STORE_DIR).join(&profile.folder_name);
+    let snapshots_root = data_dir.join(SNAPSHOT_STORE_DIR);
+    create_dir_all_restricted(&snapshots_root).with_context(|| {
+        format!(
+            "Failed to create snapshot root directory '{}'",
+            snapshots_root.display()
+        )
+    })?;
+    let snapshots_base = snapshots_root.join(&profile.folder_name);
     let target_snapshot_dir = snapshots_base.join(tag);
     let target_meta_path = snapshots_base.join(format!("{tag}_meta.json"));
 
@@ -182,7 +189,7 @@ pub fn save_snapshot_internal(
         );
     }
 
-    fs::create_dir_all(&snapshots_base).with_context(|| {
+    create_dir_all_restricted(&snapshots_base).with_context(|| {
         format!(
             "Failed to create snapshot directory '{}'",
             snapshots_base.display()
@@ -273,8 +280,8 @@ pub fn restore_snapshot_internal(
 
     let target_dir = data_dir.join(&profile.folder_name);
 
-    // Verify target directory has no active lock
-    check_no_active_lock(&target_dir, &profile.profile_name)?;
+    // Verify target directory has no active lock and hold transaction lock during copy.
+    let tx_lock = acquire_snapshot_tx_lock(&target_dir, &profile.profile_name)?;
 
     // Copy snapshot into a temporary staging directory in data_dir
     let nonce = uuid::Uuid::new_v4();
@@ -289,6 +296,9 @@ pub fn restore_snapshot_internal(
         }
         return Err(err).context("Failed to copy snapshot files to staging area");
     }
+
+    // Release the transaction lock immediately before atomic directory swap.
+    drop(tx_lock);
 
     // Atomic swap: move existing target_dir to backup, rename staging to target, then delete backup
     let backup_dir = data_dir.join(format!(".tmp_old_{}_{}", profile.folder_name, nonce));
@@ -488,9 +498,27 @@ pub fn list_all_snapshots(
     Ok(all)
 }
 
+/// Creates directory recursively with owner-only `0o700` permissions on Unix.
+fn create_dir_all_restricted(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(path)?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir_all(path)?;
+    }
+    Ok(())
+}
+
 /// Recursively copies directory contents while filtering out locks and security traps.
 fn copy_dir_recursive(src: &Path, dst: &Path, file_count: &mut usize) -> Result<()> {
-    fs::create_dir_all(dst)
+    create_dir_all_restricted(dst)
         .with_context(|| format!("Failed to create directory '{}'", dst.display()))?;
 
     for entry in fs::read_dir(src)? {
@@ -573,7 +601,7 @@ fn validate_tag_name(tag: &str) -> Result<()> {
     Ok(())
 }
 
-fn check_no_active_lock(profile_dir: &Path, profile_name: &str) -> Result<()> {
+fn acquire_snapshot_tx_lock(profile_dir: &Path, profile_name: &str) -> Result<Option<fs::File>> {
     let lock_file = profile_dir.join(".wallet.lock");
     if lock_file.exists() {
         #[cfg(not(target_arch = "wasm32"))]
@@ -617,10 +645,10 @@ fn check_no_active_lock(profile_dir: &Path, profile_name: &str) -> Result<()> {
                         e
                     );
                 }
-                let _ = file.unlock();
+                return Ok(Some(file));
             }
         }
     }
 
-    Ok(())
+    Ok(None)
 }

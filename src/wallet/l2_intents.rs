@@ -111,7 +111,9 @@ impl Wallet {
             pow_base_bits,
         )?;
         let transaction_bytes = serde_json::to_vec(transaction)?;
-        if entries.len() > 64 || transaction_bytes.len() > 131_072 {
+        if entries.len() > crate::services::bundle_processor::MAX_QUORUM_CERTIFICATES_PER_VOUCHER
+            || transaction_bytes.len() > 131_072
+        {
             return Err(invalid("pending intent byte budget exhausted"));
         }
 

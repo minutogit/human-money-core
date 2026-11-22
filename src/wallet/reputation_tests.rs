@@ -143,10 +143,70 @@ mod tests {
     fn test_multi_proof_reputation_check() {
         let identity = &ACTORS.alice;
         let mut wallet = setup_in_memory_wallet(identity);
-        let offender = "bad_guy";
+        let eph_sk = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
+        let eph_pub_32 = eph_sk.verifying_key().to_bytes();
+        let eph_pub = bs58::encode(eph_pub_32).into_string();
+        let offender = format!("ephemeral:{eph_pub}");
 
-        let proof_a = create_signed_proof(offender);
-        wallet.import_proof(proof_a).unwrap();
+        let mk_proof = |fork_bytes: [u8; 32], tid_seed: u8| {
+            let fork_point = bs58::encode(fork_bytes).into_string();
+            let ds_tag = crate::services::crypto::get_ds_tag(&fork_point, &eph_pub).unwrap();
+            let mk_tx = |idx: u8| {
+                let t_id_32 = [tid_seed.wrapping_add(idx); 32];
+                let trap_r = format!("r_{idx}");
+                let trap_s = format!("s_{idx}");
+                let mut tx = Transaction {
+                    t_id: bs58::encode(t_id_32).into_string(),
+                    t_type: "transfer".to_string(),
+                    prev_hash: fork_point.clone(),
+                    sender_ephemeral_pub: Some(eph_pub.clone()),
+                    t_time: "2026-08-24T12:00:00Z".to_string(),
+                    amount: "5.00".to_string(),
+                    recipient_id: "did:key:zSomeRecipient".to_string(),
+                    trap_data: Some(crate::models::voucher::TrapData {
+                        ds_tag: ds_tag.clone(),
+                        trap_r: trap_r.clone(),
+                        trap_s: trap_s.clone(),
+                    }),
+                    ..Default::default()
+                };
+                let enc_ts =
+                    crate::services::conflict_manager::encrypt_transaction_timestamp(&tx).unwrap();
+                let created_ms = crate::services::utils::parse_timestamp_ms(&tx.t_time).unwrap();
+                let payload_hash = crate::services::l2_gateway::calculate_l2_payload_hash_raw(
+                    "",
+                    &ds_tag,
+                    &t_id_32,
+                    &eph_pub_32,
+                    &trap_r,
+                    &trap_s,
+                    enc_ts,
+                    created_ms,
+                    None,
+                    "",
+                );
+                tx.layer2_signature = Some(
+                    bs58::encode(
+                        crate::services::crypto::sign_ed25519(&eph_sk, &payload_hash).to_bytes(),
+                    )
+                    .into_string(),
+                );
+                tx
+            };
+            let txs = vec![mk_tx(0), mk_tx(1)];
+            crate::services::conflict_manager::create_proof_of_double_spend(
+                offender.clone(),
+                fork_point,
+                txs,
+                "2099-01-01T00:00:00Z".to_string(),
+                &ACTORS.alice.identity,
+                false,
+            )
+            .unwrap()
+        };
+
+        let proof_a = mk_proof([1u8; 32], 0x10);
+        wallet.import_proof(proof_a.clone()).unwrap();
         wallet
             .set_conflict_local_override(
                 &wallet.list_conflicts()[0].proof_id.clone(),
@@ -155,29 +215,12 @@ mod tests {
             )
             .unwrap();
 
-        let proof_b = {
-            let mut p = create_signed_proof(offender);
-            let fork2 = bs58::encode([2u8; 32]).into_string();
-            for tx in p.conflicting_transactions.iter_mut() {
-                tx.prev_hash = fork2.clone();
-                tx.trap_data = None;
-            }
-            let rebuilt = crate::services::conflict_manager::create_proof_of_double_spend(
-                offender.to_string(),
-                fork2,
-                p.conflicting_transactions.clone(),
-                p.deletable_at.clone(),
-                &ACTORS.alice.identity,
-                false,
-            )
-            .unwrap();
-            assert_ne!(rebuilt.proof_id, p.proof_id);
-            rebuilt
-        };
+        let proof_b = mk_proof([2u8; 32], 0x20);
+        assert_ne!(proof_b.proof_id, proof_a.proof_id);
         wallet.import_proof(proof_b).unwrap();
 
         use crate::models::conflict::TrustStatus;
-        let status = wallet.check_reputation(offender);
+        let status = wallet.check_reputation(&offender);
 
         let expected_unresolved = wallet
             .list_conflicts()
@@ -900,7 +943,7 @@ mod tests {
             seal: future_seal,
             sync_status: crate::models::seal::SyncStatus::Synced,
             lock_reason: None,
-            recent_seal_hashes: Vec::new(),
+            recent_seals: Vec::new(),
         };
         storage.save_seal(&auth, &seal_record).unwrap();
 
@@ -934,7 +977,7 @@ mod tests {
             seal: past_seal,
             sync_status: crate::models::seal::SyncStatus::Synced,
             lock_reason: None,
-            recent_seal_hashes: Vec::new(),
+            recent_seals: Vec::new(),
         };
         storage.save_seal(&auth, &seal_record_past).unwrap();
 
@@ -959,10 +1002,17 @@ mod tests {
         let eph_pub = bs58::encode(eph_bytes).into_string();
 
         let local_t_id = bs58::encode([4u8; 32]).into_string();
+        let ds_tag = crate::services::crypto::get_ds_tag(&prev_hash, &eph_pub).unwrap();
         let local_tx = Transaction {
             t_id: local_t_id.clone(),
             prev_hash: prev_hash.clone(),
             sender_ephemeral_pub: Some(eph_pub.clone()),
+            layer2_signature: Some("sig".to_string()),
+            trap_data: Some(crate::models::voucher::TrapData {
+                ds_tag: ds_tag.clone(),
+                trap_r: "u".to_string(),
+                trap_s: "b".to_string(),
+            }),
             t_time: "2026-06-01T12:00:00Z".to_string(),
             ..Default::default()
         };
@@ -982,7 +1032,6 @@ mod tests {
 
         // Construct a foreign gossip fingerprint with an earlier timestamp
         let foreign_t_id = bs58::encode([5u8; 32]).into_string();
-        let ds_tag = crate::services::crypto::get_ds_tag(&prev_hash, &eph_pub).unwrap();
 
         let foreign_tx = Transaction {
             t_id: foreign_t_id.clone(),

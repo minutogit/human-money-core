@@ -606,6 +606,71 @@ pub fn first_unconfirmed_hop_index(
     Ok(covered)
 }
 
+/// Maximum number of `LockEntry` items per single `POST /sync.php?lock` request (`SPEC.md` §6.6).
+pub const MAX_SYNC_LOCK_ENTRIES_PER_REQUEST: usize = 64;
+
+fn build_server_batch_request_inner(
+    anchor_id: &[u8; 32],
+    manifest: &AnchorManifest,
+    server: &ServerEntry,
+    genesis_tickets: &[GenesisTicket],
+    hex_entries: Vec<String>,
+    recipient_nonce: &[u8; 32],
+    known_head_receipt: Option<LockReceipt>,
+) -> SyncLockBatchRequest {
+    let bucket = derive_bucket(anchor_id, &server.lock_pub);
+    let ticket = genesis_tickets
+        .iter()
+        .find(|t| t.lock_pub == server.lock_pub && t.anchor_id == *anchor_id)
+        .cloned();
+    SyncLockBatchRequest {
+        anchor_id: *anchor_id,
+        bucket,
+        recipient_nonce: *recipient_nonce,
+        entries: hex_entries,
+        manifest: Some(manifest.clone()),
+        genesis_ticket: ticket,
+        known_head_receipt,
+    }
+}
+
+/// Builds a single server's `SyncLockBatchRequest` payload for `1..=64` `LockEntry` records.
+pub fn build_server_batch_request(
+    anchor_id: &[u8; 32],
+    manifest: &AnchorManifest,
+    server: &ServerEntry,
+    genesis_tickets: &[GenesisTicket],
+    entries: &[LockEntry],
+    recipient_nonce: &[u8; 32],
+    known_head_receipt: Option<LockReceipt>,
+) -> Result<SyncLockBatchRequest, VoucherCoreError> {
+    if entries.is_empty() {
+        return Err(invalid_l2("lock batch must contain at least one LockEntry"));
+    }
+    if entries.len() > MAX_SYNC_LOCK_ENTRIES_PER_REQUEST {
+        return Err(invalid_l2(
+            "lock batch exceeds MAX_SYNC_LOCK_ENTRIES_PER_REQUEST (64); chunk via build_chunked_committee_batch_requests",
+        ));
+    }
+    manifest.verify_anchor_id(anchor_id).map_err(invalid_l2)?;
+    if *recipient_nonce == [0u8; 32] {
+        return Err(invalid_l2("recipient_nonce must be non-zero"));
+    }
+    let hex_entries: Vec<String> = entries
+        .iter()
+        .map(|e| e.to_wire_hex().map_err(invalid_l2))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(build_server_batch_request_inner(
+        anchor_id,
+        manifest,
+        server,
+        genesis_tickets,
+        hex_entries,
+        recipient_nonce,
+        known_head_receipt,
+    ))
+}
+
 /// Prepares per-server `SyncLockBatchRequest` payloads for all committee members in `manifest`.
 pub fn build_committee_batch_requests(
     anchor_id: &[u8; 32],
@@ -618,6 +683,11 @@ pub fn build_committee_batch_requests(
     if entries.is_empty() {
         return Err(invalid_l2("lock batch must contain at least one LockEntry"));
     }
+    if entries.len() > MAX_SYNC_LOCK_ENTRIES_PER_REQUEST {
+        return Err(invalid_l2(
+            "lock batch exceeds MAX_SYNC_LOCK_ENTRIES_PER_REQUEST (64); chunk via build_chunked_committee_batch_requests",
+        ));
+    }
     manifest.verify_anchor_id(anchor_id).map_err(invalid_l2)?;
     if *recipient_nonce == [0u8; 32] {
         return Err(invalid_l2("recipient_nonce must be non-zero"));
@@ -629,24 +699,55 @@ pub fn build_committee_batch_requests(
 
     let mut out = Vec::with_capacity(manifest.servers.len());
     for server in &manifest.servers {
-        let bucket = derive_bucket(anchor_id, &server.lock_pub);
-        let ticket = genesis_tickets
-            .iter()
-            .find(|t| t.lock_pub == server.lock_pub && t.anchor_id == *anchor_id)
-            .cloned();
         let known_head = known_head_receipts.get(&server.lock_pub).cloned();
-        let req = SyncLockBatchRequest {
-            anchor_id: *anchor_id,
-            bucket,
-            recipient_nonce: *recipient_nonce,
-            entries: hex_entries.clone(),
-            manifest: Some(manifest.clone()),
-            genesis_ticket: ticket,
-            known_head_receipt: known_head,
-        };
+        let req = build_server_batch_request_inner(
+            anchor_id,
+            manifest,
+            server,
+            genesis_tickets,
+            hex_entries.clone(),
+            recipient_nonce,
+            known_head,
+        );
         out.push((server.clone(), req));
     }
     Ok(out)
+}
+
+/// Splits arbitrarily deep offline chains (up to `MAX_PATH_DEPTH + 1 = 257`) into sequential
+/// waves of `<= 64` entries per `POST /sync.php?lock` packet (`SPEC.md` §6.6).
+pub fn build_chunked_committee_batch_requests(
+    anchor_id: &[u8; 32],
+    manifest: &AnchorManifest,
+    genesis_tickets: &[GenesisTicket],
+    entries: &[LockEntry],
+    recipient_nonce: &[u8; 32],
+    known_head_receipts: &HashMap<LockPubKey, LockReceipt>,
+) -> Result<Vec<Vec<(ServerEntry, SyncLockBatchRequest)>>, VoucherCoreError> {
+    if entries.is_empty() {
+        return Err(invalid_l2("lock batch must contain at least one LockEntry"));
+    }
+    let mut waves = Vec::new();
+    let empty_heads = HashMap::new();
+    for (wave_idx, chunk) in entries
+        .chunks(MAX_SYNC_LOCK_ENTRIES_PER_REQUEST)
+        .enumerate()
+    {
+        let heads = if wave_idx == 0 {
+            known_head_receipts
+        } else {
+            &empty_heads
+        };
+        waves.push(build_committee_batch_requests(
+            anchor_id,
+            manifest,
+            genesis_tickets,
+            chunk,
+            recipient_nonce,
+            heads,
+        )?);
+    }
+    Ok(waves)
 }
 
 /// Strictly verifies a 605-byte `LockEntry` against `(anchor_id, ds_tag)`, PoW, `CausalOutputProof`,
@@ -815,6 +916,13 @@ pub fn verify_competing_entry_and_build_fingerprint(
         .iter()
         .find(|hop_tx| derive_challenge_tag_bytes(hop_tx).ok().as_ref() == Some(ds_tag))
         .ok_or_else(|| invalid_l2("competing ds_tag does not match any hop in local voucher"))?;
+    let matching_hop_t_id =
+        crypto::decode_bs58_fixed::<32>(&matching_hop.t_id, "matching_hop.t_id")?;
+    if conflicting_entry.child_lock == matching_hop_t_id {
+        return Err(invalid_l2(
+            "competing LockEntry child_lock matches local transaction id",
+        ));
+    }
     let expected_sender_pub_str = matching_hop
         .sender_ephemeral_pub
         .as_deref()
@@ -1008,24 +1116,41 @@ pub fn evaluate_bundle_checkout(
         };
     }
 
-    let bound_receipts: Vec<LockReceipt> = receipts
+    let slot_committee_receipts: Vec<LockReceipt> = receipts
         .iter()
         .filter(|r| {
-            r.recipient_nonce == *expected_recipient_nonce
-                && committee.contains(&r.lock_pub)
+            committee.contains(&r.lock_pub)
                 && r.slot == *target_slot
                 && r.bucket == derive_bucket(&anchor_id, &r.lock_pub)
                 && r.write_seq > 0
-                && r.retain_until_quarter == manifest.retain_until_quarter
+                && r.verify_signature()
         })
         .cloned()
         .collect();
 
-    if detect_equivocation(&bound_receipts).is_some() {
+    if detect_equivocation(&slot_committee_receipts).is_some() {
         return L2ProcessingOutcome::Quarantined {
             reason: "server equivocation detected during checkout".to_string(),
         };
     }
+
+    for r in &slot_committee_receipts {
+        if r.kind == LockReceiptKind::ConflictSeen
+            || r.child_lock != *target_child_lock
+            || r.retain_until_quarter != manifest.retain_until_quarter
+            || !retention_covers(init_del_ms, r.retain_until_quarter)
+        {
+            return L2ProcessingOutcome::Quarantined {
+                reason: "ConflictSeen, equivocation, wrong child_lock, or retention violation"
+                    .to_string(),
+            };
+        }
+    }
+
+    let bound_receipts: Vec<LockReceipt> = slot_committee_receipts
+        .into_iter()
+        .filter(|r| r.recipient_nonce == *expected_recipient_nonce)
+        .collect();
 
     let trusted = effective_trusted_servers_for_voucher(
         voucher,

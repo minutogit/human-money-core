@@ -34,6 +34,41 @@ pub struct VoucherLockReadTarget {
 }
 
 impl Wallet {
+    fn find_voucher_instance_deterministic(
+        &self,
+        voucher_id_or_local_id: &str,
+    ) -> Result<(&str, &crate::wallet::instance::VoucherInstance), VoucherCoreError> {
+        if let Some((k, v)) = self
+            .voucher_store
+            .vouchers
+            .get_key_value(voucher_id_or_local_id)
+        {
+            return Ok((k.as_str(), v));
+        }
+        let status_prio = |s: &VoucherStatus| -> u8 {
+            match s {
+                VoucherStatus::Active => 0,
+                VoucherStatus::Incomplete { .. } => 1,
+                VoucherStatus::Endorsed { .. } => 2,
+                _ => 3,
+            }
+        };
+        self.voucher_store
+            .vouchers
+            .iter()
+            .filter(|(_, v)| {
+                v.local_instance_id == voucher_id_or_local_id
+                    || v.voucher.voucher_id == voucher_id_or_local_id
+            })
+            .min_by(|(ka, va), (kb, vb)| {
+                status_prio(&va.status)
+                    .cmp(&status_prio(&vb.status))
+                    .then_with(|| ka.as_str().cmp(kb.as_str()))
+            })
+            .map(|(k, v)| (k.as_str(), v))
+            .ok_or_else(|| VoucherCoreError::VoucherNotFound(voucher_id_or_local_id.to_string()))
+    }
+
     /// Computes deterministic static `<YYYY-QN>/<bucket>/<file_S>.lock` targets for the voucher's
     /// next outgoing spend slot across every server in `manifest`.
     pub fn build_voucher_read_targets(
@@ -42,16 +77,7 @@ impl Wallet {
         voucher_id_or_local_id: &str,
         manifest: Option<&AnchorManifest>,
     ) -> Result<VoucherLockReadTarget, VoucherCoreError> {
-        let instance = self
-            .voucher_store
-            .vouchers
-            .values()
-            .find(|v| {
-                v.local_instance_id == voucher_id_or_local_id
-                    || v.voucher.voucher_id == voucher_id_or_local_id
-            })
-            .or_else(|| self.voucher_store.vouchers.get(voucher_id_or_local_id))
-            .ok_or_else(|| VoucherCoreError::VoucherNotFound(voucher_id_or_local_id.to_string()))?;
+        let (_, instance) = self.find_voucher_instance_deterministic(voucher_id_or_local_id)?;
 
         let anchor_id = instance.voucher.layer2_anchor.ok_or_else(|| {
             VoucherCoreError::Validation(crate::error::ValidationError::SecurityViolation(
@@ -77,6 +103,9 @@ impl Wallet {
                 &owned_manifest
             }
         };
+        manifest_ref.verify_anchor_id(&anchor_id).map_err(|e| {
+            VoucherCoreError::Validation(crate::error::ValidationError::SecurityViolation(e.into()))
+        })?;
 
         let last_tx = instance
             .voucher
@@ -181,15 +210,10 @@ impl Wallet {
         anchor_manifest: Option<&AnchorManifest>,
         pow_base_bits: u32,
     ) -> Result<VoucherReconciliationResult, VoucherCoreError> {
-        let (local_id, instance) = self
-            .voucher_store
-            .vouchers
-            .iter()
-            .find(|(k, v)| {
-                *k == voucher_id_or_local_id || v.voucher.voucher_id == voucher_id_or_local_id
-            })
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .ok_or_else(|| VoucherCoreError::VoucherNotFound(voucher_id_or_local_id.to_string()))?;
+        let (local_id, instance) = {
+            let (k, v) = self.find_voucher_instance_deterministic(voucher_id_or_local_id)?;
+            (k.to_string(), v.clone())
+        };
 
         match observed_slot {
             ObservedSlotState::ConfirmedEmpty {
@@ -213,13 +237,19 @@ impl Wallet {
                         "offline N=0 voucher cannot reconcile Sync Lock entry".into(),
                     ))
                 })?;
-                let creator_mig_pub = anchor_manifest
-                    .or_else(|| {
-                        self.profile
-                            .l2_anchor_manifests
-                            .get(&hex::encode(anchor_id))
-                    })
-                    .map(|m| m.authority.creator_mig_pub);
+                let effective_manifest = anchor_manifest.or_else(|| {
+                    self.profile
+                        .l2_anchor_manifests
+                        .get(&hex::encode(anchor_id))
+                });
+                if let Some(m) = effective_manifest {
+                    m.verify_anchor_id(&anchor_id).map_err(|e| {
+                        VoucherCoreError::Validation(
+                            crate::error::ValidationError::SecurityViolation(e.into()),
+                        )
+                    })?;
+                }
+                let creator_mig_pub = effective_manifest.map(|m| m.authority.creator_mig_pub);
 
                 let last_tx = instance
                     .voucher
@@ -286,15 +316,10 @@ impl Wallet {
         anchor_manifest: Option<&AnchorManifest>,
         pow_base_bits: u32,
     ) -> Result<VoucherReconciliationResult, VoucherCoreError> {
-        let (local_id, instance) = self
-            .voucher_store
-            .vouchers
-            .iter()
-            .find(|(k, v)| {
-                *k == voucher_id_or_local_id || v.voucher.voucher_id == voucher_id_or_local_id
-            })
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .ok_or_else(|| VoucherCoreError::VoucherNotFound(voucher_id_or_local_id.to_string()))?;
+        let (local_id, instance) = {
+            let (k, v) = self.find_voucher_instance_deterministic(voucher_id_or_local_id)?;
+            (k.to_string(), v.clone())
+        };
 
         let entry = match observed_slot {
             ObservedSlotState::ConfirmedEmpty {
@@ -331,13 +356,19 @@ impl Wallet {
                 ))
             })?
             .clone();
-        let creator_mig_pub = anchor_manifest
-            .or_else(|| {
-                self.profile
-                    .l2_anchor_manifests
-                    .get(&hex::encode(anchor_id))
-            })
-            .map(|m| m.authority.creator_mig_pub);
+        let effective_manifest = anchor_manifest.or_else(|| {
+            self.profile
+                .l2_anchor_manifests
+                .get(&hex::encode(anchor_id))
+        });
+        if let Some(m) = effective_manifest {
+            m.verify_anchor_id(&anchor_id).map_err(|e| {
+                VoucherCoreError::Validation(crate::error::ValidationError::SecurityViolation(
+                    e.into(),
+                ))
+            })?;
+        }
+        let creator_mig_pub = effective_manifest.map(|m| m.authority.creator_mig_pub);
 
         let expected_l2_voucher_id = l2_gateway::extract_layer2_voucher_id(&instance.voucher)?;
         let ds_tag_bytes = l2_gateway::derive_challenge_tag_bytes(&hop_tx)?;

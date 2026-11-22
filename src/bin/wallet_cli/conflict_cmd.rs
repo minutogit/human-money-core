@@ -815,8 +815,10 @@ fn is_blocked_cli_ip(ip: std::net::IpAddr) -> bool {
             {
                 return true;
             }
-            // IPv4-translated (::ffff:0:0:0/96)
-            if s[0] == 0 && s[1] == 0 && s[2] == 0 && s[3] == 0 && s[4] == 0xffff && s[5] == 0 {
+            // IPv4-translated (::ffff:0:0:0/96) and deprecated IPv4-compatible (::/96)
+            if (s[0] == 0 && s[1] == 0 && s[2] == 0 && s[3] == 0 && s[4] == 0xffff && s[5] == 0)
+                || (s[0] == 0 && s[1] == 0 && s[2] == 0 && s[3] == 0 && s[4] == 0 && s[5] == 0)
+            {
                 return true;
             }
             // 6to4 (2002::/16), Teredo (2001::/32), Benchmarking (2001:2::/48), ORCHID, Discard (100::/64), Doc (2001:db8::/32, 3fff::/20)
@@ -851,18 +853,26 @@ fn validate_and_pin_cli_sync_url(
     if parsed.scheme() != "https" {
         bail!("Sync Lock server URL must use HTTPS: '{}'", raw);
     }
-    if !parsed.username().is_empty() || parsed.password().is_some() || parsed.fragment().is_some() {
+    if !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
         bail!(
-            "Sync Lock server URL must not contain credentials or fragment: '{}'",
+            "Sync Lock server URL must not contain credentials, query, or fragment: '{}'",
             raw
         );
     }
     let host_str = parsed
         .host_str()
         .ok_or_else(|| anyhow::anyhow!("Missing host in Sync Lock URL '{}'", raw))?;
-    let host_clean = host_str
-        .trim_matches(|c| c == '[' || c == ']')
-        .trim_end_matches('.');
+    if host_str.ends_with('.') {
+        bail!(
+            "Sync Lock server host must not have a trailing dot: '{}'",
+            raw
+        );
+    }
+    let host_clean = host_str.trim_matches(|c| c == '[' || c == ']');
     let lower = host_clean.to_ascii_lowercase();
     if lower.is_empty()
         || lower == "localhost"
@@ -910,24 +920,31 @@ fn sync_l2(ctx: &CliContext, profile: &str, local_id: &str) -> Result<()> {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let mut validated_reqs = Vec::with_capacity(reqs.len());
-    let mut client_builder = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(30));
-    for (srv, batch_req) in reqs {
-        let (clean_base, pinned) = validate_and_pin_cli_sync_url(&srv.write_url)?;
-        if let Some((host, addr)) = pinned {
-            client_builder = client_builder.resolve(&host, addr);
-        }
-        validated_reqs.push((clean_base, batch_req));
-    }
-    let client = client_builder.build()?;
-
     const MAX_L2_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
     let mut collected = Vec::new();
     let mut competing = None;
     let mut server_errors = Vec::new();
-    for (clean_base, batch_req) in validated_reqs {
+    for (srv, batch_req) in reqs {
+        let (clean_base, pinned) = match validate_and_pin_cli_sync_url(&srv.write_url) {
+            Ok(v) => v,
+            Err(e) => {
+                server_errors.push(format!("{}: {e:#}", srv.write_url));
+                continue;
+            }
+        };
+        let mut client_builder = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(30));
+        if let Some((host, addr)) = pinned {
+            client_builder = client_builder.resolve(&host, addr);
+        }
+        let client = match client_builder.build() {
+            Ok(c) => c,
+            Err(e) => {
+                server_errors.push(format!("{}: {e:#}", srv.write_url));
+                continue;
+            }
+        };
         let url = format!("{clean_base}?lock");
         let resp_res: anyhow::Result<SyncLockBatchResponse> = rt.block_on(async {
             let mut r = client.post(&url).json(&batch_req).send().await?;

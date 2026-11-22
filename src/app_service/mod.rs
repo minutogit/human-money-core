@@ -516,43 +516,6 @@ impl AppService {
         crate::app_service::orchestrator::TransactionOrchestrator::execute(self, password, f)
     }
 
-    /// Checks the "Remember password" session, manages the timeout
-    /// and the "sliding window" (resets 'last_activity').
-    /// Note: prefer `get_session_auth_method` when handling both primary and secondary sessions.
-    pub fn get_session_key(&mut self) -> Result<[u8; 32], crate::Error> {
-        match &mut self.state {
-            AppState::Unlocked {
-                session_cache,
-                identity,
-                base_access_mode,
-                ..
-            } => {
-                if let Some(cache) = session_cache {
-                    // Panic-free deadline check (see resolve_auth_method).
-                    if cache.is_expired() {
-                        // --- Timeout! ---
-                        *session_cache = None; // Clear key
-                        if *base_access_mode != AccessMode::Full {
-                            identity.clear_mnemonic_cache();
-                        }
-                        Err(crate::Error::SessionExpired(
-                            "Session timed out. Please provide password.".to_string(),
-                        ))
-                    } else {
-                        // --- OK, activity detected ---
-                        cache.last_activity = Instant::now(); // "Sliding Window"
-                        Ok(cache.session_key)
-                    }
-                } else {
-                    Err(crate::Error::SessionNotActive(
-                        "Password required. Please use 'unlock_session'.".to_string(),
-                    ))
-                }
-            }
-            AppState::Locked => Err(crate::Error::WalletLocked),
-        }
-    }
-
     /// Returns the active session `AuthMethod` (preserving `SessionKey` vs `SecondarySessionKey`),
     /// managing timeout and sliding window activity.
     pub(super) fn get_session_auth_method(

@@ -480,45 +480,61 @@ pub fn check_for_double_spend(
         // proof_id, UI and forensics all broke). Same-ID equivocations use
         // the remaining authenticated fields as deterministic tie-breakers.
         sort_and_dedup_fingerprints(&mut fps_vec);
-        let unique_t_ids = fps_vec
-            .iter()
-            .map(|fp| &fp.t_id)
-            .collect::<std::collections::HashSet<_>>();
 
-        // SECURITY (HMSEC-SA04-08): guard/input EQUIVOCATION detection.
-        // Two handovers of ONE input share a single t_id, so the classic
-        // `unique_t_ids > 1` gate never fires. When two same-t_id entries
-        // diverge in any SIGNATURE-BOUND evidence field (trap shards,
-        // encrypted/creation timestamp, voucher binding or privacy-guard commitment),
-        // the signer equivocated and this bucket IS genuine fraud evidence.
-        // `deletable_at` is deliberately excluded: it is retention metadata
-        // that legitimately differs between local and foreign stores.
-        let has_equivocation = {
-            let mut first_by_t_id: HashMap<&str, &TransactionFingerprint> = HashMap::new();
-            let mut diverged = false;
-            for fp in &fps_vec {
-                match first_by_t_id.get(fp.t_id.as_str()) {
-                    Some(prev) => {
-                        if prev.trap_r != fp.trap_r
-                            || prev.trap_s != fp.trap_s
-                            || prev.encrypted_timestamp != fp.encrypted_timestamp
-                            || prev.created_at_ms != fp.created_at_ms
-                            || prev.layer2_voucher_id != fp.layer2_voucher_id
-                            || prev.privacy_guard_hash != fp.privacy_guard_hash
-                        {
-                            diverged = true;
-                            break;
+        let mut groups: std::collections::BTreeMap<&str, Vec<TransactionFingerprint>> =
+            std::collections::BTreeMap::new();
+        for fp in &fps_vec {
+            groups
+                .entry(fp.sender_ephemeral_pub.as_str())
+                .or_default()
+                .push(fp.clone());
+        }
+
+        let mut colliding_fps: Vec<TransactionFingerprint> = Vec::new();
+        for group_fps in groups.into_values() {
+            let unique_t_ids = group_fps
+                .iter()
+                .map(|fp| &fp.t_id)
+                .collect::<std::collections::HashSet<_>>();
+
+            // SECURITY (HMSEC-SA04-08): guard/input EQUIVOCATION detection.
+            // Two handovers of ONE input share a single t_id, so the classic
+            // `unique_t_ids > 1` gate never fires. When two same-t_id entries
+            // within the same (ds_tag, sender_ephemeral_pub) group diverge in any
+            // SIGNATURE-BOUND evidence field, the signer equivocated and this
+            // subgroup IS genuine fraud evidence.
+            let has_equivocation = {
+                let mut first_by_t_id: HashMap<&str, &TransactionFingerprint> = HashMap::new();
+                let mut diverged = false;
+                for fp in &group_fps {
+                    match first_by_t_id.get(fp.t_id.as_str()) {
+                        Some(prev) => {
+                            if prev.trap_r != fp.trap_r
+                                || prev.trap_s != fp.trap_s
+                                || prev.encrypted_timestamp != fp.encrypted_timestamp
+                                || prev.created_at_ms != fp.created_at_ms
+                                || prev.layer2_voucher_id != fp.layer2_voucher_id
+                                || prev.privacy_guard_hash != fp.privacy_guard_hash
+                            {
+                                diverged = true;
+                                break;
+                            }
+                        }
+                        None => {
+                            first_by_t_id.insert(fp.t_id.as_str(), fp);
                         }
                     }
-                    None => {
-                        first_by_t_id.insert(fp.t_id.as_str(), fp);
-                    }
                 }
-            }
-            diverged
-        };
+                diverged
+            };
 
-        if unique_t_ids.len() > 1 || has_equivocation {
+            if unique_t_ids.len() > 1 || has_equivocation {
+                colliding_fps.extend(group_fps);
+            }
+        }
+
+        if !colliding_fps.is_empty() {
+            sort_and_dedup_fingerprints(&mut colliding_fps);
             // 3. Classify a conflict as "verifiable" if the wallet owner
             // knows the involved fingerprints from any source — either from
             // the own transaction history (local_history) or received via gossip
@@ -528,9 +544,13 @@ pub fn check_for_double_spend(
             let is_verifiable = known_fingerprints.local_history.contains_key(&hash)
                 || known_fingerprints.foreign_fingerprints.contains_key(&hash);
             if is_verifiable {
-                result.verifiable_conflicts.insert(hash.clone(), fps_vec);
+                result
+                    .verifiable_conflicts
+                    .insert(hash.clone(), colliding_fps);
             } else {
-                result.unverifiable_warnings.insert(hash.clone(), fps_vec);
+                result
+                    .unverifiable_warnings
+                    .insert(hash.clone(), colliding_fps);
             }
         }
     }
@@ -556,14 +576,33 @@ pub fn derive_proof_id(
     offender_id: &str,
     fork_point_prev_hash: &str,
 ) -> Result<String, VoucherCoreError> {
+    if offender_id.len() > 256 {
+        return Err(VoucherCoreError::ProofImport(
+            "Invalid offender_id length".to_string(),
+        ));
+    }
+    if fork_point_prev_hash.len() > 128 {
+        return Err(VoucherCoreError::ProofImport(
+            "Invalid fork_point_prev_hash length".to_string(),
+        ));
+    }
     let sanitized: String = offender_id.chars().filter(|c| !c.is_whitespace()).collect();
     let offender_pk_bytes = if let Some(pos) = sanitized.rfind("@did:key:z") {
-        bs58::decode(&sanitized[pos + 10..])
-            .into_vec()
-            .map_err(|_| {
-                VoucherCoreError::ProofImport("Invalid offender_id did format".to_string())
-            })?
+        let did_b58 = &sanitized[pos + 10..];
+        if did_b58.len() > 64 {
+            return Err(VoucherCoreError::ProofImport(
+                "Invalid offender_id did format".to_string(),
+            ));
+        }
+        bs58::decode(did_b58).into_vec().map_err(|_| {
+            VoucherCoreError::ProofImport("Invalid offender_id did format".to_string())
+        })?
     } else if let Some(rest) = sanitized.strip_prefix("did:key:z") {
+        if rest.len() > 64 {
+            return Err(VoucherCoreError::ProofImport(
+                "Invalid offender_id did format".to_string(),
+            ));
+        }
         bs58::decode(rest).into_vec().map_err(|_| {
             VoucherCoreError::ProofImport("Invalid offender_id did format".to_string())
         })?
@@ -736,15 +775,16 @@ pub fn verify_proof_structure(proof: &ProofOfDoubleSpend) -> Result<(), VoucherC
                         .to_string(),
                 )
             })?;
-            let eph_ok = bs58::decode(eph_pub_raw)
-                .into_vec()
-                .map(|v| v.len() == 32)
-                .unwrap_or(false);
-            if !eph_ok {
-                return Err(VoucherCoreError::ProofImport(
-                    "Cannot import proof: gossip soft placeholder sender_ephemeral_pub must be 32 bytes.".to_string(),
-                ));
-            }
+            crate::services::crypto::decode_bs58_fixed::<32>(
+                eph_pub_raw,
+                "sender_ephemeral_pub",
+            )
+            .map_err(|_| {
+                VoucherCoreError::ProofImport(
+                    "Cannot import proof: gossip soft placeholder sender_ephemeral_pub must be 32 bytes."
+                        .to_string(),
+                )
+            })?;
             continue;
         }
 
@@ -937,31 +977,28 @@ pub(crate) fn verify_resolution_endorsement_integrity(
         ));
     }
 
-    let endorser_pk = crate::services::crypto::get_pubkey_from_user_id(&endorsement.endorser_id)
-        .map_err(|_| {
-            crate::Error::Wallet(crate::error::WalletError::InvariantViolation {
-                message: format!(
-                    "Cannot add endorsement: endorser_id '{}' is not a resolvable DID identity.",
-                    endorsement.endorser_id
-                ),
-            })
-        })?;
-    let sig_bytes = bs58::decode(&endorsement.endorser_signature)
-        .into_vec()
-        .map_err(|e| {
-            crate::Error::Wallet(crate::error::WalletError::InvariantViolation {
-                message: format!(
-                    "Cannot add endorsement: invalid endorser_signature encoding: {}",
-                    e
-                ),
-            })
-        })?;
-    let signature =
-        ed25519_dalek::Signature::from_bytes(sig_bytes.as_slice().try_into().map_err(|_| {
-            crate::Error::Wallet(crate::error::WalletError::InvariantViolation {
-                message: "Cannot add endorsement: invalid endorser_signature length.".to_string(),
-            })
-        })?);
+    let endorser_pk = crate::services::crypto::ValidatedUserId::parse_exact(
+        &endorsement.endorser_id,
+    )
+    .map(|uid| *uid.public_key())
+    .map_err(|_| {
+        crate::Error::Wallet(crate::error::WalletError::InvariantViolation {
+            message: format!(
+                "Cannot add endorsement: endorser_id '{}' is not a resolvable DID identity.",
+                endorsement.endorser_id
+            ),
+        })
+    })?;
+    let sig_bytes = crate::services::crypto::decode_bs58_fixed::<64>(
+        &endorsement.endorser_signature,
+        "endorser_signature",
+    )
+    .map_err(|e| {
+        crate::Error::Wallet(crate::error::WalletError::InvariantViolation {
+            message: format!("Cannot add endorsement: invalid endorser_signature: {}", e),
+        })
+    })?;
+    let signature = ed25519_dalek::Signature::from_bytes(&sig_bytes);
     if !verify_ed25519(
         &endorser_pk,
         endorsement.endorsement_id.as_bytes(),
@@ -1131,8 +1168,10 @@ pub fn assign_local_retention_to_wire_entry(fp: &mut TransactionFingerprint) {
 pub fn export_own_fingerprints(
     own_fingerprints: &OwnFingerprints,
 ) -> Result<Vec<u8>, VoucherCoreError> {
-    // NOTE: The entire known history is exported, as this is the most valuable
-    // information for matching with peers.
+    // NOTE: The entire non-init spend history is exported, as this is the most
+    // valuable information for matching with peers. Genesis (`init`) entries
+    // carry `"none"/"none"` placeholders and no gossip detection value, so they
+    // must never leave the wallet.
     //
     // SECURITY (HMSEC-SA06-15): The gossip wire format must not carry the
     // voucher-derived retention timestamps: all spends of one voucher family
@@ -1142,10 +1181,12 @@ pub fn export_own_fingerprints(
     // ([`import_foreign_fingerprints`]).
     let mut sanitized = own_fingerprints.history.clone();
     for fps in sanitized.values_mut() {
+        fps.retain(|fp| !is_init_fingerprint(fp));
         for fp in fps.iter_mut() {
             fp.deletable_at = NEUTRAL_WIRE_DEADLINE.to_string();
         }
     }
+    sanitized.retain(|_, fps| !fps.is_empty());
     Ok(serde_json::to_vec(&sanitized)?)
 }
 
@@ -1171,6 +1212,14 @@ pub fn export_own_fingerprints(
 pub fn import_foreign_fingerprints(
     known_fingerprints: &mut KnownFingerprints,
     data: &[u8],
+) -> Result<usize, VoucherCoreError> {
+    import_foreign_fingerprints_with_local_keys(known_fingerprints, data, None)
+}
+
+pub(crate) fn import_foreign_fingerprints_with_local_keys(
+    known_fingerprints: &mut KnownFingerprints,
+    data: &[u8],
+    local_input_keys: Option<&HashMap<String, std::collections::HashSet<String>>>,
 ) -> Result<usize, VoucherCoreError> {
     const MAX_RAW_IMPORT_BYTES: usize = 1024 * 1024;
     if data.len() > MAX_RAW_IMPORT_BYTES {
@@ -1202,6 +1251,21 @@ pub fn import_foreign_fingerprints(
             // SECURITY (WH4-01-203 + AUDIT-00-WILDCARD-19): check caps BEFORE
             // borrowing the entry mutably, to avoid double-borrow and to
             // enforce both per-bucket and global limits.
+            if let Some(local_fps) = known_fingerprints.local_history.get(&fp.ds_tag)
+                && !local_fps
+                    .iter()
+                    .any(|local| local.sender_ephemeral_pub == fp.sender_ephemeral_pub)
+            {
+                rejected_count += 1;
+                continue;
+            }
+            if let Some(keys_map) = local_input_keys
+                && let Some(keys) = keys_map.get(&fp.ds_tag)
+                && !keys.contains(&fp.sender_ephemeral_pub)
+            {
+                rejected_count += 1;
+                continue;
+            }
             if current_total_foreign >= MAX_TOTAL_FOREIGN_FINGERPRINTS {
                 rejected_count += 1;
                 continue;

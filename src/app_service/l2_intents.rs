@@ -78,8 +78,9 @@ impl AppService {
         Ok(intents)
     }
 
-    /// Builds exact per-server `SyncLockBatchRequest` payloads (byte-identical `entries`) for
-    /// all committee servers not yet confirmed in `intent.collected_receipts` (or all `N`).
+    /// Builds exact per-server `SyncLockBatchRequest` payloads (up to `64` entries per packet
+    /// starting at each server's earliest unconfirmed hop) for committee servers not yet
+    /// confirmed at the target slot (or all `N`).
     pub fn build_intent_committee_requests(
         &self,
         local_id: &str,
@@ -87,30 +88,113 @@ impl AppService {
         known_head_receipts: &HashMap<LockPubKey, LockReceipt>,
         only_missing_servers: bool,
     ) -> Result<Vec<(ServerEntry, SyncLockBatchRequest)>, Error> {
-        let intent = self.pending_l2_send_intent(local_id)?;
-        let mut all_reqs = l2_gateway::build_committee_batch_requests(
-            &intent.anchor_id,
-            &intent.manifest,
-            &intent.genesis_tickets,
-            &intent.entries,
+        let waves = self.build_intent_committee_request_chunks(
+            local_id,
             recipient_nonce,
             known_head_receipts,
+            only_missing_servers,
         )?;
-        if only_missing_servers {
-            let target_slot = intent
-                .entries
-                .last()
-                .ok_or_else(|| invalid("intent has no LockEntry"))?
-                .slot;
-            let done_pubs: HashSet<LockPubKey> = intent
+        Ok(waves.into_iter().next().unwrap_or_default())
+    }
+
+    /// Builds ordered `<= 64`-entry request waves per server covering all remaining unconfirmed
+    /// hops (supports offline chains up to `MAX_PATH_DEPTH + 1 = 257` within PHP packet limits).
+    pub fn build_intent_committee_request_chunks(
+        &self,
+        local_id: &str,
+        recipient_nonce: &[u8; 32],
+        known_head_receipts: &HashMap<LockPubKey, LockReceipt>,
+        only_missing_servers: bool,
+    ) -> Result<Vec<Vec<(ServerEntry, SyncLockBatchRequest)>>, Error> {
+        let intent = self.pending_l2_send_intent(local_id)?;
+        let target_slot = intent
+            .entries
+            .last()
+            .ok_or_else(|| invalid("intent has no LockEntry"))?
+            .slot;
+        let done_pubs: HashSet<LockPubKey> = intent
+            .collected_receipts
+            .iter()
+            .filter(|r| r.kind == LockReceiptKind::FirstWrite && r.slot == target_slot)
+            .map(|r| r.lock_pub)
+            .collect();
+
+        let mut per_server_waves: Vec<Vec<(ServerEntry, SyncLockBatchRequest)>> = Vec::new();
+        let empty_tail_start = intent
+            .entries
+            .len()
+            .saturating_sub(l2_gateway::MAX_SYNC_LOCK_ENTRIES_PER_REQUEST);
+
+        for srv in &intent.manifest.servers {
+            if only_missing_servers && done_pubs.contains(&srv.lock_pub) {
+                continue;
+            }
+            let confirmed_slots: HashSet<[u8; 32]> = intent
                 .collected_receipts
                 .iter()
-                .filter(|r| r.kind == LockReceiptKind::FirstWrite && r.slot == target_slot)
-                .map(|r| r.lock_pub)
+                .filter(|r| r.kind == LockReceiptKind::FirstWrite && r.lock_pub == srv.lock_pub)
+                .map(|r| r.slot)
                 .collect();
-            all_reqs.retain(|(srv, _)| !done_pubs.contains(&srv.lock_pub));
+            let start = intent
+                .entries
+                .iter()
+                .position(|e| !confirmed_slots.contains(&e.slot))
+                .unwrap_or(empty_tail_start);
+
+            let best_collected_head = intent
+                .collected_receipts
+                .iter()
+                .filter(|r| r.kind == LockReceiptKind::FirstWrite && r.lock_pub == srv.lock_pub)
+                .max_by_key(|r| r.write_seq)
+                .cloned();
+            let best_head = match (known_head_receipts.get(&srv.lock_pub), best_collected_head) {
+                (Some(a), Some(b)) => Some(if a.write_seq >= b.write_seq {
+                    a.clone()
+                } else {
+                    b
+                }),
+                (Some(a), None) => Some(a.clone()),
+                (None, Some(b)) => Some(b),
+                (None, None) => None,
+            };
+
+            let mut srv_waves = Vec::new();
+            for (wave_idx, chunk) in intent.entries[start..]
+                .chunks(l2_gateway::MAX_SYNC_LOCK_ENTRIES_PER_REQUEST)
+                .enumerate()
+            {
+                let req = l2_gateway::build_server_batch_request(
+                    &intent.anchor_id,
+                    &intent.manifest,
+                    srv,
+                    &intent.genesis_tickets,
+                    chunk,
+                    recipient_nonce,
+                    if wave_idx == 0 {
+                        best_head.clone()
+                    } else {
+                        None
+                    },
+                )?;
+                srv_waves.push((srv.clone(), req));
+            }
+            per_server_waves.push(srv_waves);
         }
-        Ok(all_reqs)
+
+        let max_waves = per_server_waves.iter().map(Vec::len).max().unwrap_or(0);
+        let mut grouped = Vec::with_capacity(max_waves);
+        for wave_idx in 0..max_waves {
+            let mut wave_reqs = Vec::new();
+            for srv_waves in &per_server_waves {
+                if let Some(pair) = srv_waves.get(wave_idx) {
+                    wave_reqs.push(pair.clone());
+                }
+            }
+            if !wave_reqs.is_empty() {
+                grouped.push(wave_reqs);
+            }
+        }
+        Ok(grouped)
     }
 
     /// Validates incoming committee server receipts for an unresolved `L2SendIntent`, persists
@@ -261,6 +345,14 @@ impl AppService {
                 if let Some(comp) = conflicting_entry
                     && let Some(inst) = &resolved_inst_opt
                 {
+                    if comp.slot != conf_r.slot
+                        || comp.child_lock != conf_r.child_lock
+                        || comp.entry_hash().ok() != Some(conf_r.entry_hash)
+                    {
+                        return TransactionOutcome::Rollback(invalid(
+                            "competing LockEntry does not match ConflictSeen receipt",
+                        ));
+                    }
                     let Some((hop_tx, hop_ds_tag)) =
                         inst.voucher.transactions.iter().rev().find_map(|hop_tx| {
                             let ds = l2_gateway::derive_challenge_tag_bytes(hop_tx).ok()?;

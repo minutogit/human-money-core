@@ -439,16 +439,16 @@ impl MnemonicProcessor {
             }
 
             // Standard PBKDF2-HMAC-SHA512 seed derivation
-            let mut seed = [0u8; 64];
+            let mut seed = Zeroizing::new([0u8; 64]);
             pbkdf2::pbkdf2::<hmac::Hmac<sha2::Sha512>>(
                 canonical_phrase.as_bytes(),
                 salt.as_bytes(),
                 2048,
-                &mut seed,
+                &mut *seed,
             )
             .map_err(|e| VoucherCoreError::Crypto(format!("Seed derivation failed: {}", e)))?;
 
-            return Ok(seed);
+            return Ok(*seed);
         }
 
         Err(VoucherCoreError::Crypto(

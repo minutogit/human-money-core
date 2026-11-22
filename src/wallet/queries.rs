@@ -70,54 +70,7 @@ impl Wallet {
                 {
                     "0".to_string()
                 } else {
-                    // Try to calculate holder hash (Stateless Re-Derivation)
-                    let holder_pub_hash = identity
-                        .and_then(|id| self.rederive_secret_seed(voucher, id).ok())
-                        .map(|key| {
-                            crate::services::crypto::get_hash(key.verifying_key().to_bytes())
-                        });
-
-                    // Use core service for precise calculation
-                    // Fallback: If no identity is available, get_spendable_balance uses public-mode logic.
-                    let _standard = crate::models::voucher_standard_definition::VoucherStandardDefinition::default(); // Dummy for decimal places (actually loaded in SM)
-                    // NOTE: In a real environment, the actual standard would need to be loaded here.
-                    // Since get_spendable_balance uses Decimal::from_str, this is often sufficient for display.
-
-                    // TODO: In an ideal world we load the real standard here.
-                    // For the summary list we use simplified logic or the last_tx field directly.
-
-                    voucher
-                        .transactions
-                        .last()
-                        .map(|tx| {
-                            let is_own_sender = if let Some(id) = identity {
-                                tx.sender_id.as_ref() == Some(&id.user_id)
-                            } else {
-                                tx.sender_id.is_some() // Public mode heuristic
-                            };
-
-                            // Prefer cryptographic check
-                            if let Some(hash) = &holder_pub_hash {
-                                if Some(hash) == tx.receiver_ephemeral_pub_hash.as_ref() {
-                                    tx.amount.clone()
-                                } else if Some(hash) == tx.change_ephemeral_pub_hash.as_ref() {
-                                    tx.sender_remaining_amount
-                                        .clone()
-                                        .unwrap_or_else(|| "0".to_string())
-                                } else {
-                                    "0".to_string()
-                                }
-                            } else {
-                                // Classic heuristic for backwards compatibility / public mode
-                                if is_own_sender && tx.sender_remaining_amount.is_some() {
-                                    tx.sender_remaining_amount
-                                        .clone()
-                                        .unwrap_or_else(|| "0".to_string())
-                                } else {
-                                    tx.amount.clone()
-                                }
-                            }
-                        })
+                    self.resolve_last_tx_spendable_amount(identity, voucher)
                         .unwrap_or_else(|| "0".to_string())
                 };
 
@@ -320,6 +273,51 @@ impl Wallet {
         Ok(None)
     }
 
+    /// Resolves the spendable amount represented by the last transaction on a voucher.
+    ///
+    /// Returns `None` if `voucher.transactions` is empty so callers can decide whether to
+    /// default to `"0"` or the voucher's nominal value.
+    pub(crate) fn resolve_last_tx_spendable_amount(
+        &self,
+        identity: Option<&crate::models::profile::UserIdentity>,
+        voucher: &crate::models::voucher::Voucher,
+    ) -> Option<String> {
+        let tx = voucher.transactions.last()?;
+
+        if let Some(id) = identity
+            && let Ok(key) = self.rederive_secret_seed(voucher, id)
+        {
+            let hash = crate::services::crypto::get_hash(key.verifying_key().to_bytes());
+            if Some(&hash) == tx.receiver_ephemeral_pub_hash.as_ref() {
+                return Some(tx.amount.clone());
+            } else if Some(&hash) == tx.change_ephemeral_pub_hash.as_ref() {
+                return Some(
+                    tx.sender_remaining_amount
+                        .clone()
+                        .unwrap_or_else(|| "0".to_string()),
+                );
+            } else {
+                // Identity derived an active key that matches neither output: fail closed.
+                return Some("0".to_string());
+            }
+        }
+
+        let is_own_sender = tx.sender_id.as_ref() == Some(&self.profile.user_id)
+            || identity.is_some_and(|id| tx.sender_id.as_ref() == Some(&id.user_id));
+        if is_own_sender && tx.sender_remaining_amount.is_some() {
+            Some(
+                tx.sender_remaining_amount
+                    .clone()
+                    .unwrap_or_else(|| "0".to_string()),
+            )
+        } else if tx.sender_id.is_none() && tx.sender_remaining_amount.is_some() {
+            // Anonymous/stealth split whose ephemeral key did not resolve: fail closed.
+            Some("0".to_string())
+        } else {
+            Some(tx.amount.clone())
+        }
+    }
+
     /// Returns aggregated balances across all active vouchers.
     ///
     /// Alias / convenience wrapper around [`Wallet::get_total_balance_by_currency`].
@@ -353,39 +351,8 @@ impl Wallet {
                 {
                     continue;
                 }
-                let amount_str = instance
-                    .voucher
-                    .transactions
-                    .last()
-                    .map(|tx| {
-                        // Prefer cryptographic check
-                        if let Some(id) = identity
-                            && let Ok(key) = self.rederive_secret_seed(voucher, id)
-                        {
-                            let hash =
-                                crate::services::crypto::get_hash(key.verifying_key().to_bytes());
-                            if Some(&hash) == tx.receiver_ephemeral_pub_hash.as_ref() {
-                                return tx.amount.clone();
-                            } else if Some(&hash) == tx.change_ephemeral_pub_hash.as_ref() {
-                                return tx
-                                    .sender_remaining_amount
-                                    .clone()
-                                    .unwrap_or_else(|| "0".to_string());
-                            }
-                        }
-
-                        // Fallback: Heuristic
-                        if tx.sender_id.as_ref() == Some(&self.profile.user_id)
-                            && tx.sender_remaining_amount.is_some()
-                        {
-                            tx.sender_remaining_amount
-                                .clone()
-                                .unwrap_or_else(|| "0".to_string())
-                        } else {
-                            // Otherwise it is the full transaction amount.
-                            tx.amount.clone()
-                        }
-                    })
+                let amount_str = self
+                    .resolve_last_tx_spendable_amount(identity, voucher)
                     .unwrap_or_else(|| "0".to_string());
 
                 if let Ok(amount) = Decimal::from_str(&amount_str) {
@@ -488,11 +455,14 @@ impl Wallet {
 
     /// Checks reputation with an optional external [`crate::services::trust_provider::TrustProvider`].
     ///
-    /// Evaluation order (local-first):
-    /// 1. Scan `proof_store` for unresolved conflicts (existing semantics).
-    /// 2. If the local result is `Clean` and a provider is supplied, delegate
-    ///    to `provider.check_reputation(offender_id)`.
-    /// 3. Otherwise return the local verdict.
+    /// Evaluation order (local-first, proof-scoped overrides):
+    /// 1. Scan `proof_store` for unresolved conflicts (returns `KnownOffender` immediately).
+    /// 2. If a provider is supplied, query `provider.check_reputation(offender_id)` even when
+    ///    prior local conflicts were overridden (`Resolved`), so a *newer* external proof ID is
+    ///    not silently masked by an override for an *older* proof ID. An external
+    ///    `KnownOffender(ext_proof_id)` is suppressed to `Resolved` only when that exact
+    ///    `ext_proof_id` is overridden locally.
+    /// 3. Otherwise return the latest local `Resolved` override or `Clean`.
     ///
     /// This keeps the core WASM-compatible and dependency-free while allowing
     /// the `humoco-web-of-trust` crate to plug in graph-based scoring without
@@ -535,22 +505,32 @@ impl Wallet {
         resolved_overrides.sort_by(|a, b| a.0.cmp(b.0));
         let latest_resolved =
             resolved_overrides
-                .pop()
+                .last()
                 .map(|(proof_id, note)| TrustStatus::Resolved {
-                    proof_id: proof_id.to_string(),
-                    note,
+                    proof_id: (*proof_id).to_string(),
+                    note: note.clone(),
                 });
 
-        if let Some(local) = latest_resolved {
-            return local;
-        }
-
-        // Local is Clean -> delegate to WoT provider if present.
         if let Some(p) = provider {
-            return p.check_reputation(offender_id);
+            return match p.check_reputation(offender_id) {
+                TrustStatus::KnownOffender(ext_proof_id) => {
+                    if let Some((pid, note)) = resolved_overrides
+                        .iter()
+                        .find(|(pid, _)| *pid == ext_proof_id.as_str())
+                    {
+                        TrustStatus::Resolved {
+                            proof_id: (*pid).to_string(),
+                            note: note.clone(),
+                        }
+                    } else {
+                        TrustStatus::KnownOffender(ext_proof_id)
+                    }
+                }
+                ext_status => latest_resolved.unwrap_or(ext_status),
+            };
         }
 
-        TrustStatus::Clean
+        latest_resolved.unwrap_or(TrustStatus::Clean)
     }
 
     /// Exports own profile as a JWS Compact Serialization string.
@@ -679,7 +659,6 @@ impl Wallet {
     /// Deterministic scoring components:
     /// - Bumerang +10000 (returning voucher to its previous sender)
     /// - Eigen -2500 (self-issued penalty)
-    /// - Korridor 0..1000 (corridor weight from RoutingMemoryStore)
     /// - Relativer FEFO AgeRatio*1000
     /// - S_chain only for own
     /// - S_fit Exact Match +300 / Split -100
@@ -722,20 +701,45 @@ impl Wallet {
         recipient_id: &str,
         wot_bonuses: Option<&HashMap<String, i64>>,
     ) -> Result<Vec<crate::wallet::coin_selection::RankedVoucher>, VoucherCoreError> {
+        self.rank_vouchers_with_rules(
+            identity,
+            target_amount,
+            standard_uuid_filter,
+            is_test_filter,
+            recipient_id,
+            wot_bonuses,
+            None,
+        )
+    }
+
+    /// Returns ranked list sorted descending enforcing optional per-standard rules.
+    #[allow(clippy::too_many_arguments)]
+    pub fn rank_vouchers_with_rules(
+        &self,
+        identity: Option<&crate::models::profile::UserIdentity>,
+        target_amount: &str,
+        standard_uuid_filter: Option<&str>,
+        is_test_filter: Option<bool>,
+        recipient_id: &str,
+        wot_bonuses: Option<&HashMap<String, i64>>,
+        standard_rules: Option<
+            &HashMap<String, crate::wallet::coin_selection::StandardSelectionRules>,
+        >,
+    ) -> Result<Vec<crate::wallet::coin_selection::RankedVoucher>, VoucherCoreError> {
         let target = Decimal::from_str(target_amount).map_err(|e| {
             crate::error::VoucherCoreError::Wallet(crate::error::WalletError::InvalidAmount {
                 reason: format!("Invalid target amount '{}': {}", target_amount, e),
             })
         })?;
-        let ranked = crate::wallet::coin_selection::rank_vouchers_with_context(
+        let ranked = crate::wallet::coin_selection::rank_vouchers_with_rules(
             self,
             identity,
             target,
             standard_uuid_filter,
             is_test_filter,
             recipient_id,
-            &self.routing_memory,
             wot_bonuses,
+            standard_rules,
         );
         Ok(ranked)
     }
@@ -778,34 +782,46 @@ impl Wallet {
         recipient_id: &str,
         wot_bonuses: Option<&HashMap<String, i64>>,
     ) -> Result<crate::wallet::coin_selection::TransferPlan, VoucherCoreError> {
+        self.prepare_transfer_with_rules(
+            identity,
+            target_amount,
+            standard_uuid_filter,
+            is_test_filter,
+            recipient_id,
+            wot_bonuses,
+            None,
+        )
+    }
+
+    /// Prepares a gravitational transfer plan enforcing optional per-standard rules.
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_transfer_with_rules(
+        &self,
+        identity: Option<&crate::models::profile::UserIdentity>,
+        target_amount: &str,
+        standard_uuid_filter: Option<&str>,
+        is_test_filter: Option<bool>,
+        recipient_id: &str,
+        wot_bonuses: Option<&HashMap<String, i64>>,
+        standard_rules: Option<
+            &HashMap<String, crate::wallet::coin_selection::StandardSelectionRules>,
+        >,
+    ) -> Result<crate::wallet::coin_selection::TransferPlan, VoucherCoreError> {
         let target = Decimal::from_str(target_amount).map_err(|e| {
             crate::error::VoucherCoreError::Wallet(crate::error::WalletError::InvalidAmount {
                 reason: format!("Invalid target amount '{}': {}", target_amount, e),
             })
         })?;
-        let plan = crate::wallet::coin_selection::prepare_transfer_with_context(
+        let plan = crate::wallet::coin_selection::prepare_transfer_with_rules(
             self,
             identity,
             target,
             standard_uuid_filter,
             is_test_filter,
             recipient_id,
-            &self.routing_memory,
             wot_bonuses,
+            standard_rules,
         )?;
         Ok(plan)
-    }
-
-    /// Records a successful corridor usage (bundle deduplication + asymptotic reinforcement).
-    /// Should be called after a bundle is successfully sent/received.
-    pub fn record_corridor_transfer(
-        &mut self,
-        standard_uuid: &str,
-        recipient_id: &str,
-        bundle_id: &str,
-    ) {
-        let now = chrono::Utc::now();
-        self.routing_memory
-            .record_transfer(standard_uuid, recipient_id, bundle_id, now);
     }
 }

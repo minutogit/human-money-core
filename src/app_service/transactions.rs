@@ -290,10 +290,26 @@ impl AppService {
                     ));
                 }
             }
-            wallet
-                .profile
-                .l2_anchor_manifests
-                .insert(anchor_hex.clone(), manifest.clone());
+            if let Some(existing) = wallet.profile.l2_anchor_manifests.get(&anchor_hex) {
+                if existing.revision == manifest.revision && *existing != manifest {
+                    return TransactionOutcome::Rollback(Error::Validation(
+                        ValidationError::SecurityViolation(
+                            "conflicting AnchorManifest for same revision".into(),
+                        ),
+                    ));
+                }
+                if existing.revision < manifest.revision {
+                    wallet
+                        .profile
+                        .l2_anchor_manifests
+                        .insert(anchor_hex.clone(), manifest.clone());
+                }
+            } else {
+                wallet
+                    .profile
+                    .l2_anchor_manifests
+                    .insert(anchor_hex.clone(), manifest.clone());
+            }
             if let Some(ref nh) = nonce_hex {
                 wallet
                     .profile
@@ -1148,9 +1164,13 @@ impl AppService {
         standard_uuid_filter: Option<&str>,
         recipient_id: &str,
     ) -> Result<Vec<crate::wallet::coin_selection::RankedVoucher>, Error> {
-        self.with_wallet(|wallet| {
-            wallet.rank_vouchers(target_amount, standard_uuid_filter, recipient_id)
-        })?
+        self.rank_vouchers_with_context(
+            target_amount,
+            standard_uuid_filter,
+            None,
+            recipient_id,
+            None,
+        )
     }
 
     /// Ranks vouchers for coin selection with optional WoT score bonuses.
@@ -1179,14 +1199,37 @@ impl AppService {
         recipient_id: &str,
         wot_bonuses: Option<&HashMap<String, i64>>,
     ) -> Result<Vec<crate::wallet::coin_selection::RankedVoucher>, Error> {
+        self.rank_vouchers_with_rules(
+            target_amount,
+            standard_uuid_filter,
+            is_test_filter,
+            recipient_id,
+            wot_bonuses,
+            None,
+        )
+    }
+
+    /// Ranks vouchers for coin selection enforcing optional per-standard rules.
+    pub fn rank_vouchers_with_rules(
+        &self,
+        target_amount: &str,
+        standard_uuid_filter: Option<&str>,
+        is_test_filter: Option<bool>,
+        recipient_id: &str,
+        wot_bonuses: Option<&HashMap<String, i64>>,
+        standard_rules: Option<
+            &HashMap<String, crate::wallet::coin_selection::StandardSelectionRules>,
+        >,
+    ) -> Result<Vec<crate::wallet::coin_selection::RankedVoucher>, Error> {
         self.with_wallet_and_identity(|wallet, identity| {
-            wallet.rank_vouchers_with_context(
+            wallet.rank_vouchers_with_rules(
                 Some(identity),
                 target_amount,
                 standard_uuid_filter,
                 is_test_filter,
                 recipient_id,
                 wot_bonuses,
+                standard_rules,
             )
         })?
     }
@@ -1198,9 +1241,13 @@ impl AppService {
         standard_uuid_filter: Option<&str>,
         recipient_id: &str,
     ) -> Result<crate::wallet::coin_selection::TransferPlan, Error> {
-        self.with_wallet(|wallet| {
-            wallet.prepare_transfer(target_amount, standard_uuid_filter, recipient_id)
-        })?
+        self.prepare_transfer_with_context(
+            target_amount,
+            standard_uuid_filter,
+            None,
+            recipient_id,
+            None,
+        )
     }
 
     /// Prepares a gravitational transfer plan with optional WoT score bonuses.
@@ -1229,14 +1276,37 @@ impl AppService {
         recipient_id: &str,
         wot_bonuses: Option<&HashMap<String, i64>>,
     ) -> Result<crate::wallet::coin_selection::TransferPlan, Error> {
+        self.prepare_transfer_with_rules(
+            target_amount,
+            standard_uuid_filter,
+            is_test_filter,
+            recipient_id,
+            wot_bonuses,
+            None,
+        )
+    }
+
+    /// Prepares a gravitational transfer plan enforcing optional per-standard rules.
+    pub fn prepare_transfer_with_rules(
+        &self,
+        target_amount: &str,
+        standard_uuid_filter: Option<&str>,
+        is_test_filter: Option<bool>,
+        recipient_id: &str,
+        wot_bonuses: Option<&HashMap<String, i64>>,
+        standard_rules: Option<
+            &HashMap<String, crate::wallet::coin_selection::StandardSelectionRules>,
+        >,
+    ) -> Result<crate::wallet::coin_selection::TransferPlan, Error> {
         self.with_wallet_and_identity(|wallet, identity| {
-            wallet.prepare_transfer_with_context(
+            wallet.prepare_transfer_with_rules(
                 Some(identity),
                 target_amount,
                 standard_uuid_filter,
                 is_test_filter,
                 recipient_id,
                 wot_bonuses,
+                standard_rules,
             )
         })?
     }

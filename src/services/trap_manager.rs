@@ -283,7 +283,7 @@ pub fn generate_sst_trap(
 ) -> Result<(TrapData, TrapWitness), VoucherCoreError> {
     let did = crate::services::crypto::create_user_id(&sk.verifying_key(), None)?;
     verify_input_owner(&did, &bs58::encode(input_seed).into_string(), eph_pub)?;
-    let x = get_secret_scalar(sk);
+    let x = zeroize::Zeroizing::new(get_secret_scalar(sk));
     let payer_point = ed25519_pk_to_curve_point(&sk.verifying_key())?;
 
     // 1. Message binding
@@ -291,12 +291,15 @@ pub fn generate_sst_trap(
 
     // 2. VRF base point and K_trap
     let h_mu = hash_to_curve(&sst_encoded_parts(SST_DOMAIN_VRF_BASE, &[mu.as_slice()]));
-    let k_trap = x * h_mu;
+    let k_trap = *x * h_mu;
 
     // 3. Chaum-Pedersen DLEQ proof (log_G(payer_point) == log_{H_mu}(K_trap))
-    let k = sst_scalar(SST_DOMAIN_DLEQ_NONCE, &[x.as_bytes(), mu.as_slice()]);
-    let a_point = k * ED25519_BASEPOINT_POINT;
-    let b_point = k * h_mu;
+    let k = zeroize::Zeroizing::new(sst_scalar(
+        SST_DOMAIN_DLEQ_NONCE,
+        &[x.as_bytes(), mu.as_slice()],
+    ));
+    let a_point = *k * ED25519_BASEPOINT_POINT;
+    let b_point = *k * h_mu;
     let dleq_c = sst_scalar(
         SST_DOMAIN_DLEQ_CHAL,
         &[
@@ -308,13 +311,13 @@ pub fn generate_sst_trap(
             b_point.compress().as_bytes(),
         ],
     );
-    let dleq_s = k + dleq_c * x;
+    let dleq_s = *k + dleq_c * *x;
 
     // 4. Secret Schnorr nonce and self-verifying signature-derived masks
-    let r = sst_scalar(SST_DOMAIN_NONCE, &[x.as_bytes(), mu.as_slice()]);
-    let r_sig_point = r * ED25519_BASEPOINT_POINT;
+    let r = zeroize::Zeroizing::new(sst_scalar(SST_DOMAIN_NONCE, &[x.as_bytes(), mu.as_slice()]));
+    let r_sig_point = *r * ED25519_BASEPOINT_POINT;
     let c = sst_challenge(&mu, &r_sig_point);
-    let s_sig = r + c * x;
+    let s_sig = *r + c * *x;
 
     let (m_r_point, m_s) = mask_parameters(&r_sig_point, &s_sig, &mu);
 

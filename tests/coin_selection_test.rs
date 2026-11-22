@@ -1,17 +1,13 @@
-//! Integration tests for intelligent Layer-1 routing and gravitational coin selection.
+//! Integration tests for gravitational coin selection.
 //!
 //! Covers:
-//! - Bumerang priority (+10000 dominates corridor/eigen)
+//! - Bumerang priority (+10000 dominates eigen/age)
 //! - Exact-Match-First / Subset-Sum before Greedy-Split
 //! - Relative FEFO wealth protection (AgeRatio*1000)
-//! - Bundle deduplication in RoutingMemoryStore
-//! - Lazy decay with 365-day half-life
 
-use chrono::{TimeZone, Utc};
 use human_money_core::test_utils::{ACTORS, setup_in_memory_wallet};
 use human_money_core::wallet::coin_selection::{SelectionReason, prepare_transfer, rank_vouchers};
 use human_money_core::wallet::instance::{VoucherInstance, VoucherStatus};
-use human_money_core::wallet::routing_memory::{CORRIDOR_CAP, RoutingMemoryStore};
 use rust_decimal_macros::dec;
 
 // ---------------------------------------------------------------------------
@@ -83,10 +79,6 @@ fn insert_active(
     );
 }
 
-fn fixed_time(secs: i64) -> chrono::DateTime<Utc> {
-    Utc.timestamp_opt(secs, 0).unwrap()
-}
-
 // ---------------------------------------------------------------------------
 // Bumerang-Priorität
 // ---------------------------------------------------------------------------
@@ -125,11 +117,7 @@ fn test_bumerang_priority_dominates() {
     );
     insert_active(&mut wallet, "local-b", v_b);
 
-    // Even if we artificially boost corridor for A, bumerang should still win
-    let mem = RoutingMemoryStore::new();
-    // Give corridor weight to A's path? Both share same std_uuid + recipient, so corridor equal.
-    // So boomerang (+10000) must dominate.
-    let ranked = rank_vouchers(&wallet, dec!(10), Some(std_uuid), &bob_id, &mem);
+    let ranked = rank_vouchers(&wallet, dec!(10), Some(std_uuid), &bob_id);
     assert_eq!(ranked.len(), 2);
     // B (boomerang) must be first
     assert_eq!(ranked[0].local_instance_id, "local-b");
@@ -163,8 +151,7 @@ fn test_unsigned_sender_id_does_not_get_boomerang_priority() {
     v_spoofed.transactions[0].sender_identity_signature = None;
     insert_active(&mut wallet, "local-spoofed", v_spoofed);
 
-    let mem = RoutingMemoryStore::new();
-    let ranked = rank_vouchers(&wallet, dec!(10), Some(std_uuid), &bob_id, &mem);
+    let ranked = rank_vouchers(&wallet, dec!(10), Some(std_uuid), &bob_id);
     assert_eq!(ranked.len(), 1);
     // Must NOT receive boomerang score (+10000)
     assert_eq!(ranked[0].breakdown.s_boomerang, 0);
@@ -204,8 +191,7 @@ fn test_exact_match_single_avoids_split() {
     insert_active(&mut wallet, "local-100", v100);
     insert_active(&mut wallet, "local-60", v60);
 
-    let mem = RoutingMemoryStore::new();
-    let plan = prepare_transfer(&wallet, dec!(60), Some(std_uuid), &bob_id, &mem).unwrap();
+    let plan = prepare_transfer(&wallet, dec!(60), Some(std_uuid), &bob_id).unwrap();
     assert_eq!(plan.plan_reason, SelectionReason::ExactMatch);
     assert_eq!(plan.selected.len(), 1);
     assert_eq!(plan.selected[0].local_instance_id, "local-60");
@@ -263,8 +249,7 @@ fn test_subset_sum_preferred_over_greedy_split() {
     insert_active(&mut wallet, "local-30b", v30b);
     insert_active(&mut wallet, "local-100b", v100);
 
-    let mem = RoutingMemoryStore::new();
-    let plan = prepare_transfer(&wallet, dec!(60), Some(std_uuid), &bob_id, &mem).unwrap();
+    let plan = prepare_transfer(&wallet, dec!(60), Some(std_uuid), &bob_id).unwrap();
     // Should find exact subset 30+30, not greedy
     assert_eq!(plan.plan_reason, SelectionReason::SubsetExact);
     assert!(!plan.needs_split);
@@ -311,8 +296,7 @@ fn test_greedy_split_when_no_exact_available() {
     insert_active(&mut wallet, "local-50c", v50);
     insert_active(&mut wallet, "local-40", v40);
 
-    let mem = RoutingMemoryStore::new();
-    let plan = prepare_transfer(&wallet, dec!(60), Some(std_uuid), &bob_id, &mem).unwrap();
+    let plan = prepare_transfer(&wallet, dec!(60), Some(std_uuid), &bob_id).unwrap();
     assert_eq!(plan.plan_reason, SelectionReason::Greedy);
     assert!(plan.needs_split);
     // Total selected > target (50+40=90) and last will be split
@@ -354,8 +338,7 @@ fn test_relative_fefo_older_scores_higher() {
     insert_active(&mut wallet, "local-old", v_old);
     insert_active(&mut wallet, "local-young", v_young);
 
-    let mem = RoutingMemoryStore::new();
-    let ranked = rank_vouchers(&wallet, dec!(10), Some(std_uuid), &bob_id, &mem);
+    let ranked = rank_vouchers(&wallet, dec!(10), Some(std_uuid), &bob_id);
     assert_eq!(ranked.len(), 2);
     let old_entry = ranked
         .iter()
@@ -381,89 +364,7 @@ fn test_relative_fefo_older_scores_higher() {
 }
 
 // ---------------------------------------------------------------------------
-// Bundle-Deduplizierung
-// ---------------------------------------------------------------------------
-
-#[test]
-fn test_bundle_deduplication_no_double_reinforcement() {
-    let mut store = RoutingMemoryStore::new();
-    let now = fixed_time(1_000_000);
-    let std_uuid = "66666666-6666-6666-6666-666666666666";
-    let recipient = "did:key:zBobo";
-
-    let first = store.record_transfer(std_uuid, recipient, "bundle-xyz", now);
-    assert!(first, "first record should reinforce");
-    let w1 = store.get_weight_no_decay(std_uuid, recipient);
-
-    let second = store.record_transfer(std_uuid, recipient, "bundle-xyz", now);
-    assert!(!second, "duplicate bundle should be deduplicated");
-    let w2 = store.get_weight_no_decay(std_uuid, recipient);
-    assert_eq!(w1, w2, "weight must not increase on duplicate bundle");
-
-    let third = store.record_transfer(std_uuid, recipient, "bundle-abc", now);
-    assert!(third);
-    let w3 = store.get_weight_no_decay(std_uuid, recipient);
-    assert!(w3 > w2, "new bundle should increase weight");
-}
-
-// ---------------------------------------------------------------------------
-// Lazy Decay (365 Tage Halbwertszeit)
-// ---------------------------------------------------------------------------
-
-#[test]
-fn test_lazy_decay_half_life_365d() {
-    let mut store = RoutingMemoryStore::new();
-    let t0 = fixed_time(0);
-    let std_uuid = "77777777-7777-7777-7777-777777777777";
-    let recipient = "did:key:zDecay";
-
-    // Reinforce to cap approx
-    for i in 0..50 {
-        store.record_transfer(std_uuid, recipient, &format!("b-{}", i), t0);
-    }
-    // Force weight to 1000 for deterministic test via direct insert
-    // Instead read current weight and decay it
-    let initial = store.get_weight_no_decay(std_uuid, recipient);
-    assert!(initial > 0);
-
-    // Simulate 365 days later: half-life => ~50%
-    let t_half = fixed_time(365 * 86_400);
-    let decayed = store.get_weight(std_uuid, recipient, t_half);
-    let expected = (initial as f64 * 0.5).round() as i64;
-    assert!(
-        (decayed as i64 - expected).abs() <= 2,
-        "half-life decay: initial {} decayed {} expected {}",
-        initial,
-        decayed,
-        expected
-    );
-
-    // Another 365 days => quarter
-    let t_quarter = fixed_time(2 * 365 * 86_400);
-    let decayed2 = store.get_weight(std_uuid, recipient, t_quarter);
-    let expected2 = (decayed as f64 * 0.5).round() as i64;
-    assert!(
-        (decayed2 as i64 - expected2).abs() <= 2,
-        "second half-life: {} vs {}",
-        decayed2,
-        expected2
-    );
-}
-
-#[test]
-fn test_lazy_decay_no_time_no_decay() {
-    let mut store = RoutingMemoryStore::new();
-    let now = fixed_time(5_000_000);
-    let std_uuid = "88888888-8888-8888-8888-888888888888";
-    let recipient = "did:key:zNoDecay";
-    store.record_transfer(std_uuid, recipient, "b1", now);
-    let w1 = store.get_weight_no_decay(std_uuid, recipient);
-    let w2 = store.get_weight(std_uuid, recipient, now);
-    assert_eq!(w1, w2);
-}
-
-// ---------------------------------------------------------------------------
-// Corridor Weight + Eigen Penalty + Chain Only For Own
+// Eigen Penalty + Chain Only For Own
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -471,13 +372,11 @@ fn test_scoring_breakdown_components() {
     use human_money_core::wallet::coin_selection::score_voucher;
     // Eigen voucher with chain_len 5 should get S_chain bonus, non-eigen not
     let (score_eigen, bd_eigen) =
-        score_voucher(dec!(10), dec!(10), false, true, 500, 0.5, 5, "uuid", "r");
+        score_voucher(dec!(10), dec!(10), false, true, 0.5, 5, "uuid", "r");
     let (score_other, bd_other) =
-        score_voucher(dec!(10), dec!(10), false, false, 500, 0.5, 5, "uuid", "r");
+        score_voucher(dec!(10), dec!(10), false, false, 0.5, 5, "uuid", "r");
     assert!(bd_eigen.s_chain > 0, "eigen should have chain bonus");
     assert_eq!(bd_other.s_chain, 0, "non-eigen chain bonus must be 0");
-    assert_eq!(bd_eigen.s_corridor, 500);
-    assert_eq!(bd_other.s_corridor, 500);
     assert_eq!(bd_eigen.s_eigen, -2500);
     assert_eq!(bd_other.s_eigen, 0);
     // Eigen penalty should make eigen score lower despite chain bonus
@@ -486,41 +385,6 @@ fn test_scoring_breakdown_components() {
         "eigen penalty dominates"
     );
     let _ = (score_eigen, score_other);
-}
-
-#[test]
-fn test_asymptotic_corridor_cap() {
-    let mut store = RoutingMemoryStore::new();
-    let now = fixed_time(0);
-    let std_uuid = "99999999-9999-9999-9999-999999999999";
-    let recipient = "did:key:zCap";
-    for i in 0..200 {
-        store.record_transfer(std_uuid, recipient, &format!("cap-b-{}", i), now);
-    }
-    let w = store.get_weight_no_decay(std_uuid, recipient);
-    assert!(w <= CORRIDOR_CAP);
-    assert_eq!(
-        w, CORRIDOR_CAP,
-        "after many reinforcements corridor must hit cap 1000"
-    );
-}
-
-#[test]
-fn test_lru_cap_1000() {
-    let mut store = RoutingMemoryStore::new();
-    let now = fixed_time(0);
-    for i in 0..1000 {
-        store.record_transfer(
-            &format!("uuid-{}", i),
-            "did:key:zLRU",
-            &format!("b-{}", i),
-            now,
-        );
-    }
-    assert_eq!(store.len(), 1000);
-    store.record_transfer("uuid-overflow", "did:key:zLRU", "b-overflow", now);
-    assert_eq!(store.len(), 1000);
-    assert!(store.get_weight_no_decay("uuid-overflow", "did:key:zLRU") > 0);
 }
 
 #[test]
@@ -551,9 +415,8 @@ fn test_deterministic_ranking_tie_break() {
     );
     insert_active(&mut wallet, "local-a", v1);
     insert_active(&mut wallet, "local-b", v2);
-    let mem = RoutingMemoryStore::new();
-    let r1 = rank_vouchers(&wallet, dec!(5), Some(std_uuid), &bob_id, &mem);
-    let r2 = rank_vouchers(&wallet, dec!(5), Some(std_uuid), &bob_id, &mem);
+    let r1 = rank_vouchers(&wallet, dec!(5), Some(std_uuid), &bob_id);
+    let r2 = rank_vouchers(&wallet, dec!(5), Some(std_uuid), &bob_id);
     assert_eq!(
         r1[0].local_instance_id, r2[0].local_instance_id,
         "ranking must be deterministic"

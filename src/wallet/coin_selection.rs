@@ -11,7 +11,6 @@
 //! - **Boomerang +10000**: voucher previously came from the current recipient (return flow).
 //! - **Eigen -2500**: voucher was self-issued (creator == wallet owner) — penalty to avoid
 //!   circulating own debt first.
-//! - **Korridor 0..1000**: weight from `RoutingMemoryStore` for (standard_uuid, recipient_id).
 //! - **FEFO / Relatives Alter 0..1000**: earlier-expiring vouchers score higher when expiry dates
 //!   differ, falling back to relative creation age when expiry dates are identical.
 //! - **S_chain only for own**: chain-length bonus only for self-issued vouchers.
@@ -27,13 +26,50 @@ use std::str::FromStr;
 
 use crate::models::profile::UserIdentity;
 use crate::wallet::instance::VoucherStatus;
-use crate::wallet::routing_memory::RoutingMemoryStore;
 
 /// Maximum recipient-perspective WoT bonus in coin selection.
 pub const MAX_WOT_BONUS: i64 = 6_000;
 
 /// Maximum score gap from `ranked[0]` within which ExactMatch / SubsetExact may bypass a split.
 pub const TRUST_BAND_MARGIN: i64 = 1_500;
+
+/// Per-standard transfer rules enforced during coin selection so transfer plans
+/// match Layer-1 validation (`allow_partial_transfers` and `min_transfer_amount`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StandardSelectionRules {
+    pub allow_partial_transfers: bool,
+    pub min_transfer_amount: Option<Decimal>,
+}
+
+impl Default for StandardSelectionRules {
+    fn default() -> Self {
+        Self {
+            allow_partial_transfers: true,
+            min_transfer_amount: None,
+        }
+    }
+}
+
+impl StandardSelectionRules {
+    /// Extracts coin-selection rules from a parsed `VoucherStandardDefinition`.
+    pub fn from_standard(
+        def: &crate::models::voucher_standard_definition::VoucherStandardDefinition,
+    ) -> Result<Self, crate::error::VoucherCoreError> {
+        let min_transfer_amount = match &def.immutable.features.min_transfer_amount {
+            Some(s) => Some(Decimal::from_str(s).map_err(|e| {
+                crate::error::StandardDefinitionError::InvalidMinTransferAmount(format!(
+                    "Cannot parse min_transfer_amount '{}': {}",
+                    s, e
+                ))
+            })?),
+            None => None,
+        };
+        Ok(Self {
+            allow_partial_transfers: def.immutable.features.allow_partial_transfers,
+            min_transfer_amount,
+        })
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -74,7 +110,6 @@ pub struct RankedVoucher {
 pub struct ScoreBreakdown {
     pub s_boomerang: i64,
     pub s_eigen: i64,
-    pub s_corridor: i64,
     pub s_age: i64,
     pub s_chain: i64,
     pub s_fit: i64,
@@ -108,9 +143,8 @@ pub struct TransferPlan {
 /// - `standard_uuid` – the voucher's standard UUID (redundant but explicit)
 /// - `amount` – spendable amount of the voucher
 /// - `target` – the transfer target amount
-/// - `recipient_id` – intended recipient (for boomerang + corridor)
+/// - `recipient_id` – intended recipient (for boomerang)
 /// - `owner_id` – wallet owner's user_id (for eigen check)
-/// - `routing_memory` – corridor weights (0..1000)
 /// - `is_boomerang` – true if voucher's source sender == recipient_id
 /// - `is_eigen` – true if voucher creator == owner_id
 /// - `age_ratio` – relative age 0.0..1.0 (1.0 = oldest in wallet for this asset class)
@@ -121,7 +155,6 @@ pub fn score_voucher(
     target: Decimal,
     is_boomerang: bool,
     is_eigen: bool,
-    corridor_weight: u32,
     age_ratio: f64,
     chain_len: usize,
     standard_uuid: &str,
@@ -135,9 +168,6 @@ pub fn score_voucher(
 
     // Eigen -2500 (penalty for self-issued)
     bd.s_eigen = if is_eigen { -2500 } else { 0 };
-
-    // Korridor 0..1000
-    bd.s_corridor = corridor_weight.clamp(0, 1000) as i64;
 
     // Relativer FEFO: AgeRatio*1000 (older => higher)
     let age_clamped = age_ratio.clamp(0.0, 1.0);
@@ -163,7 +193,7 @@ pub fn score_voucher(
         0
     };
 
-    let total = bd.s_boomerang + bd.s_eigen + bd.s_corridor + bd.s_age + bd.s_chain + bd.s_fit;
+    let total = bd.s_boomerang + bd.s_eigen + bd.s_age + bd.s_chain + bd.s_fit;
     (total, bd)
 }
 
@@ -180,16 +210,8 @@ pub fn rank_vouchers(
     target: Decimal,
     standard_uuid_filter: Option<&str>,
     recipient_id: &str,
-    routing_memory: &RoutingMemoryStore,
 ) -> Vec<RankedVoucher> {
-    rank_vouchers_with_wot(
-        wallet,
-        target,
-        standard_uuid_filter,
-        recipient_id,
-        routing_memory,
-        None,
-    )
+    rank_vouchers_with_wot(wallet, target, standard_uuid_filter, recipient_id, None)
 }
 
 /// Rank all active vouchers for a given target, recipient, and optional WoT score bonuses.
@@ -198,7 +220,6 @@ pub fn rank_vouchers_with_wot(
     target: Decimal,
     standard_uuid_filter: Option<&str>,
     recipient_id: &str,
-    routing_memory: &RoutingMemoryStore,
     wot_bonuses: Option<&HashMap<String, i64>>,
 ) -> Vec<RankedVoucher> {
     rank_vouchers_with_context(
@@ -208,7 +229,6 @@ pub fn rank_vouchers_with_wot(
         standard_uuid_filter,
         None,
         recipient_id,
-        routing_memory,
         wot_bonuses,
     )
 }
@@ -222,8 +242,31 @@ pub fn rank_vouchers_with_context(
     standard_uuid_filter: Option<&str>,
     is_test_filter: Option<bool>,
     recipient_id: &str,
-    routing_memory: &RoutingMemoryStore,
     wot_bonuses: Option<&HashMap<String, i64>>,
+) -> Vec<RankedVoucher> {
+    rank_vouchers_with_rules(
+        wallet,
+        identity,
+        target,
+        standard_uuid_filter,
+        is_test_filter,
+        recipient_id,
+        wot_bonuses,
+        None,
+    )
+}
+
+/// Rank all active, non-expired, non-offender vouchers enforcing optional per-standard rules.
+#[allow(clippy::too_many_arguments)]
+pub fn rank_vouchers_with_rules(
+    wallet: &crate::wallet::Wallet,
+    identity: Option<&UserIdentity>,
+    target: Decimal,
+    standard_uuid_filter: Option<&str>,
+    is_test_filter: Option<bool>,
+    recipient_id: &str,
+    wot_bonuses: Option<&HashMap<String, i64>>,
+    standard_rules: Option<&HashMap<String, StandardSelectionRules>>,
 ) -> Vec<RankedVoucher> {
     rank_vouchers_internal(
         wallet,
@@ -232,8 +275,8 @@ pub fn rank_vouchers_with_context(
         standard_uuid_filter,
         is_test_filter,
         recipient_id,
-        routing_memory,
         wot_bonuses,
+        standard_rules,
         Utc::now(),
     )
 }
@@ -259,44 +302,8 @@ fn resolve_spendable_amount(
         return Decimal::ZERO;
     }
 
-    let amount_str = voucher
-        .transactions
-        .last()
-        .map(|tx| {
-            // Prefer cryptographic key matching so received splits resolve to `tx.amount`
-            // and own change splits resolve to `sender_remaining_amount`.
-            if let Some(id) = identity
-                && let Ok(key) = wallet.rederive_secret_seed(voucher, id)
-            {
-                let hash = crate::services::crypto::get_hash(key.verifying_key().to_bytes());
-                if Some(&hash) == tx.receiver_ephemeral_pub_hash.as_ref() {
-                    return tx.amount.clone();
-                } else if Some(&hash) == tx.change_ephemeral_pub_hash.as_ref() {
-                    return tx
-                        .sender_remaining_amount
-                        .clone()
-                        .unwrap_or_else(|| "0".to_string());
-                }
-            }
-
-            if tx.sender_id.as_ref() == Some(&wallet.profile.user_id)
-                && tx.sender_remaining_amount.is_some()
-            {
-                tx.sender_remaining_amount
-                    .clone()
-                    .unwrap_or_else(|| "0".to_string())
-            } else if identity.is_none()
-                && tx.sender_id.is_none()
-                && tx.sender_remaining_amount.is_some()
-            {
-                // Without permanent key context an anonymous split's remaining balance
-                // vs. recipient output is ambiguous; fail closed instead of misreporting
-                // `tx.amount` as change or vice versa.
-                return "0".to_string();
-            } else {
-                tx.amount.clone()
-            }
-        })
+    let amount_str = wallet
+        .resolve_last_tx_spendable_amount(identity, voucher)
         .unwrap_or_else(|| voucher.nominal_value.amount.clone());
 
     Decimal::from_str(&amount_str).unwrap_or(Decimal::ZERO)
@@ -310,8 +317,8 @@ fn rank_vouchers_internal(
     standard_uuid_filter: Option<&str>,
     is_test_filter: Option<bool>,
     recipient_id: &str,
-    routing_memory: &RoutingMemoryStore,
     wot_bonuses: Option<&HashMap<String, i64>>,
+    standard_rules: Option<&HashMap<String, StandardSelectionRules>>,
     now: DateTime<Utc>,
 ) -> Vec<RankedVoucher> {
     let mut candidates: Vec<CandidateVoucher<'_>> = Vec::new();
@@ -339,6 +346,15 @@ fn rank_vouchers_internal(
         }
         if wallet.assert_no_blocking_l2_intent(lid).is_err()
             || wallet.assert_no_upstream_conflict(&inst.voucher).is_err()
+        {
+            continue;
+        }
+        if inst.voucher.hop_depth() >= crate::models::voucher::MAX_PATH_DEPTH {
+            continue;
+        }
+        if inst.voucher.is_to_creator(&wallet.profile.user_id)
+            && inst.voucher.transactions.len()
+                >= crate::models::voucher::CONSOLIDATION_ZONE_THRESHOLD
         {
             continue;
         }
@@ -380,6 +396,17 @@ fn rank_vouchers_internal(
         let amount = resolve_spendable_amount(wallet, identity, &inst.voucher);
         if amount <= Decimal::ZERO {
             continue;
+        }
+        if let Some(rule) = standard_rules.and_then(|m| m.get(&inst.voucher.voucher_standard.uuid))
+        {
+            if let Some(min_amt) = rule.min_transfer_amount
+                && amount < min_amt
+            {
+                continue;
+            }
+            if !rule.allow_partial_transfers && target > Decimal::ZERO && amount > target {
+                continue;
+            }
         }
 
         let creation_secs = DateTime::parse_from_rfc3339(&inst.voucher.creation_date)
@@ -448,9 +475,6 @@ fn rank_vouchers_internal(
             found_boomerang
         };
 
-        let corridor_weight =
-            routing_memory.get_weight(&inst.voucher.voucher_standard.uuid, recipient_id, now);
-
         let fefo_ratio = match (expiry_bounds, c.valid_until) {
             (Some((min_vu, max_vu)), Some(vu)) => {
                 let span_secs = (max_vu - min_vu).num_seconds().max(1) as f64;
@@ -472,7 +496,6 @@ fn rank_vouchers_internal(
             target,
             is_boomerang,
             is_eigen,
-            corridor_weight,
             fefo_ratio,
             chain_len,
             &inst.voucher.voucher_standard.uuid,
@@ -524,16 +547,8 @@ pub fn prepare_transfer(
     target: Decimal,
     standard_uuid_filter: Option<&str>,
     recipient_id: &str,
-    routing_memory: &RoutingMemoryStore,
 ) -> Result<TransferPlan, crate::error::VoucherCoreError> {
-    prepare_transfer_with_wot(
-        wallet,
-        target,
-        standard_uuid_filter,
-        recipient_id,
-        routing_memory,
-        None,
-    )
+    prepare_transfer_with_wot(wallet, target, standard_uuid_filter, recipient_id, None)
 }
 
 /// Prepare a transfer plan for a given target amount with optional WoT score bonuses.
@@ -542,7 +557,6 @@ pub fn prepare_transfer_with_wot(
     target: Decimal,
     standard_uuid_filter: Option<&str>,
     recipient_id: &str,
-    routing_memory: &RoutingMemoryStore,
     wot_bonuses: Option<&HashMap<String, i64>>,
 ) -> Result<TransferPlan, crate::error::VoucherCoreError> {
     prepare_transfer_with_context(
@@ -552,7 +566,6 @@ pub fn prepare_transfer_with_wot(
         standard_uuid_filter,
         None,
         recipient_id,
-        routing_memory,
         wot_bonuses,
     )
 }
@@ -566,8 +579,32 @@ pub fn prepare_transfer_with_context(
     standard_uuid_filter: Option<&str>,
     is_test_filter: Option<bool>,
     recipient_id: &str,
-    routing_memory: &RoutingMemoryStore,
     wot_bonuses: Option<&HashMap<String, i64>>,
+) -> Result<TransferPlan, crate::error::VoucherCoreError> {
+    prepare_transfer_with_rules(
+        wallet,
+        identity,
+        target,
+        standard_uuid_filter,
+        is_test_filter,
+        recipient_id,
+        wot_bonuses,
+        None,
+    )
+}
+
+/// Prepare a transfer plan enforcing optional per-standard rules (`allow_partial_transfers`,
+/// `min_transfer_amount`).
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_transfer_with_rules(
+    wallet: &crate::wallet::Wallet,
+    identity: Option<&UserIdentity>,
+    target: Decimal,
+    standard_uuid_filter: Option<&str>,
+    is_test_filter: Option<bool>,
+    recipient_id: &str,
+    wot_bonuses: Option<&HashMap<String, i64>>,
+    standard_rules: Option<&HashMap<String, StandardSelectionRules>>,
 ) -> Result<TransferPlan, crate::error::VoucherCoreError> {
     if target <= Decimal::ZERO {
         return Err(crate::error::VoucherCoreError::Wallet(
@@ -577,15 +614,15 @@ pub fn prepare_transfer_with_context(
         ));
     }
 
-    let ranked = rank_vouchers_with_context(
+    let ranked = rank_vouchers_with_rules(
         wallet,
         identity,
         target,
         standard_uuid_filter,
         is_test_filter,
         recipient_id,
-        routing_memory,
         wot_bonuses,
+        standard_rules,
     );
 
     if ranked.is_empty() {
@@ -666,25 +703,59 @@ pub fn prepare_transfer_with_context(
     }
 
     // Stage 3: Greedy-Split
+    let max_per_bundle = crate::services::bundle_processor::MAX_VOUCHERS_PER_BUNDLE;
+    let can_split = |lid: &str| {
+        wallet.voucher_store.vouchers.get(lid).is_some_and(|inst| {
+            inst.voucher.transactions.len() < crate::models::voucher::CONSOLIDATION_ZONE_THRESHOLD
+        })
+    };
     let mut selected = Vec::new();
     let mut acc = Decimal::ZERO;
-    for mut rv in ranked.into_iter() {
-        if acc >= target {
+    for (idx, rv) in ranked.iter().enumerate() {
+        if acc >= target || selected.len() >= max_per_bundle {
             break;
         }
-        // If adding this voucher would exceed target, we still take it (will be split)
-        // but we stop after.
         let remaining = target - acc;
-        if rv.amount >= remaining {
-            // This voucher will be split (or exactly cover remaining)
-            rv.reason = SelectionReason::Greedy;
-            acc = acc.saturating_add(rv.amount);
-            selected.push(rv);
+        let rule = standard_rules.and_then(|m| m.get(&rv.standard_uuid));
+        if rv.amount > remaining {
+            if !can_split(&rv.local_instance_id) || !rule.is_none_or(|r| r.allow_partial_transfers)
+            {
+                continue;
+            }
+            if let Some(min_amt) = rule.and_then(|r| r.min_transfer_amount) {
+                let sender_remainder = rv.amount - remaining;
+                if remaining < min_amt || sender_remainder < min_amt {
+                    continue;
+                }
+            }
+        } else if rv.amount < remaining {
+            let after = remaining - rv.amount;
+            if let Some(min_amt) = rule.and_then(|r| r.min_transfer_amount)
+                && after < min_amt
+            {
+                let later_can_satisfy = ranked[idx + 1..].iter().any(|later| {
+                    let l_rule = standard_rules.and_then(|m| m.get(&later.standard_uuid));
+                    let l_min_ok = l_rule.and_then(|r| r.min_transfer_amount).is_none_or(|m| {
+                        after >= m && (later.amount <= after || (later.amount - after) >= m)
+                    });
+                    let l_split_ok = later.amount <= after
+                        || (can_split(&later.local_instance_id)
+                            && l_rule.is_none_or(|r| r.allow_partial_transfers));
+                    l_min_ok && l_split_ok
+                });
+                if !later_can_satisfy {
+                    continue;
+                }
+            }
+        }
+        let covers_remaining = rv.amount >= remaining;
+        let mut chosen = rv.clone();
+        chosen.reason = SelectionReason::Greedy;
+        acc = acc.saturating_add(chosen.amount);
+        selected.push(chosen);
+        if covers_remaining {
+            // This voucher covers or splits remaining.
             break;
-        } else {
-            rv.reason = SelectionReason::Greedy;
-            acc = acc.saturating_add(rv.amount);
-            selected.push(rv);
         }
     }
 
@@ -744,6 +815,9 @@ fn find_exact_subset(ranked: &[RankedVoucher], target: Decimal) -> Option<Vec<Ra
         let mut new_entries: std::collections::BTreeMap<Decimal, (i64, Vec<usize>)> =
             std::collections::BTreeMap::new();
         for (sum, (score_sum, subset)) in &dp {
+            if subset.len() >= crate::services::bundle_processor::MAX_VOUCHERS_PER_BUNDLE {
+                continue;
+            }
             let Some(new_sum) = sum.checked_add(rv.amount) else {
                 continue;
             };
@@ -798,7 +872,6 @@ mod tests {
             dec!(10),
             true,
             false,
-            0,
             0.5,
             0,
             "uuid",
@@ -809,7 +882,6 @@ mod tests {
             dec!(10),
             false,
             false,
-            0,
             0.5,
             0,
             "uuid",
@@ -826,7 +898,6 @@ mod tests {
             dec!(10),
             false,
             true,
-            0,
             0.5,
             0,
             "uuid",
@@ -837,7 +908,6 @@ mod tests {
             dec!(10),
             false,
             false,
-            0,
             0.5,
             0,
             "uuid",
@@ -848,16 +918,9 @@ mod tests {
     }
 
     #[test]
-    fn test_score_corridor_range() {
-        let (s0, _) = score_voucher(dec!(10), dec!(15), false, false, 0, 0.0, 0, "uuid", "r");
-        let (s1000, _) = score_voucher(dec!(10), dec!(15), false, false, 1000, 0.0, 0, "uuid", "r");
-        assert_eq!(s1000 - s0, 1000);
-    }
-
-    #[test]
     fn test_score_fit_exact_vs_split() {
-        let (s_exact, _) = score_voucher(dec!(10), dec!(10), false, false, 0, 0.0, 0, "uuid", "r");
-        let (s_split, _) = score_voucher(dec!(20), dec!(10), false, false, 0, 0.0, 0, "uuid", "r");
+        let (s_exact, _) = score_voucher(dec!(10), dec!(10), false, false, 0.0, 0, "uuid", "r");
+        let (s_split, _) = score_voucher(dec!(20), dec!(10), false, false, 0.0, 0, "uuid", "r");
         assert!(s_exact > s_split);
         assert_eq!(s_exact - s_split, 400); // +300 vs -100
     }
@@ -948,24 +1011,16 @@ mod tests {
             crate::wallet::instance::VoucherStatus::Active,
         );
 
-        let mem = RoutingMemoryStore::new();
-
         // Without WoT bonus: lexicographic tie-break: inst-a before inst-b
-        let unranked = rank_vouchers(&wallet, dec!(10), Some("std-1"), &bob_id, &mem);
+        let unranked = rank_vouchers(&wallet, dec!(10), Some("std-1"), &bob_id);
         assert_eq!(unranked[0].local_instance_id, "inst-a");
         assert_eq!(unranked[0].breakdown.s_wot, 0);
 
         // With WoT bonus: inst-b gets 500 bonus, should now rank first
         let mut bonuses = HashMap::new();
         bonuses.insert("inst-b".to_string(), 500);
-        let ranked = rank_vouchers_with_wot(
-            &wallet,
-            dec!(10),
-            Some("std-1"),
-            &bob_id,
-            &mem,
-            Some(&bonuses),
-        );
+        let ranked =
+            rank_vouchers_with_wot(&wallet, dec!(10), Some("std-1"), &bob_id, Some(&bonuses));
         assert_eq!(ranked[0].local_instance_id, "inst-b");
         assert_eq!(ranked[0].breakdown.s_wot, 500);
         assert_eq!(ranked[1].local_instance_id, "inst-a");
@@ -981,7 +1036,6 @@ mod tests {
             dec!(10),
             Some("std-1"),
             &bob_id,
-            &mem,
             Some(&clamped_bonuses),
         );
         assert_eq!(ranked_clamped.len(), 1);
@@ -1017,20 +1071,12 @@ mod tests {
             crate::wallet::instance::VoucherStatus::Active,
         );
 
-        let mem = RoutingMemoryStore::new();
-
         let mut bonuses = HashMap::new();
         bonuses.insert("inst-b".to_string(), 750);
 
-        let plan = prepare_transfer_with_wot(
-            &wallet,
-            dec!(10),
-            Some("std-1"),
-            &bob_id,
-            &mem,
-            Some(&bonuses),
-        )
-        .unwrap();
+        let plan =
+            prepare_transfer_with_wot(&wallet, dec!(10), Some("std-1"), &bob_id, Some(&bonuses))
+                .unwrap();
         assert_eq!(plan.selected[0].local_instance_id, "inst-b");
         assert_eq!(plan.selected[0].breakdown.s_wot, 750);
     }
@@ -1062,7 +1108,6 @@ mod tests {
             crate::wallet::instance::VoucherStatus::Active,
         );
 
-        let mem = RoutingMemoryStore::new();
         let ranked = rank_vouchers_with_context(
             &wallet,
             Some(alice),
@@ -1070,7 +1115,6 @@ mod tests {
             Some("std-split"),
             None,
             &bob_id,
-            &mem,
             None,
         );
         assert_eq!(ranked.len(), 1);
@@ -1108,7 +1152,6 @@ mod tests {
             crate::wallet::instance::VoucherStatus::Active,
         );
 
-        let mem = RoutingMemoryStore::new();
         let err = prepare_transfer_with_context(
             &wallet,
             Some(alice),
@@ -1116,7 +1159,6 @@ mod tests {
             Some("std-shared"),
             Some(false),
             &bob_id,
-            &mem,
             None,
         )
         .unwrap_err();
@@ -1132,7 +1174,6 @@ mod tests {
             Some("std-shared"),
             Some(true),
             &bob_id,
-            &mem,
             None,
         )
         .unwrap();
@@ -1169,20 +1210,13 @@ mod tests {
             crate::wallet::instance::VoucherStatus::Active,
         );
 
-        let mem = RoutingMemoryStore::new();
         let mut bonuses = HashMap::new();
         bonuses.insert("inst-trusted".to_string(), 4_000);
         bonuses.insert("inst-untrusted".to_string(), 0);
 
-        let plan = prepare_transfer_with_wot(
-            &wallet,
-            dec!(60),
-            Some("std-wot"),
-            &bob_id,
-            &mem,
-            Some(&bonuses),
-        )
-        .unwrap();
+        let plan =
+            prepare_transfer_with_wot(&wallet, dec!(60), Some("std-wot"), &bob_id, Some(&bonuses))
+                .unwrap();
         assert_eq!(plan.selected.len(), 1);
         assert_eq!(plan.selected[0].local_instance_id, "inst-trusted");
         assert!(plan.needs_split);
@@ -1214,8 +1248,7 @@ mod tests {
             crate::wallet::instance::VoucherStatus::Active,
         );
 
-        let mem = RoutingMemoryStore::new();
-        let ranked = rank_vouchers(&wallet, dec!(20), Some("std-stealth"), &bob_id, &mem);
+        let ranked = rank_vouchers(&wallet, dec!(20), Some("std-stealth"), &bob_id);
         assert_eq!(ranked.len(), 1);
         assert_eq!(ranked[0].breakdown.s_boomerang, 10_000);
     }
@@ -1260,8 +1293,7 @@ mod tests {
             crate::wallet::instance::VoucherStatus::Active,
         );
 
-        let mem = RoutingMemoryStore::new();
-        let ranked = rank_vouchers(&wallet, dec!(10), Some("std-q4"), &bob_id, &mem);
+        let ranked = rank_vouchers(&wallet, dec!(10), Some("std-q4"), &bob_id);
         assert!(
             ranked.is_empty(),
             "Both empty valid_until and ambiguous identityless split must be excluded, got {:?}",

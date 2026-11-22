@@ -243,6 +243,10 @@ pub fn evaluate_guarantor_veto_reason(
         return None;
     }
 
+    if proposal.new_threshold < prev_manifest.threshold {
+        return Some("proposal lowers committee threshold without guarantor co-signature");
+    }
+
     let role = NominatedBy::Guarantor(guarantor_index);
     let prev_seats: Vec<&ServerEntry> = prev_manifest
         .servers

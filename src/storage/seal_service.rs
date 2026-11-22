@@ -9,7 +9,7 @@
 
 use crate::Error;
 use crate::models::profile::UserIdentity;
-use crate::models::seal::{LocalSealRecord, SyncStatus, WalletSeal};
+use crate::models::seal::SyncStatus;
 use crate::models::storage_integrity::StorageIntegrityRecord;
 use crate::services::crypto::get_hash;
 use crate::services::utils::to_canonical_json;
@@ -59,46 +59,44 @@ impl SealService {
     /// Verifies that a freshly loaded wallet state is covered by the current
     /// cryptographic seal before it may be operated on.
     ///
-    /// If no seal exists (legacy wallet before seal migration) the check is
-    /// skipped and `Ok(())` is returned. Otherwise the current state hash
-    /// (via [`Self::calculate_state_hash`] or [`Self::calculate_comprehensive_state_hash`])
-    /// is compared against `seal.payload.state_hash`; a mismatch is treated as
-    /// a rollback attack and returns [`Error::StateRollbackDetected`].
+    /// Fails closed with [`Error::App(AppError::MissingLocalSeal)`] if no local seal
+    /// exists. Otherwise the current state hash (via
+    /// [`Self::calculate_comprehensive_state_hash`]) is compared against
+    /// `seal.payload.state_hash`; a mismatch is treated as a rollback attack and
+    /// returns [`Error::StateRollbackDetected`].
     pub fn verify_state_matches_seal(
         storage: &FileStorage,
         auth: &AuthMethod<'_>,
         wallet: &Wallet,
     ) -> Result<(), Error> {
-        let record_opt = storage.load_seal(auth)?;
+        let record = storage
+            .load_seal(auth)?
+            .ok_or(Error::App(crate::error::AppError::MissingLocalSeal))?;
 
-        if let Some(record) = record_opt {
-            let merkle_root =
-                crate::models::seal::calculate_voucher_merkle_root(&wallet.voucher_store.vouchers);
-            let own_fp_hash = Self::calculate_state_hash(&wallet.own_fingerprints)?;
+        let merkle_root =
+            crate::models::seal::calculate_voucher_merkle_root(&wallet.voucher_store.vouchers);
+        let own_fp_hash = Self::calculate_state_hash(&wallet.own_fingerprints)?;
 
-            let comp_hash = Self::calculate_comprehensive_state_hash(
-                record.seal.payload.epoch as u64,
-                record.seal.payload.tx_nonce,
-                &merkle_root,
-                &own_fp_hash,
-            );
+        let comp_hash = Self::calculate_comprehensive_state_hash(
+            record.seal.payload.epoch as u64,
+            record.seal.payload.tx_nonce,
+            &merkle_root,
+            &own_fp_hash,
+        );
 
-            if record.seal.payload.state_hash == comp_hash {
-                return Ok(());
-            }
-
-            return Err(Error::StateRollbackDetected);
+        if record.seal.payload.state_hash == comp_hash {
+            return Ok(());
         }
-        Ok(())
+
+        Err(Error::StateRollbackDetected)
     }
 
     /// Persists the `WalletSeal` and the `StorageIntegrityRecord` for the given
     /// wallet state without touching the `AppService`'s in-memory state.
     ///
-    /// 1. Loads the current seal (if any).
+    /// 1. Loads the existing seal (failing closed with `MissingLocalSeal` if absent).
     /// 2. Computes the comprehensive state hash via [`Self::calculate_comprehensive_state_hash`].
-    /// 3. Either updates the existing seal (`seal.update`) or creates the
-    ///    genesis seal (`WalletSeal::create_initial`).
+    /// 3. Updates the existing seal (`seal.update`) with monotonic nonce increment.
     /// 4. Saves the new `LocalSealRecord` with `SyncStatus::PendingUpload`.
     /// 5. Recomputes all item hashes and creates/saves a new
     ///    `StorageIntegrityRecord` bound to the updated seal.
@@ -108,66 +106,42 @@ impl SealService {
         auth: &AuthMethod<'_>,
         wallet: &Wallet,
     ) -> Result<(), Error> {
-        let record_opt = storage.load_seal(auth)?;
+        let mut record = storage
+            .load_seal(auth)?
+            .ok_or(Error::App(crate::error::AppError::MissingLocalSeal))?;
 
         let merkle_root =
             crate::models::seal::calculate_voucher_merkle_root(&wallet.voucher_store.vouchers);
         let own_fp_hash = Self::calculate_state_hash(&wallet.own_fingerprints)?;
 
-        let updated_seal = match record_opt {
-            Some(mut record) => {
-                let next_epoch = record.seal.payload.epoch as u64;
-                let next_nonce = record.seal.payload.tx_nonce.checked_add(1).ok_or_else(|| {
-                    crate::error::VoucherCoreError::Validation(
-                        crate::error::ValidationError::InvalidTransaction(
-                            "Seal tx_nonce overflow: counter at u64::MAX, wallet requires recovery"
-                                .to_string(),
-                        ),
-                    )
-                })?;
-                let comp_hash = Self::calculate_comprehensive_state_hash(
-                    next_epoch,
-                    next_nonce,
-                    &merkle_root,
-                    &own_fp_hash,
-                );
+        let next_epoch = record.seal.payload.epoch as u64;
+        let next_nonce = record.seal.payload.tx_nonce.checked_add(1).ok_or_else(|| {
+            crate::error::VoucherCoreError::Validation(
+                crate::error::ValidationError::InvalidTransaction(
+                    "Seal tx_nonce overflow: counter at u64::MAX, wallet requires recovery"
+                        .to_string(),
+                ),
+            )
+        })?;
+        let comp_hash = Self::calculate_comprehensive_state_hash(
+            next_epoch,
+            next_nonce,
+            &merkle_root,
+            &own_fp_hash,
+        );
 
-                let seal = record
-                    .seal
-                    .update(identity, &comp_hash, &wallet.local_instance_id)?;
+        let updated_seal = record
+            .seal
+            .update(identity, &comp_hash, &wallet.local_instance_id)?;
 
-                if record.recent_seal_hashes.is_empty() && !seal.payload.prev_seal_hash.is_empty() {
-                    record.push_seal_hash(seal.payload.prev_seal_hash.clone());
-                }
-                record.push_seal_hash(seal.compute_hash()?);
-                record.seal = seal.clone();
-                record.sync_status = SyncStatus::PendingUpload;
+        if record.recent_seals.is_empty() {
+            record.push_seal(record.seal.clone());
+        }
+        record.push_seal(updated_seal.clone());
+        record.seal = updated_seal.clone();
+        record.sync_status = SyncStatus::PendingUpload;
 
-                storage.save_seal(auth, &record)?;
-                seal
-            }
-            None => {
-                let genesis_hash =
-                    Self::calculate_comprehensive_state_hash(0, 0, &merkle_root, &own_fp_hash);
-
-                let seal = WalletSeal::create_initial(
-                    &identity.user_id,
-                    identity,
-                    &genesis_hash,
-                    &wallet.local_instance_id,
-                )?;
-                let seal_hash = seal.compute_hash()?;
-
-                let new_record = LocalSealRecord {
-                    seal: seal.clone(),
-                    sync_status: SyncStatus::PendingUpload,
-                    lock_reason: None,
-                    recent_seal_hashes: vec![seal_hash],
-                };
-                storage.save_seal(auth, &new_record)?;
-                seal
-            }
-        };
+        storage.save_seal(auth, &record)?;
 
         // --- INTEGRITY UPDATE ---
         let item_hashes = storage.get_all_item_hashes()?;

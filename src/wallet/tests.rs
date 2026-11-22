@@ -63,6 +63,13 @@ mod internal_logic {
             t_id: t_id_early.clone(),
             prev_hash: crate::services::crypto::get_hash("prev"),
             t_time: "2024-01-01T10:00:00.000000Z".to_string(),
+            sender_ephemeral_pub: Some("eph".to_string()),
+            layer2_signature: Some("sig".to_string()),
+            trap_data: Some(crate::models::voucher::TrapData {
+                ds_tag: "tag".to_string(),
+                trap_r: "u".to_string(),
+                trap_s: "b".to_string(),
+            }),
             ..Default::default()
         };
         let enc_early = encrypt_transaction_timestamp(&tx_early).unwrap();
@@ -71,6 +78,13 @@ mod internal_logic {
             t_id: t_id_late.clone(),
             prev_hash: crate::services::crypto::get_hash("prev"),
             t_time: "2024-01-01T11:00:00.000000Z".to_string(),
+            sender_ephemeral_pub: Some("eph".to_string()),
+            layer2_signature: Some("sig".to_string()),
+            trap_data: Some(crate::models::voucher::TrapData {
+                ds_tag: "tag".to_string(),
+                trap_r: "u".to_string(),
+                trap_s: "b".to_string(),
+            }),
             ..Default::default()
         };
         let enc_late = encrypt_transaction_timestamp(&tx_late).unwrap();
@@ -112,7 +126,7 @@ mod internal_logic {
             trap_s: "b".to_string(),
             layer2_signature: "sig".to_string(),
             deletable_at: "2099-01-01T00:00:00Z".to_string(),
-            sender_ephemeral_pub: String::new(),
+            sender_ephemeral_pub: "eph".to_string(),
             layer2_voucher_id: String::new(),
             privacy_guard_hash: String::new(),
         };
@@ -125,7 +139,7 @@ mod internal_logic {
             trap_s: "b".to_string(),
             layer2_signature: "sig".to_string(),
             deletable_at: "2099-01-01T00:00:00Z".to_string(),
-            sender_ephemeral_pub: String::new(),
+            sender_ephemeral_pub: "eph".to_string(),
             layer2_voucher_id: String::new(),
             privacy_guard_hash: String::new(),
         };
@@ -168,6 +182,13 @@ mod internal_logic {
                 t_id: crate::services::crypto::get_hash(t_id_bytes),
                 prev_hash: crate::services::crypto::get_hash(b"prev"),
                 t_time: format!("2024-01-01T{:02}:00:00.000000Z", hour),
+                sender_ephemeral_pub: Some("eph".to_string()),
+                layer2_signature: Some(String::new()),
+                trap_data: Some(crate::models::voucher::TrapData {
+                    ds_tag: "tag".to_string(),
+                    trap_r: "u".to_string(),
+                    trap_s: "b".to_string(),
+                }),
                 ..Default::default()
             }
         }
@@ -182,7 +203,7 @@ mod internal_logic {
                 trap_s: "b".to_string(),
                 layer2_signature: String::new(),
                 deletable_at: "2099-01-01T00:00:00Z".to_string(),
-                sender_ephemeral_pub: String::new(),
+                sender_ephemeral_pub: "eph".to_string(),
                 layer2_voucher_id: String::new(),
                 privacy_guard_hash: String::new(),
             }
@@ -461,6 +482,13 @@ mod internal_logic {
             t_id: t_id_a.clone(),
             prev_hash: crate::services::crypto::get_hash("prev"),
             t_time: "2024-01-01T10:00:00.000000Z".to_string(),
+            sender_ephemeral_pub: Some("eph".to_string()),
+            layer2_signature: Some("sig".to_string()),
+            trap_data: Some(crate::models::voucher::TrapData {
+                ds_tag: "tag".to_string(),
+                trap_r: "u".to_string(),
+                trap_s: "b".to_string(),
+            }),
             ..Default::default()
         };
         let enc_a = encrypt_transaction_timestamp(&tx_a).unwrap();
@@ -469,6 +497,13 @@ mod internal_logic {
             t_id: t_id_b.clone(),
             prev_hash: crate::services::crypto::get_hash("prev"),
             t_time: "2024-01-01T10:00:00.000000Z".to_string(), // IDENTICAL timestamp!
+            sender_ephemeral_pub: Some("eph".to_string()),
+            layer2_signature: Some("sig".to_string()),
+            trap_data: Some(crate::models::voucher::TrapData {
+                ds_tag: "tag".to_string(),
+                trap_r: "u".to_string(),
+                trap_s: "b".to_string(),
+            }),
             ..Default::default()
         };
         let enc_b = encrypt_transaction_timestamp(&tx_b).unwrap();
@@ -482,7 +517,7 @@ mod internal_logic {
             trap_s: "b".to_string(),
             layer2_signature: "sig".to_string(),
             deletable_at: "2099-01-01T00:00:00Z".to_string(),
-            sender_ephemeral_pub: String::new(),
+            sender_ephemeral_pub: "eph".to_string(),
             layer2_voucher_id: String::new(),
             privacy_guard_hash: String::new(),
         };
@@ -495,7 +530,7 @@ mod internal_logic {
             trap_s: "b".to_string(),
             layer2_signature: "sig".to_string(),
             deletable_at: "2099-01-01T00:00:00Z".to_string(),
-            sender_ephemeral_pub: String::new(),
+            sender_ephemeral_pub: "eph".to_string(),
             layer2_voucher_id: String::new(),
             privacy_guard_hash: String::new(),
         };
@@ -615,6 +650,7 @@ mod internal_logic {
             prev_hash: prev_hash.clone(),
             t_time: t_late,
             sender_ephemeral_pub: Some(eph_b58.clone()),
+            layer2_signature: Some("local".into()),
             trap_data: Some(TrapData {
                 ds_tag: ds_tag.clone(),
                 trap_r: "r_loser".into(),

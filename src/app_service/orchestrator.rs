@@ -142,24 +142,10 @@ impl TransactionOrchestrator {
                 if let Some(record) = storage.load_seal(&auth)?
                     && let Some(reason) = record.lock_reason
                 {
-                    match reason {
-                        crate::models::seal::SealLockReason::SupersededByHandover {
-                            target_epoch,
-                            ..
-                        } => {
-                            return Err(crate::Error::WalletSupersededByHandover {
-                                target_epoch,
-                                is_seed_recovery: false,
-                            });
-                        }
-                        crate::models::seal::SealLockReason::ConcurrentCloneDetected { .. } => {
-                            return Err(crate::Error::WalletConcurrentCloneDetected);
-                        }
-                        crate::models::seal::SealLockReason::ForkDetected => {
-                            if policy != ReloadPolicy::ReconcileReload {
-                                return Err(crate::Error::WalletLockedDueToFork);
-                            }
-                        }
+                    if !(matches!(reason, crate::models::seal::SealLockReason::ForkDetected)
+                        && policy == ReloadPolicy::ReconcileReload)
+                    {
+                        return Err(reason.to_error());
                     }
                 }
 
@@ -528,6 +514,98 @@ impl TransactionOrchestrator {
             }
             Err(e) => {
                 transaction.abort(&storage)?;
+                service.state = AppState::Unlocked {
+                    storage,
+                    wallet: current_wallet,
+                    identity,
+                    session_cache,
+                    base_access_mode,
+                };
+                Err(e)
+            }
+        }
+    }
+
+    /// Executes a seal-inspection / irreversible fork-lock latch without creating
+    /// an unlocked-seal undo journal.
+    ///
+    /// Locking `seal.enc` is a single-file atomic safety latch (`write_atomic`) that
+    /// `WalletTransaction::recover` intentionally refuses to roll back; omitting the
+    /// undo journal prevents wedging the wallet if generation bump fails after `save_seal`.
+    pub(crate) fn execute_seal_lock_latch<F, R>(
+        service: &mut AppService,
+        password: Option<&str>,
+        f: F,
+    ) -> Result<R, crate::Error>
+    where
+        F: FnOnce(
+            &mut crate::storage::FileStorage,
+            &crate::storage::AuthMethod,
+            &Wallet,
+            &crate::models::profile::UserIdentity,
+        ) -> Result<(R, bool), crate::Error>,
+    {
+        let TxPreamble {
+            mut storage,
+            wallet: mut current_wallet,
+            identity,
+            auth,
+            _guard,
+            session_cache,
+            base_access_mode,
+        } = Self::prepare(service, password, ReloadPolicy::IfGenerationMismatch)?;
+
+        let initial_gen = match storage.read_generation() {
+            Ok(g) => g,
+            Err(e) => {
+                service.state = AppState::Unlocked {
+                    storage,
+                    wallet: current_wallet,
+                    identity,
+                    session_cache,
+                    base_access_mode,
+                };
+                return Err(e.into());
+            }
+        };
+
+        let res = f(&mut storage, &auth, &current_wallet, &identity);
+
+        match res {
+            Ok((val, true)) => match storage.advance_generation(initial_gen) {
+                Ok(new_gen) => {
+                    current_wallet.loaded_generation = new_gen;
+                    service.state = AppState::Unlocked {
+                        storage,
+                        wallet: current_wallet,
+                        identity,
+                        session_cache,
+                        base_access_mode,
+                    };
+                    Ok(val)
+                }
+                Err(e) => {
+                    service.state = AppState::Unlocked {
+                        storage,
+                        wallet: current_wallet,
+                        identity,
+                        session_cache,
+                        base_access_mode,
+                    };
+                    Err(e.into())
+                }
+            },
+            Ok((val, false)) => {
+                service.state = AppState::Unlocked {
+                    storage,
+                    wallet: current_wallet,
+                    identity,
+                    session_cache,
+                    base_access_mode,
+                };
+                Ok(val)
+            }
+            Err(e) => {
                 service.state = AppState::Unlocked {
                     storage,
                     wallet: current_wallet,

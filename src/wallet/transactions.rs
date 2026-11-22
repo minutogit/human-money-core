@@ -855,13 +855,32 @@ impl Wallet {
         )> = Vec::new();
 
         for fingerprints in all_conflicts.values() {
-            let verified_proof = self.verify_and_create_proof(identity, fingerprints, archive)?;
+            let mut subgroups: std::collections::BTreeMap<
+                &str,
+                Vec<crate::models::conflict::TransactionFingerprint>,
+            > = std::collections::BTreeMap::new();
+            for fp in fingerprints {
+                subgroups
+                    .entry(fp.sender_ephemeral_pub.as_str())
+                    .or_default()
+                    .push(fp.clone());
+            }
+            for sub_fps in subgroups.into_values() {
+                if !sub_fps.iter().any(|a| {
+                    sub_fps
+                        .iter()
+                        .any(|b| crate::services::trap_manager::fingerprints_conflict(a, b))
+                }) {
+                    continue;
+                }
+                let verified_proof = self.verify_and_create_proof(identity, &sub_fps, archive)?;
 
-            self.handle_conflicts_and_quarantine(
-                fingerprints,
-                verified_proof,
-                &mut quarantined_events,
-            );
+                self.handle_conflicts_and_quarantine(
+                    &sub_fps,
+                    verified_proof,
+                    &mut quarantined_events,
+                );
+            }
         }
 
         // Transition clean terminal `redeem`/`claim` vouchers to `Archived` strictly AFTER
@@ -912,10 +931,20 @@ impl Wallet {
         proof_opt: Option<crate::models::conflict::ProofOfDoubleSpend>,
         quarantined_events: &mut Vec<(String, String, crate::models::wallet_event::EventBffData)>,
     ) {
-        if let Some(proof) = proof_opt {
+        let gossip_pair = if let Some(proof) = proof_opt {
+            let resolution_fps = if proof.fingerprints.is_empty() {
+                fingerprints
+            } else {
+                proof.fingerprints.as_slice()
+            };
+            let pair = if resolution_fps.len() >= 2 {
+                Some((resolution_fps[0].clone(), resolution_fps[1].clone()))
+            } else {
+                None
+            };
             Self::apply_offline_resolution_and_collect(
                 &mut self.voucher_store,
-                fingerprints,
+                resolution_fps,
                 quarantined_events,
             );
 
@@ -957,7 +986,13 @@ impl Wallet {
             };
 
             self.insert_or_merge_local_proof(entry);
+            pair
         } else {
+            let pair = if fingerprints.len() >= 2 {
+                Some((fingerprints[0].clone(), fingerprints[1].clone()))
+            } else {
+                None
+            };
             // Fallback: If no strict cryptographic proof can be created
             // (e.g. because data is missing), local cleanup MUST still be performed.
             Self::apply_offline_resolution_and_collect(
@@ -965,11 +1000,12 @@ impl Wallet {
                 fingerprints,
                 quarantined_events,
             );
-        }
+            pair
+        };
 
         // Propagate double-spend conflict to peers via quarantine_direct_queue (3x delivery)
-        if fingerprints.len() >= 2 {
-            self.enqueue_quarantine_direct_pair(fingerprints[0].clone(), fingerprints[1].clone());
+        if let Some((p0, p1)) = gossip_pair {
+            self.enqueue_quarantine_direct_pair(p0, p1);
         }
     }
 
@@ -980,8 +1016,10 @@ impl Wallet {
         p1: crate::models::conflict::TransactionFingerprint,
     ) {
         let already_enqueued = self.active_gossip.quarantine_direct_queue.iter().any(|q| {
-            (q.pair[0].t_id == p0.t_id && q.pair[1].t_id == p1.t_id)
-                || (q.pair[0].t_id == p1.t_id && q.pair[1].t_id == p0.t_id)
+            (conflict_manager::same_spend_evidence(&q.pair[0], &p0)
+                && conflict_manager::same_spend_evidence(&q.pair[1], &p1))
+                || (conflict_manager::same_spend_evidence(&q.pair[0], &p1)
+                    && conflict_manager::same_spend_evidence(&q.pair[1], &p0))
         });
         if !already_enqueued {
             const MAX_QUARANTINE_DIRECT_QUEUE: usize = 500;
@@ -1082,10 +1120,21 @@ impl Wallet {
         // P1-OP-01: Own-slot / self-clone collisions must quarantine affected local vouchers,
         // retain competing fingerprint evidence, and propagate gossip, WITHOUT writing a
         // self-accusing ProofStoreEntry that flags `identity.user_id` as KnownOffender.
+        let same_own_root = |candidate: &str| -> bool {
+            if candidate == identity.user_id {
+                return true;
+            }
+            let Ok(own_id) = crate::services::crypto::ValidatedUserId::parse(&identity.user_id)
+            else {
+                return false;
+            };
+            crate::services::crypto::ValidatedUserId::parse(candidate)
+                .is_ok_and(|c| c.same_root_identity(&own_id))
+        };
         let is_own_spend = self.own_fingerprints.history.contains_key(&local_fp.ds_tag)
-            || hop_tx.sender_id.as_deref() == Some(identity.user_id.as_str())
-            || offender_id == identity.user_id
-            || suspected_identity.as_deref() == Some(identity.user_id.as_str());
+            || hop_tx.sender_id.as_deref().is_some_and(same_own_root)
+            || same_own_root(&offender_id)
+            || suspected_identity.as_deref().is_some_and(same_own_root);
 
         if !is_own_spend {
             let competing_tx = crate::models::voucher::Transaction {
@@ -1738,19 +1787,6 @@ impl Wallet {
         // 4. **Commit:** If all operations were successful, replace the
         //    original wallet state with that of the temporary instance.
         *self = temp_wallet;
-        // 4b. **Routing memory update**: record corridor usage for each transferred standard
-        {
-            let now = chrono::Utc::now();
-            for voucher in &transferred_states {
-                let std_uuid = voucher.voucher_standard.uuid.clone();
-                self.routing_memory.record_transfer(
-                    &std_uuid,
-                    canonical_recipient,
-                    &header.bundle_id,
-                    now,
-                );
-            }
-        }
 
         // 5. **Post-commit archiving (HMC-SEC-04-03):** Archive writes are
         //    side effects that cannot be rolled back with the wallet state,
@@ -2084,7 +2120,6 @@ impl Wallet {
                 &identity.signing_key,
                 &identity.user_id,
             )
-            .map(zeroize::Zeroizing::new)
             && let Ok(payload) = serde_json::from_slice::<crate::models::voucher::RecipientPayload>(
                 &decrypted_payload_bytes,
             )
@@ -2170,7 +2205,6 @@ impl Wallet {
                 &identity.signing_key,
                 &identity.user_id,
             )
-            .map(zeroize::Zeroizing::new)
             && let Ok(payload) = serde_json::from_slice::<crate::models::voucher::RecipientPayload>(
                 &decrypted_payload_bytes,
             )

@@ -185,7 +185,7 @@ mod security_audit_module_02 {
                 .expect("Honest encryption must succeed");
         let honest_opened = decrypt_recipient_payload(&honest_guard, &recipient_sk, &recipient_id)
             .expect("Honest decryption must succeed");
-        assert_eq!(honest_opened, recipient_plaintext.to_vec());
+        assert_eq!(honest_opened.as_slice(), recipient_plaintext);
 
         // --- Attack: build a guard under the all-zero low-order public key ---
         let zero_pk_bytes = [0u8; 32];
@@ -760,8 +760,9 @@ mod security_audit_module_02 {
         // Honest control: correct recipient_id still round-trips.
         assert_eq!(
             decrypt_recipient_payload(&guard, &sk_a, "sai:correct")
-                .expect("Honest decryption must succeed"),
-            plaintext.to_vec(),
+                .expect("Honest decryption must succeed")
+                .as_slice(),
+            plaintext,
             "Honest round-trip broke while wrong-id rejection is pinned"
         );
 

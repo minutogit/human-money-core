@@ -29,7 +29,7 @@ pub struct BackupManifestPayload {
     pub profile_name: String,
     pub folder_name: String,
     pub seal: WalletSeal,
-    pub seal_chain_hashes: Vec<String>,
+    pub seal_chain: Vec<WalletSeal>,
     pub integrity: StorageIntegrityRecord,
     pub blob_map: HashMap<String, String>,
     /// Hashes before profile key-slot transformation, used only for diff reuse.

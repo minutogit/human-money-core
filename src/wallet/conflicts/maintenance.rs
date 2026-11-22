@@ -49,18 +49,29 @@ impl Wallet {
         let mut report = CleanupReport::default();
         let now = Utc::now();
 
-        // --- Phase 1: Deletion of expired entries (per-entry, never cross-store bucket wipe) ---
+        // --- Phase 1: Deletion of expired volatile/known entries (per-entry, never cross-store bucket wipe) ---
+        // Note: `own_fingerprints.history` is preserved until Phase 3 (`cleanup_expired_histories`)
+        // so expired own-spend fingerprints remain verifiable throughout `archive_grace_period_years`.
         let is_expired = |deletable_at: &str| {
             DateTime::parse_from_rfc3339(deletable_at)
                 .is_ok_and(|valid_until| valid_until.with_timezone(&Utc) < now)
         };
 
-        if self
-            .all_fingerprints()
-            .any(|fp| is_expired(&fp.deletable_at))
-        {
+        let has_expired_known = self
+            .known_fingerprints
+            .local_history
+            .values()
+            .flatten()
+            .chain(
+                self.known_fingerprints
+                    .foreign_fingerprints
+                    .values()
+                    .flatten(),
+            )
+            .any(|fp| is_expired(&fp.deletable_at));
+        if has_expired_known {
             report.expired_fingerprints_removed =
-                self.retain_fingerprints(|fp| !is_expired(&fp.deletable_at));
+                self.retain_known_fingerprints(|fp| !is_expired(&fp.deletable_at));
         }
 
         self.active_gossip
@@ -276,22 +287,6 @@ impl Wallet {
 }
 
 impl Wallet {
-    /// Iterator over *all* fingerprints from the three canonical stores
-    /// (`own.history`, `known.local_history`, `known.foreign_fingerprints`).
-    pub(crate) fn all_fingerprints(&self) -> impl Iterator<Item = &TransactionFingerprint> + '_ {
-        self.own_fingerprints
-            .history
-            .values()
-            .flatten()
-            .chain(self.known_fingerprints.local_history.values().flatten())
-            .chain(
-                self.known_fingerprints
-                    .foreign_fingerprints
-                    .values()
-                    .flatten(),
-            )
-    }
-
     /// Iterator over fingerprints for a single `ds_tag` across the three stores.
     pub(crate) fn fingerprints_for_tag(
         &self,
@@ -318,16 +313,15 @@ impl Wallet {
             )
     }
 
-    /// Retains only entries satisfying `keep` across all three
-    /// fingerprint-related maps (`own.history`, `known.local_history`, `known.foreign_fingerprints`),
+    /// Retains only entries satisfying `keep` across the volatile/known
+    /// fingerprint maps (`known.local_history`, `known.foreign_fingerprints`),
     /// returning the count of removed entries and pruning empty buckets.
-    pub(crate) fn retain_fingerprints<F>(&mut self, mut keep: F) -> usize
+    pub(crate) fn retain_known_fingerprints<F>(&mut self, mut keep: F) -> usize
     where
         F: FnMut(&TransactionFingerprint) -> bool,
     {
         let mut removed = 0;
         for map in [
-            &mut self.own_fingerprints.history,
             &mut self.known_fingerprints.local_history,
             &mut self.known_fingerprints.foreign_fingerprints,
         ] {

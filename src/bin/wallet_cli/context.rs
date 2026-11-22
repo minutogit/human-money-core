@@ -202,9 +202,12 @@ impl CliContext {
             Ok(()) => Ok((UnlockedService(app), profile, password)),
             Err(login_err) => {
                 let err_msg = login_err.to_string();
-                let is_device_mismatch = err_msg.contains("DeviceMismatch")
-                    || err_msg.contains("device")
-                    || err_msg.contains("handover");
+                let is_device_mismatch = matches!(
+                    login_err,
+                    human_money_core::Error::App(
+                        human_money_core::error::AppError::DeviceMismatch { .. }
+                    )
+                );
 
                 if self.auto_handover && is_device_mismatch {
                     app.handover_to_this_device(

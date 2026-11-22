@@ -327,7 +327,7 @@ impl ValidationPipeline {
                     &identity.signing_key,
                     &identity.user_id,
                 ) {
-                    Ok(bytes) => zeroize::Zeroizing::new(bytes),
+                    Ok(bytes) => bytes,
                     Err(e) => {
                         if last_tx.recipient_id == ANONYMOUS_ID {
                             return Err(VoucherCoreError::BundleRecipientMismatch {

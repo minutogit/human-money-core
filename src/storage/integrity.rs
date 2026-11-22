@@ -21,15 +21,20 @@ use crate::storage::file_storage::FileStorage;
 /// wallet-relative sub-paths (e.g. "events/YYYY_MM.json.enc").
 pub(crate) fn validate_item_name(name: &str) -> Result<(), StorageError> {
     let candidate = std::path::Path::new(name);
-    if candidate.is_absolute()
+    if name.is_empty()
         || name.contains('\\')
-        || candidate
+        || name.contains('\0')
+        || candidate.is_absolute()
+        || name
+            .split('/')
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+        || !candidate
             .components()
-            .any(|c| matches!(c, std::path::Component::ParentDir))
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
     {
         return Err(StorageError::InvalidItemName {
             name: name.to_string(),
-            reason: "path contains traversal or absolute component".to_string(),
+            reason: "path is empty or contains non-normal/traversal components".to_string(),
         });
     }
     Ok(())

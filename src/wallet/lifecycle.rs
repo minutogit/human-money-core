@@ -118,7 +118,6 @@ impl Wallet {
         let own_fingerprints = OwnFingerprints::default();
         let proof_store = ProofStore::default();
         let active_gossip = ActiveGossipState::default();
-        let routing_memory = crate::wallet::routing_memory::RoutingMemoryStore::default();
 
         let wallet = Wallet {
             profile,
@@ -128,7 +127,6 @@ impl Wallet {
             own_fingerprints,
             proof_store,
             active_gossip,
-            routing_memory,
             local_instance_id,
             pending_events: Vec::new(),
             loaded_generation: 0,
@@ -176,7 +174,6 @@ impl Wallet {
             own_fingerprints,
             proof_store,
             active_gossip,
-            routing_memory: crate::wallet::routing_memory::RoutingMemoryStore::default(),
             local_instance_id,
             pending_events: Vec::new(),
             loaded_generation,
@@ -264,15 +261,10 @@ impl Wallet {
         }
         // --- END EXPIRATION SWEEP ---
 
-        // --- ROUTING MEMORY MAINTENANCE ---
-        // Prune expired/decayed entries.
-        wallet.routing_memory.decay_all(now);
-        // --- END ROUTING MEMORY MAINTENANCE ---
-
         // --- PROTOCOL-EPOCH SWEEP (WH3-00-901) ---
         // DESIGN DECISION (documented per design-intent triage): instances
         // whose chain fails the CURRENT protocol's transaction authentication
-        // (V3 t_id preimage + HMC_TX_AUTH_V3 digest — every pre-V3 legacy
+        // (V4 t_id preimage + HMC_TX_AUTH_V4 digest — every pre-V4 legacy
         // chain fails here) are marked distinctly NON-SPENDABLE
         // (`Incomplete` + reason) instead of hard-failing the whole load.
         // Rationale: this is offline cash — bricking the entire wallet login
@@ -304,14 +296,14 @@ impl Wallet {
             if chain_broken {
                 log::warn!(
                     "Wallet::load: voucher '{}' carries a transaction that fails \
-                     current protocol authentication (legacy pre-V3 chain); marking \
+                     current protocol authentication (legacy pre-V4 chain); marking \
                      it non-spendable instead of leaving it silently stranded as Active.",
                     instance.local_instance_id
                 );
                 instance.status = VoucherStatus::Incomplete {
                     reasons: vec![ValidationFailureReason::BusinessRule {
                         message: "Protocol epoch mismatch: this voucher chain was \
-                                  created by a legacy (< V3) client and fails current \
+                                  created by a legacy (< V4) client and fails current \
                                   transaction authentication. The funds are not lost, \
                                   but this client version cannot spend them."
                             .to_string(),

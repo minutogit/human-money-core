@@ -751,6 +751,12 @@ pub fn verify_transaction_basics(
             )
             .into());
         }
+        if tx.deletable_at.is_some() {
+            return Err(ValidationError::InvalidTransaction(
+                "Non-init transaction must not carry deletable_at.".to_string(),
+            )
+            .into());
+        }
         if tx.t_type != "split"
             && tx.sender_id.is_some()
             && tx.sender_id == Some(tx.recipient_id.clone())
@@ -1006,6 +1012,17 @@ pub fn verify_transaction_integrity_and_signature(
                 crate::services::conflict_manager::encrypt_transaction_timestamp(transaction)?;
             let created_at_ms = crate::services::utils::parse_timestamp_ms(&transaction.t_time)?;
 
+            if transaction.t_type != "init" && transaction.deletable_at.is_some() {
+                return Err(ValidationError::InvalidTransaction(
+                    "Non-init transaction must not carry deletable_at.".to_string(),
+                )
+                .into());
+            }
+            let effective_deletable_at = if transaction.t_type == "init" {
+                transaction.deletable_at.as_deref()
+            } else {
+                None
+            };
             let payload_hash = crate::services::l2_gateway::calculate_l2_payload_hash_raw(
                 if transaction.t_type == "init" {
                     crate::services::l2_gateway::TRAP_NONE_PLACEHOLDER
@@ -1019,7 +1036,7 @@ pub fn verify_transaction_integrity_and_signature(
                 trap_s_str,
                 encrypted_timestamp,
                 created_at_ms,
-                transaction.deletable_at.as_deref(),
+                effective_deletable_at,
                 &crate::services::l2_gateway::privacy_guard_commitment(
                     transaction.privacy_guard.as_deref(),
                 ),

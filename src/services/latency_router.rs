@@ -90,7 +90,10 @@ pub fn sort_peers_by_latency(peers: &mut [PeerLatencyInfo]) {
 /// Assumes `peers` is already sorted via [`sort_peers_by_latency`] or
 /// performs an equivalent linear scan.
 pub fn select_best_peer(peers: &[PeerLatencyInfo]) -> Option<&PeerLatencyInfo> {
-    peers.iter().find(|p| !p.is_offline)
+    peers
+        .iter()
+        .filter(|p| !p.is_offline)
+        .min_by_key(|p| p.median_latency_ms)
 }
 
 /// Selects a peer among the top-3 fastest online peers using a deterministic

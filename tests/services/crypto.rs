@@ -240,8 +240,8 @@ fn test_ephemeral_dh_key_generation() {
     let bob_shared = perform_diffie_hellman(bob_dh_priv, &alice_dh_pub, "test-recipient").unwrap();
     assert_eq!(alice_shared.len(), 32);
     assert_eq!(bob_shared.len(), 32);
-    println!("Alice's shared secret: {}", hex::encode(alice_shared));
-    println!("Bob's shared secret: {}", hex::encode(bob_shared));
+    println!("Alice's shared secret: {}", hex::encode(*alice_shared));
+    println!("Bob's shared secret: {}", hex::encode(*bob_shared));
 
     assert_eq!(alice_shared, bob_shared);
     println!("Success! Shared secrets match.");

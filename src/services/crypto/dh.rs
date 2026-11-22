@@ -92,7 +92,7 @@ pub fn perform_diffie_hellman(
     our_secret: EphemeralSecret,
     their_public: &X25519PublicKey,
     recipient_id: &str,
-) -> Result<[u8; 32], VoucherCoreError> {
+) -> Result<Zeroizing<[u8; 32]>, VoucherCoreError> {
     // 1. Derive own public key (for context binding)
     let our_public = X25519PublicKey::from(&our_secret);
 
@@ -121,9 +121,9 @@ pub fn perform_diffie_hellman(
     let info = build_hkdf_info(&our_public, their_public, recipient_id);
 
     // Derivation of the key
-    let mut symmetric_key = [0u8; 32];
+    let mut symmetric_key = Zeroizing::new([0u8; 32]);
     // expand should never fail here since the output length is fixed.
-    hkdf.expand(&info, &mut symmetric_key)
+    hkdf.expand(&info, &mut *symmetric_key)
         .map_err(|_| VoucherCoreError::Crypto("HKDF expansion failed".to_string()))?;
 
     Ok(symmetric_key)
@@ -174,11 +174,7 @@ pub fn encrypt_recipient_payload(
 ) -> Result<String, VoucherCoreError> {
     let (ephemeral_pk, ephemeral_sk) = generate_ephemeral_x25519_keypair();
     let recipient_x_pk = ed25519_pub_to_x25519(recipient_public_key_ed);
-    let shared_secret = Zeroizing::new(perform_diffie_hellman(
-        ephemeral_sk,
-        &recipient_x_pk,
-        recipient_id,
-    )?);
+    let shared_secret = perform_diffie_hellman(ephemeral_sk, &recipient_x_pk, recipient_id)?;
     let encrypted_bytes = encrypt_data(&shared_secret, payload_bytes)?;
 
     let mut privacy_guard_bytes = Vec::new();
@@ -199,7 +195,7 @@ pub fn decrypt_recipient_payload(
     privacy_guard_base64: &str,
     recipient_secret_key: &SigningKey,
     recipient_id: &str,
-) -> Result<Vec<u8>, VoucherCoreError> {
+) -> Result<Zeroizing<Vec<u8>>, VoucherCoreError> {
     const MAX_PRIVACY_GUARD_B64_BYTES: usize = 65_536;
     if privacy_guard_base64.len() > MAX_PRIVACY_GUARD_B64_BYTES {
         return Err(VoucherCoreError::Crypto(
@@ -254,5 +250,7 @@ pub fn decrypt_recipient_payload(
         .map_err(|_| VoucherCoreError::Crypto("HKDF expansion failed".to_string()))?;
 
     // 6. Decrypt
-    decrypt_data(&symmetric_key, encrypted_content).map_err(VoucherCoreError::SymmetricEncryption)
+    decrypt_data(&symmetric_key, encrypted_content)
+        .map(Zeroizing::new)
+        .map_err(VoucherCoreError::SymmetricEncryption)
 }

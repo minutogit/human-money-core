@@ -677,6 +677,82 @@ mod security_audit_module_01 {
         }
     }
 
+    fn build_signed_ephemeral_proof(
+        reporter: &human_money_core::UserIdentity,
+        fork_label: &[u8],
+    ) -> ProofOfDoubleSpend {
+        let fork_point = get_hash_from_slices(&[fork_label]);
+        let eph_sk = SigningKey::generate(&mut OsRng);
+        let eph_pub_32 = eph_sk.verifying_key().to_bytes();
+        let shared_eph = bs58::encode(eph_pub_32).into_string();
+        let ds_tag = human_money_core::services::crypto::get_ds_tag(&fork_point, &shared_eph)
+            .expect("ds_tag");
+        let offender_id = format!("ephemeral:{shared_eph}");
+
+        let make_tx = |idx: u8| {
+            let t_id_32 = [idx.wrapping_add(0x41); 32];
+            let t_id = bs58::encode(t_id_32).into_string();
+            let mut tx = human_money_core::models::voucher::Transaction::default();
+            tx.t_id = t_id;
+            tx.t_type = "transfer".to_string();
+            tx.prev_hash = fork_point.clone();
+            tx.sender_ephemeral_pub = Some(shared_eph.clone());
+            tx.t_time = "2026-08-24T12:00:00Z".to_string();
+            tx.amount = "5.00".to_string();
+            tx.recipient_id = "did:key:zSomeRecipient".to_string();
+            let trap_r = format!("r_{idx}");
+            let trap_s = format!("s_{idx}");
+            tx.trap_data = Some(TrapData {
+                ds_tag: ds_tag.clone(),
+                trap_r: trap_r.clone(),
+                trap_s: trap_s.clone(),
+            });
+            let enc_ts =
+                human_money_core::services::conflict_manager::encrypt_transaction_timestamp(&tx)
+                    .expect("enc_ts");
+            let created_ms =
+                human_money_core::services::utils::parse_timestamp_ms(&tx.t_time).expect("ts");
+            let payload_hash =
+                human_money_core::services::l2_gateway::calculate_l2_payload_hash_raw(
+                    "",
+                    &ds_tag,
+                    &t_id_32,
+                    &eph_pub_32,
+                    &trap_r,
+                    &trap_s,
+                    enc_ts,
+                    created_ms,
+                    None,
+                    "",
+                );
+            tx.layer2_signature =
+                Some(bs58::encode(sign_ed25519(&eph_sk, &payload_hash).to_bytes()).into_string());
+            tx
+        };
+
+        let conflicting_transactions = vec![make_tx(1), make_tx(2)];
+        let proof_id = derive_proof_id(&offender_id, &fork_point).unwrap();
+        let signature = sign_ed25519(&reporter.signing_key, proof_id.as_bytes());
+
+        ProofOfDoubleSpend {
+            fingerprints: Vec::new(),
+            victim_witnesses: Vec::new(),
+            proof_id,
+            offender_id,
+            suspected_identity: None,
+            fork_point_prev_hash: fork_point,
+            conflicting_transactions,
+            deletable_at: "2099-01-01T00:00:00Z".to_string(),
+            reporter_id: reporter.user_id.clone(),
+            report_timestamp: chrono::Utc::now().to_rfc3339(),
+            reporter_signature: bs58::encode(signature.to_bytes()).into_string(),
+            affected_voucher_name: None,
+            voucher_standard_uuid: None,
+            resolutions: None,
+            non_redeemable_test_voucher: false,
+        }
+    }
+
     #[test]
     fn f05_import_proof_rejects_forged_did_key_attribution_claim() {
         let dir = tempdir().unwrap();
@@ -684,13 +760,19 @@ mod security_audit_module_01 {
             setup_service_with_profile(dir.path(), &ACTORS.charlie, "V5", PASSWORD);
         let reporter = ACTORS.hacker.identity.clone();
 
-        // Control: anonymous witness note remains importable.
-        let anon_proof = build_structural_proof("anonymous".to_string(), &reporter);
+        // Control: properly signed ephemeral offender proof stays importable, while
+        // unauthenticated non-DID/non-ephemeral "anonymous" claims fail closed.
+        let valid_eph_proof = build_signed_ephemeral_proof(&reporter, b"audit-f05-eph-control");
+        let unauthenticated_anon = build_structural_proof("anonymous".to_string(), &reporter);
         {
             let (wallet, _) = victim.get_unlocked_mut_for_test();
             wallet
-                .import_proof(anon_proof)
-                .expect("control: anonymous witness notes stay importable");
+                .import_proof(valid_eph_proof)
+                .expect("control: signed ephemeral offender proof stays importable");
+            assert!(
+                wallet.import_proof(unauthenticated_anon).is_err(),
+                "unauthenticated anonymous offender claims must fail closed"
+            );
         }
 
         // Attack: structurally identical report, but the offender claim names
@@ -1186,29 +1268,42 @@ mod security_audit_module_01 {
         let (mut victim, _) =
             setup_service_with_profile(dir.path(), &ACTORS.charlie, "V11", PASSWORD);
 
-        // First import: canonical anonymous soft proof.
-        let proof_a = build_structural_proof("anonymous".to_string(), &reporter);
+        // First import: canonical signed ephemeral proof.
+        let proof_a = build_signed_ephemeral_proof(&reporter, b"audit-f10-eph-dedup");
+        let eph_offender = proof_a.offender_id.clone();
+        let proof_b = proof_a.clone();
         {
             let (wallet, _) = victim.get_unlocked_mut_for_test();
             wallet
                 .import_proof(proof_a)
                 .expect("canonical conflict must import");
-        }
 
-        // Second import: byte-equivalent logical conflict, but the offender
-        // uses a render variant -> must hit the SAME proof_id and be ignored.
-        let proof_b = build_structural_proof("anonymous ".to_string(), &reporter);
-        {
-            let (wallet, _) = victim.get_unlocked_mut_for_test();
+            // Second import: identical proof_id must be ignored via immunity/dedup.
             wallet
                 .import_proof(proof_b)
-                .expect("render variant must not be rejected as a new conflict");
+                .expect("duplicate proof_id must not create a second entry");
             let count = wallet.list_conflicts().len();
             assert_eq!(
                 count, 1,
-                "AUDIT-01-F10: dedup/immunity is keyed on proof_id — a render \
-                 variant of the same logical conflict MUST NOT create a second \
-                 store entry (got {count})"
+                "AUDIT-01-F10: dedup/immunity is keyed on proof_id — duplicate \
+                 import MUST NOT create a second store entry (got {count})"
+            );
+
+            // Whitespace-obfuscated ephemeral and non-canonical "anonymous" claims fail closed.
+            let mut ws_proof = build_structural_proof(format!(" {eph_offender}"), &reporter);
+            ws_proof.proof_id =
+                derive_proof_id(&ws_proof.offender_id, &ws_proof.fork_point_prev_hash).unwrap();
+            let sig = sign_ed25519(&reporter.signing_key, ws_proof.proof_id.as_bytes());
+            ws_proof.reporter_signature = bs58::encode(sig.to_bytes()).into_string();
+            assert!(
+                wallet.import_proof(ws_proof).is_err(),
+                "whitespace-obfuscated ephemeral offender_id must fail closed"
+            );
+            assert!(
+                wallet
+                    .import_proof(build_structural_proof("anonymous ".to_string(), &reporter))
+                    .is_err(),
+                "non-canonical anonymous offender_id must fail closed"
             );
         }
     }

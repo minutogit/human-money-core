@@ -843,11 +843,27 @@ impl FileVoucherArchive {
         };
 
         if dir_existed {
+            // Fail closed before sealing or writing if an existing manifest disagrees
+            // with disk contents (content substitution, deletion, or symlinked manifest),
+            // OR if existing records are present without any manifest (possible deletion).
+            let manifest_path = voucher_dir.join(MANIFEST_FILE_NAME);
+            match fs::symlink_metadata(&manifest_path) {
+                Ok(_) => self.sync_manifest(&voucher_dir)?,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    if !Self::collect_record_ids(&voucher_dir)?.is_empty() {
+                        return Err(StorageError::IntegrityViolation(format!(
+                            "Refusing to archive into {}: directory already contains records without a sealed manifest; deletion of records and manifest cannot be ruled out.",
+                            voucher_dir.display()
+                        )));
+                    }
+                }
+                Err(e) => return Err(e.into()),
+            }
+
             let file_path = voucher_dir.join(format!("{}.json", &last_tx.t_id));
             match fs::symlink_metadata(&file_path) {
                 Ok(meta) if meta.file_type().is_file() => {
-                    // Already archived, all good — still verify/sync the sealed manifest.
-                    self.sync_manifest(&voucher_dir)?;
+                    // Already archived and sealed manifest already verified above.
                     return Ok(());
                 }
                 Ok(_) => {
@@ -856,15 +872,6 @@ impl FileVoucherArchive {
                         file_path.display()
                     )));
                 }
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e.into()),
-            }
-
-            // Fail closed before sealing or writing if an existing manifest disagrees
-            // with disk contents (content substitution, deletion, or symlinked manifest).
-            let manifest_path = voucher_dir.join(MANIFEST_FILE_NAME);
-            match fs::symlink_metadata(&manifest_path) {
-                Ok(_) => self.sync_manifest(&voucher_dir)?,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 Err(e) => return Err(e.into()),
             }

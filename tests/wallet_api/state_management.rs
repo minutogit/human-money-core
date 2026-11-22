@@ -197,6 +197,102 @@ fn api_app_service_conflict_api_fails_when_locked() {
     );
 }
 
+#[allow(clippy::too_many_arguments)]
+fn build_test_v4_spend_tx(
+    voucher: &human_money_core::models::voucher::Voucher,
+    sender_identity: &human_money_core::models::profile::UserIdentity,
+    sender_id: &str,
+    sender_holder_key: &crypto::EphemeralKey,
+    recipient_id: &str,
+    t_type: &str,
+    t_time: &str,
+    amount: &str,
+    sender_remaining_amount: Option<String>,
+    recipient_seed: [u8; 32],
+) -> Transaction {
+    let prev_tx = voucher.transactions.last().unwrap();
+    let prev_hash = crypto::get_hash(utils::to_canonical_json(prev_tx).unwrap());
+    let holder_pub_32 = sender_holder_key.verifying_key().to_bytes();
+    let holder_pub = bs58::encode(holder_pub_32).into_string();
+    let ds_tag = crypto::get_ds_tag(&prev_hash, &holder_pub).unwrap();
+    let recipient_ed_pk = crypto::get_pubkey_from_user_id(recipient_id).unwrap();
+    let p_eph = crypto::derive_stealth_ephemeral_point(&recipient_ed_pk, &recipient_seed).unwrap();
+    let receiver_ephemeral_pub_hash = Some(crypto::get_hash(p_eph.compress().as_bytes()));
+    let v_id = human_money_core::services::l2_gateway::calculate_layer2_voucher_id(
+        &voucher.transactions[0],
+    )
+    .unwrap();
+
+    let mut new_tx = Transaction {
+        t_id: String::new(),
+        prev_hash,
+        t_type: t_type.to_string(),
+        t_time: t_time.to_string(),
+        sender_id: Some(sender_id.to_string()),
+        recipient_id: human_money_core::models::voucher::ANONYMOUS_ID.to_string(),
+        amount: amount.to_string(),
+        sender_remaining_amount,
+        receiver_ephemeral_pub_hash,
+        sender_ephemeral_pub: Some(holder_pub),
+        ..Default::default()
+    };
+    new_tx.t_id = crypto::get_hash(utils::to_canonical_json(&new_tx).unwrap());
+
+    let (_, sst_witness) = human_money_core::services::trap_manager::generate_sst_trap(
+        &sender_identity.signing_key,
+        &ds_tag,
+        &holder_pub_32,
+        &new_tx.t_id,
+        "",
+        &sender_holder_key.input_seed().unwrap(),
+    )
+    .unwrap();
+
+    let created_ms = utils::parse_timestamp_ms(t_time).unwrap();
+    let payload = human_money_core::models::voucher::RecipientPayload {
+        sender_permanent_did: sender_id.to_string(),
+        target_prefix: recipient_id.split(':').next().unwrap_or("").to_string(),
+        timestamp: created_ms / 1000,
+        next_key_seed: bs58::encode(recipient_seed).into_string(),
+        trap_k_point: Some(sst_witness.k_trap.clone()),
+        dleq_c: Some(sst_witness.dleq_c.clone()),
+        dleq_s: Some(sst_witness.dleq_s.clone()),
+        input_key_seed: Some(sst_witness.input_seed.clone()),
+        trap_r_sig: Some(sst_witness.r_sig.clone()),
+        trap_s_sig: Some(sst_witness.s_sig.clone()),
+        trap_m_r: Some(sst_witness.m_r.clone()),
+        trap_m_s: Some(sst_witness.m_s.clone()),
+    };
+    let payload_bytes = utils::to_canonical_json(&payload).unwrap();
+    new_tx.privacy_guard = Some(
+        crypto::encrypt_recipient_payload(payload_bytes.as_bytes(), &recipient_ed_pk, recipient_id)
+            .unwrap(),
+    );
+
+    let guard_hash = human_money_core::services::l2_gateway::privacy_guard_commitment(
+        new_tx.privacy_guard.as_deref(),
+    );
+    let id_point = crypto::ed25519_pk_to_curve_point(&sender_identity.public_key).unwrap();
+    new_tx.trap_data = Some(
+        human_money_core::services::trap_manager::shard_from_witness(
+            &sst_witness,
+            &id_point,
+            &ds_tag,
+            &holder_pub_32,
+            &new_tx.t_id,
+            &guard_hash,
+        )
+        .unwrap(),
+    );
+
+    test_utils::resign_transaction_ext(
+        new_tx,
+        &sender_identity.signing_key,
+        &v_id,
+        Some(sender_holder_key),
+    )
+}
+
 /// Test 1.1: Tests reactive double-spend detection via "Earliest Wins" heuristic.
 #[test]
 fn api_wallet_reactive_double_spend_earliest_wins() {
@@ -248,39 +344,25 @@ fn api_wallet_reactive_double_spend_earliest_wins() {
 
     // Create two conflicting transactions from V1
     let prev_tx = voucher_v1.transactions.last().unwrap();
-    let prev_tx_hash = human_money_core::services::crypto::get_hash(
-        human_money_core::services::utils::to_canonical_json(prev_tx).unwrap(),
-    );
     let prev_tx_time = chrono::DateTime::parse_from_rfc3339(&prev_tx.t_time)
         .unwrap()
         .with_timezone(&Utc);
     let time_early = (prev_tx_time + Duration::seconds(10)).to_rfc3339();
     let time_late = (prev_tx_time + Duration::seconds(30)).to_rfc3339();
     let alice_holder_key = test_utils::derive_holder_key(&voucher_v1, &identity_alice.signing_key);
-    let alice_holder_pub = bs58::encode(alice_holder_key.verifying_key().to_bytes()).into_string();
-
-    let v_id = human_money_core::services::l2_gateway::calculate_layer2_voucher_id(
-        &voucher_v1.transactions[0],
-    )
-    .unwrap();
 
     // Bundle Bob (earlier timestamp)
-    let tx_bob_raw = Transaction {
-        prev_hash: prev_tx_hash.clone(),
-        t_type: "transfer".to_string(),
-        t_time: time_early,
-        sender_id: Some(id_alice.clone()),
-        recipient_id: human_money_core::models::voucher::ANONYMOUS_ID.to_string(),
-        amount: "100".to_string(),
-        sender_ephemeral_pub: Some(alice_holder_pub.clone()),
-        ..Default::default()
-    };
-    let tx_bob = test_utils::resign_transaction_with_privacy(
-        tx_bob_raw,
-        &identity_alice.signing_key,
-        &v_id,
-        Some(&alice_holder_key),
+    let tx_bob = build_test_v4_spend_tx(
+        &voucher_v1,
+        &identity_alice,
+        &id_alice,
+        &alice_holder_key,
         &id_david,
+        "transfer",
+        &time_early,
+        "100",
+        None,
+        [0x42u8; 32],
     );
     let mut voucher_bob = voucher_v1.clone();
     voucher_bob.transactions.push(tx_bob);
@@ -289,22 +371,17 @@ fn api_wallet_reactive_double_spend_earliest_wins() {
             .unwrap();
 
     // Bundle Charlie (later timestamp)
-    let tx_charlie_raw = Transaction {
-        prev_hash: prev_tx_hash,
-        t_type: "transfer".to_string(),
-        t_time: time_late,
-        sender_id: Some(id_alice.clone()),
-        recipient_id: human_money_core::models::voucher::ANONYMOUS_ID.to_string(),
-        amount: "100".to_string(),
-        sender_ephemeral_pub: Some(alice_holder_pub),
-        ..Default::default()
-    };
-    let tx_charlie = test_utils::resign_transaction_with_privacy(
-        tx_charlie_raw,
-        &identity_alice.signing_key,
-        &v_id,
-        Some(&alice_holder_key),
+    let tx_charlie = build_test_v4_spend_tx(
+        &voucher_v1,
+        &identity_alice,
+        &id_alice,
+        &alice_holder_key,
         &id_david,
+        "transfer",
+        &time_late,
+        "100",
+        None,
+        [0x43u8; 32],
     );
     let mut voucher_charlie = voucher_v1.clone();
     voucher_charlie.transactions.push(tx_charlie);
@@ -422,54 +499,36 @@ fn api_wallet_reactive_double_spend_identical_timestamps() {
         .unwrap()
         .with_timezone(&Utc);
     let collision_time = (prev_tx_time + Duration::seconds(1)).to_rfc3339();
-    let prev_tx_hash = crypto::get_hash(utils::to_canonical_json(prev_tx).unwrap());
-
     let alice_holder_key = test_utils::derive_holder_key(&voucher_v1, &identity_alice.signing_key);
-    let alice_holder_pub = bs58::encode(alice_holder_key.verifying_key().to_bytes()).into_string();
 
     // Path A: Split transfer 99
-    let tx_a_raw = Transaction {
-        prev_hash: prev_tx_hash.clone(),
-        t_type: "split".to_string(),
-        t_time: collision_time.clone(),
-        sender_id: Some(id_alice.clone()),
-        recipient_id: human_money_core::models::voucher::ANONYMOUS_ID.to_string(),
-        amount: "99.00".to_string(),
-        sender_remaining_amount: Some("1.00".to_string()),
-        sender_ephemeral_pub: Some(alice_holder_pub.clone()),
-        ..Default::default()
-    };
-    let v_id = human_money_core::services::l2_gateway::calculate_layer2_voucher_id(
-        &voucher_v1.transactions[0],
-    )
-    .unwrap();
-    let tx_a = test_utils::resign_transaction_with_privacy(
-        tx_a_raw,
-        &identity_alice.signing_key,
-        &v_id,
-        Some(&alice_holder_key),
+    let tx_a = build_test_v4_spend_tx(
+        &voucher_v1,
+        &identity_alice,
+        &id_alice,
+        &alice_holder_key,
         &id_david,
+        "split",
+        &collision_time,
+        "99.00",
+        Some("1.00".to_string()),
+        [0x44u8; 32],
     );
     let mut voucher_a = voucher_v1.clone();
     voucher_a.transactions.push(tx_a.clone());
 
     // Path B: Full transfer 100
-    let tx_b_raw = Transaction {
-        prev_hash: prev_tx_hash,
-        t_type: "transfer".to_string(),
-        t_time: collision_time,
-        sender_id: Some(id_alice.clone()),
-        recipient_id: human_money_core::models::voucher::ANONYMOUS_ID.to_string(),
-        amount: "100".to_string(),
-        sender_ephemeral_pub: Some(alice_holder_pub),
-        ..Default::default()
-    };
-    let tx_b = test_utils::resign_transaction_with_privacy(
-        tx_b_raw,
-        &identity_alice.signing_key,
-        &v_id,
-        Some(&alice_holder_key),
+    let tx_b = build_test_v4_spend_tx(
+        &voucher_v1,
+        &identity_alice,
+        &id_alice,
+        &alice_holder_key,
         &id_david,
+        "transfer",
+        &collision_time,
+        "100",
+        None,
+        [0x45u8; 32],
     );
     let mut voucher_b = voucher_v1.clone();
     voucher_b.transactions.push(tx_b.clone());

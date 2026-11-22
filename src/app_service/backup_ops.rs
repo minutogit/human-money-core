@@ -57,8 +57,10 @@ fn decode(s: &str) -> Result<Vec<u8>, Error> {
     B64.decode(s)
         .map_err(|_| invalid("Invalid backup encoding"))
 }
-fn decrypt(key: &[u8; 32], bytes: &[u8]) -> Result<Vec<u8>, Error> {
-    crypto::decrypt_data(key, bytes).map_err(|_| StorageError::AuthenticationFailed.into())
+fn decrypt(key: &[u8; 32], bytes: &[u8]) -> Result<zeroize::Zeroizing<Vec<u8>>, Error> {
+    crypto::decrypt_data(key, bytes)
+        .map(zeroize::Zeroizing::new)
+        .map_err(|_| StorageError::AuthenticationFailed.into())
 }
 fn encrypt(key: &[u8; 32], bytes: &[u8]) -> Result<Vec<u8>, Error> {
     crypto::encrypt_data(key, bytes).map_err(|e| Error::Crypto(e.to_string()))
@@ -155,8 +157,16 @@ fn validate(payload: &BackupManifestPayload, key: &[u8; 32]) -> Result<(), Error
     {
         return Err(invalid("Incomplete backup inventory"));
     }
-    if payload.seal_chain_hashes.len() > crate::models::seal::MAX_RECENT_SEAL_HASHES {
-        return Err(invalid("Backup seal chain exceeds maximum length"));
+    if payload.seal_chain.len() > crate::models::seal::MAX_RECENT_SEALS
+        || !WalletSeal::verify_linear_seal_chain(&payload.seal_chain, &payload.seal.payload.user_id)
+        || (!payload.seal_chain.is_empty()
+            && payload
+                .seal_chain
+                .last()
+                .map(|s| (&s.payload, &s.signature))
+                != Some((&payload.seal.payload, &payload.seal.signature)))
+    {
+        return Err(invalid("Invalid backup seal chain"));
     }
     Ok(())
 }
@@ -175,7 +185,7 @@ fn open_with_key(bytes: &[u8], key: &[u8; 32]) -> Result<BackupManifestPayload, 
 fn credentials_key(
     bytes: &[u8],
     credentials: &BackupRestoreCredentials<'_>,
-) -> Result<[u8; 32], Error> {
+) -> Result<zeroize::Zeroizing<[u8; 32]>, Error> {
     if bytes.len() > 4 * 1024 * 1024 {
         return Err(invalid("Backup manifest exceeds size limit"));
     }
@@ -195,7 +205,9 @@ fn credentials_key(
             )?
             .try_into()
             .map_err(|_| invalid("Invalid salt"))?;
-            Ok(derive_key_from_password(password, &salt)?)
+            Ok(zeroize::Zeroizing::new(derive_key_from_password(
+                password, &salt,
+            )?))
         }
         BackupRestoreCredentials::Mnemonic {
             phrase,
@@ -211,7 +223,8 @@ fn credentials_key(
                 String::new(),
                 false,
             )?;
-            let recovery = derive_backup_envelope_key_from_identity(&identity);
+            let recovery =
+                zeroize::Zeroizing::new(derive_backup_envelope_key_from_identity(&identity));
             match header.protection_mode.as_str() {
                 "mnemonic"
                     if header.kdf_salt.is_none()
@@ -219,17 +232,22 @@ fn credentials_key(
                 {
                     Ok(recovery)
                 }
-                "backup_password" => decrypt(
-                    &recovery,
-                    &decode(
-                        header
-                            .mnemonic_wrapped_envelope_key
-                            .as_deref()
-                            .ok_or_else(|| invalid("Missing recovery slot"))?,
-                    )?,
-                )?
-                .try_into()
-                .map_err(|_| invalid("Invalid envelope key")),
+                "backup_password" => {
+                    let unwrapped = decrypt(
+                        &recovery,
+                        &decode(
+                            header
+                                .mnemonic_wrapped_envelope_key
+                                .as_deref()
+                                .ok_or_else(|| invalid("Missing recovery slot"))?,
+                        )?,
+                    )?;
+                    let arr: [u8; 32] = unwrapped
+                        .as_slice()
+                        .try_into()
+                        .map_err(|_| invalid("Invalid envelope key"))?;
+                    Ok(zeroize::Zeroizing::new(arr))
+                }
                 _ => Err(invalid("Invalid protection mode")),
             }
         }
@@ -279,7 +297,7 @@ impl AppService {
             .load_seal(&auth)?
             .ok_or_else(|| invalid("Missing local seal"))?;
         let seal = seal_record.seal;
-        let seal_chain_hashes = seal_record.recent_seal_hashes;
+        let seal_chain = seal_record.recent_seals;
         verify_raw_state(storage, &auth, &seal)?;
         let source_hashes = storage.get_all_item_hashes()?;
         if record.verify(&seal, source_hashes.clone(), &identity.user_id)? != IntegrityReport::Valid
@@ -386,7 +404,7 @@ impl AppService {
             profile_name,
             folder_name,
             seal: seal.clone(),
-            seal_chain_hashes,
+            seal_chain,
             integrity,
             blob_map,
             source_integrity: StorageIntegrityRecord::create_record(identity, &seal, sources)?,
@@ -436,11 +454,11 @@ impl AppService {
                 return Ok(storage
                     .load_seal(&AuthMethod::RecoveryIdentity(identity))?
                     .map(|s| {
-                        WalletSeal::compare_seals_with_history(
+                        WalletSeal::compare_seals_with_chain(
                             &s.seal,
-                            &s.recent_seal_hashes,
+                            &s.recent_seals,
                             &manifest.seal,
-                            &manifest.seal_chain_hashes,
+                            &manifest.seal_chain,
                         )
                     }));
             }
@@ -454,7 +472,7 @@ impl AppService {
         bytes: &[u8],
         credentials: &BackupRestoreCredentials<'_>,
     ) -> Result<BackupInspectionReport, Error> {
-        let key = zeroize::Zeroizing::new(credentials_key(bytes, credentials)?);
+        let key = credentials_key(bytes, credentials)?;
         let manifest = open_with_key(bytes, &key)?;
         let sync_state = self.compare_manifest_against_unlocked_seal(&manifest)?;
         Ok(BackupInspectionReport {
@@ -499,7 +517,7 @@ impl AppService {
         if local_instance_id.is_empty() {
             return Err(invalid("A device instance ID is required"));
         }
-        let key = zeroize::Zeroizing::new(credentials_key(bytes, &credentials)?);
+        let key = credentials_key(bytes, &credentials)?;
         let payload = open_with_key(bytes, &key)?;
         if blobs.len() != payload.blob_map.len() {
             return Err(invalid("Backup blob set does not match manifest"));
@@ -575,7 +593,7 @@ impl AppService {
             )?;
             // Advance beyond the newest locally known epoch when restoring an older copy.
             let mut last_known_seal = payload.seal.clone();
-            let mut last_known_history = payload.seal_chain_hashes.clone();
+            let mut last_known_chain = payload.seal_chain.clone();
             for profile in self.list_profiles()? {
                 if profile.folder_name.is_empty()
                     || !profile
@@ -604,7 +622,7 @@ impl AppService {
                         )
                     {
                         last_known_seal = record.seal;
-                        last_known_history = record.recent_seal_hashes;
+                        last_known_chain = record.recent_seals;
                     }
                 }
             }
@@ -632,10 +650,10 @@ impl AppService {
                 seal: seal.clone(),
                 sync_status: crate::models::seal::SyncStatus::PendingUpload,
                 lock_reason: None,
-                recent_seal_hashes: last_known_history,
+                recent_seals: last_known_chain,
             };
-            restored_seal_record.push_seal_hash(last_known_seal.compute_hash()?);
-            restored_seal_record.push_seal_hash(seal.compute_hash()?);
+            restored_seal_record.push_seal(last_known_seal);
+            restored_seal_record.push_seal(seal.clone());
 
             storage.save_seal(
                 &AuthMethod::Password(new_local_password),

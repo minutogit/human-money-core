@@ -1204,12 +1204,11 @@ impl Voucher {
             let (ephemeral_pk, ephemeral_sk) =
                 crate::services::crypto::generate_ephemeral_x25519_keypair();
             let recipient_x_pk = crate::services::crypto::ed25519_pub_to_x25519(&recipient_ed_pk);
-            let shared_secret =
-                zeroize::Zeroizing::new(crate::services::crypto::perform_diffie_hellman(
-                    ephemeral_sk,
-                    &recipient_x_pk,
-                    recipient_id,
-                )?);
+            let shared_secret = crate::services::crypto::perform_diffie_hellman(
+                ephemeral_sk,
+                &recipient_x_pk,
+                recipient_id,
+            )?;
             let payload_json =
                 zeroize::Zeroizing::new(crate::services::utils::to_canonical_json(&payload)?);
             let encrypted_bytes =
@@ -1411,7 +1410,6 @@ impl Voucher {
                         &id.signing_key,
                         &id.user_id,
                     )
-                    .map(zeroize::Zeroizing::new)
                 && let Ok(payload) =
                     serde_json::from_slice::<RecipientPayload>(&decrypted_payload_bytes)
                 && let Ok(seed_arr) = crate::services::crypto::decode_bs58_fixed::<32>(

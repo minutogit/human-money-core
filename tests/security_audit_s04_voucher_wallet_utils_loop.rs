@@ -44,7 +44,6 @@ use human_money_core::test_utils::{
 };
 use human_money_core::wallet::coin_selection::{rank_vouchers_with_context, score_voucher};
 use human_money_core::wallet::instance::VoucherStatus;
-use human_money_core::wallet::routing_memory::RoutingMemoryStore;
 use human_money_core::wallet::types::{MultiTransferRequest, SourceTransfer};
 use humoco_proto::{
     AnchorAuthority, NominatedBy, ServerEntry, derive_bucket, derive_slot, encode_quarter,
@@ -1401,7 +1400,6 @@ fn s04_f6_coin_selection_excludes_unspendable_vouchers_fixes_boomerang_and_overf
         dec!(10),
         false,
         true,
-        0,
         0.5,
         usize::MAX,
         &std_uuid,
@@ -1606,7 +1604,6 @@ fn s04_f6_coin_selection_excludes_unspendable_vouchers_fixes_boomerang_and_overf
     wallet.add_voucher_instance("v_bad_vu".into(), v_bad_vu, VoucherStatus::Active);
 
     // Ensure NONE of the 7 unspendable vouchers are ranked.
-    let mem = RoutingMemoryStore::new();
     let ranked_none = rank_vouchers_with_context(
         &wallet,
         Some(alice),
@@ -1614,7 +1611,6 @@ fn s04_f6_coin_selection_excludes_unspendable_vouchers_fixes_boomerang_and_overf
         Some(&std_uuid),
         None,
         &bob.user_id,
-        &mem,
         None,
     );
     assert!(
@@ -1746,7 +1742,6 @@ fn s04_f6_coin_selection_excludes_unspendable_vouchers_fixes_boomerang_and_overf
         Some(&std_uuid),
         None,
         &bob.user_id,
-        &mem,
         None,
     );
     assert_eq!(ranked_boom.len(), 1);

@@ -367,13 +367,116 @@ impl WalletSeal {
         Self::compare_seals(self, remote)
     }
 
-    /// Compares two verified seals using bounded linear seal-hash chains so legitimate
-    /// multi-step progress (`gap > 1`) is distinguished from actual divergent forks.
-    pub fn compare_seals_with_history(
+    fn verify_signed_seal_step(prev: &Self, next: &Self, expected_user_id: &str) -> bool {
+        if !matches!(
+            next.verify_integrity(
+                expected_user_id,
+                expected_user_id,
+                &next.payload.instance_id,
+            ),
+            Ok(SealValidationResult::Valid)
+        ) {
+            return false;
+        }
+        if next.payload.epoch == prev.payload.epoch
+            && next.payload.instance_id != prev.payload.instance_id
+        {
+            return false;
+        }
+        Self::compare_seals(prev, next) == SealSyncState::RemoteIsNewer
+    }
+
+    /// Cryptographically verifies a contiguous, signed seal chain connecting `ancestor` to `target`.
+    ///
+    /// Rejects unsigned hashes, tampered/forged intermediate seals, missing steps, and
+    /// same-epoch device mismatches.
+    pub fn verify_signed_chain_links(ancestor: &Self, target: &Self, chain: &[Self]) -> bool {
+        if chain.len() > MAX_RECENT_SEALS {
+            return false;
+        }
+        let expected_user_id = &ancestor.payload.user_id;
+        if target.payload.user_id != *expected_user_id {
+            return false;
+        }
+        if !matches!(
+            ancestor.verify_integrity(
+                expected_user_id,
+                expected_user_id,
+                &ancestor.payload.instance_id,
+            ),
+            Ok(SealValidationResult::Valid)
+        ) || !matches!(
+            target.verify_integrity(
+                expected_user_id,
+                expected_user_id,
+                &target.payload.instance_id,
+            ),
+            Ok(SealValidationResult::Valid)
+        ) {
+            return false;
+        }
+        let Ok(ancestor_hash) = ancestor.compute_hash() else {
+            return false;
+        };
+
+        let start_idx = if let Some(pos) = chain
+            .iter()
+            .position(|s| s.payload == ancestor.payload && s.signature == ancestor.signature)
+        {
+            pos + 1
+        } else if let Some(pos) = chain
+            .iter()
+            .position(|s| s.payload.prev_seal_hash == ancestor_hash)
+        {
+            pos
+        } else {
+            return false;
+        };
+
+        let mut prev = ancestor;
+        for step in &chain[start_idx..] {
+            if !Self::verify_signed_seal_step(prev, step, expected_user_id) {
+                return false;
+            }
+            prev = step;
+            if step.payload == target.payload && step.signature == target.signature {
+                return true;
+            }
+        }
+        Self::verify_signed_seal_step(prev, target, expected_user_id)
+    }
+
+    /// Cryptographically verifies every signed seal and linear link in `chain`.
+    pub fn verify_linear_seal_chain(chain: &[Self], expected_user_id: &str) -> bool {
+        if chain.len() > MAX_RECENT_SEALS {
+            return false;
+        }
+        let Some(first) = chain.first() else {
+            return true;
+        };
+        if !matches!(
+            first.verify_integrity(
+                expected_user_id,
+                expected_user_id,
+                &first.payload.instance_id,
+            ),
+            Ok(SealValidationResult::Valid)
+        ) {
+            return false;
+        }
+        chain
+            .windows(2)
+            .all(|w| Self::verify_signed_seal_step(&w[0], &w[1], expected_user_id))
+    }
+
+    /// Compares two verified seals using signed linear seal chains so legitimate
+    /// multi-step progress (`gap > 1`) is cryptographically proven before accepting
+    /// `LocalIsNewer` or `RemoteIsNewer`; fails closed with `ForkDetected` otherwise.
+    pub fn compare_seals_with_chain(
         local: &Self,
-        local_history: &[String],
+        local_chain: &[Self],
         remote: &Self,
-        remote_history: &[String],
+        remote_chain: &[Self],
     ) -> SealSyncState {
         if local.payload == remote.payload {
             return SealSyncState::Synchronized;
@@ -382,25 +485,13 @@ impl WalletSeal {
         if base != SealSyncState::ForkDetected {
             return base;
         }
-        let Ok(local_hash) = local.compute_hash() else {
-            return SealSyncState::ForkDetected;
-        };
-        let Ok(remote_hash) = remote.compute_hash() else {
-            return SealSyncState::ForkDetected;
-        };
 
         let local_pos = (local.payload.epoch, local.payload.tx_nonce);
         let remote_pos = (remote.payload.epoch, remote.payload.tx_nonce);
-        if local_pos > remote_pos
-            && local_history.last().map(String::as_str) == Some(local_hash.as_str())
-            && local_history.iter().any(|h| h == &remote_hash)
-        {
+        if local_pos > remote_pos && Self::verify_signed_chain_links(remote, local, local_chain) {
             return SealSyncState::LocalIsNewer;
         }
-        if remote_pos > local_pos
-            && remote_history.last().map(String::as_str) == Some(remote_hash.as_str())
-            && remote_history.iter().any(|h| h == &local_hash)
-        {
+        if remote_pos > local_pos && Self::verify_signed_chain_links(local, remote, remote_chain) {
             return SealSyncState::RemoteIsNewer;
         }
         SealSyncState::ForkDetected
@@ -482,8 +573,26 @@ pub enum SealLockReason {
     ForkDetected,
 }
 
-/// Maximum number of recent seal hashes retained in `LocalSealRecord` / backup manifests.
-pub const MAX_RECENT_SEAL_HASHES: usize = 1024;
+impl SealLockReason {
+    /// Maps a persistent seal lock reason to the corresponding public [`crate::Error`].
+    pub fn to_error(&self) -> crate::Error {
+        match self {
+            Self::SupersededByHandover {
+                target_epoch,
+                is_seed_recovery,
+                ..
+            } => crate::Error::WalletSupersededByHandover {
+                target_epoch: *target_epoch,
+                is_seed_recovery: *is_seed_recovery,
+            },
+            Self::ConcurrentCloneDetected { .. } => crate::Error::WalletConcurrentCloneDetected,
+            Self::ForkDetected => crate::Error::WalletLockedDueToFork,
+        }
+    }
+}
+
+/// Maximum number of signed seals retained in `LocalSealRecord` / backup manifests.
+pub const MAX_RECENT_SEALS: usize = 256;
 
 /// The local storage wrapper for disk (storage format).
 ///
@@ -497,8 +606,8 @@ pub struct LocalSealRecord {
     pub sync_status: SyncStatus,
     /// Reason for wallet lockdown if superseded by handover, concurrent clone, or fork.
     pub lock_reason: Option<SealLockReason>,
-    /// Linear history of recent seal hashes (bounded to `MAX_RECENT_SEAL_HASHES`).
-    pub recent_seal_hashes: Vec<String>,
+    /// Linear history of recent signed seals (bounded to `MAX_RECENT_SEALS`).
+    pub recent_seals: Vec<WalletSeal>,
 }
 
 impl LocalSealRecord {
@@ -506,14 +615,14 @@ impl LocalSealRecord {
         self.lock_reason.is_some()
     }
 
-    /// Appends a seal hash while avoiding consecutive duplicates and enforcing `MAX_RECENT_SEAL_HASHES`.
-    pub fn push_seal_hash(&mut self, seal_hash: String) {
-        if self.recent_seal_hashes.last().map(String::as_str) != Some(seal_hash.as_str()) {
-            self.recent_seal_hashes.push(seal_hash);
+    /// Appends a signed `WalletSeal` while avoiding consecutive duplicates and enforcing `MAX_RECENT_SEALS`.
+    pub fn push_seal(&mut self, seal: WalletSeal) {
+        if self.recent_seals.last().map(|s| &s.payload) != Some(&seal.payload) {
+            self.recent_seals.push(seal);
         }
-        if self.recent_seal_hashes.len() > MAX_RECENT_SEAL_HASHES {
-            let excess = self.recent_seal_hashes.len() - MAX_RECENT_SEAL_HASHES;
-            self.recent_seal_hashes.drain(0..excess);
+        if self.recent_seals.len() > MAX_RECENT_SEALS {
+            let excess = self.recent_seals.len() - MAX_RECENT_SEALS;
+            self.recent_seals.drain(0..excess);
         }
     }
 }
@@ -911,21 +1020,21 @@ mod tests {
     }
 
     #[test]
-    fn test_compare_seals_with_history_multistep_fork_and_cross_epoch() {
+    fn test_compare_seals_with_chain_multistep_fork_and_cross_epoch() {
         let identity = test_identity();
         let instance_id = "device_a";
 
         let s0 =
             WalletSeal::create_initial(&identity.user_id, &identity, &get_hash("s0"), instance_id)
                 .unwrap();
-        let mut hist = vec![s0.compute_hash().unwrap()];
+        let mut chain = vec![s0.clone()];
         let mut cur = s0.clone();
         let mut s2 = s0.clone();
         for i in 1..=5 {
             cur = cur
                 .update(&identity, &get_hash(format!("s{i}")), instance_id)
                 .unwrap();
-            hist.push(cur.compute_hash().unwrap());
+            chain.push(cur.clone());
             if i == 2 {
                 s2 = cur.clone();
             }
@@ -933,12 +1042,29 @@ mod tests {
         let s5 = cur;
 
         assert_eq!(
-            WalletSeal::compare_seals_with_history(&s5, &hist, &s0, &hist[..1]),
+            WalletSeal::compare_seals_with_chain(&s5, &chain, &s0, &chain[..1]),
             SealSyncState::LocalIsNewer
         );
         assert_eq!(
-            WalletSeal::compare_seals_with_history(&s0, &hist[..1], &s5, &hist),
+            WalletSeal::compare_seals_with_chain(&s0, &chain[..1], &s5, &chain),
             SealSyncState::RemoteIsNewer
+        );
+        // Works even if ancestor `s0` aged out of the bounded chain buffer (`chain[1..]` starts at `s1`).
+        assert_eq!(
+            WalletSeal::compare_seals_with_chain(&s0, &chain[..1], &s5, &chain[1..]),
+            SealSyncState::RemoteIsNewer
+        );
+
+        // Tampered intermediate signature or spliced skipped link MUST fail closed to ForkDetected.
+        let mut tampered_chain = chain.clone();
+        tampered_chain[2].signature = "bad-sig".to_string();
+        assert_eq!(
+            WalletSeal::compare_seals_with_chain(&s0, &chain[..1], &s5, &tampered_chain),
+            SealSyncState::ForkDetected
+        );
+        assert_eq!(
+            WalletSeal::compare_seals_with_chain(&s0, &chain[..1], &s5, &[s0.clone(), s5.clone()]),
+            SealSyncState::ForkDetected
         );
 
         // Divergent branches starting from s1: 2a->3a vs 2b->3b
@@ -947,30 +1073,20 @@ mod tests {
         let s3a = s2a
             .update(&identity, &get_hash("s3a"), instance_id)
             .unwrap();
-        let hist_a = vec![
-            s0.compute_hash().unwrap(),
-            s1.compute_hash().unwrap(),
-            s2a.compute_hash().unwrap(),
-            s3a.compute_hash().unwrap(),
-        ];
+        let chain_a = vec![s0.clone(), s1.clone(), s2a.clone(), s3a.clone()];
 
         let s2b = s1.update(&identity, &get_hash("s2b"), instance_id).unwrap();
         let s3b = s2b
             .update(&identity, &get_hash("s3b"), instance_id)
             .unwrap();
-        let hist_b = vec![
-            s0.compute_hash().unwrap(),
-            s1.compute_hash().unwrap(),
-            s2b.compute_hash().unwrap(),
-            s3b.compute_hash().unwrap(),
-        ];
+        let chain_b = vec![s0.clone(), s1.clone(), s2b.clone(), s3b.clone()];
         assert_eq!(
-            WalletSeal::compare_seals_with_history(&s3a, &hist_a, &s3b, &hist_b),
+            WalletSeal::compare_seals_with_chain(&s3a, &chain_a, &s3b, &chain_b),
             SealSyncState::ForkDetected
         );
         // Same-branch history length mismatch (s3b is newer nonce than s2a) must still detect fork
         assert_eq!(
-            WalletSeal::compare_seals_with_history(&s2a, &hist_a[..3], &s3b, &hist_b),
+            WalletSeal::compare_seals_with_chain(&s2a, &chain_a[..3], &s3b, &chain_b),
             SealSyncState::ForkDetected
         );
 
@@ -983,27 +1099,27 @@ mod tests {
             "device_b",
         )
         .unwrap();
-        let mut hist_e1 = hist[..3].to_vec();
-        hist_e1.push(e1_0.compute_hash().unwrap());
+        let mut chain_e1 = chain[..3].to_vec();
+        chain_e1.push(e1_0.clone());
         let mut cur_e1 = e1_0;
         for i in 1..=3 {
             cur_e1 = cur_e1
                 .update(&identity, &get_hash(format!("e1_{i}")), "device_b")
                 .unwrap();
-            hist_e1.push(cur_e1.compute_hash().unwrap());
+            chain_e1.push(cur_e1.clone());
         }
         assert_eq!(
-            WalletSeal::compare_seals_with_history(&s2, &hist[..3], &cur_e1, &hist_e1),
+            WalletSeal::compare_seals_with_chain(&s2, &chain[..3], &cur_e1, &chain_e1),
             SealSyncState::RemoteIsNewer
         );
         // Divergent e0:3 branch vs e1:3 must detect fork
         let s3_orig = s2
             .update(&identity, &get_hash("s3_orig"), instance_id)
             .unwrap();
-        let mut hist_s3_orig = hist[..3].to_vec();
-        hist_s3_orig.push(s3_orig.compute_hash().unwrap());
+        let mut chain_s3_orig = chain[..3].to_vec();
+        chain_s3_orig.push(s3_orig.clone());
         assert_eq!(
-            WalletSeal::compare_seals_with_history(&s3_orig, &hist_s3_orig, &cur_e1, &hist_e1),
+            WalletSeal::compare_seals_with_chain(&s3_orig, &chain_s3_orig, &cur_e1, &chain_e1),
             SealSyncState::ForkDetected
         );
     }

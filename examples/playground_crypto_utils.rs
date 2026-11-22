@@ -69,8 +69,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let alice_shared = perform_diffie_hellman(alice_dh_priv, &bob_dh_pub, recipient_id)?;
     let bob_shared = perform_diffie_hellman(bob_dh_priv, &alice_dh_pub, recipient_id)?;
 
-    println!("Alice's shared secret: {}", hex::encode(alice_shared));
-    println!("Bob's shared secret: {}", hex::encode(bob_shared));
+    println!("Alice's shared secret: {}", hex::encode(*alice_shared));
+    println!("Bob's shared secret: {}", hex::encode(*bob_shared));
 
     // Verify that shared secrets match
     assert_eq!(alice_shared, bob_shared);

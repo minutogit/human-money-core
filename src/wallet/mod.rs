@@ -12,7 +12,6 @@ pub mod instance;
 mod lifecycle;
 mod queries;
 pub mod reconciliation;
-pub mod routing_memory;
 mod transactions;
 pub mod types;
 
@@ -53,8 +52,6 @@ pub struct Wallet {
     pub proof_store: ProofStore,
     /// Active gossip state for 30/70 KISS-Gossip protocol.
     pub active_gossip: ActiveGossipState,
-    /// Intelligent Layer-1 routing memory (corridor reinforcement, lazy decay, LRU).
-    pub routing_memory: crate::wallet::routing_memory::RoutingMemoryStore,
     /// Unique ID of the local device for clone protection.
     pub local_instance_id: String,
     /// In-RAM events that have not yet been persistently flushed to disk.
