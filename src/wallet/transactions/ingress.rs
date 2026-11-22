@@ -1,7 +1,7 @@
 use super::sanitize_display_name;
 use crate::archive::FileVoucherArchive;
 use crate::error::{ValidationError, VoucherCoreError};
-use crate::models::profile::{TransactionDirection, UserIdentity};
+use crate::models::profile::{TransactionBundle, TransactionDirection, UserIdentity};
 use crate::models::secure_container::{PayloadType, SecureContainer};
 use crate::models::voucher_standard_definition::VoucherStandardDefinition;
 use crate::services::voucher_validation::{StandardRegistry, ValidationPipeline};
@@ -10,6 +10,14 @@ use crate::wallet::Wallet;
 use crate::wallet::instance::VoucherStatus;
 use crate::wallet::types::ProcessBundleResult;
 use std::collections::HashMap;
+
+struct StagedBundleL2Sidecars {
+    causal_outputs: std::collections::BTreeMap<String, humoco_proto::CausalOutputProof>,
+    manifests: std::collections::BTreeMap<String, crate::models::layer2_api::AnchorManifest>,
+    tickets: std::collections::BTreeMap<String, Vec<humoco_proto::GenesisTicket>>,
+    rms: std::collections::BTreeMap<String, String>,
+    qcs: std::collections::BTreeMap<String, Vec<humoco_proto::QuorumCertificate>>,
+}
 
 impl Wallet {
     /// Processes a serialized `SecureContainer` containing a `TransactionBundle`.
@@ -110,68 +118,47 @@ impl Wallet {
         )
     }
 
-    /// Registry-aware inner that performs a single `open_and_verify_bundle`
-    /// and delegates to [`ValidationPipeline::validate_incoming_bundle`] for the
-    /// 4-step linearized validation (reusing the decrypted bundle).
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn process_bundle_with_registry_inner(
+    fn handle_detached_signature_ingress(
         &mut self,
         identity: &UserIdentity,
         container_bytes: &[u8],
-        archive: Option<&FileVoucherArchive>,
         registry: &StandardRegistry,
-        epoch_start_time: Option<&str>,
-        epoch: u32,
-        force_accept: bool,
     ) -> Result<ProcessBundleResult, VoucherCoreError> {
-        if container_bytes.len() > bundle_processor::MAX_CONTAINER_BYTES {
-            return Err(VoucherCoreError::Validation(
-                ValidationError::InvalidTransaction(format!(
-                    "Container exceeds maximum allowed size ({} > {} bytes)",
-                    container_bytes.len(),
-                    bundle_processor::MAX_CONTAINER_BYTES
-                )),
-            ));
+        let updated_instance_id =
+            self.process_and_attach_signature(identity, container_bytes, None)?;
+        let instance = self
+            .voucher_store
+            .vouchers
+            .get(&updated_instance_id)
+            .ok_or_else(|| VoucherCoreError::VoucherNotFound(updated_instance_id.clone()))?;
+        let previous_status = instance.status.clone();
+        let standard_uuid = instance.voucher.voucher_standard.uuid.clone();
+        let standard_def = registry.get(&standard_uuid).ok_or_else(|| {
+            crate::Error::Wallet(crate::error::WalletError::StandardNotFound {
+                uuid: standard_uuid,
+            })
+        })?;
+
+        let validation_result =
+            crate::services::voucher_validation::validate_voucher_against_standard(
+                &instance.voucher,
+                standard_def,
+            );
+        let final_status =
+            Self::classify_detached_signature_status(&previous_status, validation_result)?;
+
+        self.update_voucher_status(&updated_instance_id, final_status.clone());
+        if matches!(final_status, VoucherStatus::Active) {
+            self.scan_and_rebuild_fingerprints()?;
         }
 
-        // If a signature container is received, handle it as a detached signature
-        if let Ok(deserialized_container) =
-            serde_json::from_slice::<SecureContainer>(container_bytes)
-            && matches!(deserialized_container.c, PayloadType::DetachedSignature)
-        {
-            let updated_instance_id =
-                self.process_and_attach_signature(identity, container_bytes, None)?;
-            let instance = self
-                .voucher_store
-                .vouchers
-                .get(&updated_instance_id)
-                .ok_or_else(|| VoucherCoreError::VoucherNotFound(updated_instance_id.clone()))?;
-            let previous_status = instance.status.clone();
-            let standard_uuid = instance.voucher.voucher_standard.uuid.clone();
-            let standard_def = registry.get(&standard_uuid).ok_or_else(|| {
-                crate::Error::Wallet(crate::error::WalletError::StandardNotFound {
-                    uuid: standard_uuid,
-                })
-            })?;
+        Ok(ProcessBundleResult::default())
+    }
 
-            let validation_result =
-                crate::services::voucher_validation::validate_voucher_against_standard(
-                    &instance.voucher,
-                    standard_def,
-                );
-            let final_status =
-                Self::classify_detached_signature_status(&previous_status, validation_result)?;
-
-            self.update_voucher_status(&updated_instance_id, final_status.clone());
-            if matches!(final_status, VoucherStatus::Active) {
-                self.scan_and_rebuild_fingerprints()?;
-            }
-
-            return Ok(ProcessBundleResult::default());
-        }
-
-        let mut bundle = bundle_processor::open_and_verify_bundle(identity, container_bytes)?;
-
+    fn stage_validated_l2_sidecars(
+        &self,
+        bundle: &TransactionBundle,
+    ) -> Result<StagedBundleL2Sidecars, VoucherCoreError> {
         // Sidecars are optional for legacy offline deeds. Supplied sidecars
         // must match the actual immutable L1 transaction, not just an owner claim.
         let tx_count: usize = bundle.vouchers.iter().map(|v| v.transactions.len()).sum();
@@ -210,21 +197,13 @@ impl Wallet {
             ));
         }
         // Validate L2 sidecars in local staging BEFORE any mutation of `self.profile`.
-        let staged_causal_outputs = bundle.causal_outputs.clone();
-        let mut staged_manifests: std::collections::BTreeMap<
-            String,
-            crate::models::layer2_api::AnchorManifest,
-        > = std::collections::BTreeMap::new();
-        let mut staged_tickets: std::collections::BTreeMap<
-            String,
-            Vec<humoco_proto::GenesisTicket>,
-        > = std::collections::BTreeMap::new();
-        let mut staged_rms: std::collections::BTreeMap<String, String> =
+        let causal_outputs = bundle.causal_outputs.clone();
+        let mut manifests = std::collections::BTreeMap::new();
+        let mut tickets: std::collections::BTreeMap<String, Vec<humoco_proto::GenesisTicket>> =
             std::collections::BTreeMap::new();
-        let mut staged_qcs: std::collections::BTreeMap<
-            String,
-            Vec<humoco_proto::QuorumCertificate>,
-        > = std::collections::BTreeMap::new();
+        let mut rms = std::collections::BTreeMap::new();
+        let mut qcs: std::collections::BTreeMap<String, Vec<humoco_proto::QuorumCertificate>> =
+            std::collections::BTreeMap::new();
 
         for (anchor_key, manifest) in &bundle.anchor_manifests {
             let expected_anchor = manifest.effective_anchor_id().map_err(|e| {
@@ -262,7 +241,7 @@ impl Wallet {
                 .map(|existing| manifest.revision > existing.revision)
                 .unwrap_or(true);
             let effective_manifest = if keep_new {
-                staged_manifests.insert(anchor_hex.clone(), manifest.clone());
+                manifests.insert(anchor_hex.clone(), manifest.clone());
                 manifest
             } else {
                 existing_manifest.unwrap_or(manifest)
@@ -283,7 +262,7 @@ impl Wallet {
                 .cloned()
                 .collect();
             if !valid_tickets.is_empty() {
-                staged_tickets.insert(anchor_hex, valid_tickets);
+                tickets.insert(anchor_hex, valid_tickets);
             }
 
             for anchored_v in bundle
@@ -292,7 +271,7 @@ impl Wallet {
                 .filter(|v| v.layer2_anchor == Some(expected_anchor))
             {
                 if let Some(init) = anchored_v.transactions.first()
-                    && let Some(rms) = bundle.root_mig_sig_for(&init.t_id)
+                    && let Some(rms_sig) = bundle.root_mig_sig_for(&init.t_id)
                     && let (Ok(slot_ds), Ok(sender_pub)) = (
                         crate::services::crypto::decode_bs58_fixed::<32>(&init.t_id, "init.t_id"),
                         init.sender_ephemeral_pub
@@ -314,9 +293,9 @@ impl Wallet {
                         &root_slot,
                         &sender_pub,
                         &effective_manifest.authority.creator_mig_pub,
-                        &rms,
+                        &rms_sig,
                     ) {
-                        staged_rms.insert(init.t_id.clone(), hex::encode(rms));
+                        rms.insert(init.t_id.clone(), hex::encode(rms_sig));
                     }
                 }
             }
@@ -353,7 +332,7 @@ impl Wallet {
                                         .map(|ds| humoco_proto::derive_slot(&expected_anchor, &ds))
                                 })
                                 .collect();
-                            let entry = staged_qcs.entry(init.t_id.clone()).or_default();
+                            let entry = qcs.entry(init.t_id.clone()).or_default();
                             for qc in &verified_qcs {
                                 if voucher_slots.contains(&qc.slot)
                                     && entry.len()
@@ -371,20 +350,24 @@ impl Wallet {
             }
         }
 
-        // HMSEC-SA06-10: The sender_profile_name is attacker-controlled
-        // display metadata. Sanitize it ONCE at the ingestion point (after
-        // all cryptographic verification) so every downstream consumer —
-        // event feed, bundle metadata history, transfer summary details —
-        // only ever sees a bounded, control-character-free name. This is a
-        // local-storage/display transformation and does not interfere with
-        // the already-completed bundle signature verification.
-        bundle.sender_profile_name = sanitize_display_name(bundle.sender_profile_name);
+        Ok(StagedBundleL2Sidecars {
+            causal_outputs,
+            manifests,
+            tickets,
+            rms,
+            qcs,
+        })
+    }
 
-        // HMSEC-AUDIT-W4-PRIV-701: The notes field is attacker-controlled free-text
-        // metadata. Sanitize and bound it ONCE at network ingestion after cryptographic
-        // verification, before bundle metadata history is persisted.
-        bundle.notes = sanitize_display_name(bundle.notes);
-
+    fn verify_bundle_ingress_gates(
+        &self,
+        bundle: &TransactionBundle,
+        identity: &UserIdentity,
+        registry: &StandardRegistry,
+        epoch_start_time: Option<&str>,
+        epoch: u32,
+        force_accept: bool,
+    ) -> Result<(), VoucherCoreError> {
         // --- LAYER 0: BUNDLE-RECIPIENT CHECK ---
         // Prevents a wallet from accepting a bundle explicitly addressed to another
         // instance (e.g. mobile vs. PC) of the same user (SAI).
@@ -439,7 +422,7 @@ impl Wallet {
         // and the cached registry (no repeated TOML parsing, no repeated standard
         // signature verification per uuid, no second bundle decryption).
         ValidationPipeline::validate_incoming_bundle(
-            &bundle,
+            bundle,
             identity,
             registry,
             epoch_start_time,
@@ -451,16 +434,17 @@ impl Wallet {
         // Rejects a NEW bundle containing vouchers whose latest transaction
         // (fingerprint) is already known. Prevents modified replay attacks.
         self.check_bundle_fingerprints_against_history(&bundle.vouchers)?;
-        // --- END REPLAY PROTECTION ---
+        Ok(())
+    }
 
-        // Commit validated L2 sidecars only after all Layer 0/1/WoT/validation/replay gates pass.
-        self.profile.l2_causal_outputs.extend(staged_causal_outputs);
-        for (anchor_hex, manifest) in staged_manifests {
+    fn commit_staged_l2_sidecars(&mut self, staged: StagedBundleL2Sidecars) {
+        self.profile.l2_causal_outputs.extend(staged.causal_outputs);
+        for (anchor_hex, manifest) in staged.manifests {
             self.profile
                 .l2_anchor_manifests
                 .insert(anchor_hex, manifest);
         }
-        for (anchor_hex, tickets) in staged_tickets {
+        for (anchor_hex, tickets) in staged.tickets {
             let entry = self
                 .profile
                 .l2_genesis_tickets
@@ -475,10 +459,10 @@ impl Wallet {
                 }
             }
         }
-        for (init_t_id, sig_hex) in staged_rms {
+        for (init_t_id, sig_hex) in staged.rms {
             self.profile.l2_root_mig_sigs.insert(init_t_id, sig_hex);
         }
-        for (init_t_id, qcs) in staged_qcs {
+        for (init_t_id, qcs) in staged.qcs {
             let entry = self
                 .profile
                 .l2_quorum_certificates
@@ -494,27 +478,31 @@ impl Wallet {
                 }
             }
         }
+    }
 
-        // Take ownership of gossip data without cloning (streamlining).
-        let forwarded_fingerprints = std::mem::take(&mut bundle.forwarded_fingerprints);
-        let quarantine_pairs = std::mem::take(&mut bundle.quarantine_pairs);
-        let received_vouchers = bundle.vouchers.clone();
-        // Capture sender metadata before consuming `bundle.vouchers` via `into_iter()`.
-        let bundle_sender_id = bundle.sender_id.clone();
-        let bundle_sender_profile_name = bundle.sender_profile_name.clone();
-
-        // Initialize the new result structures
+    fn ingest_bundle_vouchers_and_emit_received(
+        &mut self,
+        vouchers: Vec<crate::models::voucher::Voucher>,
+        bundle_sender_id: &str,
+        bundle_sender_profile_name: &Option<String>,
+        identity: &UserIdentity,
+        registry: &StandardRegistry,
+    ) -> Result<
+        (
+            super::types::TransferSummary,
+            Vec<String>,
+            Vec<super::types::InvolvedVoucherInfo>,
+        ),
+        VoucherCoreError,
+    > {
         let mut transfer_summary = super::types::TransferSummary::default();
         let mut involved_vouchers = Vec::new();
         let mut involved_vouchers_details = Vec::new();
 
-        // Header must be created before consuming `bundle.vouchers` (into_iter moves the vec).
-        let header = bundle.to_header(TransactionDirection::Received);
-
         // --- INGESTION PASS (Phase 2) ---
         // Consumes the bundle's vouchers exactly once via `into_iter()`, adding them
         // to the store and building the transfer summary. Uses cached standards.
-        for voucher in bundle.vouchers.into_iter() {
+        for voucher in vouchers.into_iter() {
             // CORRECTION: The `retain` logic was removed. It was the cause of
             // failed double-spend detection, as it incorrectly removed one of the two
             // conflicting voucher instances.
@@ -575,7 +563,7 @@ impl Wallet {
                     voucher.non_redeemable_test_voucher,
                 ),
                 counterparty_id: Self::extract_sender_from_transaction(last_tx, identity)
-                    .or_else(|| Some(bundle_sender_id.clone())),
+                    .or_else(|| Some(bundle_sender_id.to_string())),
                 counterparty_name: bundle_sender_profile_name.clone(),
             });
         }
@@ -597,7 +585,7 @@ impl Wallet {
                 counterparty_id: info
                     .counterparty_id
                     .clone()
-                    .or_else(|| Some(bundle_sender_id.clone())),
+                    .or_else(|| Some(bundle_sender_id.to_string())),
                 counterparty_name: info.counterparty_name.clone(),
             };
             self.emit_event(
@@ -608,20 +596,19 @@ impl Wallet {
             );
         }
 
-        self.bundle_meta_store.insert(header.clone());
+        Ok((
+            transfer_summary,
+            involved_vouchers,
+            involved_vouchers_details,
+        ))
+    }
 
-        // NEW: Process all received fingerprints (active and implicit)
-        self.process_received_fingerprints(
-            &header,
-            &received_vouchers,
-            &forwarded_fingerprints,
-            &quarantine_pairs,
-        )?;
-
-        // Fingerprint stores are rebuilt from the VoucherStore on every change.
-        // IMPORTANT: Use the Wallet method that preserves history.
-        self.scan_and_rebuild_fingerprints()?;
-
+    fn run_ingress_conflict_detection_and_quarantine(
+        &mut self,
+        identity: &UserIdentity,
+        archive: Option<&FileVoucherArchive>,
+        involved_vouchers: &[String],
+    ) -> Result<crate::wallet::DoubleSpendCheckResult, VoucherCoreError> {
         let check_result = conflict_manager::check_for_double_spend(
             &self.own_fingerprints,
             &self.known_fingerprints,
@@ -673,7 +660,7 @@ impl Wallet {
         // conflict detection & quarantine have run, so double-spent `redeem`/`claim` items
         // stay `Quarantined` while valid re-spendable creator returns (`t_type == "transfer"`)
         // remain `Active`.
-        for local_id in &involved_vouchers {
+        for local_id in involved_vouchers {
             if let Some(inst) = self.voucher_store.vouchers.get(local_id)
                 && matches!(inst.status, VoucherStatus::Active)
                 && inst
@@ -695,6 +682,98 @@ impl Wallet {
                 bff_data,
             );
         }
+
+        Ok(check_result)
+    }
+
+    /// Registry-aware inner that performs a single `open_and_verify_bundle`
+    /// and delegates to [`ValidationPipeline::validate_incoming_bundle`] for the
+    /// 4-step linearized validation (reusing the decrypted bundle).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn process_bundle_with_registry_inner(
+        &mut self,
+        identity: &UserIdentity,
+        container_bytes: &[u8],
+        archive: Option<&FileVoucherArchive>,
+        registry: &StandardRegistry,
+        epoch_start_time: Option<&str>,
+        epoch: u32,
+        force_accept: bool,
+    ) -> Result<ProcessBundleResult, VoucherCoreError> {
+        if container_bytes.len() > bundle_processor::MAX_CONTAINER_BYTES {
+            return Err(VoucherCoreError::Validation(
+                ValidationError::InvalidTransaction(format!(
+                    "Container exceeds maximum allowed size ({} > {} bytes)",
+                    container_bytes.len(),
+                    bundle_processor::MAX_CONTAINER_BYTES
+                )),
+            ));
+        }
+
+        // If a signature container is received, handle it as a detached signature
+        if let Ok(deserialized_container) =
+            serde_json::from_slice::<SecureContainer>(container_bytes)
+            && matches!(deserialized_container.c, PayloadType::DetachedSignature)
+        {
+            return self.handle_detached_signature_ingress(identity, container_bytes, registry);
+        }
+
+        let mut bundle = bundle_processor::open_and_verify_bundle(identity, container_bytes)?;
+        let staged_sidecars = self.stage_validated_l2_sidecars(&bundle)?;
+
+        // HMSEC-SA06-10 / HMSEC-AUDIT-W4-PRIV-701: Sanitize attacker-controlled
+        // display metadata once at ingestion after bundle signature verification.
+        bundle.sender_profile_name = sanitize_display_name(bundle.sender_profile_name);
+        bundle.notes = sanitize_display_name(bundle.notes);
+
+        self.verify_bundle_ingress_gates(
+            &bundle,
+            identity,
+            registry,
+            epoch_start_time,
+            epoch,
+            force_accept,
+        )?;
+
+        // Commit validated L2 sidecars only after all Layer 0/1/WoT/validation/replay gates pass.
+        self.commit_staged_l2_sidecars(staged_sidecars);
+
+        // Take ownership of gossip data and capture metadata before consuming `bundle.vouchers`.
+        let forwarded_fingerprints = std::mem::take(&mut bundle.forwarded_fingerprints);
+        let quarantine_pairs = std::mem::take(&mut bundle.quarantine_pairs);
+        let received_vouchers = bundle.vouchers.clone();
+        let bundle_sender_id = bundle.sender_id.clone();
+        let bundle_sender_profile_name = bundle.sender_profile_name.clone();
+        let header = bundle.to_header(TransactionDirection::Received);
+
+        let (transfer_summary, involved_vouchers, involved_vouchers_details) = self
+            .ingest_bundle_vouchers_and_emit_received(
+                bundle.vouchers,
+                &bundle_sender_id,
+                &bundle_sender_profile_name,
+                identity,
+                registry,
+            )?;
+
+        self.bundle_meta_store.insert(header.clone());
+
+        // NEW: Process all received fingerprints (active and implicit)
+        self.process_received_fingerprints(
+            &header,
+            &received_vouchers,
+            &forwarded_fingerprints,
+            &quarantine_pairs,
+        )?;
+
+        // Fingerprint stores are rebuilt from the VoucherStore on every change.
+        // IMPORTANT: Use the Wallet method that preserves history.
+        self.scan_and_rebuild_fingerprints()?;
+
+        let check_result = self.run_ingress_conflict_detection_and_quarantine(
+            identity,
+            archive,
+            &involved_vouchers,
+        )?;
 
         Ok(ProcessBundleResult {
             header,
