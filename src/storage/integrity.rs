@@ -49,10 +49,11 @@ pub(crate) fn get_item_hash(storage: &FileStorage, name: &str) -> Result<String,
     validate_item_name(name)?;
 
     let path = storage.user_storage_path.join(name);
-    if !path.exists() {
-        return Err(StorageError::NotFound);
-    }
-    let bytes = fs::read(path)?;
+    let bytes = crate::storage::file_storage::read_file_bounded_if_exists(
+        &path,
+        crate::storage::file_storage::MAX_STORAGE_FILE_BYTES,
+    )?
+    .ok_or(StorageError::NotFound)?;
     Ok(crypto::get_hash(&bytes))
 }
 
@@ -73,8 +74,8 @@ pub(crate) fn get_all_item_hashes(
         let file_name = entry.file_name();
         let name_str = file_name.to_string_lossy();
 
-        // Ignore directories
-        if entry.file_type().map_err(StorageError::from)?.is_dir() {
+        // Ignore non-regular files (directories, symlinks, etc.)
+        if !entry.file_type().map_err(StorageError::from)?.is_file() {
             continue;
         }
 

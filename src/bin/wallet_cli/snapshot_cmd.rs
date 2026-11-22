@@ -174,23 +174,12 @@ pub fn save_snapshot_internal(
     let target_snapshot_dir = snapshots_base.join(tag);
     let target_meta_path = snapshots_base.join(format!("{tag}_meta.json"));
 
-    if target_snapshot_dir.exists() {
-        if !overwrite {
-            bail!(
-                "Snapshot '{}' already exists for profile '{}'. Pass `--overwrite` to replace it.",
-                tag,
-                profile.profile_name
-            );
-        }
-        fs::remove_dir_all(&target_snapshot_dir).with_context(|| {
-            format!(
-                "Failed to remove old snapshot dir '{}'",
-                target_snapshot_dir.display()
-            )
-        })?;
-        if target_meta_path.exists() {
-            let _ = fs::remove_file(&target_meta_path);
-        }
+    if target_snapshot_dir.exists() && !overwrite {
+        bail!(
+            "Snapshot '{}' already exists for profile '{}'. Pass `--overwrite` to replace it.",
+            tag,
+            profile.profile_name
+        );
     }
 
     fs::create_dir_all(&snapshots_base).with_context(|| {
@@ -212,6 +201,18 @@ pub fn save_snapshot_internal(
             let _ = fs::remove_dir_all(&staging_dir);
         }
         return Err(err).context("Failed to copy profile files into snapshot staging area");
+    }
+
+    if target_snapshot_dir.exists() {
+        fs::remove_dir_all(&target_snapshot_dir).with_context(|| {
+            format!(
+                "Failed to remove old snapshot dir '{}'",
+                target_snapshot_dir.display()
+            )
+        })?;
+        if target_meta_path.exists() {
+            let _ = fs::remove_file(&target_meta_path);
+        }
     }
 
     if let Err(err) = fs::rename(&staging_dir, &target_snapshot_dir) {

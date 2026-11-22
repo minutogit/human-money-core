@@ -59,13 +59,12 @@ fn sync_server_bin() -> PathBuf {
 }
 
 fn allocate_local_port() -> u16 {
-    // Disjoint range from e2e_a9_sync_locks (24_000..32_000) so integration suites run safely in parallel.
-    static NEXT_PORT: AtomicU16 = AtomicU16::new(32_000);
+    // Disjoint range from e2e_a9_sync_locks (24_000..32_000), partitioned by PID for nextest.
+    static NEXT_PORT: AtomicU16 = AtomicU16::new(0);
+    let pid_offset = ((std::process::id() as u16) % 400) * 20;
     for _ in 0..8_000 {
-        let port = NEXT_PORT.fetch_add(1, Ordering::Relaxed);
-        if port >= 40_000 {
-            continue;
-        }
+        let idx = NEXT_PORT.fetch_add(1, Ordering::Relaxed);
+        let port = 32_000 + ((pid_offset + idx) % 8_000);
         if TcpListener::bind(("127.0.0.1", port)).is_ok() {
             return port;
         }

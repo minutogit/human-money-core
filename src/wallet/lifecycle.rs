@@ -147,8 +147,8 @@ impl Wallet {
         let (profile, voucher_store, identity) = storage.load_wallet(auth)?;
 
         if let AuthMethod::Mnemonic(..) = auth {
-            println!(
-                "[Debug Wallet::load] Recovery successful! Decrypted identity with Mnemonic. User ID: {}",
+            log::debug!(
+                "[Wallet::load] Recovery successful! Decrypted identity with Mnemonic. User ID: {}",
                 identity.user_id
             );
         }

@@ -156,6 +156,15 @@ impl DynamicPolicyEngine {
         }
     }
 
+    /// Validates CEL syntax and enforces the static expression length and nesting budgets
+    /// before invoking `cel_interpreter::Program::compile`.
+    pub fn validate_cel_syntax(expression: &str) -> Result<(), PolicyEngineError> {
+        Self::check_expression_budget(expression)?;
+        Program::compile(expression)
+            .map(|_| ())
+            .map_err(|e| PolicyEngineError::CompilationError(e.to_string()))
+    }
+
     /// AUDIT-M03-005 / S03-F1: cheap lexer-accurate static budget scan over the raw
     /// expression string, executed in a single pass BEFORE `Program::compile`.
     /// Bounds expression length, structural bracket nesting, and ternary depth while

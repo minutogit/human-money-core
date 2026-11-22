@@ -111,8 +111,8 @@ impl AppService {
     ) -> Result<Option<CheckoutCompletion>, Error> {
         let bundle_hash = *blake3::hash(bundle_data).as_bytes();
         self.with_unlocked_ref(|wallet, identity, storage| {
-            if let Ok(Some(record)) =
-                storage.load_seal(&crate::storage::AuthMethod::RecoveryIdentity(identity))
+            if let Some(record) =
+                storage.load_seal(&crate::storage::AuthMethod::RecoveryIdentity(identity))?
                 && let Some(reason) = &record.lock_reason
             {
                 match reason {
@@ -401,15 +401,16 @@ impl AppService {
             &context.manifest,
             &bundle.quorum_certificates,
         )?;
+        let batch_start = first_unconfirmed.min(voucher.transactions.len().saturating_sub(1));
         let init_mig_sig = voucher
             .transactions
             .first()
             .and_then(|init| bundle.root_mig_sig_for(&init.t_id));
         let entries = l2_gateway::build_voucher_lock_batch(
             voucher,
-            first_unconfirmed,
+            batch_start,
             &bundle.causal_outputs,
-            if first_unconfirmed == 0 {
+            if batch_start == 0 {
                 init_mig_sig
             } else {
                 None

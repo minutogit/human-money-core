@@ -16,7 +16,7 @@ serde-wasm-bindgen = "0.6"
 serde_json = "1.0.140"
 toml = "0.8.14"
 bs58 = "0.5"
-ed25519-dalek = "2.1.1"
+ed25519-dalek = { version = "2.1.1", features = ["zeroize"] }
 cel-interpreter = "0.10.0"
 getrandom = { version = "0.2", features = ["js"] }
 uuid = { version = "1.8.0", features = ["v4", "serde", "js"] }

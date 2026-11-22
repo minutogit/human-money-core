@@ -1515,7 +1515,7 @@ impl Wallet {
                 &source.amount_to_send,
                 request.use_privacy_mode,
                 Some(request.recipient_id.clone()),
-                request.sender_profile_name.clone(),
+                None,
             )?;
 
             match mode {

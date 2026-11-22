@@ -360,12 +360,43 @@ impl CliContext {
     pub fn resolve_standard(&self, spec: &str, extra_files: &[PathBuf]) -> Result<LoadedStandard> {
         let candidate_path = Path::new(spec);
         if candidate_path.exists() && candidate_path.is_file() {
-            let mut extras = extra_files.to_vec();
-            extras.push(candidate_path.to_path_buf());
-            let all = self.load_standards(&extras)?;
-            if let Some(found) = all.into_iter().find(|s| s.path == candidate_path) {
-                return Ok(found);
-            }
+            let content = fs::read_to_string(candidate_path)
+                .with_context(|| format!("Failed to read '{}'", candidate_path.display()))?;
+            let (def, _hash) = VoucherStandardDefinition::from_toml(&content).with_context(|| {
+                format!(
+                    "Invalid or unsigned explicit standard file '{}'",
+                    candidate_path.display()
+                )
+            })?;
+            let default_validity = def
+                .immutable
+                .issuance
+                .validity_duration_range
+                .first()
+                .cloned()
+                .or_else(|| {
+                    let min_v = &def.immutable.issuance.issuance_minimum_validity_duration;
+                    (!min_v.is_empty()).then(|| min_v.clone())
+                });
+            let min_signatures = def
+                .immutable
+                .issuance
+                .additional_signatures_range
+                .first()
+                .copied()
+                .unwrap_or(0);
+            return Ok(LoadedStandard {
+                uuid: def.immutable.identity.uuid,
+                name: def.immutable.identity.name,
+                abbreviation: def.immutable.identity.abbreviation,
+                unit: def.immutable.blueprint.unit,
+                decimals: def.immutable.features.amount_decimal_places,
+                allow_partial_transfers: def.immutable.features.allow_partial_transfers,
+                default_validity,
+                min_signatures,
+                path: candidate_path.to_path_buf(),
+                toml_content: content,
+            });
         }
 
         let standards = self.load_standards(extra_files)?;

@@ -124,16 +124,21 @@ pub fn sanitize_toml_content(raw: &str) -> String {
     text
 }
 
-/// Safely validates CEL expression without panicking even on malformed antlr tokens.
+/// Safely validates CEL expression without panicking even on malformed antlr tokens,
+/// enforcing the same static length and nesting depth budgets as `DynamicPolicyEngine`.
 pub fn safe_validate_cel(expr: &str) -> Result<(), String> {
     if expr.trim().is_empty() {
         return Err("CEL expression cannot be empty".to_string());
     }
     let expr_owned = expr.to_string();
-    let res = std::panic::catch_unwind(move || cel_interpreter::Program::compile(&expr_owned));
+    let res = std::panic::catch_unwind(move || {
+        human_money_core::services::dynamic_policy_engine::DynamicPolicyEngine::validate_cel_syntax(
+            &expr_owned,
+        )
+    });
     match res {
-        Ok(Ok(_)) => Ok(()),
-        Ok(Err(e)) => Err(format!("CEL syntax error: {}", e)),
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(e)) => Err(format!("CEL syntax error: {:?}", e)),
         Err(_) => {
             Err("CEL syntax error: expression contains invalid tokens or structure".to_string())
         }
@@ -258,9 +263,12 @@ pub fn parse_and_diagnose_standard(raw_input: &str) -> Result<String, JsError> {
         // Sort CEL diagnostics by rule_id for deterministic order
         cel_diagnostics.sort_by(|a, b| a.rule_id.cmp(&b.rule_id));
 
-        // 4. Check Signature if present
+        // 4. Check Signature and invariants if signed
         let is_signed = standard.signature.is_some();
         let (signature_valid, issuer_id) = if standard.signature.is_some() {
+            if let Err(e) = standard.validate_invariants() {
+                errors.push(format!("Invariante verletzt: {}", e));
+            }
             let is_valid = VoucherStandardDefinition::from_toml(&clean_toml).is_ok();
             let id_opt = (!standard.immutable.identity.issuer_id.is_empty())
                 .then(|| standard.immutable.identity.issuer_id.clone());
@@ -410,8 +418,11 @@ pub fn sign_standard(
     let issuer_id = crypto::create_user_id(&public_key, Some(&pref))
         .map_err(|e| JsError::new(&format!("Issuer ID generation error: {}", e)))?;
 
-    // 3. Bind issuer_id inside [immutable.identity] and clear signature block for canonical hash calculation
+    // 3. Bind issuer_id inside [immutable.identity], validate invariants, and clear signature block for canonical hash calculation
     standard.immutable.identity.issuer_id = issuer_id.clone();
+    standard
+        .validate_invariants()
+        .map_err(|e| JsError::new(&format!("Standard invariant error: {}", e)))?;
     standard.signature = None;
 
     // 4. Create canonical JSON representation of entire standard

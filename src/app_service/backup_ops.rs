@@ -294,6 +294,9 @@ impl AppService {
         let mut salt = [0; 16];
         OsRng.fill_bytes(&mut salt);
         if let Some(bytes) = previous_manifest_bytes {
+            if bytes.len() > 4 * 1024 * 1024 {
+                return Err(invalid("Manifest too large"));
+            }
             let old: EncryptedBackupManifest = serde_json::from_slice(bytes)?;
             if old.protection_mode != mode {
                 return Err(invalid("Protection mode changed; start a full backup"));
@@ -357,7 +360,12 @@ impl AppService {
                 );
                 continue;
             }
-            let mut bytes = fs::read(storage.user_storage_path.join(path))?;
+            let item_path = storage.user_storage_path.join(path);
+            let mut bytes = crate::storage::file_storage::read_file_bounded_if_exists(
+                &item_path,
+                crate::storage::file_storage::MAX_STORAGE_FILE_BYTES,
+            )?
+            .ok_or(StorageError::NotFound)?;
             if crypto::get_hash(&bytes) != *source_hash {
                 return Err(invalid("Storage changed during backup"));
             }

@@ -63,6 +63,10 @@ impl Wallet {
                 let current_amount = if matches!(instance.status, VoucherStatus::Archived)
                     || matches!(instance.status, VoucherStatus::Endorsed { .. })
                     || matches!(instance.status, VoucherStatus::Expired)
+                    || voucher
+                        .transactions
+                        .iter()
+                        .any(|tx| tx.t_type == "redeem" || tx.t_type == "claim")
                 {
                     "0".to_string()
                 } else {
@@ -342,6 +346,13 @@ impl Wallet {
         for instance in self.voucher_store.vouchers.values() {
             if matches!(instance.status, VoucherStatus::Active) {
                 let voucher = &instance.voucher;
+                if voucher
+                    .transactions
+                    .iter()
+                    .any(|tx| tx.t_type == "redeem" || tx.t_type == "claim")
+                {
+                    continue;
+                }
                 let amount_str = instance
                     .voucher
                     .transactions
@@ -429,6 +440,13 @@ impl Wallet {
         for instance in self.voucher_store.vouchers.values() {
             if matches!(instance.status, VoucherStatus::Active) {
                 let voucher = &instance.voucher;
+                if voucher
+                    .transactions
+                    .iter()
+                    .any(|tx| tx.t_type == "redeem" || tx.t_type == "claim")
+                {
+                    continue;
+                }
                 let unit = voucher
                     .nominal_value
                     .abbreviation

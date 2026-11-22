@@ -34,17 +34,16 @@ impl AppService {
         pow_base_bits: u32,
         password: Option<&str>,
     ) -> Result<L2SendIntent, Error> {
+        self.require_access_mode(crate::storage::AccessMode::DailyPay, password)?;
         self.with_transactional_mut(password, |wallet, _, _, _| {
-            let result = if let Some(intent) = wallet.profile.l2_send_intents.get(local_id) {
-                Ok(intent.clone())
-            } else {
-                let voucher = wallet
-                    .get_voucher_instance(local_id)
-                    .ok_or_else(|| Error::VoucherNotFound(local_id.into()))
-                    .map(|instance| instance.voucher.clone());
-                voucher.and_then(|v| wallet.stage_l2_send_intent(local_id, &v, pow_base_bits))
-            };
-            match result {
+            if let Some(intent) = wallet.profile.l2_send_intents.get(local_id) {
+                return TransactionOutcome::Abort(intent.clone());
+            }
+            let voucher = wallet
+                .get_voucher_instance(local_id)
+                .ok_or_else(|| Error::VoucherNotFound(local_id.into()))
+                .map(|instance| instance.voucher.clone());
+            match voucher.and_then(|v| wallet.stage_l2_send_intent(local_id, &v, pow_base_bits)) {
                 Ok(intent) => TransactionOutcome::Commit(intent),
                 Err(error) => TransactionOutcome::Rollback(error),
             }
@@ -186,27 +185,75 @@ impl AppService {
             combined.extend(valid_incoming);
 
             if let Some(equiv_proof) = l2_gateway::detect_equivocation(&combined) {
+                let observed_child = bs58::encode(&equiv_proof.receipt_b.child_lock).into_string();
                 let res = IntentTerminalResolution::Conflicted {
                     resolved_at_ms: now_ms,
-                    observed_child: bs58::encode(&equiv_proof.receipt_b.child_lock).into_string(),
+                    observed_child: observed_child.clone(),
                 };
                 if let Some(intent_mut) = wallet.profile.l2_send_intents.get_mut(local_id) {
                     intent_mut.collected_receipts = combined;
                     intent_mut.terminal_resolution = Some(res.clone());
+                }
+                if wallet.voucher_store.vouchers.contains_key(local_id) {
+                    wallet.update_voucher_status(
+                        local_id,
+                        crate::wallet::instance::VoucherStatus::Quarantined {
+                            reason: format!(
+                                "Sync Lock equivocation observed conflicting lock {}",
+                                observed_child
+                            ),
+                        },
+                    );
+                }
+                if let Some(change_id) = &intent_snapshot.created_change_local_id
+                    && wallet.voucher_store.vouchers.contains_key(change_id)
+                {
+                    wallet.update_voucher_status(
+                        change_id,
+                        crate::wallet::instance::VoucherStatus::Quarantined {
+                            reason: "Parent split branch conflicted via Sync Lock equivocation"
+                                .to_string(),
+                        },
+                    );
                 }
                 return TransactionOutcome::Commit((Some(res), Some(equiv_proof)));
             }
 
             if let Some(conf_r) = conflict_receipt {
                 if let Some(comp) = conflicting_entry {
-                    if let Some(inst) = wallet.voucher_store.vouchers.get(local_id).cloned()
-                        && let Some(hop_ds_tag) =
+                    let target_child_b58 = bs58::encode(target_entry.child_lock).into_string();
+                    let inst_opt = wallet
+                        .voucher_store
+                        .vouchers
+                        .get(local_id)
+                        .or_else(|| {
+                            intent_snapshot
+                                .created_change_local_id
+                                .as_deref()
+                                .and_then(|cid| wallet.voucher_store.vouchers.get(cid))
+                        })
+                        .or_else(|| {
+                            wallet.voucher_store.vouchers.values().find(|v| {
+                                v.voucher
+                                    .transactions
+                                    .last()
+                                    .is_some_and(|t| t.t_id == target_child_b58)
+                            })
+                        })
+                        .cloned();
+                    if let Some(inst) = inst_opt {
+                        let Some(hop_ds_tag) =
                             inst.voucher.transactions.iter().rev().find_map(|hop_tx| {
                                 let ds = l2_gateway::derive_challenge_tag_bytes(hop_tx).ok()?;
                                 (derive_slot(&intent_snapshot.anchor_id, &ds) == comp.slot)
                                     .then_some(ds)
                             })
-                        && l2_gateway::verify_competing_entry_and_build_fingerprint(
+                        else {
+                            return TransactionOutcome::Rollback(invalid(
+                                "competing LockEntry slot does not match voucher",
+                            ));
+                        };
+                        if l2_gateway::verify_competing_entry_and_build_fingerprint(
                             &intent_snapshot.anchor_id,
                             &hop_ds_tag,
                             comp,
@@ -215,10 +262,11 @@ impl AppService {
                             pow_base_bits,
                         )
                         .is_err()
-                    {
-                        return TransactionOutcome::Rollback(invalid(
-                            "competing LockEntry failed proof verification",
-                        ));
+                        {
+                            return TransactionOutcome::Rollback(invalid(
+                                "competing LockEntry failed proof verification",
+                            ));
+                        }
                     }
                 }
                 let observed_child = bs58::encode(conf_r.child_lock).into_string();
@@ -255,19 +303,25 @@ impl AppService {
                 return TransactionOutcome::Commit((Some(res), None));
             }
 
-            // Dedup receipts per committee member for target slot.
+            // Dedup receipts per (lock_pub, slot) across all intent slots, tracking target-slot quorum.
+            let intent_slots: HashSet<[u8; 32]> =
+                intent_snapshot.entries.iter().map(|e| e.slot).collect();
             let mut deduped: Vec<LockReceipt> = Vec::new();
-            let mut seen_pubs = HashSet::new();
+            let mut seen_pub_slots = HashSet::new();
+            let mut target_seen_pubs = HashSet::new();
             for r in combined {
                 if r.kind == LockReceiptKind::FirstWrite
-                    && r.slot == target_entry.slot
-                    && seen_pubs.insert(r.lock_pub)
+                    && intent_slots.contains(&r.slot)
+                    && seen_pub_slots.insert((r.lock_pub, r.slot))
                 {
+                    if r.slot == target_entry.slot {
+                        target_seen_pubs.insert(r.lock_pub);
+                    }
                     deduped.push(r);
                 }
             }
 
-            let terminal = if seen_pubs.len() == committee.members.len() {
+            let terminal = if target_seen_pubs.len() == committee.members.len() {
                 Some(IntentTerminalResolution::Confirmed {
                     resolved_at_ms: now_ms,
                 })

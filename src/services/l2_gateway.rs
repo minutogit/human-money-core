@@ -80,6 +80,15 @@ impl HopPlaintextPayload {
         if self.is_genesis && (self.trap_r != [0u8; 32] || self.trap_s != [0u8; 32]) {
             return Err(invalid_l2("genesis hop plaintext must carry zero traps"));
         }
+        if !self.is_genesis && (self.trap_r == [0u8; 32] || self.trap_s == [0u8; 32]) {
+            return Err(invalid_l2("non-genesis hop plaintext must carry non-zero traps"));
+        }
+        if self.privacy_guard_hash == Some([0u8; 32]) {
+            return Err(invalid_l2("privacy_guard_hash cannot be zero when flagged"));
+        }
+        if self.deletable_at_ms == Some(0) {
+            return Err(invalid_l2("deletable_at_ms cannot be zero when Some"));
+        }
         let mut flags: u8 = 0;
         if self.is_genesis {
             flags |= 0x01;
@@ -213,7 +222,8 @@ pub fn calculate_layer2_voucher_id(transaction: &Transaction) -> Result<String, 
     let receiver_hash = transaction
         .receiver_ephemeral_pub_hash
         .as_deref()
-        .and_then(|h| crypto::decode_bs58_fixed::<32>(h, "receiver_hash").ok());
+        .map(|h| crypto::decode_bs58_fixed::<32>(h, "receiver_hash"))
+        .transpose()?;
 
     let mut hasher = Sha256::new();
     hasher.update(t_id);
@@ -798,6 +808,17 @@ pub fn verify_competing_entry_and_build_fingerprint(
     pow_base_bits: u32,
 ) -> Result<TransactionFingerprint, VoucherCoreError> {
     let expected_voucher_id = extract_layer2_voucher_id(local_voucher)?;
+    let matching_hop = local_voucher
+        .transactions
+        .iter()
+        .find(|hop_tx| derive_challenge_tag_bytes(hop_tx).ok().as_ref() == Some(ds_tag))
+        .ok_or_else(|| invalid_l2("competing ds_tag does not match any hop in local voucher"))?;
+    let expected_sender_pub_str = matching_hop
+        .sender_ephemeral_pub
+        .as_deref()
+        .ok_or_else(|| invalid_l2("matching hop missing sender_ephemeral_pub"))?;
+    let expected_sender_pub =
+        crypto::decode_bs58_fixed::<32>(expected_sender_pub_str, "sender_ephemeral_pub")?;
     let genesis_del = local_voucher
         .transactions
         .first()
@@ -808,7 +829,7 @@ pub fn verify_competing_entry_and_build_fingerprint(
         ds_tag,
         &expected_voucher_id,
         creator_mig_pub,
-        None,
+        Some(&expected_sender_pub),
         pow_base_bits,
         genesis_del,
     )?;
@@ -825,7 +846,9 @@ pub fn verify_competing_entry_and_build_fingerprint(
         )
     };
     let deletable_at = if let Some(ms) = pt.deletable_at_ms {
-        chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ms as i64)
+        i64::try_from(ms)
+            .ok()
+            .and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis)
             .map(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
             .unwrap_or_else(|| local_voucher.valid_until.clone())
     } else {
@@ -977,7 +1000,14 @@ pub fn evaluate_bundle_checkout(
 
     let bound_receipts: Vec<LockReceipt> = receipts
         .iter()
-        .filter(|r| r.recipient_nonce == *expected_recipient_nonce)
+        .filter(|r| {
+            r.recipient_nonce == *expected_recipient_nonce
+                && committee.contains(&r.lock_pub)
+                && r.slot == *target_slot
+                && r.bucket == derive_bucket(&anchor_id, &r.lock_pub)
+                && r.write_seq > 0
+                && r.retain_until_quarter == manifest.retain_until_quarter
+        })
         .cloned()
         .collect();
 

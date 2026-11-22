@@ -191,6 +191,7 @@ impl AppService {
         }
 
         let mut storage = FileStorage::new(profile_path);
+        let mut create_guard = crate::storage::WalletLockGuard::new(&storage)?;
 
         let (mut wallet, identity) = Wallet::new_from_mnemonic(
             mnemonic,
@@ -235,6 +236,9 @@ impl AppService {
 
         // Acquire lock
         storage.lock()?;
+        create_guard.keep_session_lock();
+        storage.adopt_session_lock();
+        drop(create_guard);
 
         // Add the new profile to the index file
         profiles.push(ProfileInfo {
@@ -294,13 +298,16 @@ impl AppService {
         let mut login_guard = crate::storage::WalletLockGuard::new(&storage)?;
         storage.recover_wallet_transaction(&AuthMethod::Password(password))?;
 
+        let (mut wallet, identity) = Wallet::load(
+            &storage,
+            &AuthMethod::Password(password),
+            local_instance_id.clone(),
+        )
+        .map_err(|e| Error::Crypto(format!("Login failed (check password): {}", e)))?;
+
         // --- WALLET SEAL: Load seal and verify RAW state hash ---
         Self::verify_seal_on_login(&storage, password, &local_instance_id)?;
         // --- WALLET SEAL: Pre-Check END ---
-
-        let (mut wallet, identity) =
-            Wallet::load(&storage, &AuthMethod::Password(password), local_instance_id)
-                .map_err(|e| Error::Crypto(format!("Login failed (check password): {}", e)))?;
 
         // --- EVENT FLUSH ---
         if !wallet.pending_events.is_empty() {
@@ -341,7 +348,7 @@ impl AppService {
                         && let Ok(ir) =
                             StorageIntegrityRecord::create_record(&identity, &s, new_hashes)
                     {
-                        let _ = storage.save_integrity(&ir);
+                        storage.save_integrity(&ir)?;
                     }
                 }
             } else {
@@ -714,10 +721,11 @@ impl AppService {
         let auth = AuthMethod::Secondary(secondary_secret);
         storage.recover_wallet_transaction(&auth)?;
 
-        Self::verify_seal_on_login_with_auth(&storage, &auth, &local_instance_id)?;
+        let (mut wallet, identity) =
+            Wallet::load(&storage, &auth, local_instance_id.clone())
+                .map_err(|e| Error::Crypto(format!("Secondary login failed: {}", e)))?;
 
-        let (mut wallet, identity) = Wallet::load(&storage, &auth, local_instance_id)
-            .map_err(|e| Error::Crypto(format!("Secondary login failed: {}", e)))?;
+        Self::verify_seal_on_login_with_auth(&storage, &auth, &local_instance_id)?;
 
         let scope = storage.load_secondary_scope(&auth, &identity.user_id)?;
         let granted_mode = AccessMode::from(scope);
@@ -756,7 +764,7 @@ impl AppService {
                         && let Ok(ir) =
                             StorageIntegrityRecord::create_record(&identity, &s, new_hashes)
                     {
-                        let _ = storage.save_integrity(&ir);
+                        storage.save_integrity(&ir)?;
                     }
                 }
             } else {

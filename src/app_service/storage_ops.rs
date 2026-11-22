@@ -385,6 +385,7 @@ impl AppService {
         remote_nonce: Option<u64>,
         password: Option<&str>,
     ) -> Result<crate::models::seal::RollbackReconciliationReport, Error> {
+        self.require_access_mode(AccessMode::Full, password)?;
         let spent_ids = spent_voucher_ids.to_vec();
         TransactionOrchestrator::execute_reconciliation(
             self,
@@ -415,14 +416,21 @@ impl AppService {
 
                 // Load existing seal to advance nonce and chain
                 let record_opt = storage.load_seal(auth)?;
-                let (epoch, next_nonce, prev_hash) = match record_opt {
+                let (epoch, next_nonce, prev_hash) = match &record_opt {
                     Some(r) => {
                         let ep = r.seal.payload.epoch as u64;
-                        let target_nonce = remote_nonce.unwrap_or(r.seal.payload.tx_nonce + 1);
-                        let h = r.seal.compute_hash().unwrap_or_else(|_| "".to_string());
+                        let target_nonce = match remote_nonce {
+                            Some(n) => n,
+                            None => r.seal.payload.tx_nonce.checked_add(1).ok_or_else(|| {
+                                Error::Storage(crate::StorageError::IntegrityViolation(
+                                    "WalletSeal tx_nonce overflow during reconciliation".to_string(),
+                                ))
+                            })?,
+                        };
+                        let h = r.seal.compute_hash()?;
                         (ep, target_nonce, h)
                     }
-                    None => (0, remote_nonce.unwrap_or(1), "".to_string()),
+                    None => (0, remote_nonce.unwrap_or(0), "".to_string()),
                 };
 
                 let merkle_root = crate::models::seal::calculate_voucher_merkle_root(
@@ -440,7 +448,7 @@ impl AppService {
                     );
 
                 // Create updated seal matching L2 reality
-                let (updated_seal, mut recent_seal_hashes) = match storage.load_seal(auth)? {
+                let (updated_seal, mut recent_seal_hashes) = match record_opt {
                     Some(record) => {
                         let mut s = record.seal.clone();
                         s.payload.tx_nonce = next_nonce;
@@ -457,15 +465,25 @@ impl AppService {
                         s.signature = bs58::encode(sig.to_bytes()).into_string();
                         (s, record.recent_seal_hashes)
                     }
-                    None => (
-                        crate::models::seal::WalletSeal::create_initial(
+                    None => {
+                        let mut s = crate::models::seal::WalletSeal::create_initial(
                             &identity.user_id,
                             identity,
                             &consolidated_hash,
                             &temp_wallet.local_instance_id,
-                        )?,
-                        Vec::new(),
-                    ),
+                        )?;
+                        if s.payload.tx_nonce != next_nonce {
+                            s.payload.tx_nonce = next_nonce;
+                            let canonical = crate::services::utils::to_canonical_json(&s.payload)?;
+                            let hash = crate::services::crypto::get_hash(canonical.as_bytes());
+                            let sig = crate::services::crypto::sign_ed25519(
+                                &identity.signing_key,
+                                hash.as_bytes(),
+                            );
+                            s.signature = bs58::encode(sig.to_bytes()).into_string();
+                        }
+                        (s, Vec::new())
+                    }
                 };
 
                 let mut new_record = crate::models::seal::LocalSealRecord {
@@ -538,7 +556,7 @@ impl AppService {
         auth: &AuthMethod<'_>,
         local_instance_id: &str,
     ) -> Result<(), Error> {
-        let seal_record = storage.load_seal(auth).ok().flatten();
+        let seal_record = storage.load_seal(auth)?;
 
         if let Some(record) = &seal_record {
             // Check fork / handover / concurrent clone lock
@@ -779,6 +797,15 @@ impl AppService {
         container_bytes: &[u8],
         password: Option<&str>,
     ) -> Result<VoucherStandardDefinition, Error> {
+        if container_bytes.len() > crate::services::bundle_processor::MAX_CONTAINER_BYTES {
+            return Err(Error::Validation(
+                crate::error::ValidationError::InvalidTransaction(format!(
+                    "Container exceeds maximum size ({} > {} bytes)",
+                    container_bytes.len(),
+                    crate::services::bundle_processor::MAX_CONTAINER_BYTES
+                )),
+            ));
+        }
         let toml_str = match serde_json::from_slice::<SecureContainer>(container_bytes) {
             Ok(container) => {
                 if container.c != PayloadType::VoucherStandardDefinition {
@@ -786,6 +813,8 @@ impl AppService {
                         crate::error::AppError::InvalidPayloadTypeVoucherStandardDefinition,
                     ));
                 }
+
+                container.verify_integrity()?;
 
                 let identity = match &self.state {
                     AppState::Unlocked { identity, .. } => Some(identity),
@@ -834,6 +863,15 @@ impl AppService {
                 ),
             ));
         }
+        if container_bytes.len() > crate::services::bundle_processor::MAX_CONTAINER_BYTES {
+            return Err(Error::Validation(
+                crate::error::ValidationError::InvalidTransaction(format!(
+                    "Container exceeds maximum size ({} > {} bytes)",
+                    container_bytes.len(),
+                    crate::services::bundle_processor::MAX_CONTAINER_BYTES
+                )),
+            ));
+        }
         let toml_str = match serde_json::from_slice::<SecureContainer>(container_bytes) {
             Ok(container) => {
                 if container.c != PayloadType::VoucherStandardDefinition {
@@ -841,6 +879,8 @@ impl AppService {
                         crate::error::AppError::InvalidPayloadTypeVoucherStandardDefinition,
                     ));
                 }
+
+                container.verify_integrity()?;
 
                 let identity = match &self.state {
                     AppState::Unlocked { identity, .. } => Some(identity),

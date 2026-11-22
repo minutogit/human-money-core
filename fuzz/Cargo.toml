@@ -16,7 +16,7 @@ chrono = { version = "0.4", features = ["serde"] }
 toml = "0.8"
 bs58 = "0.5"
 hex = "0.4"
-ed25519-dalek = { version = "2.1.1", features = ["rand_core"] }
+ed25519-dalek = { version = "2.1.1", features = ["rand_core", "zeroize"] }
 curve25519-dalek = { version = "4.1", features = ["group", "digest", "rand_core"] }
 humoco-proto = { path = "../../humoco-proto" }
 

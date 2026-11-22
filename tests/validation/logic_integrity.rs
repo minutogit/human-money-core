@@ -263,7 +263,7 @@ fn test_p2pkh_recipient_match() {
     tx1.layer2_signature = None;
     tx1.sender_identity_signature = None;
     tx1.recipient_id = alice.user_id.clone();
-    tx1.receiver_ephemeral_pub_hash = Some("hash123".to_string()); // Expected hash
+    tx1.receiver_ephemeral_pub_hash = Some(bs58::encode([0x11u8; 32]).into_string()); // Expected 32-byte hash
     tx1.t_id = "".to_string();
     tx1.t_id =
         human_money_core::crypto::get_hash(human_money_core::to_canonical_json(&tx1).unwrap());

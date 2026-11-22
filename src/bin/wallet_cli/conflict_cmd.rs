@@ -787,6 +787,9 @@ fn is_blocked_cli_ip(ip: std::net::IpAddr) -> bool {
             let is_doc = (o[0] == 192 && o[1] == 0 && o[2] == 2)
                 || (o[0] == 198 && o[1] == 51 && o[2] == 100)
                 || (o[0] == 203 && o[1] == 0 && o[2] == 113);
+            let is_reserved_extra = o[0] == 0
+                || (o[0] == 198 && (o[1] & 0xfe) == 18)
+                || o[0] >= 240;
             v4.is_loopback()
                 || v4.is_private()
                 || v4.is_link_local()
@@ -795,6 +798,7 @@ fn is_blocked_cli_ip(ip: std::net::IpAddr) -> bool {
                 || v4.is_multicast()
                 || is_cgnat
                 || is_doc
+                || is_reserved_extra
         }
         std::net::IpAddr::V6(v6) => {
             if let Some(mapped) = v6.to_ipv4_mapped() {
@@ -920,28 +924,52 @@ fn sync_l2(ctx: &CliContext, profile: &str, local_id: &str) -> Result<()> {
     }
     let client = client_builder.build()?;
 
+    const MAX_L2_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
     let mut collected = Vec::new();
     let mut competing = None;
+    let mut server_errors = Vec::new();
     for (clean_base, batch_req) in validated_reqs {
         let url = format!("{clean_base}?lock");
-        let resp: SyncLockBatchResponse = rt.block_on(async {
-            let r = client.post(&url).json(&batch_req).send().await?;
+        let resp_res: anyhow::Result<SyncLockBatchResponse> = rt.block_on(async {
+            let mut r = client.post(&url).json(&batch_req).send().await?;
             let status = r.status();
-            let text = r.text().await?;
+            if let Some(len) = r.content_length()
+                && len > MAX_L2_RESPONSE_BYTES as u64
+            {
+                bail!("Server {} response exceeds max size ({} bytes)", url, len);
+            }
+            let mut body = Vec::new();
+            while let Some(chunk) = r.chunk().await? {
+                if body.len().saturating_add(chunk.len()) > MAX_L2_RESPONSE_BYTES {
+                    bail!("Server {} response body exceeds {} bytes", url, MAX_L2_RESPONSE_BYTES);
+                }
+                body.extend_from_slice(&chunk);
+            }
             if !status.is_success() {
+                let text = String::from_utf8_lossy(&body);
                 bail!("Server {} returned HTTP {}: {}", url, status, text);
             }
-            Ok::<_, anyhow::Error>(serde_json::from_str(&text)?)
-        })?;
-        collected.extend(resp.receipts);
-        if let Some(c) = resp.conflict {
-            collected.push(c.receipt);
-            if let Ok(entry) =
-                human_money_core::humoco_proto::LockEntry::from_wire_hex(&c.competing_entry)
-            {
-                competing = Some(entry);
+            Ok(serde_json::from_slice(&body)?)
+        });
+        match resp_res {
+            Ok(resp) => {
+                collected.extend(resp.receipts);
+                if let Some(c) = resp.conflict {
+                    collected.push(c.receipt);
+                    if let Ok(entry) =
+                        human_money_core::humoco_proto::LockEntry::from_wire_hex(&c.competing_entry)
+                    {
+                        competing = Some(entry);
+                    }
+                }
+            }
+            Err(e) => {
+                server_errors.push(format!("{url}: {e:#}"));
             }
         }
+    }
+    if collected.is_empty() && competing.is_none() && !server_errors.is_empty() {
+        bail!("All L2 servers failed during sync: {}", server_errors.join("; "));
     }
 
     let now_ms = human_money_core::services::utils::current_unix_timestamp_ms();
@@ -972,7 +1000,9 @@ fn sync_l2(ctx: &CliContext, profile: &str, local_id: &str) -> Result<()> {
             let voucher =
                 app.with_wallet(|w| w.get_voucher_instance(local_id).map(|v| v.voucher.clone()))?;
             if let Some(v) = voucher {
-                let target_entry = intent.entries.last().unwrap();
+                let target_entry = intent.entries.last().ok_or_else(|| {
+                    anyhow::anyhow!("L2SendIntent for '{}' has no entries", local_id)
+                })?;
                 l2_gateway::evaluate_bundle_checkout(
                     &v,
                     &intent.manifest,

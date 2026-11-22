@@ -53,14 +53,13 @@ fn sync_server_bin() -> PathBuf {
 }
 
 fn allocate_local_port() -> u16 {
-    // Allocate monotonically outside the OS ephemeral port range so parallel tests
-    // never suffer TOCTOU collisions or port reuse across server restarts.
-    static NEXT_TEST_PORT: AtomicU16 = AtomicU16::new(24_000);
+    // Partition port starting offset by PID so concurrent `cargo nextest` processes
+    // never race on the same port sequence while preserving intra-process monotonicity.
+    static NEXT_TEST_PORT: AtomicU16 = AtomicU16::new(0);
+    let pid_offset = ((std::process::id() as u16) % 400) * 20;
     for _ in 0..8_000 {
-        let port = NEXT_TEST_PORT.fetch_add(1, Ordering::Relaxed);
-        if port >= 32_000 {
-            continue;
-        }
+        let idx = NEXT_TEST_PORT.fetch_add(1, Ordering::Relaxed);
+        let port = 24_000 + ((pid_offset + idx) % 8_000);
         if TcpListener::bind(("127.0.0.1", port)).is_ok() {
             return port;
         }

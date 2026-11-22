@@ -518,13 +518,17 @@ pub fn resign_transaction_ext(
 }
 
 pub fn attach_privacy_guard(tx: &mut Transaction, recipient_id: &str, sender_id: &str) {
+    let seed = [0x42u8; 32];
     let mut payload = crate::models::voucher::RecipientPayload::default();
     payload.sender_permanent_did = sender_id.to_string();
     payload.target_prefix = recipient_id.split(':').next().unwrap_or("").to_string();
     payload.timestamp = chrono::Utc::now().timestamp() as u64;
-    payload.next_key_seed = "test_seed_123".to_string();
+    payload.next_key_seed = bs58::encode(seed).into_string();
     let payload_bytes = serde_json::to_vec(&payload).unwrap();
     let recipient_pubkey = crypto::get_pubkey_from_user_id(recipient_id).unwrap();
+    if let Ok(eph_point) = crypto::derive_stealth_ephemeral_point(&recipient_pubkey, &seed) {
+        tx.receiver_ephemeral_pub_hash = Some(crypto::get_hash(eph_point.compress().as_bytes()));
+    }
 
     tx.privacy_guard = Some(
         crypto::encrypt_recipient_payload(&payload_bytes, &recipient_pubkey, recipient_id).unwrap(),
