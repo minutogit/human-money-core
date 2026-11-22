@@ -236,7 +236,8 @@ fn find_toml_section_header(content: &str, header: &str) -> Option<(usize, usize
 
 /// Inserts or replaces `issuer_id = "..."` inside `[immutable.identity]` while preserving comments.
 fn update_issuer_id_in_toml(original_content: &str, issuer_id: &str) -> Result<String> {
-    let Some((_, after_header)) = find_toml_section_header(original_content, "[immutable.identity]")
+    let Some((_, after_header)) =
+        find_toml_section_header(original_content, "[immutable.identity]")
     else {
         anyhow::bail!("Sektion [immutable.identity] in Standard-TOML nicht gefunden");
     };

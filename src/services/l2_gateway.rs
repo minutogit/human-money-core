@@ -81,7 +81,9 @@ impl HopPlaintextPayload {
             return Err(invalid_l2("genesis hop plaintext must carry zero traps"));
         }
         if !self.is_genesis && (self.trap_r == [0u8; 32] || self.trap_s == [0u8; 32]) {
-            return Err(invalid_l2("non-genesis hop plaintext must carry non-zero traps"));
+            return Err(invalid_l2(
+                "non-genesis hop plaintext must carry non-zero traps",
+            ));
         }
         if self.privacy_guard_hash == Some([0u8; 32]) {
             return Err(invalid_l2("privacy_guard_hash cannot be zero when flagged"));

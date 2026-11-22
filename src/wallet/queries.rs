@@ -504,7 +504,7 @@ impl Wallet {
     ) -> crate::models::conflict::TrustStatus {
         use crate::models::conflict::TrustStatus;
 
-        let mut latest_resolved = None;
+        let mut resolved_overrides: Vec<(&str, Option<String>)> = Vec::new();
 
         let is_same_identity = |a: &str, b: &str| -> bool {
             if a == b {
@@ -523,11 +523,7 @@ impl Wallet {
         for entry in self.proof_store.proofs.values() {
             if is_same_identity(&entry.proof.offender_id, offender_id) {
                 if entry.local_override {
-                    // Remember the latest locally overridden one in case another unresolved proof exists.
-                    latest_resolved = Some(TrustStatus::Resolved {
-                        proof_id: entry.proof.proof_id.clone(),
-                        note: entry.local_note.clone(),
-                    });
+                    resolved_overrides.push((&entry.proof.proof_id, entry.local_note.clone()));
                 } else {
                     // As soon as ONE unresolved proof is found, status is "KnownOffender".
                     // Foreign resolution endorsements never automatically override KnownOffender.
@@ -535,6 +531,14 @@ impl Wallet {
                 }
             }
         }
+
+        resolved_overrides.sort_by(|a, b| a.0.cmp(b.0));
+        let latest_resolved = resolved_overrides
+            .pop()
+            .map(|(proof_id, note)| TrustStatus::Resolved {
+                proof_id: proof_id.to_string(),
+                note,
+            });
 
         if let Some(local) = latest_resolved {
             return local;

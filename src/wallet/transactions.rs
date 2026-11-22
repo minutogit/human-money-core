@@ -817,6 +817,23 @@ impl Wallet {
             );
         }
 
+        // Transition clean terminal `redeem`/`claim` vouchers to `Archived` strictly AFTER
+        // conflict detection & quarantine have run, so double-spent `redeem`/`claim` items
+        // stay `Quarantined` while valid re-spendable creator returns (`t_type == "transfer"`)
+        // remain `Active`.
+        for local_id in &involved_vouchers {
+            if let Some(inst) = self.voucher_store.vouchers.get(local_id)
+                && matches!(inst.status, VoucherStatus::Active)
+                && inst
+                    .voucher
+                    .transactions
+                    .iter()
+                    .any(|tx| tx.t_type == "redeem" || tx.t_type == "claim")
+            {
+                self.update_voucher_status(local_id, VoucherStatus::Archived);
+            }
+        }
+
         // Record emitted VoucherQuarantined events into pending_events.
         for (local_id, voucher_id, bff_data) in quarantined_events {
             self.emit_event(
@@ -1408,24 +1425,56 @@ impl Wallet {
         .map(|(res, _)| res)
     }
 
-    /// Builds the L1 bundle and durable-intent state together; the host commits
-    /// this wallet before dispatch. Offline L1 serialization remains unchanged.
-    pub(crate) fn execute_multi_transfer_and_bundle_with_l2_intents(
+    pub(crate) fn archive_transferred_states(
+        archive: Option<&FileVoucherArchive>,
+        transferred_states: &[Voucher],
+        user_id: &str,
+        standard_definitions: &HashMap<String, VoucherStandardDefinition>,
+    ) -> Vec<String> {
+        let mut forensic_archive_incomplete = Vec::new();
+        if let Some(archive_backend) = archive {
+            for voucher in transferred_states {
+                let standard_uuid = voucher.voucher_standard.uuid.clone();
+                let standard_definition = match standard_definitions.get(&standard_uuid) {
+                    Some(def) => def,
+                    None => {
+                        eprintln!(
+                            "Forensic archiving skipped: standard '{}' not found in provided definitions.",
+                            standard_uuid
+                        );
+                        forensic_archive_incomplete.push(voucher.voucher_id.clone());
+                        continue;
+                    }
+                };
+                if let Err(e) =
+                    archive_backend.archive_voucher(voucher, user_id, standard_definition)
+                {
+                    eprintln!(
+                        "Forensic archiving failed for a committed voucher state (best effort): {}",
+                        e
+                    );
+                    forensic_archive_incomplete.push(voucher.voucher_id.clone());
+                }
+            }
+        }
+        forensic_archive_incomplete
+    }
+
+    pub(crate) fn execute_multi_transfer_and_bundle_deferring_archive(
         &mut self,
         identity: &UserIdentity,
         standard_definitions: &HashMap<String, VoucherStandardDefinition>,
         request: MultiTransferRequest,
-        archive: Option<&FileVoucherArchive>,
-        pow_base_bits: u32,
-    ) -> Result<CreateBundleResult, VoucherCoreError> {
-        self.execute_multi_transfer_and_bundle_inner(
-            identity,
-            standard_definitions,
-            request,
-            archive,
-            L2TransferMode::DurableIntent(pow_base_bits),
-        )
-        .map(|(res, _)| res)
+        mode: L2TransferMode,
+    ) -> Result<
+        (
+            CreateBundleResult,
+            Vec<crate::models::l2_intent::L2SendIntent>,
+            Vec<Voucher>,
+        ),
+        VoucherCoreError,
+    > {
+        self.execute_multi_transfer_and_bundle_core(identity, standard_definitions, request, mode)
     }
 
     fn execute_multi_transfer_and_bundle_inner(
@@ -1439,6 +1488,35 @@ impl Wallet {
         (
             CreateBundleResult,
             Vec<crate::models::l2_intent::L2SendIntent>,
+        ),
+        VoucherCoreError,
+    > {
+        let (mut res, intents, transferred_states) = self.execute_multi_transfer_and_bundle_core(
+            identity,
+            standard_definitions,
+            request,
+            mode,
+        )?;
+        res.forensic_archive_incomplete = Self::archive_transferred_states(
+            archive,
+            &transferred_states,
+            &identity.user_id,
+            standard_definitions,
+        );
+        Ok((res, intents))
+    }
+
+    fn execute_multi_transfer_and_bundle_core(
+        &mut self,
+        identity: &UserIdentity,
+        standard_definitions: &HashMap<String, VoucherStandardDefinition>,
+        request: MultiTransferRequest,
+        mode: L2TransferMode,
+    ) -> Result<
+        (
+            CreateBundleResult,
+            Vec<crate::models::l2_intent::L2SendIntent>,
+            Vec<Voucher>,
         ),
         VoucherCoreError,
     > {
@@ -1617,41 +1695,15 @@ impl Wallet {
         //    Every voucher state that could not be archived is reported to
         //    the caller via `CreateBundleResult::forensic_archive_incomplete`
         //    so hosts can warn/journal the incomplete custody chain.
-        let mut forensic_archive_incomplete: Vec<String> = Vec::new();
-        if let Some(archive_backend) = archive {
-            for voucher in &transferred_states {
-                let standard_uuid = voucher.voucher_standard.uuid.clone();
-                let standard_definition = match standard_definitions.get(&standard_uuid) {
-                    Some(def) => def,
-                    None => {
-                        eprintln!(
-                            "Forensic archiving skipped: standard '{}' not found in provided definitions.",
-                            standard_uuid
-                        );
-                        forensic_archive_incomplete.push(voucher.voucher_id.clone());
-                        continue;
-                    }
-                };
-                if let Err(e) =
-                    archive_backend.archive_voucher(voucher, &identity.user_id, standard_definition)
-                {
-                    eprintln!(
-                        "Forensic archiving failed for a committed voucher state (best effort): {}",
-                        e
-                    );
-                    forensic_archive_incomplete.push(voucher.voucher_id.clone());
-                }
-            }
-        }
-
         Ok((
             CreateBundleResult {
                 bundle_bytes: container_bytes,
                 bundle_id: header.bundle_id,
                 involved_sources_details,
-                forensic_archive_incomplete,
+                forensic_archive_incomplete: Vec::new(),
             },
             ephemeral_intents,
+            transferred_states,
         ))
     }
 

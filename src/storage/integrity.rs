@@ -101,9 +101,8 @@ pub(crate) fn get_all_item_hashes(
             continue;
         }
 
-        if let Ok(hash) = get_item_hash(storage, &name_str) {
-            hashes.insert(name_str.to_string(), hash);
-        }
+        let hash = get_item_hash(storage, &name_str)?;
+        hashes.insert(name_str.to_string(), hash);
     }
 
     // Scan events subdirectory
@@ -123,9 +122,8 @@ pub(crate) fn get_all_item_hashes(
                         crate::storage::file_storage::EVENTS_DIR_NAME,
                         name_str
                     );
-                    if let Ok(hash) = get_item_hash(storage, &relative_path) {
-                        hashes.insert(relative_path, hash);
-                    }
+                    let hash = get_item_hash(storage, &relative_path)?;
+                    hashes.insert(relative_path, hash);
                 }
             }
         }

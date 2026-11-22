@@ -53,9 +53,8 @@ pub enum Error {
     #[error("Symmetric Encryption Error: {0}")]
     SymmetricEncryption(#[from] SymmetricEncryptionError),
 
-    // --- Flat legacy variants kept for wire compatibility ---
-    // (Generic / VoucherManagerGeneric are retained for deserialization of
-    //  historical payloads but are no longer constructed in `src/`.)
+    /// Generic error string removed pre-launch (zero-compat).
+    /// Wallet / app validation errors are mapped cleanly to typed sub-errors.
     /// General validation failure wrapper.
     #[error("Validation failed: {0}")]
     ValidationFailed(String),
@@ -302,10 +301,6 @@ pub enum Error {
     #[error("Voucher does not allow partial transfers according to its standard.")]
     VoucherPartialTransferNotAllowed,
 
-    /// Generic voucher manager error (retained for wire compat, no longer constructed).
-    #[error("Voucher Manager Error: {0}")]
-    VoucherManagerGeneric(String),
-
     // --- Session & Profile Errors (flattened from AppService layer) ---
     /// The requested profile folder or metadata could not be found.
     #[error("Profile not found: {0}")]
@@ -339,10 +334,6 @@ pub enum Error {
     /// System I/O error.
     #[error("I/O error: {0}")]
     Io(String),
-
-    /// Generic error string for unclassified conditions (retained for wire compat).
-    #[error("Generic error: {0}")]
-    Generic(String),
 
     /// Payload type inside the secure container is invalid or unrecognized.
     #[error("Invalid payload type in secure container.")]

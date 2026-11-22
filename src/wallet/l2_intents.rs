@@ -169,12 +169,11 @@ impl Wallet {
             self.profile.l2_send_intents.retain(|_, intent| {
                 if let Some(res) = &intent.terminal_resolution {
                     let resolved_at = match res {
+                        crate::models::l2_intent::IntentTerminalResolution::Conflicted { .. } => {
+                            return true;
+                        }
                         crate::models::l2_intent::IntentTerminalResolution::Confirmed {
                             resolved_at_ms,
-                        }
-                        | crate::models::l2_intent::IntentTerminalResolution::Conflicted {
-                            resolved_at_ms,
-                            ..
                         }
                         | crate::models::l2_intent::IntentTerminalResolution::Expired {
                             resolved_at_ms,

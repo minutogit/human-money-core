@@ -332,10 +332,17 @@ impl VoucherStandardDefinition {
         Ok((standard, logic_hash))
     }
 
-    /// Validates structural bounds and numeric invariants of the standard definition.
+    /// Validates structural bounds and numeric invariants of the standard definition,
+    /// including a strictly canonical `issuer_id`.
     pub fn validate_invariants(&self) -> Result<(), VoucherCoreError> {
         // Authoritative issuer identity must always be present and strictly canonical.
         ValidatedUserId::parse_exact(&self.immutable.identity.issuer_id)?;
+        self.validate_draft_invariants()
+    }
+
+    /// Validates structural bounds and numeric invariants of an unsigned draft standard
+    /// definition without requiring `issuer_id` to already be signed/bound.
+    pub fn validate_draft_invariants(&self) -> Result<(), VoucherCoreError> {
 
         // Fail-Fast validation for amount_decimal_places (AUDIT-W5-HARDEN)
         if self.immutable.features.amount_decimal_places > 18 {

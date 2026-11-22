@@ -274,6 +274,9 @@ pub fn parse_and_diagnose_standard(raw_input: &str) -> Result<String, JsError> {
                 .then(|| standard.immutable.identity.issuer_id.clone());
             (Some(is_valid), id_opt)
         } else {
+            if let Err(e) = standard.validate_draft_invariants() {
+                errors.push(format!("Invariante verletzt: {}", e));
+            }
             (
                 None,
                 (!standard.immutable.identity.issuer_id.is_empty())

@@ -127,6 +127,7 @@ impl AppService {
         now_ms: u64,
         password: Option<&str>,
     ) -> Result<(Option<IntentTerminalResolution>, Option<EquivocationProof>), Error> {
+        self.require_access_mode(crate::storage::AccessMode::ReceiveOnly, password)?;
         if *expected_nonce == [0u8; 32] {
             return Err(invalid("expected_nonce must be non-zero"));
         }
@@ -344,6 +345,7 @@ impl AppService {
         now_ms: u64,
         password: Option<&str>,
     ) -> Result<Option<IntentTerminalResolution>, Error> {
+        self.require_access_mode(crate::storage::AccessMode::ReceiveOnly, password)?;
         self.with_transactional_mut(password, |wallet, _, _, _| {
             let Some(intent) = wallet.profile.l2_send_intents.get_mut(local_id) else {
                 return TransactionOutcome::Abort(None);
@@ -370,6 +372,7 @@ impl AppService {
         now_ms: u64,
         password: Option<&str>,
     ) -> Result<usize, Error> {
+        self.require_access_mode(crate::storage::AccessMode::ReceiveOnly, password)?;
         let needs_cleanup = self
             .get_wallet()?
             .profile
@@ -377,7 +380,8 @@ impl AppService {
             .values()
             .any(|intent| {
                 if let Some(res) = &intent.terminal_resolution {
-                    now_ms >= terminal_resolved_at(res).saturating_add(max_retain_ms)
+                    !matches!(res, IntentTerminalResolution::Conflicted { .. })
+                        && now_ms >= terminal_resolved_at(res).saturating_add(max_retain_ms)
                 } else {
                     false
                 }
@@ -389,7 +393,8 @@ impl AppService {
             let initial_count = wallet.profile.l2_send_intents.len();
             wallet.profile.l2_send_intents.retain(|_, intent| {
                 if let Some(res) = &intent.terminal_resolution {
-                    now_ms < terminal_resolved_at(res).saturating_add(max_retain_ms)
+                    matches!(res, IntentTerminalResolution::Conflicted { .. })
+                        || now_ms < terminal_resolved_at(res).saturating_add(max_retain_ms)
                 } else {
                     true
                 }

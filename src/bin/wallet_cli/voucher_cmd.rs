@@ -275,10 +275,6 @@ pub enum SignCommand {
         /// Extra standard files to load and verify alongside discovered standards.
         #[arg(long)]
         standard_file: Vec<PathBuf>,
-
-        /// Optional 64-character lowercase hex Layer-2 Sync Lock committee anchor ID (omit for N=0 offline voucher).
-        #[arg(long)]
-        layer2_anchor: Option<String>,
     },
 
     /// Remove an additional signature from an incomplete voucher prior to circulation.
@@ -345,10 +341,6 @@ pub enum TxCommand {
         /// Extra standard files to load and verify alongside discovered standards.
         #[arg(long)]
         standard_file: Vec<PathBuf>,
-
-        /// Optional 64-character lowercase hex Layer-2 Sync Lock committee anchor ID (omit for N=0 offline voucher).
-        #[arg(long)]
-        layer2_anchor: Option<String>,
     },
 
     /// Receive and process an incoming transfer bundle.
@@ -368,10 +360,6 @@ pub enum TxCommand {
         /// Extra standard files to load and verify alongside discovered standards.
         #[arg(long)]
         standard_file: Vec<PathBuf>,
-
-        /// Optional 64-character lowercase hex Layer-2 Sync Lock committee anchor ID (omit for N=0 offline voucher).
-        #[arg(long)]
-        layer2_anchor: Option<String>,
     },
 }
 
@@ -1057,33 +1045,12 @@ pub fn handle_tx(ctx: &CliContext, cmd: TxCommand) -> Result<()> {
                     }
                 }
 
-                // Greedy coin selection: sort descending by amount to pick largest vouchers first
-                candidates.sort_by(|a, b| b.1.cmp(&a.1));
-
-                let total_available: Decimal = candidates.iter().map(|c| c.1).sum();
-                if total_available < target {
-                    bail!(
-                        "Insufficient funds in active '{}' vouchers: available {}, requested {}",
-                        std_def.name,
-                        total_available,
-                        target
-                    );
-                }
-
-                let mut remaining = target;
-                let mut list = Vec::new();
-                for (lid, amt) in candidates {
-                    if remaining <= Decimal::ZERO {
-                        break;
-                    }
-                    let to_take = if amt <= remaining { amt } else { remaining };
-                    list.push(SourceTransfer {
-                        local_instance_id: lid,
-                        amount_to_send: to_take.to_string(),
-                    });
-                    remaining -= to_take;
-                }
-                list
+                crate::context::select_source_transfers(
+                    candidates,
+                    target,
+                    std_def.allow_partial_transfers,
+                    &std_def.name,
+                )?
             };
 
             let standards_map = ctx.load_standards_toml_map(&standard_file)?;

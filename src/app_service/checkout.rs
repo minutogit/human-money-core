@@ -410,11 +410,7 @@ impl AppService {
             voucher,
             batch_start,
             &bundle.causal_outputs,
-            if batch_start == 0 {
-                init_mig_sig
-            } else {
-                None
-            },
+            if batch_start == 0 { init_mig_sig } else { None },
             pow_base_bits,
         )?;
         let requests = l2_gateway::build_committee_batch_requests(
@@ -586,7 +582,16 @@ impl AppService {
                         "imported purchase voucher missing from store",
                     ));
                 };
-                if voucher_instance.status != crate::wallet::instance::VoucherStatus::Active {
+                let is_valid_redeem_archive = voucher_instance.status
+                    == crate::wallet::instance::VoucherStatus::Archived
+                    && voucher_instance
+                        .voucher
+                        .transactions
+                        .last()
+                        .is_some_and(|tx| tx.t_type == "redeem");
+                if voucher_instance.status != crate::wallet::instance::VoucherStatus::Active
+                    && !is_valid_redeem_archive
+                {
                     return TransactionOutcome::Rollback(invalid(
                         "imported purchase voucher is not active",
                     ));

@@ -54,7 +54,12 @@ impl AppService {
                     (None, Some(_)) => Ok(
                         crate::models::storage_integrity::IntegrityReport::MissingIntegrityRecord,
                     ),
-                    (Some(_), None) => Ok(crate::models::storage_integrity::IntegrityReport::Valid), // Should not happen
+                    (Some(_), None) => {
+                        return Err(Error::Storage(crate::StorageError::IntegrityViolation(
+                            "StorageIntegrityRecord exists without WalletSeal (seal.enc missing)"
+                                .to_string(),
+                        )));
+                    }
                     (None, None) => Ok(crate::models::storage_integrity::IntegrityReport::Valid), // Migration
                 }
             }
@@ -192,6 +197,7 @@ impl AppService {
         uploaded_seal_hash: &str,
         password: Option<&str>,
     ) -> Result<(), Error> {
+        self.require_access_mode(AccessMode::ReceiveOnly, password)?;
         let uploaded = uploaded_seal_hash.to_string();
         TransactionOrchestrator::execute_seal_only(
             self,
@@ -242,6 +248,7 @@ impl AppService {
         remote_history: Option<&[String]>,
         password: Option<&str>,
     ) -> Result<SealSyncState, Error> {
+        self.require_access_mode(AccessMode::ReceiveOnly, password)?;
         let remote_seal = remote_seal.clone();
         let remote_history_owned = remote_history.map(|h| h.to_vec());
         TransactionOrchestrator::execute_seal_only(
@@ -300,6 +307,7 @@ impl AppService {
         reason: crate::models::seal::SealLockReason,
         password: Option<&str>,
     ) -> Result<bool, Error> {
+        self.require_access_mode(AccessMode::ReceiveOnly, password)?;
         TransactionOrchestrator::execute_seal_only(
             self,
             password,
@@ -423,7 +431,8 @@ impl AppService {
                             Some(n) => n,
                             None => r.seal.payload.tx_nonce.checked_add(1).ok_or_else(|| {
                                 Error::Storage(crate::StorageError::IntegrityViolation(
-                                    "WalletSeal tx_nonce overflow during reconciliation".to_string(),
+                                    "WalletSeal tx_nonce overflow during reconciliation"
+                                        .to_string(),
                                 ))
                             })?,
                         };
@@ -731,38 +740,8 @@ impl AppService {
     }
 
     pub fn update_seal_after_state_change(&mut self, password: Option<&str>) -> Result<(), Error> {
-        match &mut self.state {
-            AppState::Unlocked {
-                storage,
-                wallet,
-                identity,
-                session_cache,
-                base_access_mode,
-                ..
-            } => {
-                let auth = Self::resolve_auth_method_for_state(
-                    password,
-                    session_cache,
-                    *base_access_mode,
-                    storage,
-                )?;
-                let tx = storage.begin_wallet_transaction(&auth)?;
-                let step = (|| -> Result<(), Error> {
-                    storage.commit_wallet_atomic(wallet, identity, &auth)?;
-                    crate::storage::seal_service::SealService::persist_seal_for_wallet_state(
-                        storage, identity, &auth, wallet,
-                    )?;
-                    Ok(())
-                })();
-                if let Err(e) = step {
-                    let _ = tx.abort(storage);
-                    return Err(e);
-                }
-                tx.commit(storage)?;
-                Ok(())
-            }
-            AppState::Locked => Err(Error::WalletLocked),
-        }
+        self.require_access_mode(AccessMode::DailyPay, password)?;
+        self.with_transactional_mut(password, |_, _, _, _| TransactionOutcome::Commit(()))
     }
 
     // --- Standard Container Handler (from standard_container_handler) ---
@@ -1030,6 +1009,7 @@ impl AppService {
         if name != "__storage_session_anchor" {
             return self.save_encrypted_batch(&[(name, data)], password);
         }
+        self.require_access_mode(AccessMode::ReceiveOnly, password)?;
         let mut session_auth_override: Option<AuthMethod<'static>> = None;
         if password.is_none() {
             session_auth_override = Some(self.get_session_auth_method()?);
@@ -1130,6 +1110,7 @@ impl AppService {
         data: &[u8],
         password: Option<&str>,
     ) -> Result<(), Error> {
+        self.require_access_mode(AccessMode::DailyPay, password)?;
         let mut session_auth_override: Option<AuthMethod<'static>> = None;
         if password.is_none() {
             session_auth_override = Some(self.get_session_auth_method()?);

@@ -168,9 +168,6 @@ mod compatibility_scenarios {
             VoucherCoreError::Validation(_) => {
                 // This is acceptable
             }
-            VoucherCoreError::Generic(msg) if msg.contains("Only init transactions") => {
-                // This is acceptable, the L2 gateway rejected the malicious type before behavioral rules ran
-            }
             _ => panic!(
                 "Expected a validation error or generic L2 id error, but got: {:?}",
                 error

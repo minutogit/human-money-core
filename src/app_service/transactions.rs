@@ -555,6 +555,15 @@ impl AppService {
                     Ok(companions) => TransactionOutcome::CommitWithCompanionBlobs(res, companions),
                     Err(e) => TransactionOutcome::Rollback(e),
                 },
+                Err(Error::DoubleSpendAttemptBlocked { local_instance_id }) => {
+                    temp_wallet.update_voucher_status(
+                        &local_instance_id,
+                        crate::wallet::instance::VoucherStatus::Quarantined {
+                            reason: "Self-healing: Detected state inconsistency during guarantor claim attempt.".to_string(),
+                        },
+                    );
+                    TransactionOutcome::CommitAndReturnError(Error::DoubleSpendAttemptBlocked { local_instance_id })
+                }
                 Err(e) => TransactionOutcome::Rollback(e),
             }
         })
@@ -589,51 +598,48 @@ impl AppService {
             verified_definitions.insert(uuid.clone(), def);
         }
 
-        let res = self.with_transactional_mut(password, |temp_wallet, identity, _, _| {
-            let created = match mode {
-                crate::wallet::L2TransferMode::Offline => temp_wallet
-                    .execute_multi_transfer_and_bundle(
-                        identity,
-                        &verified_definitions,
-                        request,
-                        archive,
-                    )
-                    .map(|res| (res, Vec::new())),
-                crate::wallet::L2TransferMode::DurableIntent(network) => temp_wallet
-                    .execute_multi_transfer_and_bundle_with_l2_intents(
-                        identity,
-                        &verified_definitions,
-                        request,
-                        archive,
-                        network,
-                    )
-                    .map(|res| (res, Vec::new())),
-            };
-            match created {
-                Ok(create_result) => match build_companions(&create_result.0, temp_wallet) {
-                    Ok(companions) if companions.is_empty() => {
-                        TransactionOutcome::Commit(create_result)
-                    }
-                    Ok(companions) => {
-                        TransactionOutcome::CommitWithCompanionBlobs(create_result, companions)
+        let (mut res, intents, transferred_states) =
+            self.with_transactional_mut(password, |temp_wallet, identity, _, _| {
+                match temp_wallet.execute_multi_transfer_and_bundle_deferring_archive(
+                    identity,
+                    &verified_definitions,
+                    request,
+                    mode,
+                ) {
+                    Ok(create_result) => match build_companions(&create_result.0, temp_wallet) {
+                        Ok(companions) if companions.is_empty() => {
+                            TransactionOutcome::Commit(create_result)
+                        }
+                        Ok(companions) => {
+                            TransactionOutcome::CommitWithCompanionBlobs(create_result, companions)
+                        }
+                        Err(e) => TransactionOutcome::Rollback(e),
+                    },
+                    // --- SELF-HEALING ---
+                    Err(Error::DoubleSpendAttemptBlocked { local_instance_id }) => {
+                        temp_wallet.update_voucher_status(
+                            &local_instance_id,
+                            crate::wallet::instance::VoucherStatus::Quarantined {
+                                reason: "Self-healing: Detected state inconsistency during transfer attempt.".to_string(),
+                            },
+                        );
+                        TransactionOutcome::CommitAndReturnError(
+                            Error::DoubleSpendAttemptBlocked { local_instance_id },
+                        )
                     }
                     Err(e) => TransactionOutcome::Rollback(e),
-                },
-                // --- SELF-HEALING ---
-                Err(Error::DoubleSpendAttemptBlocked { local_instance_id }) => {
-                    temp_wallet.update_voucher_status(
-                        &local_instance_id,
-                        crate::wallet::instance::VoucherStatus::Quarantined {
-                            reason: "Self-healing: Detected state inconsistency during transfer attempt.".to_string(),
-                        },
-                    );
-                    TransactionOutcome::CommitAndReturnError(Error::DoubleSpendAttemptBlocked { local_instance_id })
                 }
-                Err(e) => TransactionOutcome::Rollback(e),
-            }
-        })?;
+            })?;
 
-        Ok(res)
+        let user_id = self.with_wallet(|w| w.get_user_id().to_string())?;
+        res.forensic_archive_incomplete = crate::wallet::Wallet::archive_transferred_states(
+            archive,
+            &transferred_states,
+            &user_id,
+            &verified_definitions,
+        );
+
+        Ok((res, intents))
     }
 
     /// Processes a received transaction or signature bundle.

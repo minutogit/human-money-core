@@ -787,9 +787,8 @@ fn is_blocked_cli_ip(ip: std::net::IpAddr) -> bool {
             let is_doc = (o[0] == 192 && o[1] == 0 && o[2] == 2)
                 || (o[0] == 198 && o[1] == 51 && o[2] == 100)
                 || (o[0] == 203 && o[1] == 0 && o[2] == 113);
-            let is_reserved_extra = o[0] == 0
-                || (o[0] == 198 && (o[1] & 0xfe) == 18)
-                || o[0] >= 240;
+            let is_reserved_extra =
+                o[0] == 0 || (o[0] == 198 && (o[1] & 0xfe) == 18) || o[0] >= 240;
             v4.is_loopback()
                 || v4.is_private()
                 || v4.is_link_local()
@@ -941,7 +940,11 @@ fn sync_l2(ctx: &CliContext, profile: &str, local_id: &str) -> Result<()> {
             let mut body = Vec::new();
             while let Some(chunk) = r.chunk().await? {
                 if body.len().saturating_add(chunk.len()) > MAX_L2_RESPONSE_BYTES {
-                    bail!("Server {} response body exceeds {} bytes", url, MAX_L2_RESPONSE_BYTES);
+                    bail!(
+                        "Server {} response body exceeds {} bytes",
+                        url,
+                        MAX_L2_RESPONSE_BYTES
+                    );
                 }
                 body.extend_from_slice(&chunk);
             }
@@ -969,7 +972,10 @@ fn sync_l2(ctx: &CliContext, profile: &str, local_id: &str) -> Result<()> {
         }
     }
     if collected.is_empty() && competing.is_none() && !server_errors.is_empty() {
-        bail!("All L2 servers failed during sync: {}", server_errors.join("; "));
+        bail!(
+            "All L2 servers failed during sync: {}",
+            server_errors.join("; ")
+        );
     }
 
     let now_ms = human_money_core::services::utils::current_unix_timestamp_ms();

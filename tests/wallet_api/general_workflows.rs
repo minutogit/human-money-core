@@ -648,8 +648,7 @@ fn api_wallet_transfer_invalid_amount() {
         alice_wallet.execute_multi_transfer_and_bundle(&alice.identity, &standards, request, None);
     assert!(matches!(
         result_negative,
-        Err(VoucherCoreError::VoucherManagerGeneric(_))
-            | Err(VoucherCoreError::AmountPrecisionExceeded { .. })
+        Err(VoucherCoreError::AmountPrecisionExceeded { .. })
             | Err(VoucherCoreError::Wallet(
                 human_money_core::error::WalletError::InvalidAmount { .. }
             ))
@@ -681,8 +680,7 @@ fn api_wallet_transfer_invalid_amount() {
         alice_wallet.execute_multi_transfer_and_bundle(&alice.identity, &standards, request, None);
     assert!(matches!(
         result_decimal,
-        Err(VoucherCoreError::VoucherManagerGeneric(_))
-            | Err(VoucherCoreError::AmountPrecisionExceeded { .. })
+        Err(VoucherCoreError::AmountPrecisionExceeded { .. })
     ));
 }
 

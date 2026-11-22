@@ -232,6 +232,10 @@ impl AppService {
             recent_seal_hashes: vec![initial_hash],
         };
         storage.save_seal(&AuthMethod::Password(password), &seal_record)?;
+        let initial_hashes = storage.get_all_item_hashes()?;
+        let initial_integrity =
+            StorageIntegrityRecord::create_record(&identity, &seal_record.seal, initial_hashes)?;
+        storage.save_integrity(&initial_integrity)?;
         // --- WALLET SEAL END ---
 
         // Acquire lock
@@ -256,12 +260,8 @@ impl AppService {
             base_access_mode: AccessMode::Full,
         });
 
-        // BUG-FIX: Initialize the "session anchor".
-        let _ = self.save_encrypted_data("__storage_session_anchor", b"init", Some(password));
-
-        // --- INTEGRITY & SEAL UPDATE ---
-        // This must occur AFTER all initial write operations (including the anchor).
-        let _ = self.update_seal_after_state_change(Some(password));
+        // BUG-FIX: Initialize the "session anchor" (excluded from WalletSeal/StorageIntegrityRecord).
+        self.save_encrypted_data("__storage_session_anchor", b"init", Some(password))?;
 
         Ok(())
     }
@@ -275,6 +275,21 @@ impl AppService {
     /// # Errors
     /// Fails if the profile does not exist, password is incorrect, or
     /// wallet files cannot be read.
+    fn validate_profile_folder_name(folder_name: &str) -> Result<(), Error> {
+        if folder_name.is_empty()
+            || folder_name == "."
+            || folder_name.contains('/')
+            || folder_name.contains('\\')
+            || folder_name.contains("..")
+            || folder_name.contains('\0')
+        {
+            return Err(Error::ProfileNotFound(
+                "Invalid profile folder name.".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
     pub fn login(
         &mut self,
         folder_name: &str,
@@ -282,6 +297,7 @@ impl AppService {
         cleanup_on_login: bool,
         local_instance_id: String,
     ) -> Result<(), Error> {
+        Self::validate_profile_folder_name(folder_name)?;
         let profile_path = self.base_storage_path.join(folder_name);
         if !profile_path.exists() {
             return Err(Error::ProfileNotFound(
@@ -400,6 +416,7 @@ impl AppService {
         language: MnemonicLanguage,
         local_instance_id: String,
     ) -> Result<(), Error> {
+        Self::validate_profile_folder_name(folder_name)?;
         let profile_path = self.base_storage_path.join(folder_name);
         if !profile_path.exists() {
             return Err(Error::ProfileNotFound(
@@ -618,15 +635,7 @@ impl AppService {
 
     /// Returns `true` if a secondary auth slot (`.secondary_auth.json`) exists for `folder_name`.
     pub fn has_secondary_auth(&self, folder_name: &str) -> Result<bool, Error> {
-        if folder_name.is_empty()
-            || folder_name.contains('/')
-            || folder_name.contains('\\')
-            || folder_name.contains("..")
-        {
-            return Err(Error::ProfileNotFound(
-                "Invalid profile folder name.".to_string(),
-            ));
-        }
+        Self::validate_profile_folder_name(folder_name)?;
         let profile_path = self.base_storage_path.join(folder_name);
         if !profile_path.exists() {
             return Err(Error::ProfileNotFound(
@@ -677,15 +686,7 @@ impl AppService {
     /// Unconditionally wipes the local secondary authentication slot (`.secondary_auth.json`)
     /// for `folder_name` (e.g. after 5 failed PIN attempts while locked).
     pub fn wipe_secondary_auth_slot(&mut self, folder_name: &str) -> Result<bool, Error> {
-        if folder_name.is_empty()
-            || folder_name.contains('/')
-            || folder_name.contains('\\')
-            || folder_name.contains("..")
-        {
-            return Err(Error::ProfileNotFound(
-                "Invalid profile folder name.".to_string(),
-            ));
-        }
+        Self::validate_profile_folder_name(folder_name)?;
         let profile_path = self.base_storage_path.join(folder_name);
         if !profile_path.exists() {
             return Err(Error::ProfileNotFound(
@@ -707,6 +708,7 @@ impl AppService {
         cleanup_on_login: bool,
         local_instance_id: String,
     ) -> Result<AccessMode, Error> {
+        Self::validate_profile_folder_name(folder_name)?;
         let profile_path = self.base_storage_path.join(folder_name);
         if !profile_path.exists() {
             return Err(Error::ProfileNotFound(
@@ -721,9 +723,8 @@ impl AppService {
         let auth = AuthMethod::Secondary(secondary_secret);
         storage.recover_wallet_transaction(&auth)?;
 
-        let (mut wallet, identity) =
-            Wallet::load(&storage, &auth, local_instance_id.clone())
-                .map_err(|e| Error::Crypto(format!("Secondary login failed: {}", e)))?;
+        let (mut wallet, identity) = Wallet::load(&storage, &auth, local_instance_id.clone())
+            .map_err(|e| Error::Crypto(format!("Secondary login failed: {}", e)))?;
 
         Self::verify_seal_on_login_with_auth(&storage, &auth, &local_instance_id)?;
 
@@ -902,6 +903,7 @@ impl AppService {
         password: &str,
         local_instance_id: String,
     ) -> Result<(), Error> {
+        Self::validate_profile_folder_name(folder_name)?;
         let profile_path = self.base_storage_path.join(folder_name);
         if !profile_path.exists() {
             return Err(Error::ProfileNotFound(
@@ -1001,6 +1003,7 @@ impl AppService {
     /// Permanently deletes a user profile from the device.
     /// Requires password confirmation and holds `WalletLockGuard` across the entire operation.
     pub fn delete_profile(&mut self, folder_name: &str, password: &str) -> Result<(), Error> {
+        Self::validate_profile_folder_name(folder_name)?;
         let profile_path = self.base_storage_path.join(folder_name);
         if !profile_path.exists() {
             return Err(Error::ProfileNotFound(
@@ -1075,6 +1078,7 @@ impl AppService {
         folder_name: &str,
         password: &str,
     ) -> Result<String, Error> {
+        Self::validate_profile_folder_name(folder_name)?;
         let profile_path = self.base_storage_path.join(folder_name);
         if !profile_path.exists() {
             return Err(Error::ProfileNotFound(

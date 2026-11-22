@@ -362,9 +362,12 @@ impl UserProfile {
     pub(crate) fn prune_expired_checkout_purchases(&mut self, now_ms: u64) -> bool {
         let previous_len = self.l2_checkout_purchases.len();
         self.l2_checkout_purchases.retain(|_, purchase| {
-            purchase.completed
-                || (purchase.expires_at_ms > now_ms
-                    && purchase.context.root_valid_until_ms > now_ms)
+            if purchase.completed {
+                purchase.context.root_valid_until_ms > now_ms
+            } else {
+                purchase.expires_at_ms > now_ms
+                    && purchase.context.root_valid_until_ms > now_ms
+            }
         });
         previous_len != self.l2_checkout_purchases.len()
     }
@@ -422,5 +425,76 @@ impl UserProfile {
 impl From<&UserProfile> for PublicProfile {
     fn from(profile: &UserProfile) -> Self {
         profile.to_public_profile()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::UserProfile;
+    use crate::app_service::checkout::{CheckoutChallengeContext, CheckoutPurchase};
+    use humoco_proto::{AnchorAuthority, AnchorManifest};
+
+    fn dummy_ctx(root_valid_until_ms: u64) -> CheckoutChallengeContext {
+        CheckoutChallengeContext {
+            anchor_id: [1u8; 32],
+            target_slot: [2u8; 32],
+            target_child_lock: [3u8; 32],
+            recipient_nonce: [4u8; 32],
+            init_deletable_at_ms: root_valid_until_ms,
+            manifest: AnchorManifest {
+                revision: 1,
+                threshold: 1,
+                servers: vec![],
+                successors: vec![],
+                authority: AnchorAuthority {
+                    creator_mig_pub: [0u8; 32],
+                    guarantor_mig_pubs: vec![],
+                },
+                migration_chain: vec![],
+                issued_at_ms: 0,
+                retain_until_quarter: 0,
+            },
+            root_valid_until_ms,
+        }
+    }
+
+    #[test]
+    fn prune_expired_checkout_purchases_removes_completed_after_root_validity() {
+        let mut profile = UserProfile::default();
+        profile.l2_checkout_purchases.insert(
+            "completed-expired".into(),
+            CheckoutPurchase {
+                bundle_hash: [1u8; 32],
+                context: dummy_ctx(1_000),
+                expires_at_ms: 500,
+                completed: true,
+                imported_local_instance_id: Some("loc-1".into()),
+            },
+        );
+        profile.l2_checkout_purchases.insert(
+            "completed-valid".into(),
+            CheckoutPurchase {
+                bundle_hash: [2u8; 32],
+                context: dummy_ctx(5_000),
+                expires_at_ms: 500,
+                completed: true,
+                imported_local_instance_id: Some("loc-2".into()),
+            },
+        );
+        profile.l2_checkout_purchases.insert(
+            "pending-expired".into(),
+            CheckoutPurchase {
+                bundle_hash: [3u8; 32],
+                context: dummy_ctx(5_000),
+                expires_at_ms: 900,
+                completed: false,
+                imported_local_instance_id: None,
+            },
+        );
+
+        assert!(profile.prune_expired_checkout_purchases(1_000));
+        assert!(!profile.l2_checkout_purchases.contains_key("completed-expired"));
+        assert!(profile.l2_checkout_purchases.contains_key("completed-valid"));
+        assert!(!profile.l2_checkout_purchases.contains_key("pending-expired"));
     }
 }
