@@ -21,6 +21,26 @@ use human_money_core::wallet::Wallet;
 use human_money_core::{self, NewVoucherData};
 use human_money_core::{UserIdentity, VoucherStatus};
 use human_money_core::{VoucherCoreError, to_canonical_json};
+
+struct SignatureBypassGuard;
+
+impl SignatureBypassGuard {
+    fn run<F: FnOnce() -> R, R>(f: F) -> R {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                human_money_core::set_signature_bypass(false);
+            }
+        }
+        human_money_core::set_signature_bypass(true);
+        let reset = Reset;
+        let out = f();
+        drop(reset);
+        out
+    }
+}
+use rand::SeedableRng;
+use rand::rngs::StdRng;
 use rand::seq::SliceRandom;
 use rand::{Rng, thread_rng};
 use rust_decimal::Decimal;
@@ -31,38 +51,41 @@ use std::str::FromStr;
 // HELPER FUNCTIONS & SETUP (Adapted from existing tests)
 // ===================================================================================
 
-/// Helper: Creates a valid Privacy Guard for tests so bundle ingest succeeds.
+/// Helper: Creates a valid Privacy Guard + matching receiver anchor for tests so bundle ingest succeeds.
 fn attach_test_privacy_guard(
     tx: &mut Transaction,
     _v_id: &str,
-    recipient_id: &str,
+    recipient: &human_money_core::models::profile::UserIdentity,
     sender_id: &str,
 ) {
+    let seed_b58 = bs58::encode([0x42u8; 32]).into_string();
     let mut payload = human_money_core::models::voucher::RecipientPayload::default();
     payload.sender_permanent_did = sender_id.to_string();
-    payload.target_prefix = recipient_id.split(':').next().unwrap_or("").to_string();
+    payload.target_prefix = recipient.user_id.split(':').next().unwrap_or("").to_string();
     payload.timestamp = 1625097600; // 2021-07-01 dummy timestamp
-    payload.next_key_seed = "test_seed_123".to_string();
+    payload.next_key_seed = seed_b58.clone();
     let payload_bytes = serde_json::to_vec(&payload).unwrap();
     let recipient_pubkey =
-        human_money_core::services::crypto::get_pubkey_from_user_id(recipient_id).unwrap();
+        human_money_core::services::crypto::get_pubkey_from_user_id(&recipient.user_id).unwrap();
+    let derived_recv =
+        human_money_core::test_utils::derive_recipient_holder_key(recipient, &seed_b58);
+    tx.receiver_ephemeral_pub_hash = Some(get_hash(derived_recv.verifying_key().to_bytes()));
 
     tx.privacy_guard = Some(
         human_money_core::services::crypto::encrypt_recipient_payload(
             &payload_bytes,
             &recipient_pubkey,
-            recipient_id,
+            &recipient.user_id,
         )
         .unwrap(),
     );
 }
 
 /// Chooses a random transaction (except `init`) and makes its amount negative.
-fn mutate_to_negative_amount(voucher: &mut Voucher) -> String {
+fn mutate_to_negative_amount(voucher: &mut Voucher, rng: &mut impl Rng) -> String {
     if voucher.transactions.len() < 2 {
         return "No non-init transaction to mutate".to_string();
     }
-    let mut rng = thread_rng();
     let tx_index = rng.gen_range(1..voucher.transactions.len());
 
     if let Some(tx) = voucher.transactions.get_mut(tx_index)
@@ -77,8 +100,7 @@ fn mutate_to_negative_amount(voucher: &mut Voucher) -> String {
 }
 
 /// Chooses a random split transaction and makes its remainder negative.
-fn mutate_to_negative_remainder(voucher: &mut Voucher) -> String {
-    let mut rng = thread_rng();
+fn mutate_to_negative_remainder(voucher: &mut Voucher, rng: &mut impl Rng) -> String {
     // Find all indices of transactions that have a remainder
     let splittable_indices: Vec<usize> = voucher
         .transactions
@@ -88,7 +110,7 @@ fn mutate_to_negative_remainder(voucher: &mut Voucher) -> String {
         .map(|(i, _)| i)
         .collect();
 
-    if let Some(&tx_index) = splittable_indices.choose(&mut rng)
+    if let Some(&tx_index) = splittable_indices.choose(rng)
         && let Some(tx) = voucher.transactions.get_mut(tx_index)
         && let Some(remainder_str) = &tx.sender_remaining_amount
         && let Ok(mut remainder) = Decimal::from_str(remainder_str)
@@ -102,11 +124,10 @@ fn mutate_to_negative_remainder(voucher: &mut Voucher) -> String {
 }
 
 /// Moves `t_type` "init" to a random invalid position.
-fn mutate_init_to_wrong_position(voucher: &mut Voucher) -> String {
+fn mutate_init_to_wrong_position(voucher: &mut Voucher, rng: &mut impl Rng) -> String {
     if voucher.transactions.len() < 2 {
         return "Not enough transactions to move 'init' type".to_string();
     }
-    let mut rng = thread_rng();
     let tx_index = rng.gen_range(1..voucher.transactions.len());
 
     if let Some(tx) = voucher.transactions.get_mut(tx_index) {
@@ -413,18 +434,10 @@ fn add_p2pkh_layer(
     tx.t_id = "".to_string();
 }
 
-// ===================================================================================
-// ATTACK CLASS 1 & 4: TAMPERING WITH MASTER DATA & GUARANTEES
-// ===================================================================================
-#[test]
-fn test_attack_tamper_core_data_and_guarantors() {
-    human_money_core::set_signature_bypass(true);
-    // ### SETUP ###
+fn setup_hacker_owned_voucher_with_guarantor() -> (Wallet, Voucher) {
     let mut issuer_wallet = setup_test_wallet(&ACTORS.issuer);
     let mut hacker_wallet = setup_test_wallet(&ACTORS.hacker);
-    let mut victim_wallet = setup_test_wallet(&ACTORS.victim);
     let voucher_data = new_test_voucher_data(ACTORS.issuer.user_id.clone());
-
     let (standard, standard_hash) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
 
     let mut valid_voucher = human_money_core::models::voucher::Voucher::create_with_key(
@@ -439,21 +452,19 @@ fn test_attack_tamper_core_data_and_guarantors() {
     let local_id =
         Wallet::calculate_local_instance_id(&valid_voucher, &ACTORS.issuer.user_id).unwrap();
 
-    let instance = VoucherInstance {
-        voucher: valid_voucher,
-        status: VoucherStatus::Active,
-        local_instance_id: local_id.clone(),
-    };
-    issuer_wallet
-        .voucher_store
-        .vouchers
-        .insert(local_id.clone(), instance);
+    issuer_wallet.voucher_store.vouchers.insert(
+        local_id.clone(),
+        VoucherInstance {
+            voucher: valid_voucher,
+            status: VoucherStatus::Active,
+            local_instance_id: local_id.clone(),
+        },
+    );
 
-    // Issuer sends the voucher to the hacker, who now owns it for attacks.
     let request = human_money_core::wallet::MultiTransferRequest {
         recipient_id: ACTORS.hacker.user_id.clone(),
         sources: vec![human_money_core::wallet::SourceTransfer {
-            local_instance_id: local_id.clone(),
+            local_instance_id: local_id,
             amount_to_send: "100".to_string(),
         }],
         notes: None,
@@ -466,187 +477,122 @@ fn test_attack_tamper_core_data_and_guarantors() {
     let mut standards = std::collections::HashMap::new();
     standards.insert(standard.immutable.identity.uuid.clone(), standard.clone());
 
-    let human_money_core::wallet::CreateBundleResult {
-        bundle_bytes: container_to_hacker,
-        ..
-    } = issuer_wallet
-        .execute_multi_transfer_and_bundle(&ACTORS.issuer, &standards, request, None)
+    let bundle = SignatureBypassGuard::run(|| {
+        issuer_wallet
+            .execute_multi_transfer_and_bundle(&ACTORS.issuer, &standards, request, None)
+            .unwrap()
+    });
+    hacker_wallet
+        .process_encrypted_transaction_bundle(&ACTORS.hacker, &bundle.bundle_bytes, None, &standards)
         .unwrap();
-    // CORRECTION: The map must contain the standard being processed.
-    let mut standards_for_hacker = std::collections::HashMap::new();
-    standards_for_hacker.insert(
+    let hacker_local_id = hacker_wallet
+        .voucher_store
+        .vouchers
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
+    let victim_request = human_money_core::wallet::MultiTransferRequest {
+        recipient_id: ACTORS.victim.user_id.clone(),
+        sources: vec![human_money_core::wallet::SourceTransfer {
+            local_instance_id: hacker_local_id,
+            amount_to_send: "100".to_string(),
+        }],
+        notes: None,
+        sender_profile_name: None,
+        use_privacy_mode: None,
+        wot_sync_json: None,
+        contact_card_json: None,
+    };
+    let victim_bundle = hacker_wallet
+        .execute_multi_transfer_and_bundle(&ACTORS.hacker, &standards, victim_request, None)
+        .unwrap();
+    let victim_voucher = human_money_core::services::bundle_processor::open_and_verify_bundle(
+        &ACTORS.victim,
+        &victim_bundle.bundle_bytes,
+    )
+    .unwrap()
+    .vouchers
+    .into_iter()
+    .next()
+    .unwrap();
+    (setup_test_wallet(&ACTORS.victim), victim_voucher)
+}
+
+// ===================================================================================
+// ATTACK CLASS 1 & 4: TAMPERING WITH MASTER DATA & GUARANTEES
+// ===================================================================================
+/// Attack invariant: intact vouchers process cleanly (baseline), while mutating nominal value
+/// fails with `ValidationError::InvalidVoucherHash` and mutating guarantor metadata fails with
+/// `ValidationError::InvalidSignatureId`.
+#[test]
+fn test_attack_tamper_core_data_and_guarantors() {
+    let (mut victim_wallet, base_voucher) = setup_hacker_owned_voucher_with_guarantor();
+    let mut standards_for_victim = std::collections::HashMap::new();
+    standards_for_victim.insert(
         FREETALER_STANDARD.0.immutable.identity.uuid.clone(),
         FREETALER_STANDARD.0.clone(),
     );
-    hacker_wallet
-        .process_encrypted_transaction_bundle(
-            &ACTORS.hacker,
-            &container_to_hacker,
-            None,
-            &standards_for_hacker,
-        )
-        .unwrap();
-    let voucher_in_hacker_wallet = &hacker_wallet
-        .voucher_store
-        .vouchers
-        .iter()
-        .next()
-        .unwrap()
-        .1
-        .voucher;
 
-    let hacker_holder_secret = hacker_wallet
-        .rederive_secret_seed(voucher_in_hacker_wallet, &ACTORS.hacker)
-        .unwrap();
-
-    // ### SZENARIO 1a: WERTINFLATION ###
-    println!("--- Angriff 1a: Wertinflation ---");
-    let mut inflated_voucher = voucher_in_hacker_wallet.clone();
-    inflated_voucher.nominal_value.amount = "9999".to_string();
-
-    // The hacker must bypass the secure `create_transaction` function.
-    // He manually creates the final transaction to the victim and appends it to the manipulated voucher.
-    let mut final_tx = Transaction {
-        prev_hash: get_hash(
-            to_canonical_json(inflated_voucher.transactions.last().unwrap()).unwrap(),
-        ),
-        t_time: get_current_timestamp(),
-        sender_id: Some(ACTORS.hacker.user_id.clone()),
-        recipient_id: human_money_core::models::voucher::ANONYMOUS_ID.to_string(),
-        amount: "100".to_string(), // Hacker spends his original amount
-        t_type: "transfer".to_string(),
-        trap_data: None,
-        ..Default::default()
-    };
-    // This transaction itself is valid and signed by the hacker. The fraud lies in the manipulated creator block.
-    add_p2pkh_layer(&mut final_tx, &hacker_holder_secret);
-    final_tx.trap_data = Some(generate_valid_trap_for_test(
-        &final_tx,
-        &ACTORS.hacker.signing_key,
-    ));
-    let v_id =
-        human_money_core::services::l2_gateway::extract_layer2_voucher_id(voucher_in_hacker_wallet)
-            .unwrap();
-    attach_test_privacy_guard(
-        &mut final_tx,
-        &v_id,
+    // Positive baseline: untampered transfer from hacker to victim succeeds without bypass.
+    let clean_container = create_hacked_bundle_and_container(
+        &ACTORS.hacker,
         &ACTORS.victim.user_id,
-        &ACTORS.hacker.user_id,
+        base_voucher.clone(),
     );
-    let hacked_tx = create_hacked_tx(
-        &hacker_holder_secret,
-        Some(&ACTORS.hacker.signing_key),
-        final_tx,
-        &v_id,
-    );
-    inflated_voucher.transactions.push(hacked_tx);
+    let mut baseline_victim = setup_test_wallet(&ACTORS.victim);
+    baseline_victim
+        .process_encrypted_transaction_bundle(
+            &ACTORS.victim,
+            &clean_container,
+            None,
+            &standards_for_victim,
+        )
+        .expect("baseline untampered voucher bundle must process cleanly");
 
-    let hacked_container = create_hacked_bundle_and_container(
+    // Scenario 1a: nominal value inflation fails with InvalidVoucherHash.
+    let mut inflated_voucher = base_voucher.clone();
+    inflated_voucher.nominal_value.amount = "9999".to_string();
+    let inflated_container = create_hacked_bundle_and_container(
         &ACTORS.hacker,
         &ACTORS.victim.user_id,
         inflated_voucher,
     );
-    // CORRECTION: The map must contain the standard being processed.
-    let mut standards_for_victim = std::collections::HashMap::new();
-    standards_for_victim.insert(
-        FREETALER_STANDARD.0.immutable.identity.uuid.clone(),
-        FREETALER_STANDARD.0.clone(),
-    );
-    let process_result = victim_wallet.process_encrypted_transaction_bundle(
+    let inflated_res = victim_wallet.process_encrypted_transaction_bundle(
         &ACTORS.victim,
-        &hacked_container,
+        &inflated_container,
         None,
         &standards_for_victim,
     );
-
     assert!(
         matches!(
-            process_result,
-            Err(VoucherCoreError::Validation(
-                ValidationError::InvalidVoucherHash
-            ))
+            inflated_res,
+            Err(VoucherCoreError::Validation(ValidationError::InvalidVoucherHash))
         ),
-        "Processing must fail with InvalidVoucherHash due to manipulated nominal value. Got: {:?}",
-        process_result
+        "expected ValidationError::InvalidVoucherHash on inflated nominal value, got {inflated_res:?}"
     );
-    victim_wallet.voucher_store.vouchers.clear(); // Reset for next test
 
-    // ### SCENARIO 4a: TAMPER WITH GUARANTOR METADATA ###
-    human_money_core::set_signature_bypass(false);
-    // println!("--- Attack 4a: Tamper with guarantor metadata ---"); // Removed debug print
-    let mut tampered_guarantor_voucher = voucher_in_hacker_wallet.clone();
-    // CORRECTION: signatures[0] is now the creator (role: "creator").
-    // The guarantor (role: "guarantor") is at index 1.
+    // Scenario 4a: guarantor metadata tamper fails with InvalidSignatureId.
+    let mut tampered_guarantor_voucher = base_voucher;
     let guarantor_sig_to_tamper = tampered_guarantor_voucher
         .signatures
         .get_mut(1)
         .expect("Test voucher must have a guarantor signature at index 1");
+    guarantor_sig_to_tamper
+        .details
+        .get_or_insert_with(Default::default)
+        .first_name = Some("Mallory".to_string());
 
-    if let Some(ref mut details) = guarantor_sig_to_tamper.details {
-        details.first_name = Some("Mallory".to_string());
-    } else {
-        guarantor_sig_to_tamper.details = Some(human_money_core::models::profile::PublicProfile {
-            first_name: Some("Mallory".to_string()),
-            ..Default::default()
-        });
-    }
-
-    let mut final_tx_2 = Transaction {
-        prev_hash: get_hash(
-            to_canonical_json(tampered_guarantor_voucher.transactions.last().unwrap()).unwrap(),
-        ),
-        t_time: get_current_timestamp(),
-        sender_id: Some(ACTORS.hacker.user_id.clone()),
-        recipient_id: human_money_core::models::voucher::ANONYMOUS_ID.to_string(),
-        amount: "100".to_string(),
-        t_type: "transfer".to_string(),
-        trap_data: None,
-        ..Default::default()
-    };
-    add_p2pkh_layer(&mut final_tx_2, &hacker_holder_secret);
-    final_tx_2.trap_data = Some(generate_valid_trap_for_test(
-        &final_tx_2,
-        &ACTORS.hacker.signing_key,
-    ));
-    let v_id =
-        human_money_core::services::l2_gateway::extract_layer2_voucher_id(voucher_in_hacker_wallet)
-            .unwrap();
-    attach_test_privacy_guard(
-        &mut final_tx_2,
-        &v_id,
-        &ACTORS.victim.user_id,
-        &ACTORS.hacker.user_id,
-    );
-    let final_tx_hacked = create_hacked_tx(
-        &hacker_holder_secret,
-        Some(&ACTORS.hacker.signing_key),
-        final_tx_2,
-        &v_id,
-    );
-    tampered_guarantor_voucher
-        .transactions
-        .push(final_tx_hacked);
-
-    let hacked_container = create_hacked_bundle_and_container(
+    let tampered_container = create_hacked_bundle_and_container(
         &ACTORS.hacker,
         &ACTORS.victim.user_id,
         tampered_guarantor_voucher,
     );
-    // CORRECTION: The map must contain the standard being processed.
-    let mut standards_for_victim = std::collections::HashMap::new();
-    standards_for_victim.insert(
-        FREETALER_STANDARD.0.immutable.identity.uuid.clone(),
-        FREETALER_STANDARD.0.clone(),
-    );
     let process_result = victim_wallet.process_encrypted_transaction_bundle(
         &ACTORS.victim,
-        &hacked_container,
+        &tampered_container,
         None,
         &standards_for_victim,
-    );
-    assert!(
-        process_result.is_err(),
-        "Processing must fail for tampered guarantor metadata"
     );
     assert!(
         matches!(
@@ -658,7 +604,6 @@ fn test_attack_tamper_core_data_and_guarantors() {
         "Processing must fail with InvalidSignatureId due to manipulated guarantor metadata. Got: {:?}",
         process_result
     );
-    victim_wallet.voucher_store.vouchers.clear();
 }
 
 // ===================================================================================
@@ -666,7 +611,6 @@ fn test_attack_tamper_core_data_and_guarantors() {
 // ===================================================================================
 #[test]
 fn test_attack_tamper_transaction_history() {
-    human_money_core::set_signature_bypass(false); // Testing chain integrity
     // ### SETUP ###
     let mut alice_wallet = setup_test_wallet(&ACTORS.alice);
     let mut bob_wallet_hacker = setup_test_wallet(&ACTORS.bob);
@@ -715,7 +659,6 @@ fn test_attack_tamper_transaction_history() {
     } = alice_wallet
         .execute_multi_transfer_and_bundle(&ACTORS.alice, &standards, request, None)
         .unwrap();
-    // CORRECTION: The map must contain the standard being processed.
     let mut standards_for_bob = std::collections::HashMap::new();
     standards_for_bob.insert(
         FREETALER_STANDARD.0.immutable.identity.uuid.clone(),
@@ -738,18 +681,27 @@ fn test_attack_tamper_transaction_history() {
         .1
         .voucher;
 
+    let bob_key = bob_wallet_hacker
+        .rederive_secret_seed(voucher_in_bob_wallet, &ACTORS.bob)
+        .unwrap();
+
+    // Positive baseline: intact voucher allows transfer creation.
+    human_money_core::models::voucher::Transaction::create(
+        voucher_in_bob_wallet,
+        standard,
+        &ACTORS.bob.user_id,
+        &ACTORS.bob.signing_key,
+        &bob_key,
+        &ACTORS.victim.user_id,
+        "100",
+        None,
+    )
+    .expect("baseline untampered history must allow transfer creation");
+
     // ### ATTACK ###
-    println!("--- Angriff 2a: Transaktionshistorie fälschen ---");
     let mut voucher_with_tampered_history = voucher_in_bob_wallet.clone();
-    // Manipulate a signature in the chain to make it invalid.
     voucher_with_tampered_history.transactions[0].layer2_signature =
         Some("invalid_signature".to_string());
-
-    // THANKS TO THE SECURITY PATCH in `voucher_math` this call now fails,
-    // since `create_transaction` validates the voucher beforehand.
-    let bob_key = bob_wallet_hacker
-        .rederive_secret_seed(&voucher_with_tampered_history, &ACTORS.bob)
-        .unwrap();
 
     let transfer_attempt_result = human_money_core::models::voucher::Transaction::create(
         &voucher_with_tampered_history,
@@ -762,8 +714,11 @@ fn test_attack_tamper_transaction_history() {
         None,
     );
     assert!(
-        transfer_attempt_result.is_err(),
-        "Transaction creation must fail if history is tampered."
+        matches!(
+            transfer_attempt_result,
+            Err(VoucherCoreError::Validation(ValidationError::SignatureDecodeError(_)))
+        ),
+        "expected SignatureDecodeError on tampered layer2_signature, got {transfer_attempt_result:?}"
     );
 }
 
@@ -772,7 +727,6 @@ fn test_attack_tamper_transaction_history() {
 // ===================================================================================
 #[test]
 fn test_attack_create_inconsistent_transaction() {
-    human_money_core::set_signature_bypass(false); // Testing balance/chain integrity
     // ### SETUP ###
     let mut issuer_wallet = setup_test_wallet(&ACTORS.issuer);
     let mut hacker_wallet = setup_test_wallet(&ACTORS.hacker);
@@ -790,10 +744,6 @@ fn test_attack_create_inconsistent_transaction() {
     .unwrap();
     let local_id_issuer =
         Wallet::calculate_local_instance_id(&initial_voucher, &ACTORS.issuer.user_id).unwrap();
-    let _holder_key = human_money_core::test_utils::derive_holder_key(
-        &initial_voucher,
-        &ACTORS.issuer.signing_key,
-    );
     let instance_i = VoucherInstance {
         voucher: initial_voucher,
         status: VoucherStatus::Active,
@@ -825,7 +775,6 @@ fn test_attack_create_inconsistent_transaction() {
     } = issuer_wallet
         .execute_multi_transfer_and_bundle(&ACTORS.issuer, &standards, request, None)
         .unwrap();
-    // CORRECTION: The map must contain the standard being processed.
     let mut standards_for_hacker = std::collections::HashMap::new();
     standards_for_hacker.insert(
         FREETALER_STANDARD.0.immutable.identity.uuid.clone(),
@@ -839,22 +788,18 @@ fn test_attack_create_inconsistent_transaction() {
             &standards_for_hacker,
         )
         .unwrap();
-    let (_hacker_instance, voucher_in_hacker_wallet) = {
-        let entry = hacker_wallet
-            .voucher_store
-            .vouchers
-            .iter()
-            .next()
-            .unwrap()
-            .1;
-        (entry, &entry.voucher)
-    };
+    let voucher_in_hacker_wallet = &hacker_wallet
+        .voucher_store
+        .vouchers
+        .values()
+        .next()
+        .unwrap()
+        .voucher;
     let hacker_holder_secret = hacker_wallet
         .rederive_secret_seed(voucher_in_hacker_wallet, &ACTORS.hacker)
         .unwrap();
 
     // ### SZENARIO 3a: OVERSPENDING ###
-    println!("--- Angriff 3a: Overspending ---");
     let mut overspend_voucher = voucher_in_hacker_wallet.clone();
     let mut overspend_tx_unsigned = Transaction {
         prev_hash: get_hash(
@@ -879,7 +824,7 @@ fn test_attack_create_inconsistent_transaction() {
     attach_test_privacy_guard(
         &mut overspend_tx_unsigned,
         &v_id,
-        &ACTORS.victim.user_id,
+        &ACTORS.victim.identity,
         &ACTORS.hacker.user_id,
     );
     let overspend_tx = create_hacked_tx(
@@ -894,7 +839,6 @@ fn test_attack_create_inconsistent_transaction() {
         &ACTORS.victim.user_id,
         overspend_voucher,
     );
-    // CORRECTION: The map must contain the standard being processed.
     let mut standards_for_victim = std::collections::HashMap::new();
     standards_for_victim.insert(
         FREETALER_STANDARD.0.immutable.identity.uuid.clone(),
@@ -917,16 +861,12 @@ fn test_attack_create_inconsistent_transaction() {
         "Processing must fail with InsufficientFundsInChain on overspending attempt. Got: {:?}",
         process_result
     );
-    victim_wallet.voucher_store.vouchers.clear();
 }
 
 #[test]
 fn test_attack_inconsistent_split_transaction() {
-    human_money_core::set_signature_bypass(false); // Testing balance integrity
     // ### SETUP ###
-    // A hacker owns a valid voucher of 100 units.
     let hacker_identity = &ACTORS.hacker;
-    let _victim_identity = &ACTORS.victim;
     let data = new_test_voucher_data(hacker_identity.user_id.clone());
     let (standard, standard_hash) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
     let voucher = human_money_core::models::voucher::Voucher::create_with_key(
@@ -938,11 +878,10 @@ fn test_attack_inconsistent_split_transaction() {
     .unwrap();
 
     // ### ATTACK ###
-    println!("--- Angriff 3b: Inkonsistente Split-Transaktion (Gelderschaffung) ---");
     let mut inconsistent_split_voucher = voucher.clone();
     let holder_key = derive_holder_key(&voucher, &hacker_identity.signing_key);
 
-    // Hacker creates a split transaction with incorrect sum (100 -> 30 + 80)
+    // Hacker creates a split transaction with incorrect sum (100 -> 30 + 80 = 110)
     let mut inconsistent_tx_unsigned = Transaction {
         prev_hash: get_hash(
             to_canonical_json(inconsistent_split_voucher.transactions.last().unwrap()).unwrap(),
@@ -957,18 +896,14 @@ fn test_attack_inconsistent_split_transaction() {
         ..Default::default()
     };
     add_p2pkh_layer(&mut inconsistent_tx_unsigned, &holder_key);
+    // Provide valid distinct change anchor so validation reaches amount conservation (InsufficientFundsInChain).
+    inconsistent_tx_unsigned.change_ephemeral_pub_hash =
+        Some(get_hash(b"change-ephemeral-key-anchor"));
     inconsistent_tx_unsigned.trap_data = Some(generate_valid_trap_for_test(
         &inconsistent_tx_unsigned,
         &ACTORS.hacker.signing_key,
     ));
     let v_id = human_money_core::services::l2_gateway::extract_layer2_voucher_id(&voucher).unwrap();
-    // NEW: Attach a valid Privacy Guard so ingest check passes
-    let mut payload = human_money_core::models::voucher::RecipientPayload::default();
-    payload.sender_permanent_did = hacker_identity.user_id.clone();
-    payload.target_prefix = "victim".to_string();
-    payload.timestamp = 1625097600;
-    payload.next_key_seed = "test".to_string();
-    let _payload_bytes = serde_json::to_vec(&payload).unwrap();
     let inconsistent_tx = create_hacked_tx(
         &holder_key,
         Some(&ACTORS.hacker.signing_key),
@@ -985,18 +920,20 @@ fn test_attack_inconsistent_split_transaction() {
         standard,
     );
 
-    // Validation SHOULD fail.
     assert!(
-        result.is_err(),
-        "Validation must fail on inconsistent split transaction."
+        matches!(
+            result,
+            Err(VoucherCoreError::Validation(
+                ValidationError::InsufficientFundsInChain { .. }
+            ))
+        ),
+        "Validation must fail with InsufficientFundsInChain on inconsistent split (30+80 > 100), got {result:?}"
     );
 }
 
 #[test]
 fn test_attack_init_amount_mismatch() {
-    human_money_core::set_signature_bypass(true);
     // ### SETUP ###
-    // A hacker creates a seemingly valid voucher with nominal value 100.
     let hacker_identity = &ACTORS.hacker;
     let data = new_test_voucher_data(hacker_identity.user_id.clone());
     let (standard, standard_hash) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
@@ -1009,20 +946,13 @@ fn test_attack_init_amount_mismatch() {
     .unwrap();
 
     // ### ATTACK ###
-    println!("--- Angriff: Inkonsistenter Betrag in 'init'-Transaktion ---");
-    // The nominal value of the voucher is 100, but the hacker manipulates the 'init' transaction
-    // so that it reflects an amount of 101.
-    let mut malicious_init_tx = voucher.transactions[0].clone();
-    malicious_init_tx.amount = "101.00".to_string();
-
-    // THANKS TO SIGNATURE BYPASS: No need to re-sign the transaction!
-    // Validation ignores the now invalid signature and checks the amount directly.
-    voucher.transactions[0] = malicious_init_tx;
+    voucher.transactions[0].amount = "101.00".to_string();
 
     // ### VALIDATION ###
-    let result = voucher_validation::validate_voucher_against_standard(&voucher, standard);
+    let result = SignatureBypassGuard::run(|| {
+        voucher_validation::validate_voucher_against_standard(&voucher, standard)
+    });
 
-    // The fraud must be detected with the specific error `InitAmountMismatch`.
     assert!(matches!(
         result.unwrap_err(),
         VoucherCoreError::Validation(ValidationError::InitAmountMismatch { .. })
@@ -1031,10 +961,8 @@ fn test_attack_init_amount_mismatch() {
 
 #[test]
 fn test_attack_negative_or_zero_amount_transaction() {
-    human_money_core::set_signature_bypass(true);
     // ### SETUP ###
     let hacker_identity = &ACTORS.hacker;
-    let _victim_identity = &ACTORS.victim;
     let data = new_test_voucher_data(hacker_identity.user_id.clone());
     let (standard, standard_hash) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
     let voucher = human_money_core::models::voucher::Voucher::create_with_key(
@@ -1048,7 +976,6 @@ fn test_attack_negative_or_zero_amount_transaction() {
     // ### ATTACK 1: Negative Amount ###
     let negative_tx_unsigned = Transaction {
         amount: "-10.00".to_string(),
-        // Remaining fields are not primarily relevant for this test
         prev_hash: get_hash(to_canonical_json(voucher.transactions.last().unwrap()).unwrap()),
         t_time: get_current_timestamp(),
         sender_id: Some(hacker_identity.user_id.clone()),
@@ -1057,14 +984,14 @@ fn test_attack_negative_or_zero_amount_transaction() {
         ..Default::default()
     };
 
-    // `create_hacked_tx` is not needed here as validation should fail BEFORE signature verification.
     let mut voucher_with_negative_tx = voucher.clone();
     voucher_with_negative_tx
         .transactions
         .push(negative_tx_unsigned);
 
-    let result_negative =
-        voucher_validation::validate_voucher_against_standard(&voucher_with_negative_tx, standard);
+    let result_negative = SignatureBypassGuard::run(|| {
+        voucher_validation::validate_voucher_against_standard(&voucher_with_negative_tx, standard)
+    });
     assert!(matches!(
         result_negative.unwrap_err(),
         VoucherCoreError::Validation(ValidationError::NegativeOrZeroAmount { .. })
@@ -1080,11 +1007,12 @@ fn test_attack_negative_or_zero_amount_transaction() {
         t_type: "transfer".to_string(),
         ..Default::default()
     };
-    let mut voucher_with_zero_tx = voucher.clone();
+    let mut voucher_with_zero_tx = voucher;
     voucher_with_zero_tx.transactions.push(zero_tx_unsigned);
 
-    let result_zero =
-        voucher_validation::validate_voucher_against_standard(&voucher_with_zero_tx, standard);
+    let result_zero = SignatureBypassGuard::run(|| {
+        voucher_validation::validate_voucher_against_standard(&voucher_with_zero_tx, standard)
+    });
     assert!(matches!(
         result_zero.unwrap_err(),
         VoucherCoreError::Validation(ValidationError::NegativeOrZeroAmount { .. })
@@ -1093,19 +1021,14 @@ fn test_attack_negative_or_zero_amount_transaction() {
 
 #[test]
 fn test_attack_invalid_precision_in_nominal_value() {
-    human_money_core::set_signature_bypass(true);
-    // ### SETUP ###
-    // Create test data with a nominal value having too many decimal places.
     let creator_identity = &ACTORS.issuer;
     let mut voucher_data = new_test_voucher_data(creator_identity.user_id.clone());
     voucher_data.nominal_value.amount = "100.12345".to_string(); // 5 instead of allowed 4
 
     let (standard, standard_hash) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
 
-    // ### ATTACK & VALIDATION ###
-    // Security Fix (AUDIT-00-WILDCARD-01): `create_with_key` fails fast directly on creation.
     let creation_result = human_money_core::models::voucher::Voucher::create_with_key(
-        voucher_data.clone(),
+        voucher_data,
         standard,
         standard_hash,
         &creator_identity.signing_key,
@@ -1122,8 +1045,6 @@ fn test_attack_invalid_precision_in_nominal_value() {
 
 #[test]
 fn test_attack_full_transfer_amount_mismatch() {
-    human_money_core::set_signature_bypass(true);
-    // ### SETUP ###
     let (standard, _) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
     let (public_key, signing_key) =
         crypto::generate_ed25519_keypair_for_tests(Some("creator_stub"));
@@ -1151,31 +1072,22 @@ fn test_attack_full_transfer_amount_mismatch() {
     )
     .unwrap();
 
-    // ### ATTACK ###
-    // Create a 'transfer' transaction that does not send the full amount of 100.
-    // We create the transaction explicitly instead of cloning the `init` transaction
-    // to avoid side effects and make the test more robust.
     let malicious_tx = Transaction {
-        t_id: String::new(), // Set later
+        t_id: String::new(),
         prev_hash: get_hash(to_canonical_json(voucher.transactions.last().unwrap()).unwrap()),
         t_type: "transfer".to_string(),
-        amount: "99.00".to_string(), // Incorrect for a 'transfer' with balance of 100
-        sender_id: Some(creator.id.clone().expect("Creator ID should exist")),
+        amount: "99.00".to_string(),
+        sender_id: Some(creator.id.expect("Creator ID should exist")),
         recipient_id: human_money_core::models::voucher::ANONYMOUS_ID.to_string(),
         t_time: get_current_timestamp(),
         sender_remaining_amount: None,
         ..Default::default()
     };
-    // THANKS TO SIGNATURE BYPASS: We can append the transaction directly without complex re-signing.
-    // The signature here is invalid (missing or mismatched), but the bypass ignores that.
-    // The test verifies that LOGIC (balance check) applies.
     voucher.transactions.push(malicious_tx);
 
-    // ### VALIDATION ###
-    let result = voucher_validation::validate_voucher_against_standard(&voucher, standard);
-    if let Err(e) = &result {
-        println!("DEBUG: Got error: {:?}", e);
-    }
+    let result = SignatureBypassGuard::run(|| {
+        voucher_validation::validate_voucher_against_standard(&voucher, standard)
+    });
     assert!(matches!(
         result.unwrap_err(),
         VoucherCoreError::Validation(ValidationError::InsufficientFundsInChain { .. })
@@ -1184,8 +1096,6 @@ fn test_attack_full_transfer_amount_mismatch() {
 
 #[test]
 fn test_attack_remainder_in_full_transfer() {
-    human_money_core::set_signature_bypass(true);
-    // ### SETUP ###
     let (standard, _) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
     let (public_key, signing_key) =
         crypto::generate_ed25519_keypair_for_tests(Some("creator_stub_2"));
@@ -1213,28 +1123,29 @@ fn test_attack_remainder_in_full_transfer() {
     )
     .unwrap();
 
-    // ### ATTACK ###
-    // Create a 'transfer' transaction that sends the full amount,
-    // but erroneously also contains a remainder.
     let malicious_tx = Transaction {
-        t_id: String::new(), // Set later
+        t_id: String::new(),
         prev_hash: get_hash(to_canonical_json(voucher.transactions.last().unwrap()).unwrap()),
         t_type: "transfer".to_string(),
         amount: "100.00".to_string(),
-        sender_remaining_amount: Some("0.01".to_string()), // Must not be present
-        sender_id: Some(creator.id.clone().expect("Creator ID should exist")),
-        recipient_id: ACTORS.bob.user_id.clone(),
+        sender_remaining_amount: Some("0.01".to_string()),
+        sender_id: Some(creator.id.expect("Creator ID should exist")),
+        recipient_id: human_money_core::models::voucher::ANONYMOUS_ID.to_string(),
         t_time: get_current_timestamp(),
         ..Default::default()
     };
-    // THANKS TO SIGNATURE BYPASS: We save re-signing again.
     voucher.transactions.push(malicious_tx);
 
-    // ### VALIDATION ###
-    let result = voucher_validation::validate_voucher_against_standard(&voucher, standard);
+    let result = SignatureBypassGuard::run(|| {
+        voucher_validation::validate_voucher_against_standard(&voucher, standard)
+    });
     assert!(
-        result.is_err(),
-        "Validation must fail when a 'transfer' transaction has a remainder."
+        matches!(
+            result,
+            Err(VoucherCoreError::Validation(ValidationError::InvalidTransaction(ref m)))
+                if m.contains("must not have a sender_remaining_amount")
+        ),
+        "expected InvalidTransaction about sender_remaining_amount, got {result:?}"
     );
 }
 
@@ -1316,15 +1227,12 @@ fn mutate_value(val: &mut Value, rng: &mut impl Rng, current_path: &str) -> Opti
     None // No mutation performed in this branch
 }
 
-#[test]
-fn test_attack_fuzzing_random_mutations() {
-    human_money_core::set_signature_bypass(false); // Fuzzer needs to test everything
-    // ### SETUP ###
-    // Create a "master" voucher containing all features relevant for attacks.
+fn build_fuzzing_master_voucher(
+    standard: &human_money_core::models::voucher_standard_definition::VoucherStandardDefinition,
+    standard_hash: &str,
+) -> Voucher {
     let mut data = new_test_voucher_data(ACTORS.issuer.user_id.clone());
     data.nominal_value.amount = "1000".to_string();
-
-    let (standard, standard_hash) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
 
     let mut master_voucher = human_money_core::models::voucher::Voucher::create_with_key(
         data,
@@ -1334,7 +1242,6 @@ fn test_attack_fuzzing_random_mutations() {
     )
     .unwrap();
 
-    // Add guarantors.
     master_voucher.signatures.push(create_guarantor_signature(
         &master_voucher,
         &ACTORS.guarantor1,
@@ -1348,7 +1255,6 @@ fn test_attack_fuzzing_random_mutations() {
         "0",
     ));
 
-    // IMPORTANT: Add a `VoucherSignature` so the fuzzer can attack it.
     let mut additional_sig = VoucherSignature {
         voucher_id: master_voucher.voucher_id.clone(),
         signer_id: ACTORS.victim.user_id.clone(),
@@ -1371,7 +1277,6 @@ fn test_attack_fuzzing_random_mutations() {
     additional_sig.signature = bs58::encode(signature.to_bytes()).into_string();
     master_voucher.signatures.push(additional_sig);
 
-    // Create a transaction chain that also contains a split.
     let holder_key = human_money_core::test_utils::derive_holder_key(
         &master_voucher,
         &ACTORS.issuer.signing_key,
@@ -1387,14 +1292,12 @@ fn test_attack_fuzzing_random_mutations() {
         None,
     )
     .unwrap();
-    master_voucher = mv;
-    let alice_seed = secrets_1.recipient_seed.clone();
     let alice_key = human_money_core::test_utils::derive_recipient_holder_key(
         &ACTORS.alice.identity,
-        &alice_seed,
+        &secrets_1.recipient_seed,
     );
     let (mv, _) = human_money_core::models::voucher::Transaction::create(
-        &master_voucher,
+        &mv,
         standard,
         &ACTORS.alice.user_id,
         &ACTORS.alice.signing_key,
@@ -1403,73 +1306,118 @@ fn test_attack_fuzzing_random_mutations() {
         "500",
         None,
     )
-    .unwrap(); // Split
-    master_voucher = mv;
+    .unwrap();
+    mv
+}
 
-    let mut rng = thread_rng();
-    println!("--- Starte intelligenten Fuzzing-Test mit 2000 Iterationen ---");
+#[test]
+fn test_attack_fuzzing_random_mutations() {
+    let (standard, standard_hash) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
+    let master_voucher = build_fuzzing_master_voucher(standard, standard_hash);
+
+    let mut rng = StdRng::seed_from_u64(0x5EED_F022_u64);
     let iterations = 100;
 
-    // Define smart and random attack strategies.
+    voucher_validation::validate_voucher_against_standard(&master_voucher, standard)
+        .expect("baseline master_voucher must validate cleanly before fuzzing");
+
     let strategies = [
         FuzzingStrategy::InvalidateSignature,
         FuzzingStrategy::SetNegativeTransactionAmount,
         FuzzingStrategy::SetNegativeRemainderAmount,
         FuzzingStrategy::SetInitTransactionInWrongPosition,
-        FuzzingStrategy::GenericRandomMutation, // Keep the old method for general randomness.
-        FuzzingStrategy::GenericRandomMutation, // Increase the probability for random mutations.
+        FuzzingStrategy::GenericRandomMutation,
+        FuzzingStrategy::GenericRandomMutation,
     ];
 
+    let mut validated_count = 0usize;
     for i in 0..iterations {
         let mut mutated_voucher = master_voucher.clone();
         let strategy = strategies.choose(&mut rng).unwrap();
         let change_description: String;
 
-        // Execute chosen attack strategy
         match strategy {
             FuzzingStrategy::InvalidateSignature => {
                 change_description = mutate_invalidate_signature(&mut mutated_voucher);
             }
             FuzzingStrategy::SetNegativeTransactionAmount => {
-                change_description = mutate_to_negative_amount(&mut mutated_voucher);
+                change_description = mutate_to_negative_amount(&mut mutated_voucher, &mut rng);
             }
             FuzzingStrategy::SetNegativeRemainderAmount => {
-                change_description = mutate_to_negative_remainder(&mut mutated_voucher);
+                change_description = mutate_to_negative_remainder(&mut mutated_voucher, &mut rng);
             }
             FuzzingStrategy::SetInitTransactionInWrongPosition => {
-                change_description = mutate_init_to_wrong_position(&mut mutated_voucher);
+                change_description = mutate_init_to_wrong_position(&mut mutated_voucher, &mut rng);
             }
             FuzzingStrategy::GenericRandomMutation => {
-                // Convert to JSON, mutate randomly and convert back
                 let mut as_value = serde_json::to_value(&mutated_voucher).unwrap();
                 change_description = mutate_value(&mut as_value, &mut rng, "voucher")
                     .unwrap_or_else(|| "Generic mutation did not change anything".to_string());
 
-                if let Ok(v) = serde_json::from_value(as_value) {
-                    mutated_voucher = v;
-                } else {
-                    // If random mutation destroyed the structure such that it can no longer
-                    // be parsed as Voucher, that is a "successful" find.
-                    // We can proceed to the next iteration.
-                    println!(
-                        "Iter {}: Generic mutation created invalid structure. OK.",
-                        i
-                    );
-                    continue;
+                match serde_json::from_value(as_value) {
+                    Ok(v) => mutated_voucher = v,
+                    Err(_) => continue,
                 }
             }
         }
 
+        validated_count += 1;
         let validation_result =
             voucher_validation::validate_voucher_against_standard(&mutated_voucher, standard);
-        assert!(
-            validation_result.is_err(),
-            "FUZZING-FEHLER bei Iteration {}: Eine Mutation hat die Validierung umgangen!\nStrategie: {:?}\nÄnderung: {}\nMutierter Gutschein:\n{}",
-            i,
-            strategy,
-            change_description,
-            serde_json::to_string_pretty(&mutated_voucher).unwrap()
-        );
+        let err = match validation_result {
+            Err(e) => e,
+            Ok(()) => panic!(
+                "FUZZING FAILURE at iteration {i}: mutation bypassed validation! Strategy: {strategy:?}, change: {change_description}"
+            ),
+        };
+        match strategy {
+            FuzzingStrategy::SetNegativeTransactionAmount
+            | FuzzingStrategy::SetNegativeRemainderAmount => assert!(
+                matches!(
+                    err,
+                    VoucherCoreError::Validation(ValidationError::NegativeOrZeroAmount { .. })
+                ),
+                "Expected NegativeOrZeroAmount at iter {i}, got {err:?}"
+            ),
+            FuzzingStrategy::SetInitTransactionInWrongPosition => assert!(
+                matches!(
+                    err,
+                    VoucherCoreError::Validation(ValidationError::InvalidTransaction(ref m))
+                        if m.contains("init")
+                ),
+                "Expected InvalidTransaction('init') at iter {i}, got {err:?}"
+            ),
+            FuzzingStrategy::InvalidateSignature => assert!(
+                matches!(
+                    err,
+                    VoucherCoreError::Validation(
+                        ValidationError::InvalidSignature { .. }
+                            | ValidationError::InvalidSignatureId { .. }
+                            | ValidationError::SignatureDecodeError(_)
+                    )
+                ),
+                "Expected signature failure at iter {i}, got {err:?}"
+            ),
+            FuzzingStrategy::GenericRandomMutation => assert!(
+                matches!(
+                    err,
+                    VoucherCoreError::Validation(_)
+                        | VoucherCoreError::Crypto(_)
+                        | VoucherCoreError::Standard(_)
+                        | VoucherCoreError::AmountConversion(_)
+                        | VoucherCoreError::InvalidValidityDuration(_)
+                        | VoucherCoreError::Wallet(_)
+                        | VoucherCoreError::InvalidHashFormat(_)
+                        | VoucherCoreError::ValidationFailed(_)
+                        | VoucherCoreError::MismatchedSignatureData(_)
+                        | VoucherCoreError::MissingTrapData
+                ),
+                "Unexpected error category at iter {i}: {err:?}"
+            ),
+        }
     }
-    println!("--- Intelligenter Fuzzing-Test erfolgreich abgeschlossen ---");
+    assert!(
+        validated_count >= 40,
+        "expected >= 40 structurally parseable mutations to reach validation, got {validated_count}"
+    );
 }

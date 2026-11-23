@@ -84,6 +84,7 @@
 //!
 
 use human_money_core::app_service::AppService;
+use human_money_core::error::ValidationError;
 use human_money_core::models::conflict::{OwnFingerprints, TransactionFingerprint};
 use human_money_core::models::profile::{UserIdentity, VoucherStore};
 use human_money_core::models::seal::calculate_voucher_merkle_root;
@@ -91,7 +92,7 @@ use human_money_core::models::secure_container::{ContainerConfig, PayloadType, S
 use human_money_core::models::voucher::{Transaction, ValueDefinition, Voucher};
 use human_money_core::services::crypto::{get_hash, get_hash_from_slices};
 use human_money_core::storage::seal_service::SealService;
-use human_money_core::{NewVoucherData, VoucherInstance, VoucherStatus};
+use human_money_core::{NewVoucherData, VoucherCoreError, VoucherInstance, VoucherStatus};
 
 // =============================================================================
 // AUDIT-00-WILDCARD-01: Signing-request DoS via missing size gate
@@ -113,7 +114,7 @@ fn audit_00_wildcard_01_signing_request_oversized_must_be_rejected() {
         has_bip39_passphrase: false,
     };
 
-    let large_payload = vec![b'A'; 300 * 1024];
+    let large_payload = vec![b'A'; human_money_core::services::bundle_processor::MAX_CONTAINER_BYTES];
     let large_container = SecureContainer::seal(
         &identity,
         &ContainerConfig::Cleartext,
@@ -123,8 +124,8 @@ fn audit_00_wildcard_01_signing_request_oversized_must_be_rejected() {
     .unwrap();
     let large_bytes = serde_json::to_vec(&large_container).unwrap();
     assert!(
-        large_bytes.len() > 256 * 1024,
-        "precondition: container must exceed 256KB"
+        large_bytes.len() > human_money_core::services::bundle_processor::MAX_CONTAINER_BYTES,
+        "precondition: container must exceed MAX_CONTAINER_BYTES (1 MiB)"
     );
 
     let dir = tempfile::tempdir().unwrap();
@@ -144,8 +145,12 @@ fn audit_00_wildcard_01_signing_request_oversized_must_be_rejected() {
 
     let result = app.open_voucher_signing_request(&large_bytes, None);
     assert!(
-        result.is_err(),
-        "AUDIT-00-WILDCARD-01: oversized VoucherForSigning container (>256KB) must be rejected with Err"
+        matches!(
+            result,
+            Err(human_money_core::Error::Validation(ValidationError::InvalidTransaction(ref m)))
+                if m.contains("exceeds maximum size")
+        ),
+        "expected size-gate InvalidTransaction for oversized VoucherForSigning, got {result:?}"
     );
 }
 
@@ -236,12 +241,23 @@ fn audit_00_wildcard_04_corrupted_voucher_must_not_be_spendable() {
         },
     };
     let mut voucher = Voucher::create(alice, standard, standard_hash, data).unwrap();
+    assert_eq!(
+        voucher
+            .spendable_balance_for_user(&alice.user_id, standard, None)
+            .expect("baseline intact voucher must be spendable"),
+        rust_decimal::Decimal::from(100)
+    );
+
     voucher.transactions[0].prev_hash = "invalid_prev_hash_corrupted".to_string();
 
     let result = voucher.spendable_balance_for_user(&alice.user_id, standard, None);
     assert!(
-        result.is_err(),
-        "AUDIT-00-WILDCARD-04: spendable_balance_for_user on a structurally invalid voucher must return Err"
+        matches!(
+            result,
+            Err(VoucherCoreError::Validation(ValidationError::InvalidTransaction(ref m)))
+                if m.contains("Initial transaction has invalid prev_hash")
+        ),
+        "expected InvalidTransaction about initial prev_hash, got {result:?}"
     );
 }
 
@@ -350,8 +366,12 @@ fn audit_00_wildcard_06_predictable_voucher_id_must_fail_closed() {
     };
     let result = calculate_layer2_voucher_id(&tx);
     assert!(
-        result.is_err(),
-        "AUDIT-00-WILDCARD-06: calculate_layer2_voucher_id with missing sender_ephemeral_pub must fail closed (Err)"
+        matches!(
+            result,
+            Err(VoucherCoreError::Validation(ValidationError::InvalidTransaction(ref m)))
+                if m.contains("Missing sender_ephemeral_pub")
+        ),
+        "expected InvalidTransaction('Missing sender_ephemeral_pub'), got {result:?}"
     );
 
     tx.sender_ephemeral_pub = Some(bs58::encode([3u8; 32]).into_string());
@@ -549,8 +569,12 @@ fn audit_00_wildcard_33_cel_regex_length_and_redos_protection() {
 
     let res = DynamicPolicyEngine::evaluate_rule(&rule, &voucher);
     assert!(
-        res.is_err(),
-        "AUDIT-00-WILDCARD-33: Oversized regex pattern (>128 chars) must be rejected with error"
+        matches!(
+            res,
+            Err(human_money_core::services::dynamic_policy_engine::PolicyEngineError::EvaluationError(ref m))
+                if m.contains("exceeds maximum allowed limit")
+        ),
+        "expected EvaluationError for oversized regex, got {res:?}"
     );
 
     // 2. Normal pattern within limits must evaluate correctly
@@ -577,14 +601,17 @@ fn audit_00_wildcard_34_archive_path_traversal_must_be_rejected() {
     // Attempting to query with path traversal characters must fail
     let res = archive.get_archived_voucher("../etc/passwd");
     assert!(
-        res.is_err(),
-        "AUDIT-00-WILDCARD-34: Traversal voucher_id must be rejected"
+        matches!(res, Err(human_money_core::error::StorageError::InvalidItemName { .. })),
+        "expected InvalidItemName for slash traversal, got {res:?}"
     );
 
     let res_backslash = archive.get_archived_voucher("..\\system32\\calc");
     assert!(
-        res_backslash.is_err(),
-        "AUDIT-00-WILDCARD-34: Backslash traversal voucher_id must be rejected"
+        matches!(
+            res_backslash,
+            Err(human_money_core::error::StorageError::InvalidItemName { .. })
+        ),
+        "expected InvalidItemName for backslash traversal, got {res_backslash:?}"
     );
 }
 
@@ -623,7 +650,7 @@ fn audit_00_wildcard_r2_08_detached_signature_oversized_must_be_rejected() {
     };
     let mut wallet = human_money_core::test_utils::setup_in_memory_wallet(&identity);
 
-    let large_payload = vec![b'A'; 300 * 1024];
+    let large_payload = vec![b'A'; human_money_core::services::bundle_processor::MAX_CONTAINER_BYTES];
     let large_container = SecureContainer::seal(
         &identity,
         &ContainerConfig::Cleartext,
@@ -633,14 +660,18 @@ fn audit_00_wildcard_r2_08_detached_signature_oversized_must_be_rejected() {
     .unwrap();
     let large_bytes = serde_json::to_vec(&large_container).unwrap();
     assert!(
-        large_bytes.len() > 256 * 1024,
-        "precondition: container must exceed 256KB"
+        large_bytes.len() > human_money_core::services::bundle_processor::MAX_CONTAINER_BYTES,
+        "precondition: container must exceed MAX_CONTAINER_BYTES (1 MiB)"
     );
 
     let result = wallet.process_and_attach_signature(&identity, &large_bytes, None);
     assert!(
-        result.is_err(),
-        "AUDIT-00-WILDCARD-R2-08: oversized DetachedSignature container (>256KB) must be rejected"
+        matches!(
+            result,
+            Err(VoucherCoreError::Validation(ValidationError::InvalidTransaction(ref m)))
+                if m.contains("exceeds maximum size")
+        ),
+        "expected size-gate InvalidTransaction on oversized DetachedSignature, got {result:?}"
     );
 }
 
@@ -823,8 +854,11 @@ fn audit_00_wildcard_r2_11_hop_depth_limit_must_be_enforced() {
     let res =
         human_money_core::services::voucher_validation::verify_transactions(&voucher, standard);
     assert!(
-        res.is_err(),
-        "AUDIT-00-WILDCARD-R2-11: voucher exceeding MAX_PATH_DEPTH must be rejected"
+        matches!(
+            res,
+            Err(VoucherCoreError::Validation(ValidationError::HopLimitExceeded { .. }))
+        ),
+        "expected HopLimitExceeded beyond MAX_PATH_DEPTH, got {res:?}"
     );
 }
 
@@ -961,8 +995,10 @@ fn audit_00_wildcard_37_tampered_envelope_signature_must_be_rejected() {
         mnemonic_language: None,
         has_bip39_passphrase: false,
     };
+    let mut signing_voucher = Voucher::default();
+    signing_voucher.creator_profile.id = Some(alice_identity.user_id.clone());
     let bundle = human_money_core::SigningRequestBundle {
-        voucher: Voucher::default(),
+        voucher: signing_voucher,
         anchor_manifest: None,
         anchor_delegations_json: None,
     };
@@ -974,12 +1010,16 @@ fn audit_00_wildcard_37_tampered_envelope_signature_must_be_rejected() {
         PayloadType::VoucherForSigning,
     )
     .unwrap();
-    container.signature =
-        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="
-            .to_string();
+    let valid_bytes = serde_json::to_vec(&container).unwrap();
+
+    let mut sig_bytes = human_money_core::services::crypto::decode_base64(&container.signature)
+        .expect("container signature must decode as base64");
+    assert_eq!(sig_bytes.len(), 64, "Ed25519 signature must be 64 bytes");
+    sig_bytes[0] ^= 0x01;
+    container.signature = human_money_core::services::crypto::encode_base64(&sig_bytes);
     assert!(
         container.verify_integrity().is_ok(),
-        "precondition: verify_integrity passes despite bad signature (current bug)"
+        "precondition: verify_integrity ignores signature by design"
     );
     let tampered_bytes = serde_json::to_vec(&container).unwrap();
     let dir = tempfile::tempdir().unwrap();
@@ -996,10 +1036,19 @@ fn audit_00_wildcard_37_tampered_envelope_signature_must_be_rejected() {
         true,
     )
     .unwrap();
+
+    // Positive baseline: authentic signed envelope opens cleanly.
+    app.open_voucher_signing_request(&valid_bytes, None)
+        .expect("baseline authentic VoucherForSigning envelope must open");
+
+    // Tampered envelope signature MUST fail specifically with InvalidContainerSignature.
     let result = app.open_voucher_signing_request(&tampered_bytes, None);
     assert!(
-        result.is_err(),
-        "AUDIT-00-WILDCARD-37: tampered envelope signature must be rejected"
+        matches!(
+            result,
+            Err(human_money_core::Error::Validation(ValidationError::InvalidContainerSignature))
+        ),
+        "AUDIT-00-WILDCARD-37: expected InvalidContainerSignature on tampered signature, got {result:?}"
     );
 }
 
@@ -1007,32 +1056,46 @@ fn audit_00_wildcard_37_tampered_envelope_signature_must_be_rejected() {
 // AUDIT-00-WILDCARD-38 — derive_folder_name Collision
 // =============================================================================
 
+/// Attack invariant: `AppService::create_profile` domain-separates `(mnemonic, passphrase, prefix)`
+/// when deriving anonymous folder names so distinct `(passphrase, prefix)` splits produce
+/// distinct profile folders rather than colliding.
 #[test]
 fn audit_00_wildcard_38_folder_name_collision_must_not_occur() {
-    use human_money_core::services::crypto::{
-        constants::ARGON2_PROFILE_FOLDER_SALT, derive_argon2_id, get_hash,
-    };
-    fn derive(mnemonic: &str, passphrase: Option<&str>, prefix: Option<&str>) -> String {
-        let secret = format!(
-            "{}\0{}\0{}",
-            mnemonic,
-            passphrase.unwrap_or(""),
-            prefix.unwrap_or("")
-        );
-        derive_argon2_id(secret.as_bytes(), ARGON2_PROFILE_FOLDER_SALT)
-            .unwrap_or_else(|_| get_hash(secret.as_bytes()))
-    }
-    let mnemonic_a = "abandon abandon abandon";
-    let passphrase_a = Some("ab");
-    let prefix_a = Some("c");
-    let mnemonic_b = "abandon abandon abandon";
-    let passphrase_b = Some("a");
-    let prefix_b = Some("bc");
-    let folder_a = derive(mnemonic_a, passphrase_a, prefix_a);
-    let folder_b = derive(mnemonic_b, passphrase_b, prefix_b);
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = AppService::new(dir.path()).unwrap();
+    let mnemonic =
+        "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+    app.create_profile(
+        "AliceA",
+        mnemonic,
+        Some("ab"),
+        Some("c"),
+        "password123",
+        human_money_core::MnemonicLanguage::English,
+        "device-a".to_string(),
+        true,
+    )
+    .expect("first profile with (ab, c) must succeed");
+    app.logout();
+
+    app.create_profile(
+        "AliceB",
+        mnemonic,
+        Some("a"),
+        Some("bc"),
+        "password123",
+        human_money_core::MnemonicLanguage::English,
+        "device-b".to_string(),
+        true,
+    )
+    .expect("second profile with (a, bc) must not collide with (ab, c)");
+
+    let profiles = app.list_profiles().unwrap();
+    assert_eq!(profiles.len(), 2, "both distinct credential tuples must persist");
     assert_ne!(
-        folder_a, folder_b,
-        "AUDIT-00-WILDCARD-38: distinct (passphrase,prefix) pairs must not collide via folder name"
+        profiles[0].folder_name, profiles[1].folder_name,
+        "AUDIT-00-WILDCARD-38: distinct (passphrase, prefix) pairs must not collide via folder name"
     );
 }
 
@@ -1040,6 +1103,8 @@ fn audit_00_wildcard_38_folder_name_collision_must_not_occur() {
 // AUDIT-00-WILDCARD-39 — Path Traversal via target_dir
 // =============================================================================
 
+/// Attack invariant: `AppService::import_voucher_standard` imports valid signed standards into
+/// clean `target_dir` (baseline) and rejects `..` traversal in `target_dir` fail-closed.
 #[test]
 fn audit_00_wildcard_39_target_dir_traversal_must_be_rejected_or_contained() {
     use std::fs;
@@ -1062,48 +1127,35 @@ fn audit_00_wildcard_39_target_dir_traversal_must_be_rejected_or_contained() {
         .unwrap();
         a
     };
+    let valid_toml = human_money_core::test_utils::generate_signed_standard_toml(
+        "voucher_standards/freetaler_v1/standard.toml",
+    );
+
+    // Positive baseline: valid signed standard imports cleanly into clean target directory.
+    let baseline_uuid = app
+        .import_voucher_standard(valid_toml.as_bytes(), None, Some("password123"), &base)
+        .expect("baseline valid standard import must succeed");
+    assert!(base.join(&baseline_uuid).join("standard.toml").exists());
+
     let evil_target = base.join("../evil_escape");
-    let toml_bytes = br#"
-[immutable.identity]
-uuid = "traversal-uuid-1"
-name = "Evil Standard"
-abbreviation = "EVL"
-issuer_id = "0:riw@did:key:z6Mki8QqVMb66hjtTwcceVXbZuSHTk61jqiprRvEhuotZmSA"
-[immutable.blueprint]
-unit = "EVL"
-primary_redemption_type = "goods_or_services"
-collateral_type = "personal_guarantee"
-[immutable.features]
-allow_partial_transfers = true
-balances_are_summable = true
-amount_decimal_places = 2
-privacy_mode = "public"
-allowed_t_types = ["init"]
-[immutable.issuance]
-validity_duration_range = ["P1M", "P1Y"]
-issuance_minimum_validity_duration = "P1M"
-additional_signatures_range = [0, 0]
-allowed_signature_roles = []
-[mutable.metadata]
-issuer_name = "Evil"
-[signature]
-signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevggafJeJuzhgYV4rvhLgMs5m"
-"#;
-    let res = app.import_voucher_standard(toml_bytes, None, None, &evil_target);
-    let escaped_file = dir
-        .path()
-        .join("evil_escape")
-        .join("traversal-uuid-1")
-        .join("standard.toml");
-    if res.is_ok() {
-        assert!(
-            !escaped_file.exists(),
-            "AUDIT-00-WILDCARD-39: traversal target_dir must not create file outside base"
-        );
-        panic!(
-            "AUDIT-00-WILDCARD-39: import with traversal target_dir should be rejected (Got Ok and escaped)"
-        );
-    }
+    let res = app.import_voucher_standard(
+        valid_toml.as_bytes(),
+        None,
+        Some("password123"),
+        &evil_target,
+    );
+    assert!(
+        matches!(
+            res,
+            Err(human_money_core::Error::Validation(ValidationError::InvalidTransaction(ref m)))
+                if m.contains("relative path traversal")
+        ),
+        "AUDIT-00-WILDCARD-39: expected traversal InvalidTransaction, got {res:?}"
+    );
+    assert!(
+        !dir.path().join("evil_escape").exists(),
+        "AUDIT-00-WILDCARD-39: traversal target_dir must not create files outside base"
+    );
 }
 
 // =============================================================================
@@ -1158,20 +1210,80 @@ fn audit_00_wildcard_40_foreign_gossip_must_survive_wallet_load() {
 // AUDIT-00-WILDCARD-41 — saturating_add Hides Overflow
 // =============================================================================
 
+/// Attack invariant: `Wallet::get_total_balance_by_currency` uses `saturating_add` so
+/// active voucher amounts whose sum exceeds `Decimal::MAX` saturate at `Decimal::MAX`
+/// without panicking (while a single voucher below `Decimal::MAX` sums identically).
 #[test]
 fn audit_00_wildcard_41_saturating_add_must_not_hide_overflow() {
+    use human_money_core::models::voucher::VoucherStandard;
+    use human_money_core::test_utils::{ACTORS, derive_holder_key};
     use rust_decimal::Decimal;
-    let max = Decimal::MAX;
-    let half_plus = max / Decimal::from(2) + Decimal::from(1);
-    let checked = half_plus.checked_add(half_plus);
-    assert!(
-        checked.is_none(),
-        "precondition: checked_add must be None on overflow"
-    );
-    let saturated = half_plus.saturating_add(half_plus);
+
+    let alice = &ACTORS.alice.identity;
+    let mut wallet = human_money_core::test_utils::setup_in_memory_wallet(alice);
+    let half_plus = Decimal::MAX / Decimal::from(2) + Decimal::from(1);
+    assert!(half_plus.checked_add(half_plus).is_none());
+
+    let make_big_voucher = |nonce_byte: u8| {
+        let mut v = Voucher {
+            voucher_id: get_hash(format!("w41-v-{nonce_byte}").as_bytes()),
+            voucher_nonce: bs58::encode([nonce_byte; 16]).into_string(),
+            creation_date: "2026-01-01T00:00:00Z".to_string(),
+            valid_until: "2099-01-01T00:00:00Z".to_string(),
+            nominal_value: ValueDefinition {
+                unit: "MIN".to_string(),
+                amount: half_plus.to_string(),
+                abbreviation: Some("M".to_string()),
+                description: None,
+            },
+            voucher_standard: VoucherStandard {
+                uuid: "w41-standard-uuid".to_string(),
+                name: "W41 Standard".to_string(),
+                standard_definition_hash: get_hash(b"w41-std"),
+            },
+            ..Default::default()
+        };
+        let holder_pk = derive_holder_key(&v, &alice.signing_key)
+            .verifying_key()
+            .to_bytes();
+        v.transactions.push(Transaction {
+            t_id: get_hash(format!("w41-tx-{nonce_byte}").as_bytes()),
+            t_type: "init".to_string(),
+            t_time: "2026-01-01T00:00:01Z".to_string(),
+            prev_hash: get_hash(format!("w41-prev-{nonce_byte}").as_bytes()),
+            sender_id: Some("did:key:zOtherCreator".to_string()),
+            recipient_id: alice.user_id.clone(),
+            amount: half_plus.to_string(),
+            receiver_ephemeral_pub_hash: Some(get_hash(holder_pk)),
+            ..Default::default()
+        });
+        VoucherInstance {
+            local_instance_id: format!("w41-inst-{nonce_byte}"),
+            voucher: v,
+            status: VoucherStatus::Active,
+        }
+    };
+
+    // Positive baseline: 1 large voucher sums to exact half_plus.
+    wallet
+        .voucher_store
+        .vouchers
+        .insert("w41-1".to_string(), make_big_voucher(1));
+    let single = wallet.get_total_balance_by_currency(Some(alice));
+    assert_eq!(single.len(), 1);
+    assert_eq!(single[0].total_amount, half_plus.to_string());
+
+    // Overflowing second voucher: saturates cleanly at Decimal::MAX without panic.
+    wallet
+        .voucher_store
+        .vouchers
+        .insert("w41-2".to_string(), make_big_voucher(2));
+    let summed = wallet.get_total_balance_by_currency(Some(alice));
+    assert_eq!(summed.len(), 1);
     assert_eq!(
-        saturated, max,
-        "saturating_add caps at MAX safely for display/query contexts without crashing"
+        summed[0].total_amount,
+        Decimal::MAX.to_string(),
+        "AUDIT-00-WILDCARD-41: overflowing wallet balance aggregation must saturate at Decimal::MAX"
     );
 }
 
@@ -1179,49 +1291,119 @@ fn audit_00_wildcard_41_saturating_add_must_not_hide_overflow() {
 // AUDIT-00-WILDCARD-42 — Unbounded ProofStore
 // =============================================================================
 
+fn w42_build_signed_proof(
+    identity: &UserIdentity,
+    eph_sk: &ed25519_dalek::SigningKey,
+    eph_b58: &str,
+    index: usize,
+    base_ts: chrono::DateTime<chrono::Utc>,
+) -> human_money_core::models::conflict::ProofOfDoubleSpend {
+    use ed25519_dalek::Signer;
+    use human_money_core::models::voucher::TrapData;
+    use human_money_core::services::conflict_manager::create_proof_of_double_spend;
+    use human_money_core::services::crypto::get_ds_tag;
+    use human_money_core::services::l2_gateway::calculate_l2_payload_hash_raw;
+
+    let fork = get_hash(format!("w42-fork-{index}").as_bytes());
+    let ds_tag = get_ds_tag(&fork, eph_b58).expect("ds_tag");
+    let eph_pub_32 = eph_sk.verifying_key().to_bytes();
+
+    let mk_branch = |branch: u8| -> (Transaction, TransactionFingerprint) {
+        let tid = get_hash(format!("w42-tid-{index}-{branch}").as_bytes());
+        let tid_raw = human_money_core::services::crypto::decode_bs58_fixed::<32>(&tid, "tid")
+            .expect("32-byte tid");
+        let trap_r = bs58::encode([branch.wrapping_add(10); 32]).into_string();
+        let trap_s = bs58::encode([branch.wrapping_add(20); 32]).into_string();
+        let digest = calculate_l2_payload_hash_raw(
+            "none", &ds_tag, &tid_raw, &eph_pub_32, &trap_r, &trap_s, 1_700_000_000, 0, None, "",
+        );
+        let sig = bs58::encode(eph_sk.sign(&digest).to_bytes()).into_string();
+        let tx = Transaction {
+            t_id: tid.clone(),
+            t_type: "gossip_soft_placeholder".to_string(),
+            prev_hash: fork.clone(),
+            t_time: "2026-01-01T00:00:00Z".to_string(),
+            sender_ephemeral_pub: Some(eph_b58.to_string()),
+            layer2_signature: Some(sig.clone()),
+            trap_data: Some(TrapData {
+                ds_tag: ds_tag.clone(),
+                trap_r: trap_r.clone(),
+                trap_s: trap_s.clone(),
+            }),
+            ..Default::default()
+        };
+        let fp = TransactionFingerprint {
+            ds_tag: ds_tag.clone(),
+            t_id: tid,
+            encrypted_timestamp: 1_700_000_000,
+            created_at_ms: 0,
+            layer2_signature: sig,
+            sender_ephemeral_pub: eph_b58.to_string(),
+            deletable_at: "2099-01-01T00:00:00Z".to_string(),
+            trap_r,
+            trap_s,
+            layer2_voucher_id: "none".to_string(),
+            privacy_guard_hash: String::new(),
+        };
+        (tx, fp)
+    };
+
+    let (tx_a, fp_a) = mk_branch(1);
+    let (tx_b, fp_b) = mk_branch(2);
+    let mut proof = create_proof_of_double_spend(
+        format!("ephemeral:{eph_b58}"),
+        fork,
+        vec![tx_a, tx_b],
+        "2099-01-01T00:00:00Z".to_string(),
+        identity,
+        false,
+    )
+    .expect("proof creation must succeed");
+    proof.fingerprints = vec![fp_a, fp_b];
+    proof.report_timestamp = (base_ts + chrono::Duration::seconds(index as i64)).to_rfc3339();
+    proof
+}
+
+/// Attack invariant: importing > 1000 cryptographically valid `ProofOfDoubleSpend` records
+/// accepts them without error and triggers `MAX_PROOFS = 1000` chronological eviction.
 #[test]
 fn audit_00_wildcard_42_proof_store_must_enforce_cap() {
-    use human_money_core::models::conflict::ProofOfDoubleSpend;
     let (alice_pk, alice_sk) =
-        human_money_core::services::crypto::keys::generate_ed25519_keypair_for_tests(None);
+        human_money_core::services::crypto::keys::generate_ed25519_keypair_for_tests(Some(
+            "w42-reporter",
+        ));
     let alice_id =
         human_money_core::services::crypto::identity::create_user_id(&alice_pk, Some("alice"))
             .unwrap();
     let identity = UserIdentity {
-        user_id: alice_id.clone(),
+        user_id: alice_id,
         signing_key: alice_sk,
         public_key: alice_pk,
         mnemonic_entropy: None,
         mnemonic_language: None,
         has_bip39_passphrase: false,
     };
+    let (_, eph_sk) = human_money_core::services::crypto::keys::generate_ed25519_keypair_for_tests(
+        Some("w42-eph"),
+    );
+    let eph_b58 = bs58::encode(eph_sk.verifying_key().to_bytes()).into_string();
     let mut wallet = human_money_core::test_utils::setup_in_memory_wallet(&identity);
-    const ATTEMPTED: usize = 1500;
+    let base_ts = chrono::DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+
+    const ATTEMPTED: usize = 1005;
     for i in 0..ATTEMPTED {
-        let proof = ProofOfDoubleSpend {
-            fingerprints: Vec::new(),
-            victim_witnesses: Vec::new(),
-            proof_id: format!("proof_cap_test_{:05}", i),
-            offender_id: format!("offender_{}", i % 10),
-            reporter_id: alice_id.clone(),
-            report_timestamp: format!("2026-01-01T{:02}:00:00Z", i % 24),
-            fork_point_prev_hash: format!("fork_{:05}", i),
-            conflicting_transactions: vec![],
-            suspected_identity: None,
-            affected_voucher_name: None,
-            voucher_standard_uuid: None,
-            reporter_signature: bs58::encode(vec![0u8; 64]).into_string(),
-            resolutions: None,
-            deletable_at: "2099-01-01T00:00:00Z".to_string(),
-            non_redeemable_test_voucher: false,
-        };
-        let _ = wallet.import_proof(proof);
+        let proof = w42_build_signed_proof(&identity, &eph_sk, &eph_b58, i, base_ts);
+        wallet
+            .import_proof(proof)
+            .unwrap_or_else(|e| panic!("valid signed proof {i} must import, got {e:?}"));
     }
-    let total = wallet.proof_store.proofs.len();
-    assert!(
-        total <= 1000,
-        "AUDIT-00-WILDCARD-42: proof_store must be capped at <=1000 (got {} from {} attempts)",
-        total,
+
+    assert_eq!(
+        wallet.proof_store.proofs.len(),
+        1000,
+        "AUDIT-00-WILDCARD-42: proof_store must accept valid proofs up to cap 1000 and evict excess ({} attempts)",
         ATTEMPTED
     );
 }

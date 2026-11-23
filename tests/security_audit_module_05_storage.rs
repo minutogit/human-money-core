@@ -39,6 +39,7 @@
 //! defense-in-depth rest behind Base58 chain validation).
 
 use human_money_core::archive::file_archive::FileVoucherArchive;
+use human_money_core::error::StorageError;
 use human_money_core::services::mnemonic::{GERMAN_WORDLIST, MnemonicLanguage, MnemonicProcessor};
 use human_money_core::test_utils::setup_voucher_with_one_tx;
 use human_money_core::{Transaction, Voucher};
@@ -123,9 +124,11 @@ fn sa05_01_archived_voucher_states_must_be_encrypted_at_rest() {
         ("creator identity (did:key)", alice.user_id.clone()),
         ("nominal amount", quoted_amount),
     ];
-    if let Some(sig) = voucher.signatures.first() {
-        markers.push(("signature material", sig.signature.clone()));
-    }
+    let sig = voucher
+        .signatures
+        .first()
+        .expect("setup voucher must carry creator signature");
+    markers.push(("signature material", sig.signature.clone()));
 
     // 3. SECURE INVARIANT (Soll-Verhalten): at-rest confidentiality.
     for file in &files {
@@ -133,11 +136,15 @@ fn sa05_01_archived_voucher_states_must_be_encrypted_at_rest() {
         let text = String::from_utf8_lossy(&bytes);
 
         // Ciphertext property: an encrypted record cannot deserialize as Voucher.
+        let Err(parse_err) = serde_json::from_slice::<Voucher>(&bytes) else {
+            panic!(
+                "HMSEC-SA05-01 VIOLATION: {} stores a deserializable plaintext Voucher.",
+                file.display()
+            );
+        };
         assert!(
-            serde_json::from_slice::<Voucher>(&bytes).is_err(),
-            "HMSEC-SA05-01 VIOLATION: {} stores a deserializable plaintext Voucher. \
-             Archive records must be encrypted at rest (CWE-312).",
-            file.display()
+            parse_err.is_syntax() || parse_err.is_data(),
+            "expected JSON parse error on encrypted record, got {parse_err}"
         );
 
         for (label, marker) in &markers {
@@ -212,36 +219,43 @@ fn sa05_02_tampered_archive_record_must_be_detected_before_deserialization() {
         .join(format!("{}.json", last_tx.t_id));
     assert!(record_path.exists(), "test setup: archive record missing");
 
+    // Positive baseline: intact archive resolves both lookup paths cleanly.
+    assert!(
+        archive
+            .find_transaction_by_id(&last_tx.t_id)
+            .expect("baseline find_transaction_by_id must succeed")
+            .is_some()
+    );
+    assert!(
+        archive
+            .find_voucher_by_tx_id(&last_tx.t_id)
+            .expect("baseline find_voucher_by_tx_id must succeed")
+            .is_some()
+    );
+
     // 2. ATTACK: local actor flips one bit mid-file directly on disk.
-    //    The manipulation is format-agnostic (no assumption about the stored
-    //    representation): integrity MUST hold for ANY stored byte layout and be
-    //    verified BEFORE the record is deserialized into domain types.
     let mut bytes = fs::read(&record_path).expect("record readable");
     let flip_index = bytes.len() / 2;
     bytes[flip_index] ^= 0xFF;
     fs::write(&record_path, &bytes).expect("attacker write must succeed");
 
-    // 3. SECURE INVARIANT (Soll-Verhalten): integrity violation surfaces as a
-    //    typed error; manipulated data is never handed back to callers.
+    // 3. SECURE INVARIANT (Soll-Verhalten): integrity violation surfaces as IntegrityViolation.
     let by_tx = archive.find_transaction_by_id(&last_tx.t_id);
     assert!(
-        by_tx.is_err(),
-        "HMSEC-SA05-02 VIOLATION: find_transaction_by_id served tampered archive \
-         data (byte flipped on disk) without any integrity error. Got Ok with \
-         voucher_id={:?}. Manipulations must be detected deterministically via \
-         checksums BEFORE deserialization (CWE-354/CWE-345).",
-        by_tx
-            .as_ref()
-            .ok()
-            .and_then(|o| o.as_ref())
-            .map(|(v, _)| v.voucher_id.clone())
+        matches!(
+            by_tx,
+            Err(StorageError::IntegrityViolation(ref m)) if m.contains("does not match its sealed")
+        ),
+        "expected IntegrityViolation from find_transaction_by_id, got {by_tx:?}"
     );
 
     let by_voucher = archive.find_voucher_by_tx_id(&last_tx.t_id);
     assert!(
-        by_voucher.is_err(),
-        "HMSEC-SA05-02 VIOLATION: find_voucher_by_tx_id served tampered archive \
-         data without any integrity error (CWE-354/CWE-345)."
+        matches!(
+            by_voucher,
+            Err(StorageError::IntegrityViolation(ref m)) if m.contains("does not match its sealed")
+        ),
+        "expected IntegrityViolation from find_voucher_by_tx_id, got {by_voucher:?}"
     );
 }
 
@@ -888,8 +902,10 @@ fn sa05_07_store_binding_hash_must_be_authenticated_and_mandatory() {
 //                 trap_s empty) nor be rewritten lossily. FAILS on unpatched
 //                 code (silent Ok with degraded hybrids + lossy write-back).
 // =============================================================================
-#[test]
-fn sa05_08_legacy_v2_fingerprint_data_must_not_be_silently_degraded() {
+fn sa05_08_setup_legacy_v2_store(
+    wallet_dir: &Path,
+    pw: &str,
+) -> (human_money_core::FileStorage, [u8; 32]) {
     use base64::{Engine as _, engine::general_purpose};
     use human_money_core::FileStorage;
     use human_money_core::models::conflict::{OwnFingerprints, TransactionFingerprint};
@@ -897,13 +913,9 @@ fn sa05_08_legacy_v2_fingerprint_data_must_not_be_silently_degraded() {
     use human_money_core::services::crypto::{decrypt_data, encrypt_data};
     use human_money_core::storage::AuthMethod;
 
-    const PW: &str = "sa05-08-pw";
-
     let (_standard, _standard_hash, alice, _bob, _voucher, _secrets) = setup_voucher_with_one_tx();
-    let auth = AuthMethod::Password(PW);
-
-    let dir = tempdir().expect("tempdir creation failed");
-    let mut storage = FileStorage::new(dir.path().join("wallet"));
+    let auth = AuthMethod::Password(pw);
+    let mut storage = FileStorage::new(wallet_dir.to_path_buf());
 
     let profile = UserProfile {
         user_id: alice.user_id.clone(),
@@ -913,8 +925,7 @@ fn sa05_08_legacy_v2_fingerprint_data_must_not_be_silently_degraded() {
         .save_wallet(&profile, &VoucherStore::default(), alice, &auth)
         .expect("initial save must succeed");
 
-    // CONTROL: prove the plumbing itself works — current-shape stores round
-    // trip through save/load losslessly.
+    // Control: current-shape stores round-trip losslessly.
     let mut control = OwnFingerprints::default();
     control.history.insert(
         "control-key".to_string(),
@@ -928,8 +939,6 @@ fn sa05_08_legacy_v2_fingerprint_data_must_not_be_silently_degraded() {
             deletable_at: "2030-01-01T00:00:00Z".to_string(),
             trap_r: "control-trap-r".to_string(),
             trap_s: "control-trap-s".to_string(),
-            // New V3 fields (serde default shape); this control fingerprint
-            // only pins the storage round trip and is never signature-checked.
             layer2_voucher_id: String::new(),
             privacy_guard_hash: String::new(),
         }],
@@ -937,39 +946,32 @@ fn sa05_08_legacy_v2_fingerprint_data_must_not_be_silently_degraded() {
     storage
         .save_own_fingerprints(&auth, &control)
         .expect("control save must succeed");
-    let reloaded = storage
-        .load_own_fingerprints(&auth)
-        .expect("control load must succeed");
     assert_eq!(
-        reloaded.history.get("control-key"),
-        control.history.get("control-key"),
-        "test harness sanity: current-shape round trip must be lossless"
+        storage
+            .load_own_fingerprints(&auth)
+            .expect("control load must succeed")
+            .history
+            .get("control-key"),
+        control.history.get("control-key")
     );
 
-    // Recover the master file key exactly like the host app can (session key
-    // unwraps the wrapped file key stored in the plaintext profile container),
-    // so a byte-exact V2-era payload can be planted inside a VALID container.
-    let session_key = storage
-        .derive_key_for_session(PW)
-        .expect("session key derivation failed");
+    let session_key = storage.derive_key_for_session(pw).expect("session key");
     let profile_container: serde_json::Value = serde_json::from_slice(
-        &fs::read(storage.user_storage_path.join("profile.enc")).expect("profile.enc readable"),
+        &fs::read(storage.user_storage_path.join("profile.enc")).expect("profile.enc"),
     )
-    .expect("profile.enc is a JSON container");
+    .expect("profile.enc JSON");
     let wrapped = general_purpose::STANDARD
         .decode(
             profile_container["password_wrapped_key_with_nonce"]
                 .as_str()
-                .expect("wrapped file key present"),
+                .unwrap(),
         )
-        .expect("base64 decode of wrapped file key failed");
+        .unwrap();
     let file_key: [u8; 32] = decrypt_data(&session_key, &wrapped)
-        .expect("file key unwrap failed")
+        .unwrap()
         .try_into()
-        .expect("file key has 32 bytes");
+        .unwrap();
 
-    // ATTACK: plant the exact JSON shape a pre-V3 installation persists —
-    // identity material u/blinded_id present, V3 shard fields absent.
     let legacy_payload = serde_json::json!({
         "active_fingerprints": {},
         "history": {
@@ -984,79 +986,68 @@ fn sa05_08_legacy_v2_fingerprint_data_must_not_be_silently_degraded() {
             }]
         }
     });
-    let own_fp_key = {
-        let mut sub = [0u8; 32];
-        hkdf::Hkdf::<sha2::Sha256>::new(None, &file_key)
-            .expand(b"HMC_FILE_KEY_V1:own_fingerprints.enc", &mut sub)
-            .unwrap();
-        sub
-    };
-    let encrypted = encrypt_data(&own_fp_key, legacy_payload.to_string().as_bytes())
-        .expect("payload encryption failed");
+    let mut own_fp_key = [0u8; 32];
+    hkdf::Hkdf::<sha2::Sha256>::new(None, &file_key)
+        .expand(b"HMC_FILE_KEY_V1:own_fingerprints.enc", &mut own_fp_key)
+        .unwrap();
+    let encrypted = encrypt_data(&own_fp_key, legacy_payload.to_string().as_bytes()).unwrap();
     let container = serde_json::json!({
         "encrypted_store_payload": general_purpose::STANDARD.encode(encrypted)
     });
     fs::write(
         storage.user_storage_path.join("own_fingerprints.enc"),
-        serde_json::to_vec(&container).expect("container serialization failed"),
+        serde_json::to_vec(&container).unwrap(),
     )
-    .expect("legacy-container write must succeed");
+    .unwrap();
+    (storage, own_fp_key)
+}
 
-    // SECURE INVARIANT (Soll-Verhalten): schema gate OR preservation — never
-    // silent degradation, never lossy write-back.
+#[test]
+fn sa05_08_legacy_v2_fingerprint_data_must_not_be_silently_degraded() {
+    use base64::{Engine as _, engine::general_purpose};
+    use human_money_core::services::crypto::decrypt_data;
+    use human_money_core::storage::AuthMethod;
+
+    const PW: &str = "sa05-08-pw";
+    let dir = tempdir().expect("tempdir creation failed");
+    let (mut storage, own_fp_key) = sa05_08_setup_legacy_v2_store(&dir.path().join("wallet"), PW);
+    let auth = AuthMethod::Password(PW);
+
+    // SECURE INVARIANT (Soll-Verhalten): schema gate (InvalidFormat) OR preservation —
+    // never silent degradation, never lossy write-back.
     match storage.load_own_fingerprints(&auth) {
-        Err(_) => {
-            // Schema-gate variant: hard failure instead of silent loss is an
-            // accepted secure outcome; nothing else to pin here.
-        }
+        Err(StorageError::InvalidFormat(_)) => {}
+        Err(other) => panic!("Expected StorageError::InvalidFormat for legacy payload, got {other:?}"),
         Ok(own) => {
-            // (1) No degraded hybrid may be accepted: a spend fingerprint with
-            //     an L2 signature but empty trap shards lost its forensic meaning.
             for fingerprint in own.history.values().flatten() {
                 let shards_missing = fingerprint.trap_r.is_empty() || fingerprint.trap_s.is_empty();
                 assert!(
                     !(!fingerprint.layer2_signature.is_empty() && shards_missing),
-                    "HMSEC-SA05-08 VIOLATION: legacy V2 spend fingerprint loaded as \
-                     degraded hybrid (layer2_signature present while trap_r/trap_s \
-                     default to empty strings) — serde field-drop destroyed the \
-                     trap data without any schema gate (CWE-1188/CWE-693)."
+                    "HMSEC-SA05-08 VIOLATION: legacy V2 fingerprint loaded as degraded hybrid"
                 );
             }
-
-            // (2) Write-back must not destroy the documented "complete and
-            //     immutable" history: the V2 identity material must still be on
-            //     disk, or the entry must have been genuinely upgraded to V3.
             storage
                 .save_own_fingerprints(&auth, &own)
                 .expect("write-back save must succeed");
             let written: serde_json::Value = serde_json::from_slice(
-                &fs::read(storage.user_storage_path.join("own_fingerprints.enc"))
-                    .expect("own_fingerprints.enc readable"),
+                &fs::read(storage.user_storage_path.join("own_fingerprints.enc")).unwrap(),
             )
-            .expect("container is JSON");
+            .unwrap();
             let payload = decrypt_data(
                 &own_fp_key,
                 &general_purpose::STANDARD
-                    .decode(
-                        written["encrypted_store_payload"]
-                            .as_str()
-                            .expect("payload present"),
-                    )
-                    .expect("base64 decode failed"),
+                    .decode(written["encrypted_store_payload"].as_str().unwrap())
+                    .unwrap(),
             )
-            .expect("round-trip decryption failed");
-            let round_trip: serde_json::Value =
-                serde_json::from_slice(&payload).expect("payload is JSON");
+            .unwrap();
+            let round_trip: serde_json::Value = serde_json::from_slice(&payload).unwrap();
             let entry = &round_trip["history"]["legacy-v2-spend-t-id"][0];
             let preserved_verbatim = entry.get("u").is_some() && entry.get("blinded_id").is_some();
             let upgraded_to_v3 = entry["trap_r"].as_str().is_some_and(|s| !s.is_empty())
                 && entry["trap_s"].as_str().is_some_and(|s| !s.is_empty());
             assert!(
                 preserved_verbatim || upgraded_to_v3,
-                "HMSEC-SA05-08 VIOLATION: the 'complete and immutable' own-\
-                 fingerprint history was rewritten LOSSILY — V2 identity material \
-                 (u/blinded_id) is gone and no V3 shards exist. Silent destruction \
-                 of forensic evidence via serde field-drop (CWE-1188/CWE-693)."
+                "HMSEC-SA05-08 VIOLATION: legacy V2 identity material rewritten lossily"
             );
         }
     }
@@ -1154,16 +1145,11 @@ fn sa05_09_archive_record_deletion_and_relocation_must_be_detectable() {
 
     let after_delete = archive_a.get_archived_voucher(&voucher.voucher_id);
     assert!(
-        after_delete.is_err(),
-        "HMSEC-SA05-09 VIOLATION (a): deleting the newest archive record went \
-         UNDETECTED — get_archived_voucher silently served the older state \
-         ({} transactions) instead of reporting the loss. Whole-record deletion \
-         must be detected via a manifest/location binding (CWE-345).",
-        after_delete
-            .as_ref()
-            .ok()
-            .map(|v| v.transactions.len())
-            .unwrap_or(0)
+        matches!(
+            after_delete,
+            Err(StorageError::IntegrityViolation(ref m)) if m.contains("whole-record deletion")
+        ),
+        "expected IntegrityViolation on missing newest record, got {after_delete:?}"
     );
 
     // --- Aspect (b): relocating a genuine envelope re-attributes history ---
@@ -1195,18 +1181,13 @@ fn sa05_09_archive_record_deletion_and_relocation_must_be_detectable() {
         .join("smuggled_state.json");
     fs::copy(&genuine_newest, &smuggled_target).expect("attacker relocation must succeed");
 
-    match archive_b.get_archived_voucher(&victim_b.voucher_id) {
-        Err(_) => { /* secure: location/context binding rejects foreign envelopes */ }
-        Ok(relocated) => assert_eq!(
-            relocated.voucher_id, victim_b.voucher_id,
-            "HMSEC-SA05-09 VIOLATION (b): moving a genuine encrypted envelope from \
-             voucher A's directory into B's directory re-attributed A's history — \
-             get_archived_voucher(B) returned a voucher carrying id '{}'. The AEAD \
-             seal authenticates only the plaintext, never the storage location \
-             (CWE-345).",
-            relocated.voucher_id
-        ),
-    }
+    let reloc_err = archive_b
+        .get_archived_voucher(&victim_b.voucher_id)
+        .expect_err("relocated foreign archive record must fail closed");
+    assert!(
+        matches!(reloc_err, StorageError::IntegrityViolation(_)),
+        "expected StorageError::IntegrityViolation for relocated record, got {reloc_err:?}"
+    );
 }
 
 // =============================================================================
@@ -1245,20 +1226,19 @@ fn sa05_09_archive_record_deletion_and_relocation_must_be_detectable() {
 fn sa05_10_archive_construction_with_empty_password_must_be_rejected() {
     let (standard, _standard_hash, alice, _bob, voucher, _secrets) = setup_voucher_with_one_tx();
 
+    // Positive baseline: non-empty password archives cleanly.
+    let ok_dir = tempdir().expect("tempdir creation failed");
+    FileVoucherArchive::new_secure(ok_dir.path(), "valid-archive-pw")
+        .archive_voucher(&voucher, &alice.user_id, standard)
+        .expect("non-empty password archive baseline must succeed");
+
     let dir = tempdir().expect("tempdir creation failed");
     let archive = FileVoucherArchive::new_secure(dir.path(), "");
 
-    // SECURE INVARIANT (Soll-Verhalten): an empty password carries zero
-    // entropy — the first seal operation must reject it before any record is
-    // persisted (a construction-time guard would change the signature and is
-    // equally acceptable; this assertion covers the seal-time enforcement).
     let seal_result = archive.archive_voucher(&voucher, &alice.user_id, standard);
     assert!(
-        seal_result.is_err(),
-        "HMSEC-SA05-10 VIOLATION: FileVoucherArchive accepted an EMPTY password \
-         and sealed records under PBKDF2(\"\", salt) — a key every offline \
-         scanner can derive in seconds given the public envelope format. An \
-         empty password must never produce working record keys (CWE-521)."
+        matches!(seal_result, Err(StorageError::EmptyPassword)),
+        "expected StorageError::EmptyPassword for empty archive password, got {seal_result:?}"
     );
 
     // Guard completeness: despite the rejected seal, no readable record file

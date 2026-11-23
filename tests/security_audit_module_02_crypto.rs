@@ -149,9 +149,11 @@ use human_money_core::services::trap_manager::{
     TrapWitness, compute_sst_challenge, compute_tau, compute_trap_message_mu, extract_sst_identity,
     generate_sst_trap, hash_to_scalar, verify_sst_witness,
 };
+use human_money_core::error::ValidationError;
 use human_money_core::services::voucher_validation::verify_signatures;
 use human_money_core::{
-    SealSyncState, Transaction, Voucher, VoucherSignature, WalletSeal, to_canonical_json,
+    SealSyncState, Transaction, Voucher, VoucherCoreError, VoucherSignature, WalletSeal,
+    to_canonical_json,
 };
 use sha2::Sha256;
 use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret};
@@ -270,8 +272,11 @@ mod security_audit_module_02 {
         // (hardened in S02-Q2 onto `ValidatedUserId::parse`), and must remain rejected
         // by voucher signature validation.
         assert!(
-            human_money_core::services::crypto::get_pubkey_from_user_id(&malformed_signer_id)
-                .is_err()
+            matches!(
+                human_money_core::services::crypto::get_pubkey_from_user_id(&malformed_signer_id),
+                Err(human_money_core::services::crypto::GetPubkeyError::InvalidPrefix)
+            ),
+            "non-canonical double-'@' signer_id must fail with InvalidPrefix"
         );
 
         // Build a fully VALID detached-style signature bound to the alias string.
@@ -484,18 +489,10 @@ mod security_audit_module_02 {
         }
     }
 
-    /// PENDING ARCHITECTURAL FIX (do not silently delete): a divergent seal chain
-    /// whose nonce is more than +1 ahead of the local chain CANNOT be verified
-    /// against the local hash chain, yet `compare_seals` optimistically reports
-    /// `RemoteIsNewer`/`LocalIsNewer` ("nonce ordering" heuristic). This swallows
-    /// genuine multi-device forks (cloned wallet / restored backup) that the
-    /// documented ForkDetected hard-lock invariant (models/seal.rs) exists to
-    /// catch. Closing the gap without breaking legitimate multi-step catch-up
-    /// requires fetching and walking intermediate seals from Layer 2 — an
-    /// architectural redesign beyond this module's scope. Until then this test
-    /// asserts the secure invariant and stays ignored.
+    /// Pin invariant: a divergent seal chain whose nonce is more than +1 ahead
+    /// of the local chain cannot be verified without the intermediate hash links
+    /// and MUST fail closed as `SealSyncState::ForkDetected` (fixed per Appendix 02-H2).
     #[test]
-    #[ignore = "pending architectural fix - see report"]
     fn audit_02_05_divergent_chain_at_unverifiable_nonce_distance_must_be_fork() {
         let identity = audit_02_05_identity("audit-02-05-seal");
 
@@ -512,6 +509,13 @@ mod security_audit_module_02 {
         let local = base
             .update(&identity, &get_hash("audit-02-05-local-state"), "device_a")
             .expect("Local seal update must succeed");
+
+        // Positive baseline: direct +1 hash-linked progression resolves as RemoteIsNewer.
+        assert_eq!(
+            WalletSeal::compare_seals(&base, &local),
+            SealSyncState::RemoteIsNewer,
+            "Direct +1 hash-linked successor baseline must resolve as RemoteIsNewer"
+        );
 
         // Remote branch: five honest transactions from the SAME base -> nonce 5.
         let mut remote = base
@@ -753,9 +757,11 @@ mod security_audit_module_02 {
         let guard = encrypt_recipient_payload(plaintext, &ed_a, "sai:correct")
             .expect("Honest encryption must succeed");
         assert!(
-            decrypt_recipient_payload(&guard, &sk_a, "sai:wrong").is_err(),
-            "REGRESSION HMC-SEC-02-07b: decrypt_recipient_payload succeeded with a \
-             recipient_id differing from the encryption-time SAI binding"
+            matches!(
+                decrypt_recipient_payload(&guard, &sk_a, "sai:wrong"),
+                Err(VoucherCoreError::SymmetricEncryption(_))
+            ),
+            "REGRESSION HMC-SEC-02-07b: decrypt_recipient_payload succeeded or failed wrong gate with differing SAI binding"
         );
         // Honest control: correct recipient_id still round-trips.
         assert_eq!(
@@ -865,6 +871,21 @@ mod security_audit_module_02 {
         hasher.finalize().into()
     }
 
+    fn audit_02_08_find_torsion_point() -> (EdwardsPoint, String) {
+        for counter in 0..u8::MAX {
+            let candidate = audit_02_08_deterministic_bytes("audit-02-08-junk-r", counter);
+            let decompressed = CompressedEdwardsY::from_slice(&candidate)
+                .expect("32 bytes are a valid encoding length")
+                .decompress();
+            if let Some(point) = decompressed {
+                if !point.is_torsion_free() {
+                    return (point, bs58::encode(candidate).into_string());
+                }
+            }
+        }
+        panic!("Precondition broken: no torsion-carrying test point found");
+    }
+
     /// Naive off-line fabrication: a junk shard pair must not produce a usable
     /// offender identity through autonomous SST extraction.
     #[test]
@@ -888,22 +909,7 @@ mod security_audit_module_02 {
             ..Default::default()
         };
 
-        // Off-line junk fork B: pick compressed bytes until they decode into a
-        // torsion-carrying curve point (deterministic counter loop).
-        let mut junk_point: Option<(EdwardsPoint, String)> = None;
-        for counter in 0..u8::MAX {
-            let candidate = audit_02_08_deterministic_bytes("audit-02-08-junk-r", counter);
-            if let Some(point) = CompressedEdwardsY::from_slice(&candidate)
-                .expect("32 bytes are a valid encoding length")
-                .decompress()
-                && !point.is_torsion_free()
-            {
-                junk_point = Some((point, bs58::encode(candidate).into_string()));
-                break;
-            }
-        }
-        let (junk_r_point, junk_r_b58) =
-            junk_point.expect("Precondition broken: no torsion-carrying test point found");
+        let (junk_r_point, junk_r_b58) = audit_02_08_find_torsion_point();
 
         // Canonical scalar encoding (< group order), e.g. 0x0101...01.
         let junk_s_bytes = [0x01u8; 32];
@@ -926,27 +932,13 @@ mod security_audit_module_02 {
         assert_ne!(fp_a.trap_r, fp_b.trap_r);
 
         // --- SOLL-VERHALTEN: the junk collision MUST NOT yield a usable identity ---
-        match extract_sst_identity(&ds_tag, &eph, &fp_a, &fp_b) {
-            Err(_) => {
-                // Secure behavior: fabricated/torsion-carrying reconstruction
-                // rejected at the primitive level.
-            }
-            Ok(x_hat) => {
-                let pk_bytes = x_hat.compress().to_bytes();
-                if ed25519_dalek::VerifyingKey::from_bytes(&pk_bytes).is_ok() {
-                    panic!(
-                        "SECURITY VIOLATION HMC-SEC-02-08: extract_sst_identity accepted \
-                         a collision containing an OFF-LINE FABRICATED junk shard and \
-                         produced a parseable Ed25519 identity point. conflict_handler \
-                         promotes exactly such points to the DEFINITIVE offender did:key \
-                         of a signed ProofOfDoubleSpend — misattribution/reputation \
-                         poisoning with zero cryptographic meaning. Junk R_B decoded to \
-                         torsion-free={}.",
-                        junk_r_point.is_torsion_free()
-                    );
-                }
-            }
-        }
+        let err = extract_sst_identity(&ds_tag, &eph, &fp_a, &fp_b)
+            .expect_err("torsion-carrying shard collision must be rejected fail-closed");
+        assert!(
+            matches!(err, VoucherCoreError::Crypto(_)),
+            "expected VoucherCoreError::Crypto rejecting torsion point (torsion-free={}), got {err:?}",
+            junk_r_point.is_torsion_free()
+        );
 
         // Document the primitive precondition used by the remediation: honest
         // shard points are ALWAYS torsion-free (subgroup-closed arithmetic), so
@@ -1091,27 +1083,12 @@ mod security_audit_module_02 {
     //   NOT classified as init. FAIL on unpatched code = vulnerability proven.
     // ```
 
-    /// PENDING CROSS-MODULE FIX (do not silently delete): both remediation
-    /// sites live outside module-02's file ownership (chain.rs shard-presence
-    /// validation, models/voucher.rs serde attributes, conflict_manager.rs
-    /// init classification — module-01 territory). Fail-first was proven on
-    /// unpatched code: the chain validation accepted the stripped spend with
-    /// a validly re-signed V3 digest over ""/"" and is_init_fingerprint
-    /// classified it as genesis. This test asserts the secure invariants.
-    ///
-    /// UN-IGNORED (Wave 3 finalization): all remediation sites have landed —
-    /// chain.rs `validate_shard_structure` rejects shard-less spends (A-04),
-    /// `create_fingerprint_for_transaction` emits the VOID_SPEND_SHARD_MARKER
-    /// for malformed spends (A-06) and `is_init_fingerprint` no longer
-    /// equates empty shards with genesis (A-00, WH3-00-902).
-    #[test]
-    fn audit_02_09_stripped_shard_spend_passes_chain_validation_and_masquerades_as_init() {
+    fn audit_02_09_build_honest_and_stripped_vouchers()
+    -> (Voucher, Voucher, &'static VoucherStandardDefinition) {
         use human_money_core::NewVoucherData;
         use human_money_core::ValueDefinition;
         use human_money_core::models::profile::PublicProfile;
-        use human_money_core::services::conflict_manager::{
-            create_fingerprint_for_transaction, encrypt_transaction_timestamp, is_init_fingerprint,
-        };
+        use human_money_core::services::conflict_manager::encrypt_transaction_timestamp;
         use human_money_core::services::crypto::identity::get_prefix_from_user_id;
         use human_money_core::services::l2_gateway::{
             calculate_l2_payload_hash_raw, extract_layer2_voucher_id, privacy_guard_commitment,
@@ -1172,7 +1149,7 @@ mod security_audit_module_02 {
         );
 
         let request = MultiTransferRequest {
-            recipient_id: id_bob.clone(),
+            recipient_id: id_bob,
             sources: vec![SourceTransfer {
                 local_instance_id: local_id,
                 amount_to_send: "100".to_string(),
@@ -1196,58 +1173,46 @@ mod security_audit_module_02 {
         )
         .expect("honest transfer must be accepted");
 
-        // Extract bob's real spend transaction (public chain data).
         let (bob_wallet, _) = bob.get_unlocked_mut_for_test();
-        let instance = bob_wallet.voucher_store.vouchers.values().next().unwrap();
-        let voucher = instance.voucher.clone();
+        let voucher = bob_wallet
+            .voucher_store
+            .vouchers
+            .values()
+            .next()
+            .unwrap()
+            .voucher
+            .clone();
         assert_eq!(voucher.transactions.len(), 2, "init + spend expected");
         let honest_spend = voucher.transactions.last().unwrap().clone();
         let honest_trap = honest_spend.trap_data.as_ref().expect("spend carries trap");
-        assert!(
-            !honest_trap.trap_r.is_empty() && !honest_trap.trap_s.is_empty(),
-            "Precondition broken: honest spend unexpectedly lacks shards"
-        );
         let ds_tag = honest_trap.ds_tag.clone();
 
-        // The serde-default desync primitive: {"ds_tag": ...} alone yields
-        // empty shard strings (striping vector documented).
-        let striped: TrapData =
-            serde_json::from_str(&format!(r#"{{"ds_tag":"{}"}}"#, ds_tag)).expect("deser");
-        assert!(
-            striped.trap_r.is_empty() && striped.trap_s.is_empty(),
-            "Precondition: serde defaults produce empty shards"
-        );
-
-        // Build the STRIPPED attack variant: same transaction, empty shards,
-        // layer2_signature re-signed over the V3 digest binding ""/"".
-        let mut stripped = honest_spend.clone();
+        let mut stripped = honest_spend;
         {
             let t = stripped.trap_data.as_mut().unwrap();
             t.trap_r = String::new();
             t.trap_s = String::new();
         }
-        // t_id preimage excludes trap_data -> unchanged; re-sign L2 proof.
         let eph_b58 = stripped
             .sender_ephemeral_pub
             .clone()
             .expect("spend eph pub");
         let eph_bytes: [u8; 32] = bs58::decode(&eph_b58)
             .into_vec()
-            .expect("eph base58")
+            .unwrap()
             .try_into()
-            .expect("eph len");
+            .unwrap();
         let t_id_bytes: [u8; 32] = bs58::decode(&stripped.t_id)
             .into_vec()
-            .expect("t_id base58")
+            .unwrap()
             .try_into()
-            .expect("t_id len");
-        let encrypted_timestamp =
-            encrypt_transaction_timestamp(&stripped).expect("timestamp encryption");
-        let created_at_ms = human_money_core::services::utils::parse_timestamp_ms(&stripped.t_time)
-            .expect("parse t_time");
+            .unwrap();
+        let encrypted_timestamp = encrypt_transaction_timestamp(&stripped).unwrap();
+        let created_at_ms =
+            human_money_core::services::utils::parse_timestamp_ms(&stripped.t_time).unwrap();
 
         let payload_hash = calculate_l2_payload_hash_raw(
-            &extract_layer2_voucher_id(&voucher).expect("voucher id"),
+            &extract_layer2_voucher_id(&voucher).unwrap(),
             &ds_tag,
             &t_id_bytes,
             &eph_bytes,
@@ -1259,73 +1224,62 @@ mod security_audit_module_02 {
             &privacy_guard_commitment(stripped.privacy_guard.as_deref()),
         );
 
-        // The input anchor key of the spend is alice's deterministic
-        // "holder" ephemeral key (rederived by rederive_secret_seed Case C;
-        // its public hash anchors init.receiver_ephemeral_pub_hash).
-        let nonce_bytes = bs58::decode(&voucher.voucher_nonce)
-            .into_vec()
-            .expect("nonce base58");
-        let prefix = get_prefix_from_user_id(&id_alice);
+        let nonce_bytes = bs58::decode(&voucher.voucher_nonce).into_vec().unwrap();
         let input_secret = human_money_core::services::crypto::derive_holder_ephemeral_key(
             &ACTORS.alice.identity.signing_key,
             &nonce_bytes,
-            prefix,
+            get_prefix_from_user_id(&id_alice),
         )
-        .expect("input anchor derivation");
+        .unwrap();
         assert_eq!(
             bs58::encode(input_secret.verifying_key().to_bytes()).into_string(),
-            eph_b58,
-            "Precondition broken: input anchor derivation does not reproduce \
-             the spend's sender_ephemeral_pub"
+            eph_b58
         );
-        let l2_sig = sign_ed25519(&input_secret, &payload_hash);
-        stripped.layer2_signature = Some(bs58::encode(l2_sig.to_bytes()).into_string());
-
-        // Control: the HONEST chain validates.
-        assert!(
-            human_money_core::validate_voucher_against_standard(&voucher, standard_def).is_ok(),
-            "Precondition broken: honest voucher must validate"
+        stripped.layer2_signature = Some(
+            bs58::encode(sign_ed25519(&input_secret, &payload_hash).to_bytes()).into_string(),
         );
 
-        // --- SOLL-VERHALTEN A: the stripped spend MUST fail chain validation ---
         let mut attacked = voucher.clone();
         *attacked.transactions.last_mut().unwrap() = stripped;
-        match human_money_core::validate_voucher_against_standard(&attacked, standard_def) {
-            Ok(()) => panic!(
-                "SECURITY VIOLATION HMC-SEC-02-09: validate_voucher_against_standard \
-                 accepted a SPEND transaction whose trap shards were stripped to \
-                 empty strings (serde-default desync). The double-spender can \
-                 suppress all gossip detection value by omitting shards and \
-                 re-signing the V3 digest over \"\"/\"\"."
-            ),
-            Err(_) => {
-                // Secure behavior: shard-less spends rejected at L1.
-            }
-        }
+        (voucher, attacked, standard_def)
+    }
 
-        // --- SOLL-VERHALTEN B: the stripped spend MUST NOT classify as init ---
-        let mut fp_source = voucher.clone();
-        *fp_source.transactions.last_mut().unwrap() = honest_spend.clone();
-        {
-            let t = fp_source
-                .transactions
-                .last_mut()
-                .unwrap()
-                .trap_data
-                .as_mut()
-                .unwrap();
-            t.trap_r = String::new();
-            t.trap_s = String::new();
-        }
-        let fp =
-            create_fingerprint_for_transaction(fp_source.transactions.last().unwrap(), &fp_source)
-                .expect("fingerprint creation");
+    /// Attack invariant: stripping `trap_r`/`trap_s` via `#[serde(default)]` and re-signing
+    /// the V3/V4 digest fails `validate_voucher_against_standard` (`Crypto`) and never
+    /// causes `is_init_fingerprint` to classify the spend as genesis.
+    #[test]
+    fn audit_02_09_stripped_shard_spend_passes_chain_validation_and_masquerades_as_init() {
+        use human_money_core::services::conflict_manager::{
+            create_fingerprint_for_transaction, is_init_fingerprint,
+        };
+
+        let (voucher, attacked, standard_def) = audit_02_09_build_honest_and_stripped_vouchers();
+        let honest_spend = voucher.transactions.last().unwrap();
+        let ds_tag = honest_spend.trap_data.as_ref().unwrap().ds_tag.clone();
+
+        // Serde-default desync primitive: missing trap_r/trap_s deserialize as empty strings.
+        let striped: TrapData =
+            serde_json::from_str(&format!(r#"{{"ds_tag":"{}"}}"#, ds_tag)).expect("deser");
+        assert!(striped.trap_r.is_empty() && striped.trap_s.is_empty());
+
+        // Control: the HONEST chain validates.
+        human_money_core::validate_voucher_against_standard(&voucher, standard_def)
+            .expect("Precondition broken: honest voucher must validate");
+
+        // --- SOLL-VERHALTEN A: stripped spend MUST fail shard structure check ---
+        let err = human_money_core::validate_voucher_against_standard(&attacked, standard_def)
+            .expect_err("shard-less spend must be rejected at L1");
+        assert!(
+            matches!(err, VoucherCoreError::InvalidHashFormat(ref m) if m.contains("trap_r")),
+            "expected InvalidHashFormat('trap_r ...'), got {err:?}"
+        );
+
+        // --- SOLL-VERHALTEN B: stripped spend MUST NOT classify as init ---
+        let fp = create_fingerprint_for_transaction(attacked.transactions.last().unwrap(), &attacked)
+            .expect("fingerprint creation");
         assert!(
             !is_init_fingerprint(&fp),
-            "SECURITY VIOLATION HMC-SEC-02-09: is_init_fingerprint classified a \
-             STRIPPED SPEND fingerprint as genesis ('init'). Export filter, \
-             ingress gate, cleanup and extraction participation all silently \
-             skip it — the SST feature is disabled by omission."
+            "SECURITY VIOLATION HMC-SEC-02-09: is_init_fingerprint classified stripped spend as genesis"
         );
     }
 
@@ -1649,20 +1603,25 @@ mod security_audit_module_02 {
             .is_ok()
         );
 
-        // Transplanting the exact entry against victim voucher-B MUST fail closed!
+        // Transplanting the exact entry against victim voucher-B MUST fail closed with VoucherIdMixup!
+        let err = verify_lock_entry_proof(
+            &entry_a,
+            &anchor_id,
+            &ds_tag_bytes,
+            &voucher_b_hex,
+            None,
+            Some(&spender_pk),
+            0,
+            None,
+        )
+        .expect_err("transplanted LockEntry must fail for foreign voucher");
         assert!(
-            verify_lock_entry_proof(
-                &entry_a,
-                &anchor_id,
-                &ds_tag_bytes,
-                &voucher_b_hex,
-                None,
-                Some(&spender_pk),
-                0,
-                None,
-            )
-            .is_err(),
-            "SECURITY VIOLATION HMC-SEC-02-11: transplanted LockEntry accepted for foreign voucher"
+            matches!(
+                err,
+                VoucherCoreError::Validation(ValidationError::VoucherIdMixup { ref found, ref expected })
+                    if found == &voucher_a_hex && expected == &voucher_b_hex
+            ),
+            "expected ValidationError::VoucherIdMixup, got {err:?}"
         );
     }
 }
