@@ -12,8 +12,11 @@ use chrono::{Duration, Utc};
 use ed25519_dalek::{Signer, SigningKey};
 use human_money_core::app_service::AppService;
 use human_money_core::app_service::checkout::CheckoutChallengeContext;
-use human_money_core::error::{AppError, Error, ValidationError, VoucherCoreError};
+use human_money_core::error::{
+    AppError, Error, ValidationError, VoucherCoreError, WalletError,
+};
 use human_money_core::models::conflict::{ConflictRole, ProofOfDoubleSpend, ProofStoreEntry};
+use human_money_core::models::l2_intent::IntentTerminalResolution;
 use human_money_core::models::layer2_api::{
     AnchorManifest, GenesisTicket, L2ProcessingOutcome, LockPubKey, LockReceipt, LockReceiptKind,
     ObservedSlotState, VoucherReconciliationResult,
@@ -28,7 +31,7 @@ use human_money_core::services::conflict_manager::{
 use human_money_core::services::crypto::{
     decode_bs58_fixed, get_ds_tag, get_hash_from_slices, sign_ed25519,
 };
-use human_money_core::services::dynamic_policy_engine::DynamicPolicyEngine;
+use human_money_core::services::dynamic_policy_engine::{DynamicPolicyEngine, PolicyEngineError};
 use human_money_core::services::l2_causality::create_output_proof;
 use human_money_core::services::l2_gateway::{
     build_hop_lock_entry, calculate_l2_payload_hash_raw, evaluate_bundle_checkout,
@@ -45,10 +48,10 @@ use human_money_core::test_utils::{
 use human_money_core::wallet::coin_selection::SelectionReason;
 use human_money_core::wallet::instance::{VoucherInstance, VoucherStatus};
 use human_money_core::wallet::types::{MultiTransferRequest, SourceTransfer};
-use human_money_core::{MnemonicLanguage, set_signature_bypass};
+use human_money_core::MnemonicLanguage;
 use humoco_proto::{
-    AnchorAuthority, MigrationProposal, NominatedBy, ProposalInitiator, ServerEntry, derive_bucket,
-    derive_slot, encode_quarter,
+    AnchorAuthority, LockEntry, MigrationProposal, NominatedBy, ProposalInitiator, ServerEntry,
+    derive_bucket, derive_slot, encode_quarter,
 };
 use rust_decimal_macros::dec;
 use serde_json::json;
@@ -56,75 +59,34 @@ use tempfile::tempdir;
 
 const PW: &str = "audit-loop-pw-123";
 
-struct LocalPoSFixture {
-    receiver: AppService,
-    receiver_pw: &'static str,
-    bundle_bytes: Vec<u8>,
-    manifest: AnchorManifest,
-    keys: [SigningKey; 3],
-    now: u64,
-}
+struct SignatureBypassGuard;
 
-impl LocalPoSFixture {
-    fn trusted_all(&self) -> Vec<LockPubKey> {
-        self.keys
-            .iter()
-            .map(|k| k.verifying_key().to_bytes())
-            .collect()
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn sign_receipt(
-        &self,
-        key_idx: usize,
-        ctx: &CheckoutChallengeContext,
-        kind: LockReceiptKind,
-        child_lock: [u8; 32],
-        retain_until_quarter: u16,
-        recipient_nonce: [u8; 32],
-        write_seq: u64,
-    ) -> LockReceipt {
-        let sk = &self.keys[key_idx];
-        let lp = sk.verifying_key().to_bytes();
-        let mut r = LockReceipt {
-            kind,
-            lock_pub: lp,
-            bucket: derive_bucket(&ctx.anchor_id, &lp),
-            slot: ctx.target_slot,
-            child_lock,
-            entry_hash: [0x55; 32],
-            retain_until_quarter,
-            write_seq,
-            bucket_head: [0x66; 32],
-            recipient_nonce,
-            sig: [0; 64],
-        };
-        r.sig = sk.sign(&r.digest()).to_bytes();
-        r
+impl SignatureBypassGuard {
+    fn run<R>(f: impl FnOnce() -> R) -> R {
+        human_money_core::set_signature_bypass(true);
+        let _guard = Self;
+        f()
     }
 }
 
-fn setup_local_pos_fixture(dir: &Path) -> LocalPoSFixture {
-    set_signature_bypass(false);
-    let sender_pw = "sender-pw-loop";
-    let receiver_pw = "receiver-pw-loop";
-    let (mut sender, _) =
-        setup_service_with_profile(&dir.join("sender"), &ACTORS.alice, "Sender", sender_pw);
-    let (receiver, _) =
-        setup_service_with_profile(&dir.join("receiver"), &ACTORS.bob, "Receiver", receiver_pw);
+impl Drop for SignatureBypassGuard {
+    fn drop(&mut self) {
+        human_money_core::set_signature_bypass(false);
+    }
+}
 
-    let sender_id = sender.with_wallet(|w| w.get_user_id().to_string()).unwrap();
-    let recipient_id = receiver
-        .with_wallet(|w| w.get_user_id().to_string())
-        .unwrap();
-
+fn make_test_committee_manifest(
+    key_seeds: [u8; 3],
+    cmig_seed: u8,
+    gmig_seed: u8,
+) -> (AnchorManifest, Vec<GenesisTicket>, [SigningKey; 3], SigningKey) {
     let keys = [
-        SigningKey::from_bytes(&[61; 32]),
-        SigningKey::from_bytes(&[62; 32]),
-        SigningKey::from_bytes(&[63; 32]),
+        SigningKey::from_bytes(&[key_seeds[0]; 32]),
+        SigningKey::from_bytes(&[key_seeds[1]; 32]),
+        SigningKey::from_bytes(&[key_seeds[2]; 32]),
     ];
-    let cmig = SigningKey::from_bytes(&[64; 32]);
-    let gmig = SigningKey::from_bytes(&[65; 32]);
+    let cmig = SigningKey::from_bytes(&[cmig_seed; 32]);
+    let gmig = SigningKey::from_bytes(&[gmig_seed; 32]);
     let retain_q = encode_quarter(2035, 4).unwrap();
     let manifest = AnchorManifest {
         revision: 1,
@@ -176,6 +138,134 @@ fn setup_local_pos_fixture(dir: &Path) -> LocalPoSFixture {
             t
         })
         .collect();
+    (manifest, tickets, keys, cmig)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_sequential_dummy_lock_entries(anchor_id: &[u8; 32], count: u32) -> Vec<LockEntry> {
+    use humoco_proto::causal::HOP_ENCRYPTED_PAYLOAD_LEN;
+
+    let mut prev_slot = [0u8; 32];
+    (0..count)
+        .map(|depth| {
+            let slot = derive_slot(anchor_id, &[depth as u8; 32]);
+            let entry = LockEntry {
+                slot,
+                parent_slot: prev_slot,
+                output_branch: 0,
+                depth,
+                child_lock: [(depth + 1) as u8; 32],
+                sender_pubkey: [0x33; 32],
+                receiver_pubkey_hash: [0x44; 32],
+                change_pubkey_hash: None,
+                causal_sig: [0x55; 64],
+                root_mig_sig: if depth == 0 { Some([0x66; 64]) } else { None },
+                encrypted_payload: [0x77; HOP_ENCRYPTED_PAYLOAD_LEN],
+                pow_nonce: 0,
+            };
+            prev_slot = slot;
+            entry
+        })
+        .collect()
+}
+
+fn sign_first_write_receipts_for_entries(
+    anchor_id: &[u8; 32],
+    keys: &[SigningKey; 3],
+    retain_until_quarter: u16,
+    entries: &[LockEntry],
+    start_write_seq: u64,
+    bucket_head: [u8; 32],
+    recipient_nonce: [u8; 32],
+) -> Vec<LockReceipt> {
+    let mut receipts = Vec::new();
+    for (idx, entry) in entries.iter().enumerate() {
+        let eh = entry.entry_hash().unwrap();
+        for sk in keys {
+            let lock_pub = sk.verifying_key().to_bytes();
+            let mut r = LockReceipt {
+                kind: LockReceiptKind::FirstWrite,
+                lock_pub,
+                bucket: derive_bucket(anchor_id, &lock_pub),
+                slot: entry.slot,
+                child_lock: entry.child_lock,
+                entry_hash: eh,
+                retain_until_quarter,
+                write_seq: start_write_seq + idx as u64,
+                bucket_head,
+                recipient_nonce,
+                sig: [0; 64],
+            };
+            r.sig = sk.sign(&r.digest()).to_bytes();
+            receipts.push(r);
+        }
+    }
+    receipts
+}
+
+struct LocalPoSFixture {
+    receiver: AppService,
+    receiver_pw: &'static str,
+    bundle_bytes: Vec<u8>,
+    manifest: AnchorManifest,
+    keys: [SigningKey; 3],
+    now: u64,
+}
+
+impl LocalPoSFixture {
+    fn trusted_all(&self) -> Vec<LockPubKey> {
+        self.keys
+            .iter()
+            .map(|k| k.verifying_key().to_bytes())
+            .collect()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn sign_receipt(
+        &self,
+        key_idx: usize,
+        ctx: &CheckoutChallengeContext,
+        kind: LockReceiptKind,
+        child_lock: [u8; 32],
+        retain_until_quarter: u16,
+        recipient_nonce: [u8; 32],
+        write_seq: u64,
+    ) -> LockReceipt {
+        let sk = &self.keys[key_idx];
+        let lp = sk.verifying_key().to_bytes();
+        let mut r = LockReceipt {
+            kind,
+            lock_pub: lp,
+            bucket: derive_bucket(&ctx.anchor_id, &lp),
+            slot: ctx.target_slot,
+            child_lock,
+            entry_hash: [0x55; 32],
+            retain_until_quarter,
+            write_seq,
+            bucket_head: [0x66; 32],
+            recipient_nonce,
+            sig: [0; 64],
+        };
+        r.sig = sk.sign(&r.digest()).to_bytes();
+        r
+    }
+}
+
+fn setup_local_pos_fixture(dir: &Path) -> LocalPoSFixture {
+    let sender_pw = "sender-pw-loop";
+    let receiver_pw = "receiver-pw-loop";
+    let (mut sender, _) =
+        setup_service_with_profile(&dir.join("sender"), &ACTORS.alice, "Sender", sender_pw);
+    let (receiver, _) =
+        setup_service_with_profile(&dir.join("receiver"), &ACTORS.bob, "Receiver", receiver_pw);
+
+    let sender_id = sender.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let recipient_id = receiver
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
+
+    let (manifest, tickets, keys, cmig) = make_test_committee_manifest([61, 62, 63], 64, 65);
+    let anchor_id = manifest.rev1_anchor_id().unwrap();
     sender
         .register_l2_anchor_template(manifest.clone(), tickets, Some(sender_pw))
         .unwrap();
@@ -328,6 +418,8 @@ fn build_signed_ephemeral_proof(
 #[test]
 fn a1_1_reject_non_init_deletable_at() {
     let (standard, _, _, bob, voucher, _) = test_utils::setup_voucher_with_one_tx();
+    verify_transactions(&voucher, standard).expect("intact voucher must pass baseline verification");
+
     let mut bad = voucher.clone();
     let mut tx2 = bad.transactions[0].clone();
     tx2.t_type = "transfer".to_string();
@@ -341,9 +433,7 @@ fn a1_1_reject_non_init_deletable_at() {
         human_money_core::crypto::get_hash(human_money_core::to_canonical_json(&tx2).unwrap());
     bad.transactions.push(tx2);
 
-    set_signature_bypass(true);
-    let err = verify_transactions(&bad, standard).unwrap_err();
-    set_signature_bypass(false);
+    let err = SignatureBypassGuard::run(|| verify_transactions(&bad, standard)).unwrap_err();
 
     match err {
         VoucherCoreError::Validation(ValidationError::InvalidTransaction(msg)) => {
@@ -457,12 +547,18 @@ fn a1_2_cross_tag_tid_injection_immune() {
 fn a1_3_import_proof_fail_closed_and_tier_eviction() {
     let mut wallet = setup_in_memory_wallet(&ACTORS.alice.identity);
 
-    for bad_id in [
-        "anonymous".to_string(),
-        format!(" {}", ACTORS.bob.user_id),
-        format!("{} ", ACTORS.bob.user_id),
-        "ephemeral:not-valid-base58!".to_string(),
-        "ephemeral: 11111111111111111111111111111111".to_string(),
+    for (bad_id, expected_substr) in [
+        ("anonymous".to_string(), "canonical did:key or ephemeral"),
+        (format!(" {}", ACTORS.bob.user_id), "canonical did:key or ephemeral"),
+        (format!("{} ", ACTORS.bob.user_id), "canonical did:key or ephemeral"),
+        (
+            "ephemeral:not-valid-base58!".to_string(),
+            "invalid ephemeral pubkey encoding",
+        ),
+        (
+            "ephemeral: 11111111111111111111111111111111".to_string(),
+            "must not contain whitespace",
+        ),
     ] {
         let mut proof =
             build_signed_ephemeral_proof(&ACTORS.alice.identity, 1, "2026-01-01T00:00:00Z");
@@ -474,10 +570,18 @@ fn a1_3_import_proof_fail_closed_and_tier_eviction() {
             proof.proof_id.as_bytes(),
         );
         proof.reporter_signature = bs58::encode(sig.to_bytes()).into_string();
-        assert!(
-            wallet.import_proof_with_priority(proof, |_| false).is_err(),
-            "import_proof_with_priority must reject malformed offender_id '{bad_id}' fail-closed"
-        );
+        let res = wallet.import_proof_with_priority(proof, |_| false);
+        match res {
+            Err(VoucherCoreError::Wallet(WalletError::InvariantViolation { ref message })) => {
+                assert!(
+                    message.contains(expected_substr),
+                    "Unexpected error message for '{bad_id}': {message}"
+                );
+            }
+            other => panic!(
+                "import_proof_with_priority must reject malformed offender_id '{bad_id}' with InvariantViolation, got: {other:?}"
+            ),
+        }
     }
 
     // Fill proof_store to MAX_PROOFS (1000) with higher-tier Victim proofs.
@@ -530,45 +634,86 @@ fn a1_4_cel_dos_and_oom_vectors_rejected() {
     });
 
     // 1. Backtick validation: empty/malformed backtick rejected.
-    assert!(DynamicPolicyEngine::evaluate_rule("Voucher.`bad$ident` == 'x'", &state).is_err());
-    assert!(DynamicPolicyEngine::evaluate_rule("Voucher.`` == 'x'", &state).is_err());
+    let err_bad_ident = DynamicPolicyEngine::evaluate_rule("Voucher.`bad$ident` == 'x'", &state);
+    assert!(
+        matches!(
+            err_bad_ident,
+            Err(PolicyEngineError::CompilationError(ref msg)) if msg.contains("Invalid character in backtick identifier")
+        ),
+        "Expected CompilationError for bad$ident, got: {err_bad_ident:?}"
+    );
+    let err_empty_ident = DynamicPolicyEngine::evaluate_rule("Voucher.`` == 'x'", &state);
+    assert!(
+        matches!(
+            err_empty_ident,
+            Err(PolicyEngineError::CompilationError(ref msg)) if msg.contains("Empty backtick identifier")
+        ),
+        "Expected CompilationError for empty backtick, got: {err_empty_ident:?}"
+    );
 
     // 2. Escape validation & r'' raw literals (malformed escapes & unknown prefixes fail cleanly).
-    assert!(DynamicPolicyEngine::evaluate_rule(r"'bad\qescape' == 'x'", &state).is_err());
+    let err_escape = DynamicPolicyEngine::evaluate_rule(r"'bad\qescape' == 'x'", &state);
+    assert!(
+        matches!(
+            err_escape,
+            Err(PolicyEngineError::CompilationError(ref msg)) if msg.contains("Invalid escape sequence")
+        ),
+        "Expected CompilationError for invalid escape, got: {err_escape:?}"
+    );
     assert!(DynamicPolicyEngine::evaluate_rule(r"size(r'\q') == 2", &state).unwrap());
     assert!(DynamicPolicyEngine::evaluate_rule(r"r'\q' == '\\q'", &state).unwrap());
 
     // 3. Operator chain > 64 rejected.
     let ops_chain = vec!["1"; 67].join(" + ");
+    let err_ops = DynamicPolicyEngine::evaluate_rule(&format!("({ops_chain}) > 0"), &state);
     assert!(
-        DynamicPolicyEngine::evaluate_rule(&format!("({ops_chain}) > 0"), &state).is_err(),
-        ">64 operator chain must be rejected"
+        matches!(
+            err_ops,
+            Err(PolicyEngineError::CompilationError(ref msg)) if msg.contains("maximum operator count")
+        ),
+        ">64 operator chain must be rejected with CompilationError, got: {err_ops:?}"
     );
 
     // 4. Runtime composite growth OOM guards (string >64KiB, array >1024, map/list/comprehension).
+    let err_big_str =
+        DynamicPolicyEngine::evaluate_rule("(Voucher.big + Voucher.big) != ''", &state);
     assert!(
-        DynamicPolicyEngine::evaluate_rule("(Voucher.big + Voucher.big) != ''", &state).is_err(),
-        "Oversized concatenated string must be rejected"
+        matches!(
+            err_big_str,
+            Err(PolicyEngineError::EvaluationError(ref msg)) if msg.contains("CEL concatenated string exceeds maximum size")
+        ),
+        "Oversized concatenated string must be rejected with EvaluationError, got: {err_big_str:?}"
+    );
+    let err_big_arr =
+        DynamicPolicyEngine::evaluate_rule("size(Voucher.arr + Voucher.arr) > 0", &state);
+    assert!(
+        matches!(
+            err_big_arr,
+            Err(PolicyEngineError::EvaluationError(ref msg)) if msg.contains("CEL concatenated array exceeds maximum length")
+        ),
+        "Oversized concatenated array (>1024) must be rejected with EvaluationError, got: {err_big_arr:?}"
+    );
+    let err_big_list = DynamicPolicyEngine::evaluate_rule(
+        "[Voucher.big, Voucher.big, Voucher.big, Voucher.big, Voucher.big, Voucher.big, Voucher.big].size() > 0",
+        &state,
     );
     assert!(
-        DynamicPolicyEngine::evaluate_rule("size(Voucher.arr + Voucher.arr) > 0", &state).is_err(),
-        "Oversized concatenated array (>1024) must be rejected"
+        matches!(
+            err_big_list,
+            Err(PolicyEngineError::EvaluationError(ref msg)) if msg.contains("exceeds maximum allowed byte budget")
+        ),
+        "Oversized list literal >256KiB must be rejected with EvaluationError, got: {err_big_list:?}"
+    );
+    let err_comp = DynamicPolicyEngine::evaluate_rule(
+        "Voucher.small.exists(i, size(Voucher.big + Voucher.big) > 0)",
+        &state,
     );
     assert!(
-        DynamicPolicyEngine::evaluate_rule(
-            "[Voucher.big, Voucher.big, Voucher.big, Voucher.big, Voucher.big, Voucher.big, Voucher.big].size() > 0",
-            &state
-        )
-        .is_err(),
-        "Oversized list literal >256KiB must be rejected"
-    );
-    assert!(
-        DynamicPolicyEngine::evaluate_rule(
-            "Voucher.small.exists(i, size(Voucher.big + Voucher.big) > 0)",
-            &state
-        )
-        .is_err(),
-        "Comprehension body exceeding value budget must fail closed"
+        matches!(
+            err_comp,
+            Err(PolicyEngineError::EvaluationError(ref msg)) if msg.contains("CEL concatenated string exceeds maximum size")
+        ),
+        "Comprehension body exceeding value budget must fail closed with EvaluationError, got: {err_comp:?}"
     );
 }
 
@@ -720,7 +865,6 @@ fn a2_2_begin_checkout_does_not_persist_manifest_on_error() {
         .begin_checkout_purchase("p-short", &pos.bundle_bytes, pos.now, Some(pos.receiver_pw))
         .unwrap();
     // Clear cached manifest from p-short so we verify the second call doesn't re-cache on error.
-    let folder = pos.receiver.list_profiles().unwrap()[0].folder_name.clone();
     pos.receiver
         .get_unlocked_mut_for_test()
         .0
@@ -748,7 +892,6 @@ fn a2_2_begin_checkout_does_not_persist_manifest_on_error() {
         "Unexpected error: {err}"
     );
 
-    let _ = folder;
     let cached_len = pos
         .receiver
         .with_wallet(|w| w.profile.l2_anchor_manifests.len())
@@ -794,64 +937,8 @@ fn a2_3_prefixed_sai_self_clone_detected_in_reconciliation() {
     let cafe_id = cafe_app
         .with_wallet(|w| w.get_user_id().to_string())
         .unwrap();
-    let keys = [
-        SigningKey::from_bytes(&[71; 32]),
-        SigningKey::from_bytes(&[72; 32]),
-        SigningKey::from_bytes(&[73; 32]),
-    ];
-    let cmig = SigningKey::from_bytes(&[74; 32]);
-    let gmig = SigningKey::from_bytes(&[75; 32]);
-    let retain_q = encode_quarter(2035, 4).unwrap();
-    let manifest = AnchorManifest {
-        revision: 1,
-        threshold: 2,
-        servers: vec![
-            ServerEntry {
-                write_url: "https://s1.example/sync.php".into(),
-                read_url: "https://s1.example/locks".into(),
-                admin_pub: keys[0].verifying_key().to_bytes(),
-                lock_pub: keys[0].verifying_key().to_bytes(),
-                nominated_by: NominatedBy::Creator,
-            },
-            ServerEntry {
-                write_url: "https://s2.example/sync.php".into(),
-                read_url: "https://s2.example/locks".into(),
-                admin_pub: keys[1].verifying_key().to_bytes(),
-                lock_pub: keys[1].verifying_key().to_bytes(),
-                nominated_by: NominatedBy::Guarantor(0),
-            },
-            ServerEntry {
-                write_url: "https://s3.example/sync.php".into(),
-                read_url: "https://s3.example/locks".into(),
-                admin_pub: keys[2].verifying_key().to_bytes(),
-                lock_pub: keys[2].verifying_key().to_bytes(),
-                nominated_by: NominatedBy::Guarantor(0),
-            },
-        ],
-        successors: vec![],
-        authority: AnchorAuthority {
-            creator_mig_pub: cmig.verifying_key().to_bytes(),
-            guarantor_mig_pubs: vec![gmig.verifying_key().to_bytes()],
-        },
-        migration_chain: vec![],
-        issued_at_ms: 1_760_000_000_000,
-        retain_until_quarter: retain_q,
-    };
+    let (manifest, tickets, _, _) = make_test_committee_manifest([71, 72, 73], 74, 75);
     let anchor_id = manifest.rev1_anchor_id().unwrap();
-    let tickets: Vec<GenesisTicket> = keys
-        .iter()
-        .map(|sk| {
-            let mut t = GenesisTicket {
-                anchor_id,
-                retain_until_quarter: retain_q,
-                issued_at: 1_760_000_000,
-                lock_pub: sk.verifying_key().to_bytes(),
-                sig: [0; 64],
-            };
-            t.sig = sk.sign(&t.digest()).to_bytes();
-            t
-        })
-        .collect();
     cafe_app
         .register_l2_anchor_template(manifest.clone(), tickets, Some(PW))
         .unwrap();
@@ -1148,11 +1235,12 @@ fn a3_f1_handover_rejects_locked_and_rolled_back_seal() {
     // Overwrite seal.enc with the earlier snapshot's seal.
     fs::write(&seal_path, old_seal_bytes).unwrap();
     let mut handover_b = AppService::new(dir_b.path()).unwrap();
+    let err_rollback = handover_b
+        .handover_to_this_device(&prof_b.folder_name, PW, "dev-2".into())
+        .unwrap_err();
     assert!(
-        handover_b
-            .handover_to_this_device(&prof_b.folder_name, PW, "dev-2".into())
-            .is_err(),
-        "handover must reject rolled-back seal / state hash mismatch"
+        matches!(err_rollback, Error::StateRollbackDetected),
+        "handover must reject rolled-back seal with StateRollbackDetected, got: {err_rollback:?}"
     );
 }
 
@@ -1507,19 +1595,26 @@ fn audit_p8_coin_selection_enforces_allow_partial_transfers_and_min_transfer_amo
             min_transfer_amount: None,
         },
     );
-    assert!(
-        prepare_transfer_with_rules(
-            &w_no_split,
-            None,
-            dec!(50),
-            Some("std-rules"),
-            None,
-            &recipient_id,
-            None,
-            Some(&no_split_rules),
-        )
-        .is_err()
-    );
+    let err_no_split = prepare_transfer_with_rules(
+        &w_no_split,
+        None,
+        dec!(50),
+        Some("std-rules"),
+        None,
+        &recipient_id,
+        None,
+        Some(&no_split_rules),
+    )
+    .unwrap_err();
+    match err_no_split {
+        VoucherCoreError::Wallet(WalletError::InvalidAmount { ref reason }) => {
+            assert!(
+                reason.contains("No active vouchers"),
+                "Unexpected reason when split disallowed: {reason}"
+            );
+        }
+        other => panic!("Expected InvalidAmount when split disallowed, got: {other:?}"),
+    }
 
     w_no_split.add_voucher_instance(
         "inst-25a".into(),
@@ -1597,19 +1692,26 @@ fn audit_p8_coin_selection_enforces_allow_partial_transfers_and_min_transfer_amo
         mk_voucher("v3", "3"),
         VoucherStatus::Active,
     );
-    assert!(
-        prepare_transfer_with_rules(
-            &w_dust,
-            None,
-            dec!(3),
-            Some("std-rules"),
-            None,
-            &recipient_id,
-            None,
-            Some(&min_rules),
-        )
-        .is_err()
-    );
+    let err_dust = prepare_transfer_with_rules(
+        &w_dust,
+        None,
+        dec!(3),
+        Some("std-rules"),
+        None,
+        &recipient_id,
+        None,
+        Some(&min_rules),
+    )
+    .unwrap_err();
+    match err_dust {
+        VoucherCoreError::Wallet(WalletError::InvalidAmount { ref reason }) => {
+            assert!(
+                reason.contains("No active vouchers"),
+                "Unexpected reason for dust exclusion: {reason}"
+            );
+        }
+        other => panic!("Expected InvalidAmount when only dust voucher exists, got: {other:?}"),
+    }
 }
 
 #[test]
@@ -1658,93 +1760,31 @@ fn audit_p1_l2_chunking_handles_over_64_offline_hops_within_256_depth() {
     };
     use human_money_core::storage::{AuthMethod, FileStorage, seal_service::SealService};
     use human_money_core::wallet::Wallet;
-    use humoco_proto::LockEntry;
-    use humoco_proto::causal::HOP_ENCRYPTED_PAYLOAD_LEN;
-
     let dir = tempdir().unwrap();
     let (mut app, prof) = setup_service_with_profile(dir.path(), &ACTORS.alice, "P1", PW);
-
-    let keys = [
-        SigningKey::from_bytes(&[21; 32]),
-        SigningKey::from_bytes(&[22; 32]),
-        SigningKey::from_bytes(&[23; 32]),
-    ];
-    let cmig = SigningKey::from_bytes(&[29; 32]);
-    let gmig = SigningKey::from_bytes(&[30; 32]);
-    let retain_q = encode_quarter(2035, 4).unwrap();
-    let manifest = AnchorManifest {
-        revision: 1,
-        threshold: 2,
-        servers: vec![
-            ServerEntry {
-                write_url: "https://s1.example/sync.php".into(),
-                read_url: "https://s1.example/locks".into(),
-                admin_pub: keys[0].verifying_key().to_bytes(),
-                lock_pub: keys[0].verifying_key().to_bytes(),
-                nominated_by: NominatedBy::Creator,
-            },
-            ServerEntry {
-                write_url: "https://s2.example/sync.php".into(),
-                read_url: "https://s2.example/locks".into(),
-                admin_pub: keys[1].verifying_key().to_bytes(),
-                lock_pub: keys[1].verifying_key().to_bytes(),
-                nominated_by: NominatedBy::Guarantor(0),
-            },
-            ServerEntry {
-                write_url: "https://s3.example/sync.php".into(),
-                read_url: "https://s3.example/locks".into(),
-                admin_pub: keys[2].verifying_key().to_bytes(),
-                lock_pub: keys[2].verifying_key().to_bytes(),
-                nominated_by: NominatedBy::Guarantor(0),
-            },
-        ],
-        successors: vec![],
-        authority: AnchorAuthority {
-            creator_mig_pub: cmig.verifying_key().to_bytes(),
-            guarantor_mig_pubs: vec![gmig.verifying_key().to_bytes()],
-        },
-        migration_chain: vec![],
-        issued_at_ms: 1_760_000_000_000,
-        retain_until_quarter: retain_q,
-    };
+    let (manifest, _, keys, _) = make_test_committee_manifest([21, 22, 23], 29, 30);
     let anchor_id = manifest.rev1_anchor_id().unwrap();
 
     // Build 70 sequential entries (> 64 PHP request bound, well within MAX_PATH_DEPTH = 256).
-    let mut entries: Vec<LockEntry> = Vec::with_capacity(70);
-    let mut prev_slot = [0u8; 32];
-    for depth in 0..70u32 {
-        let tag = [depth as u8; 32];
-        let slot = derive_slot(&anchor_id, &tag);
-        let child_lock = [(depth + 1) as u8; 32];
-        entries.push(LockEntry {
-            slot,
-            parent_slot: prev_slot,
-            output_branch: 0,
-            depth,
-            child_lock,
-            sender_pubkey: [0x33; 32],
-            receiver_pubkey_hash: [0x44; 32],
-            change_pubkey_hash: None,
-            causal_sig: [0x55; 64],
-            root_mig_sig: if depth == 0 { Some([0x66; 64]) } else { None },
-            encrypted_payload: [0x77; HOP_ENCRYPTED_PAYLOAD_LEN],
-            pow_nonce: 0,
-        });
-        prev_slot = slot;
-    }
+    let entries = build_sequential_dummy_lock_entries(&anchor_id, 70);
 
     let nonce = [0x99; 32];
+    let err_over_cap = build_committee_batch_requests(
+        &anchor_id,
+        &manifest,
+        &[],
+        &entries,
+        &nonce,
+        &HashMap::new(),
+    )
+    .unwrap_err();
     assert!(
-        build_committee_batch_requests(
-            &anchor_id,
-            &manifest,
-            &[],
-            &entries,
-            &nonce,
-            &HashMap::new()
-        )
-        .is_err(),
-        "Single packet must reject > 64 entries"
+        matches!(
+            err_over_cap,
+            VoucherCoreError::Validation(ValidationError::SecurityViolation(ref msg))
+                if msg.contains("MAX_SYNC_LOCK_ENTRIES_PER_REQUEST")
+        ),
+        "Single packet > 64 entries must reject with SecurityViolation, got: {err_over_cap:?}"
     );
     let waves = build_chunked_committee_batch_requests(
         &anchor_id,
@@ -1802,28 +1842,15 @@ fn audit_p1_l2_chunking_handles_over_64_offline_hops_within_256_depth() {
         .build_intent_committee_requests("deep-intent", &nonce, &HashMap::new(), true)
         .unwrap();
     assert_eq!(wave1[0].1.entries.len(), 64);
-    let mut wave1_receipts = Vec::new();
-    for (idx, entry) in entries[..64].iter().enumerate() {
-        let eh = entry.entry_hash().unwrap();
-        for sk in &keys {
-            let lock_pub = sk.verifying_key().to_bytes();
-            let mut r = LockReceipt {
-                kind: LockReceiptKind::FirstWrite,
-                lock_pub,
-                bucket: derive_bucket(&anchor_id, &lock_pub),
-                slot: entry.slot,
-                child_lock: entry.child_lock,
-                entry_hash: eh,
-                retain_until_quarter: manifest.retain_until_quarter,
-                write_seq: (idx + 1) as u64,
-                bucket_head: [0x11; 32],
-                recipient_nonce: nonce,
-                sig: [0; 64],
-            };
-            r.sig = sk.sign(&r.digest()).to_bytes();
-            wave1_receipts.push(r);
-        }
-    }
+    let wave1_receipts = sign_first_write_receipts_for_entries(
+        &anchor_id,
+        &keys,
+        manifest.retain_until_quarter,
+        &entries[..64],
+        1,
+        [0x11; 32],
+        nonce,
+    );
     let (res1, equiv1) = app
         .record_intent_server_receipts(
             "deep-intent",
@@ -1847,28 +1874,15 @@ fn audit_p1_l2_chunking_handles_over_64_offline_hops_within_256_depth() {
         wave2[0].1.known_head_receipt.as_ref().map(|r| r.write_seq),
         Some(64)
     );
-    let mut wave2_receipts = Vec::new();
-    for (idx, entry) in entries[64..].iter().enumerate() {
-        let eh = entry.entry_hash().unwrap();
-        for sk in &keys {
-            let lock_pub = sk.verifying_key().to_bytes();
-            let mut r = LockReceipt {
-                kind: LockReceiptKind::FirstWrite,
-                lock_pub,
-                bucket: derive_bucket(&anchor_id, &lock_pub),
-                slot: entry.slot,
-                child_lock: entry.child_lock,
-                entry_hash: eh,
-                retain_until_quarter: manifest.retain_until_quarter,
-                write_seq: (65 + idx) as u64,
-                bucket_head: [0x12; 32],
-                recipient_nonce: nonce,
-                sig: [0; 64],
-            };
-            r.sig = sk.sign(&r.digest()).to_bytes();
-            wave2_receipts.push(r);
-        }
-    }
+    let wave2_receipts = sign_first_write_receipts_for_entries(
+        &anchor_id,
+        &keys,
+        manifest.retain_until_quarter,
+        &entries[64..],
+        65,
+        [0x12; 32],
+        nonce,
+    );
     let (res2, equiv2) = app
         .record_intent_server_receipts(
             "deep-intent",
@@ -1881,7 +1895,10 @@ fn audit_p1_l2_chunking_handles_over_64_offline_hops_within_256_depth() {
         )
         .unwrap();
     assert!(equiv2.is_none());
-    assert!(res2.is_some(), "Wave 2 must confirm target slot 69");
+    assert!(
+        matches!(res2, Some(IntentTerminalResolution::Confirmed { resolved_at_ms: 1_760_000_000_200 })),
+        "Wave 2 must confirm target slot 69, got: {res2:?}"
+    );
 }
 
 #[test]
@@ -1944,19 +1961,23 @@ fn audit_p3_compare_remote_seal_with_chain_verifies_signed_intermediates_and_rej
     );
 }
 
-#[test]
-fn audit_p9_checkout_accepts_archived_guarantor_claim() {
+fn setup_guarantor_claim_bundle(
+    dir: &Path,
+) -> (
+    AppService,
+    AnchorManifest,
+    [SigningKey; 3],
+    HashMap<String, String>,
+    String,
+    Vec<u8>,
+) {
     use human_money_core::L2TransferMode;
     use human_money_core::models::secure_container::{ContainerConfig, PrivacyMode};
-    use humoco_proto::{HOP_ENCRYPTED_PAYLOAD_LEN, LockEntry};
 
-    set_signature_bypass(false);
-    let dir = tempdir().unwrap();
-    let (mut alice, _) =
-        setup_service_with_profile(&dir.path().join("alice"), &ACTORS.alice, "Alice", PW);
-    let (mut bob, _) = setup_service_with_profile(&dir.path().join("bob"), &ACTORS.bob, "Bob", PW);
+    let (mut alice, _) = setup_service_with_profile(&dir.join("alice"), &ACTORS.alice, "Alice", PW);
+    let (mut bob, _) = setup_service_with_profile(&dir.join("bob"), &ACTORS.bob, "Bob", PW);
     let (mut charlie, _) =
-        setup_service_with_profile(&dir.path().join("charlie"), &ACTORS.charlie, "Charlie", PW);
+        setup_service_with_profile(&dir.join("charlie"), &ACTORS.charlie, "Charlie", PW);
 
     let alice_id = alice.with_wallet(|w| w.get_user_id().to_string()).unwrap();
     let bob_id = bob.with_wallet(|w| w.get_user_id().to_string()).unwrap();
@@ -1964,65 +1985,8 @@ fn audit_p9_checkout_accepts_archived_guarantor_claim() {
         .with_wallet(|w| w.get_user_id().to_string())
         .unwrap();
 
-    let keys = [
-        SigningKey::from_bytes(&[41; 32]),
-        SigningKey::from_bytes(&[42; 32]),
-        SigningKey::from_bytes(&[43; 32]),
-    ];
-    let trusted_all: Vec<LockPubKey> = keys.iter().map(|k| k.verifying_key().to_bytes()).collect();
-    let cmig = SigningKey::from_bytes(&[49; 32]);
-    let gmig = SigningKey::from_bytes(&[50; 32]);
-    let retain_q = encode_quarter(2035, 4).unwrap();
-    let manifest = AnchorManifest {
-        revision: 1,
-        threshold: 2,
-        servers: vec![
-            ServerEntry {
-                write_url: "https://s1.example/sync.php".into(),
-                read_url: "https://s1.example/locks".into(),
-                admin_pub: keys[0].verifying_key().to_bytes(),
-                lock_pub: keys[0].verifying_key().to_bytes(),
-                nominated_by: NominatedBy::Creator,
-            },
-            ServerEntry {
-                write_url: "https://s2.example/sync.php".into(),
-                read_url: "https://s2.example/locks".into(),
-                admin_pub: keys[1].verifying_key().to_bytes(),
-                lock_pub: keys[1].verifying_key().to_bytes(),
-                nominated_by: NominatedBy::Guarantor(0),
-            },
-            ServerEntry {
-                write_url: "https://s3.example/sync.php".into(),
-                read_url: "https://s3.example/locks".into(),
-                admin_pub: keys[2].verifying_key().to_bytes(),
-                lock_pub: keys[2].verifying_key().to_bytes(),
-                nominated_by: NominatedBy::Guarantor(0),
-            },
-        ],
-        successors: vec![],
-        authority: AnchorAuthority {
-            creator_mig_pub: cmig.verifying_key().to_bytes(),
-            guarantor_mig_pubs: vec![gmig.verifying_key().to_bytes()],
-        },
-        migration_chain: vec![],
-        issued_at_ms: 1_760_000_000_000,
-        retain_until_quarter: retain_q,
-    };
+    let (manifest, tickets, keys, cmig) = make_test_committee_manifest([41, 42, 43], 49, 50);
     let anchor_id = manifest.rev1_anchor_id().unwrap();
-    let tickets: Vec<GenesisTicket> = keys
-        .iter()
-        .map(|sk| {
-            let mut t = GenesisTicket {
-                anchor_id,
-                retain_until_quarter: retain_q,
-                issued_at: 1_760_000_000,
-                lock_pub: sk.verifying_key().to_bytes(),
-                sig: [0; 64],
-            };
-            t.sig = sk.sign(&t.digest()).to_bytes();
-            t
-        })
-        .collect();
     alice
         .register_l2_anchor_template(manifest.clone(), tickets.clone(), Some(PW))
         .unwrap();
@@ -2085,7 +2049,7 @@ fn audit_p9_checkout_accepts_archived_guarantor_claim() {
             MultiTransferRequest {
                 recipient_id: bob_id,
                 sources: vec![SourceTransfer {
-                    local_instance_id: alice_lid.clone(),
+                    local_instance_id: alice_lid,
                     amount_to_send: "100.00".into(),
                 }],
                 notes: None,
@@ -2124,12 +2088,22 @@ fn audit_p9_checkout_accepts_archived_guarantor_claim() {
         )
         .unwrap();
 
+    (charlie, manifest, keys, standards, toml_str, claim_res.bundle_bytes)
+}
+
+#[test]
+fn audit_p9_checkout_accepts_archived_guarantor_claim() {
+    let dir = tempdir().unwrap();
+    let (mut charlie, manifest, keys, standards, _toml_str, claim_bundle_bytes) =
+        setup_guarantor_claim_bundle(dir.path());
+    let trusted_all: Vec<LockPubKey> = keys.iter().map(|k| k.verifying_key().to_bytes()).collect();
+
     // Charlie runs PoS online checkout on the guarantor claim bundle.
     let now_ms = 1_760_000_000_000u64;
     let (ctx, reqs) = charlie
         .prepare_checkout_requests(
             "claim-pos-1",
-            &claim_res.bundle_bytes,
+            &claim_bundle_bytes,
             0,
             now_ms,
             &HashMap::new(),
@@ -2141,10 +2115,7 @@ fn audit_p9_checkout_accepts_archived_guarantor_claim() {
         .1
         .entries
         .iter()
-        .map(|h| {
-            let wire = hex::decode(h).unwrap();
-            LockEntry::from_wire_bytes(&wire).unwrap()
-        })
+        .map(|h| LockEntry::from_wire_bytes(&hex::decode(h).unwrap()).unwrap())
         .collect();
     let last_entry = decoded_entries.last().unwrap();
     let mut receipts = Vec::new();
@@ -2166,12 +2137,11 @@ fn audit_p9_checkout_accepts_archived_guarantor_claim() {
         r.sig = sk.sign(&r.digest()).to_bytes();
         receipts.push(r);
     }
-    let _ = HOP_ENCRYPTED_PAYLOAD_LEN;
 
     let completion = charlie
         .complete_checkout_purchase(
             "claim-pos-1",
-            &claim_res.bundle_bytes,
+            &claim_bundle_bytes,
             &receipts,
             &trusted_all,
             &[],

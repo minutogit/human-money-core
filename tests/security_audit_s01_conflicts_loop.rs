@@ -5,7 +5,7 @@
 use curve25519_dalek::constants::ED25519_BASEPOINT_POINT;
 use curve25519_dalek::scalar::Scalar;
 use human_money_core::app_service::AppService;
-use human_money_core::error::AppError;
+use human_money_core::error::{AppError, ValidationError, WalletError};
 use human_money_core::models::conflict::{
     ConflictRole, ProofOfDoubleSpend, ProofStoreEntry, TransactionFingerprint, TrustStatus,
 };
@@ -107,9 +107,14 @@ fn s01_f1_import_proof_rejects_forged_self_signed_and_cross_proof_resolutions() 
         bogus_endorsement.endorser_signature = bs58::encode([0x55u8; 64]).into_string();
         proof.resolutions = Some(vec![bogus_endorsement]);
 
+        let err = wallet.import_proof(proof.clone()).unwrap_err();
         assert!(
-            wallet.import_proof(proof.clone()).is_err(),
-            "S01-F1: import_proof must reject proof carrying bogus endorsement signature"
+            matches!(
+                err,
+                Error::Wallet(WalletError::InvariantViolation { ref message })
+                    if message.contains("endorser_signature does not verify")
+            ),
+            "S01-F1: expected InvariantViolation for bogus endorsement sig, got: {err:?}"
         );
         assert!(
             !wallet.proof_store.proofs.contains_key(&proof.proof_id),
@@ -130,9 +135,14 @@ fn s01_f1_import_proof_rejects_forged_self_signed_and_cross_proof_resolutions() 
                 .unwrap();
         proof.resolutions = Some(vec![self_endorsement]);
 
+        let err = wallet.import_proof(proof.clone()).unwrap_err();
         assert!(
-            wallet.import_proof(proof.clone()).is_err(),
-            "S01-F1: import_proof must reject offender self-signed endorsement"
+            matches!(
+                err,
+                Error::Validation(ValidationError::SecurityViolation(ref msg))
+                    if msg.contains("offender cannot endorse")
+            ),
+            "S01-F1: expected SecurityViolation for offender self-endorsement, got: {err:?}"
         );
         assert!(!wallet.proof_store.proofs.contains_key(&proof.proof_id));
     }
@@ -150,9 +160,14 @@ fn s01_f1_import_proof_rejects_forged_self_signed_and_cross_proof_resolutions() 
         .unwrap();
         proof.resolutions = Some(vec![foreign_endorsement]);
 
+        let err = wallet.import_proof(proof.clone()).unwrap_err();
         assert!(
-            wallet.import_proof(proof.clone()).is_err(),
-            "S01-F1: import_proof must reject endorsement targeting a different proof_id"
+            matches!(
+                err,
+                Error::Wallet(WalletError::InvariantViolation { ref message })
+                    if message.contains("proof_id does not match")
+            ),
+            "S01-F1: expected InvariantViolation for cross-proof endorsement, got: {err:?}"
         );
         assert!(!wallet.proof_store.proofs.contains_key(&proof.proof_id));
     }
@@ -166,9 +181,10 @@ fn s01_f1_import_proof_rejects_forged_self_signed_and_cross_proof_resolutions() 
                 .unwrap();
         proof.resolutions = Some(vec![legit; MAX_RESOLUTION_ENDORSEMENTS + 1]);
 
+        let err = wallet.import_proof(proof).unwrap_err();
         assert!(
-            wallet.import_proof(proof).is_err(),
-            "S01-F1: import_proof must reject oversized resolutions list"
+            matches!(err, Error::ProofImport(ref msg) if msg.contains("admission limit")),
+            "S01-F1: expected ProofImport admission limit error, got: {err:?}"
         );
     }
 
@@ -305,9 +321,13 @@ fn s01_f2_init_fingerprint_cannot_forge_double_spend_proof_or_alias_voucher_id()
     forged_proof.fingerprints = vec![fp_a, fp_b];
 
     let mut wallet = setup_in_memory_wallet(&ACTORS.bob.identity);
+    let err = wallet.import_proof(forged_proof).unwrap_err();
     assert!(
-        wallet.import_proof(forged_proof).is_err(),
-        "S01-F2: import_proof must reject proofs built from init placeholder fingerprints"
+        matches!(
+            err,
+            Error::ProofImport(ref msg) if msg.contains("init placeholder cannot prove a spend collision")
+        ),
+        "S01-F2: expected ProofImport for init placeholder fingerprints, got: {err:?}"
     );
 }
 
@@ -356,9 +376,14 @@ fn s01_f3_whitespace_obfuscated_ephemeral_offender_cannot_bypass_gate_3c() {
     let proof_id = proof.proof_id.clone();
 
     let mut wallet = setup_in_memory_wallet(&ACTORS.alice.identity);
+    let err = wallet.import_proof(proof).unwrap_err();
     assert!(
-        wallet.import_proof(proof).is_err(),
-        "S01-F3: whitespace-obfuscated ephemeral offender_id must not bypass Gate 3c"
+        matches!(
+            err,
+            Error::Wallet(WalletError::InvariantViolation { ref message })
+                if message.contains("must not contain whitespace")
+        ),
+        "S01-F3: expected InvariantViolation for whitespace-obfuscated ephemeral offender_id, got: {err:?}"
     );
     assert!(!wallet.proof_store.proofs.contains_key(&proof_id));
 }
@@ -1425,6 +1450,20 @@ fn s01_q1_invariant_2_eviction_priority_independent_of_foreign_endorsements() {
     assert!(wallet.proof_store.proofs.contains_key(&new_proof.proof_id));
 }
 
+fn with_user_prefix(
+    base: &human_money_core::UserIdentity,
+    prefix: &str,
+) -> human_money_core::UserIdentity {
+    human_money_core::UserIdentity {
+        signing_key: base.signing_key.clone(),
+        public_key: base.public_key,
+        user_id: crypto::create_user_id(&base.public_key, Some(prefix)).unwrap(),
+        mnemonic_entropy: None,
+        mnemonic_language: None,
+        has_bip39_passphrase: false,
+    }
+}
+
 #[test]
 fn s01_q1_invariant_4_open_auth_stealth_gossip_non_self_and_field_bounds() {
     let offender = &ACTORS.hacker.identity;
@@ -1472,14 +1511,7 @@ fn s01_q1_invariant_4_open_auth_stealth_gossip_non_self_and_field_bounds() {
         wallet.import_proof(proof.clone()).unwrap();
 
         // Prefix alias of the exact same offender signing key
-        let offender_prefixed = human_money_core::UserIdentity {
-            signing_key: offender.signing_key.clone(),
-            public_key: offender.public_key,
-            user_id: crypto::create_user_id(&offender.public_key, Some("alias")).unwrap(),
-            mnemonic_entropy: None,
-            mnemonic_language: None,
-            has_bip39_passphrase: false,
-        };
+        let offender_prefixed = with_user_prefix(offender, "alias");
         let self_endorse = create_and_sign_resolution_endorsement(
             &proof.proof_id,
             &offender_prefixed,
@@ -1523,9 +1555,14 @@ fn s01_q1_invariant_4_open_auth_stealth_gossip_non_self_and_field_bounds() {
             Some("suspect self".into()),
         )
         .unwrap();
+        let err_suspect_self = wallet.add_resolution_endorsement(suspect_self).unwrap_err();
         assert!(
-            wallet.add_resolution_endorsement(suspect_self).is_err(),
-            "Invariant 4: suspected_identity must not be allowed to endorse own conflict"
+            matches!(
+                err_suspect_self,
+                Error::Validation(ValidationError::SecurityViolation(ref msg))
+                    if msg.contains("offender cannot endorse")
+            ),
+            "Invariant 4: expected SecurityViolation for suspected_identity self-endorsement, got: {err_suspect_self:?}"
         );
     }
 
@@ -1536,14 +1573,19 @@ fn s01_q1_invariant_4_open_auth_stealth_gossip_non_self_and_field_bounds() {
         wallet.import_proof(proof.clone()).unwrap();
 
         let over_notes = "ä".repeat(257); // 514 UTF-8 bytes
+        let err_create_notes = create_and_sign_resolution_endorsement(
+            &proof.proof_id,
+            third_party,
+            Some(over_notes.clone()),
+        )
+        .unwrap_err();
         assert!(
-            create_and_sign_resolution_endorsement(
-                &proof.proof_id,
-                third_party,
-                Some(over_notes.clone())
-            )
-            .is_err(),
-            "Invariant 4: create_and_sign_resolution_endorsement must reject >512 UTF-8 byte notes"
+            matches!(
+                err_create_notes,
+                Error::Wallet(WalletError::EndorsementError { ref reason })
+                    if reason.contains("exceed maximum length")
+            ),
+            "Invariant 4: expected EndorsementError for >512B notes on create, got: {err_create_notes:?}"
         );
         let crafted_over_notes = sign_endorsement_with_custom_timestamp(
             &proof.proof_id,
@@ -1551,11 +1593,16 @@ fn s01_q1_invariant_4_open_auth_stealth_gossip_non_self_and_field_bounds() {
             "2026-06-02T12:00:00Z",
             Some(over_notes),
         );
+        let err_add_notes = wallet
+            .add_resolution_endorsement(crafted_over_notes)
+            .unwrap_err();
         assert!(
-            wallet
-                .add_resolution_endorsement(crafted_over_notes)
-                .is_err(),
-            "Invariant 4: add_resolution_endorsement must reject >512 UTF-8 byte notes"
+            matches!(
+                err_add_notes,
+                Error::Wallet(WalletError::EndorsementError { ref reason })
+                    if reason.contains("exceed maximum length")
+            ),
+            "Invariant 4: expected EndorsementError for >512B notes on add, got: {err_add_notes:?}"
         );
 
         let bad_ts = sign_endorsement_with_custom_timestamp(
@@ -1564,9 +1611,14 @@ fn s01_q1_invariant_4_open_auth_stealth_gossip_non_self_and_field_bounds() {
             "not-a-timestamp",
             Some("ok".into()),
         );
+        let err_bad_ts = wallet.add_resolution_endorsement(bad_ts).unwrap_err();
         assert!(
-            wallet.add_resolution_endorsement(bad_ts).is_err(),
-            "Invariant 4: non-RFC3339 resolution_timestamp must be rejected"
+            matches!(
+                err_bad_ts,
+                Error::Wallet(WalletError::EndorsementError { ref reason })
+                    if reason.contains("RFC3339")
+            ),
+            "Invariant 4: expected EndorsementError for non-RFC3339 timestamp, got: {err_bad_ts:?}"
         );
     }
 }
@@ -1586,14 +1638,7 @@ fn s01_q1_invariant_5_single_per_pk_immutable_cap_and_wot_priority_eviction() {
 
     // (a) Single Sybil DID (including prefix alias) gets max 1 slot & stays First-Seen-Immutable
     let sybil = make_synthetic_identity("single-sybil", None);
-    let sybil_prefixed = human_money_core::UserIdentity {
-        signing_key: sybil.signing_key.clone(),
-        public_key: sybil.public_key,
-        user_id: crypto::create_user_id(&sybil.public_key, Some("alias2")).unwrap(),
-        mnemonic_entropy: None,
-        mnemonic_language: None,
-        has_bip39_passphrase: false,
-    };
+    let sybil_prefixed = with_user_prefix(&sybil, "alias2");
     let e_first = sign_endorsement_with_custom_timestamp(
         &proof_id,
         &sybil,
@@ -1632,7 +1677,11 @@ fn s01_q1_invariant_5_single_per_pk_immutable_cap_and_wot_priority_eviction() {
         )
         .unwrap();
         oversized_proof.resolutions = Some(vec![sybil_e; MAX_RESOLUTION_ENDORSEMENTS + 1]);
-        assert!(wallet.import_proof(oversized_proof).is_err());
+        let err_oversized = wallet.import_proof(oversized_proof).unwrap_err();
+        assert!(
+            matches!(err_oversized, Error::ProofImport(ref msg) if msg.contains("admission limit")),
+            "Invariant 5: expected ProofImport admission limit error, got: {err_oversized:?}"
+        );
     }
 
     // (c) Fill remaining 31 slots with unknown Sybils (total = 32), then test priority eviction:
@@ -1695,11 +1744,16 @@ fn s01_q1_invariant_5_single_per_pk_immutable_cap_and_wot_priority_eviction() {
         "2026-06-04T00:00:00Z",
         None,
     );
+    let err_cap = wallet
+        .add_resolution_endorsement_with_priority(e_extra, |did| did == trusted_bob.user_id)
+        .unwrap_err();
     assert!(
-        wallet
-            .add_resolution_endorsement_with_priority(e_extra, |did| did == trusted_bob.user_id)
-            .is_err(),
-        "Invariant 5: unknown Sybil must NOT evict existing unknown/trusted/own entries when cap is full"
+        matches!(
+            err_cap,
+            Error::Wallet(WalletError::EndorsementError { ref reason })
+                if reason.contains("capacity reached")
+        ),
+        "Invariant 5: expected EndorsementError when cap is full, got: {err_cap:?}"
     );
 
     let final_res = wallet
@@ -1787,9 +1841,14 @@ fn s01_q1_invariant_6_immune_atomic_endorsement_merging_and_app_service_full_acc
         create_and_sign_resolution_endorsement(&proof_id, offender, Some("sneaky self".into()))
             .unwrap();
     forged_merge.resolutions = Some(vec![offender_self]);
+    let err_forged_merge = wallet.import_proof(forged_merge).unwrap_err();
     assert!(
-        wallet.import_proof(forged_merge).is_err(),
-        "Invariant 6: merge must authorize against existing.proof, not incoming untrusted proof"
+        matches!(
+            err_forged_merge,
+            Error::Validation(ValidationError::SecurityViolation(ref msg))
+                if msg.contains("offender cannot endorse")
+        ),
+        "Invariant 6: expected SecurityViolation on forged merge self-endorsement, got: {err_forged_merge:?}"
     );
 
     // (c) Atomic rejection: 1 valid new endorsement + 1 forged endorsement -> NEITHER added!
@@ -1808,7 +1867,15 @@ fn s01_q1_invariant_6_immune_atomic_endorsement_merging_and_app_service_full_acc
     .unwrap();
     forged.endorser_signature = bs58::encode([0x44u8; 64]).into_string();
     partial_invalid.resolutions = Some(vec![e_david.clone(), forged]);
-    assert!(wallet.import_proof(partial_invalid).is_err());
+    let err_partial = wallet.import_proof(partial_invalid).unwrap_err();
+    assert!(
+        matches!(
+            err_partial,
+            Error::Wallet(WalletError::InvariantViolation { ref message })
+                if message.contains("endorser_signature does not verify")
+        ),
+        "Invariant 6: expected InvariantViolation on forged signature in merge, got: {err_partial:?}"
+    );
     let stored_after_err = wallet.get_proof_of_double_spend(&proof_id).unwrap();
     assert_eq!(
         stored_after_err.resolutions.as_ref().unwrap().len(),

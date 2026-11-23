@@ -8,7 +8,9 @@
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use human_money_core::{
+    Error,
     app_service::AppService,
+    error::{AppError, StorageError},
     models::{
         backup::{BackupProtection, BackupRestoreCredentials},
         seal::SealSyncState,
@@ -136,6 +138,53 @@ fn write_commit(wallet_path: &Path, master_key: &[u8; 32], commit: &Commit) {
     };
     let bytes = serde_json::to_vec(&container).expect("encode commit container");
     fs::write(wallet_path.join(".wallet.commit.enc"), bytes).expect("write commit marker");
+}
+
+fn remove_if_exists(path: &Path) {
+    if path.exists() {
+        fs::remove_file(path).expect("cleanup file");
+    }
+}
+
+fn assert_undo_login_missing_seal(
+    dir_path: &Path,
+    folder: &str,
+    wallet_path: &Path,
+    master_key: &[u8; 32],
+    key_profile: &[u8],
+    undo: &Undo,
+    context: &str,
+) {
+    write_journal(wallet_path, master_key, key_profile, undo);
+    let mut app2 = AppService::new(dir_path).expect("app2");
+    let login_res = app2.login(folder, PASSWORD, false, "dev-1".into());
+    assert!(
+        matches!(login_res, Err(Error::App(AppError::MissingLocalSeal))),
+        "{context}: expected Err(Error::App(AppError::MissingLocalSeal)) after undo validation succeeded, got: {login_res:?}"
+    );
+    remove_if_exists(&wallet_path.join(".wallet.undo.enc"));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_undo_login_expect_state_conflict(
+    dir_path: &Path,
+    folder: &str,
+    wallet_path: &Path,
+    master_key: &[u8; 32],
+    key_profile: &[u8],
+    undo: &Undo,
+    context: &str,
+) -> String {
+    write_journal(wallet_path, master_key, key_profile, undo);
+    let mut app2 = AppService::new(dir_path).expect("app2");
+    let login_res = app2.login(folder, PASSWORD, false, "dev-1".into());
+    remove_if_exists(&wallet_path.join(".wallet.undo.enc"));
+    match login_res {
+        Err(Error::Storage(StorageError::StateConflict(msg))) => msg,
+        other => panic!(
+            "{context}: expected Err(Error::Storage(StorageError::StateConflict)), got: {other:?}"
+        ),
+    }
 }
 
 fn canonical_path_string(path: &Path) -> String {
@@ -298,19 +347,16 @@ fn test_wallet_transaction_validate_header_field_boundaries() {
             previous_commit: None,
             files: base_files.clone(),
         };
-        write_journal(&wallet_path, &master_key, &key_profile, &undo);
-        let mut app2 = AppService::new(dir.path()).expect("app2");
-        let login_res = app2.login(&folder, PASSWORD, false, "dev-1".into());
-        assert!(
-            login_res.is_err(),
-            "Version != 1 must fail undo journal validation"
+        let msg = run_undo_login_expect_state_conflict(
+            dir.path(),
+            &folder,
+            &wallet_path,
+            &master_key,
+            &key_profile,
+            &undo,
+            "Version != 1",
         );
-        let err_str = format!("{:?}", login_res.err().unwrap());
-        assert!(
-            err_str.contains("foreign or invalid undo journal"),
-            "Error was: {err_str}"
-        );
-        fs::remove_file(wallet_path.join(".wallet.undo.enc")).expect("cleanup");
+        assert!(msg.contains("foreign or invalid undo journal"), "Error was: {msg}");
     }
 
     // Case 2b: Foreign wallet_path alone must trigger "foreign or invalid undo journal"
@@ -323,19 +369,16 @@ fn test_wallet_transaction_validate_header_field_boundaries() {
             previous_commit: None,
             files: base_files.clone(),
         };
-        write_journal(&wallet_path, &master_key, &key_profile, &undo);
-        let mut app2 = AppService::new(dir.path()).expect("app2");
-        let login_res = app2.login(&folder, PASSWORD, false, "dev-1".into());
-        assert!(
-            login_res.is_err(),
-            "Foreign wallet path must fail undo journal validation"
+        let msg = run_undo_login_expect_state_conflict(
+            dir.path(),
+            &folder,
+            &wallet_path,
+            &master_key,
+            &key_profile,
+            &undo,
+            "Foreign wallet path",
         );
-        let err_str = format!("{:?}", login_res.err().unwrap());
-        assert!(
-            err_str.contains("foreign or invalid undo journal"),
-            "Error was: {err_str}"
-        );
-        fs::remove_file(wallet_path.join(".wallet.undo.enc")).expect("cleanup");
+        assert!(msg.contains("foreign or invalid undo journal"), "Error was: {msg}");
     }
 
     // Case 2c: files.len() > MAX_FILES (4097) alone must trigger "foreign or invalid undo journal"
@@ -357,22 +400,19 @@ fn test_wallet_transaction_validate_header_field_boundaries() {
             previous_commit: None,
             files: oversized_files,
         };
-        write_journal(&wallet_path, &master_key, &key_profile, &undo);
-        let mut app2 = AppService::new(dir.path()).expect("app2");
-        let login_res = app2.login(&folder, PASSWORD, false, "dev-1".into());
-        assert!(
-            login_res.is_err(),
-            "Files count 4097 > 4096 must fail undo journal validation"
+        let msg = run_undo_login_expect_state_conflict(
+            dir.path(),
+            &folder,
+            &wallet_path,
+            &master_key,
+            &key_profile,
+            &undo,
+            "Files count 4097 > 4096",
         );
-        let err_str = format!("{:?}", login_res.err().unwrap());
-        assert!(
-            err_str.contains("foreign or invalid undo journal"),
-            "Error was: {err_str}"
-        );
-        fs::remove_file(wallet_path.join(".wallet.undo.enc")).expect("cleanup");
+        assert!(msg.contains("foreign or invalid undo journal"), "Error was: {msg}");
     }
 
-    // Case 2d: files.len() == MAX_FILES (4096) MUST NOT trigger "foreign or invalid undo journal"
+    // Case 2d: files.len() == MAX_FILES (4096) MUST pass header validation and advance to seal verification
     {
         let mut max_files = BTreeMap::new();
         max_files.insert("profile.enc".to_string(), SavedFile(key_profile.clone()));
@@ -391,18 +431,15 @@ fn test_wallet_transaction_validate_header_field_boundaries() {
             previous_commit: None,
             files: max_files,
         };
-        write_journal(&wallet_path, &master_key, &key_profile, &undo);
-        let mut app2 = AppService::new(dir.path()).expect("app2");
-        let login_res = app2.login(&folder, PASSWORD, false, "dev-1".into());
-        // 4096 is <= MAX_FILES, so it must not be rejected by header validation
-        if let Err(ref e) = login_res {
-            let err_str = format!("{e:?}");
-            assert!(
-                !err_str.contains("foreign or invalid undo journal"),
-                "Boundary files count 4096 must NOT fail with 'foreign or invalid undo journal'. Got: {err_str}"
-            );
-        }
-        let _ = fs::remove_file(wallet_path.join(".wallet.undo.enc"));
+        assert_undo_login_missing_seal(
+            dir.path(),
+            &folder,
+            &wallet_path,
+            &master_key,
+            &key_profile,
+            &undo,
+            "Boundary files count 4096 must pass header validation and reach seal verification",
+        );
     }
 
     // Case 2e: id.len() != 36 alone must trigger "foreign or invalid undo journal"
@@ -415,19 +452,16 @@ fn test_wallet_transaction_validate_header_field_boundaries() {
             previous_commit: None,
             files: base_files.clone(),
         };
-        write_journal(&wallet_path, &master_key, &key_profile, &undo);
-        let mut app2 = AppService::new(dir.path()).expect("app2");
-        let login_res = app2.login(&folder, PASSWORD, false, "dev-1".into());
-        assert!(
-            login_res.is_err(),
-            "id.len() != 36 must fail undo journal validation"
+        let msg = run_undo_login_expect_state_conflict(
+            dir.path(),
+            &folder,
+            &wallet_path,
+            &master_key,
+            &key_profile,
+            &undo,
+            "id.len() != 36",
         );
-        let err_str = format!("{:?}", login_res.err().unwrap());
-        assert!(
-            err_str.contains("foreign or invalid undo journal"),
-            "Error was: {err_str}"
-        );
-        fs::remove_file(wallet_path.join(".wallet.undo.enc")).expect("cleanup");
+        assert!(msg.contains("foreign or invalid undo journal"), "Error was: {msg}");
     }
 }
 
@@ -475,19 +509,16 @@ fn test_wallet_transaction_validate_file_entry_bounds_and_paths() {
             previous_commit: None,
             files,
         };
-        write_journal(&wallet_path, &master_key, &key_profile, &undo);
-        let mut app2 = AppService::new(dir.path()).expect("app2");
-        let login_res = app2.login(&folder, PASSWORD, false, "dev-1".into());
-        assert!(
-            login_res.is_err(),
-            "Non-managed filename in undo files must fail"
+        let msg = run_undo_login_expect_state_conflict(
+            dir.path(),
+            &folder,
+            &wallet_path,
+            &master_key,
+            &key_profile,
+            &undo,
+            "Non-managed filename in undo files",
         );
-        let err_str = format!("{:?}", login_res.err().unwrap());
-        assert!(
-            err_str.contains("invalid undo entry"),
-            "Error was: {err_str}"
-        );
-        fs::remove_file(wallet_path.join(".wallet.undo.enc")).expect("cleanup");
+        assert!(msg.contains("invalid undo entry"), "Error was: {msg}");
     }
 
     // Case 3b: File bytes > MAX_FILE_BYTES (16MB + 1) must trigger "invalid undo entry"
@@ -507,25 +538,22 @@ fn test_wallet_transaction_validate_file_entry_bounds_and_paths() {
             previous_commit: None,
             files,
         };
-        write_journal(&wallet_path, &master_key, &key_profile, &undo);
-        let mut app2 = AppService::new(dir.path()).expect("app2");
-        let login_res = app2.login(&folder, PASSWORD, false, "dev-1".into());
-        assert!(
-            login_res.is_err(),
-            "File > 16MB in undo journal must fail validation"
+        let msg = run_undo_login_expect_state_conflict(
+            dir.path(),
+            &folder,
+            &wallet_path,
+            &master_key,
+            &key_profile,
+            &undo,
+            "File > 16MB in undo journal",
         );
-        let err_str = format!("{:?}", login_res.err().unwrap());
-        assert!(
-            err_str.contains("invalid undo entry"),
-            "Error was: {err_str}"
-        );
-        fs::remove_file(wallet_path.join(".wallet.undo.enc")).expect("cleanup");
+        assert!(msg.contains("invalid undo entry"), "Error was: {msg}");
     }
 
     // Case 3c: File bytes == MAX_FILE_BYTES (16MB) must NOT trigger > check error
     // Note: Due to snapshot size limit (MAX_JOURNAL_BYTES/4 = 16MB total), 16MB alone reaches the limit,
     // but at the individual file level in validate, 16MB does NOT exceed MAX_FILE_BYTES.
-    // We verify a valid 1MB file is accepted without "invalid undo entry".
+    // We verify a valid 1MB file passes entry validation and advances to seal verification.
     {
         let mut files = BTreeMap::new();
         files.insert("profile.enc".to_string(), SavedFile(key_profile.clone()));
@@ -541,17 +569,15 @@ fn test_wallet_transaction_validate_file_entry_bounds_and_paths() {
             previous_commit: None,
             files,
         };
-        write_journal(&wallet_path, &master_key, &key_profile, &undo);
-        let mut app2 = AppService::new(dir.path()).expect("app2");
-        let login_res = app2.login(&folder, PASSWORD, false, "dev-1".into());
-        if let Err(ref e) = login_res {
-            let err_str = format!("{e:?}");
-            assert!(
-                !err_str.contains("invalid undo entry"),
-                "1MB valid generic file must not fail with 'invalid undo entry': {err_str}"
-            );
-        }
-        let _ = fs::remove_file(wallet_path.join(".wallet.undo.enc"));
+        assert_undo_login_missing_seal(
+            dir.path(),
+            &folder,
+            &wallet_path,
+            &master_key,
+            &key_profile,
+            &undo,
+            "1MB valid generic file must pass entry validation and reach seal verification",
+        );
     }
 
     // Case 3d: Non-normal path component (path traversal) must trigger "invalid undo entry"
@@ -571,19 +597,16 @@ fn test_wallet_transaction_validate_file_entry_bounds_and_paths() {
             previous_commit: None,
             files,
         };
-        write_journal(&wallet_path, &master_key, &key_profile, &undo);
-        let mut app2 = AppService::new(dir.path()).expect("app2");
-        let login_res = app2.login(&folder, PASSWORD, false, "dev-1".into());
-        assert!(
-            login_res.is_err(),
-            "Path with non-normal component must fail validation"
+        let msg = run_undo_login_expect_state_conflict(
+            dir.path(),
+            &folder,
+            &wallet_path,
+            &master_key,
+            &key_profile,
+            &undo,
+            "Path with non-normal component",
         );
-        let err_str = format!("{:?}", login_res.err().unwrap());
-        assert!(
-            err_str.contains("invalid undo entry"),
-            "Error was: {err_str}"
-        );
-        fs::remove_file(wallet_path.join(".wallet.undo.enc")).expect("cleanup");
+        assert!(msg.contains("invalid undo entry"), "Error was: {msg}");
     }
 }
 
@@ -663,19 +686,18 @@ fn test_wallet_transaction_recover_refuses_restoring_unlocked_seal_over_active_f
         previous_commit: None,
         files,
     };
-    write_journal(&wallet_path, &master_key, &key_profile, &undo);
-
-    // 4. Login recovery must REFUSE to restore unlocked seal over active fork lock
-    let mut app2 = AppService::new(dir.path()).expect("app2");
-    let login_res = app2.login(&folder, PASSWORD, false, "dev-1".into());
-    assert!(
-        login_res.is_err(),
-        "Recovery must fail when trying to restore unlocked seal over active fork lock"
+    let msg = run_undo_login_expect_state_conflict(
+        dir.path(),
+        &folder,
+        &wallet_path,
+        &master_key,
+        &key_profile,
+        &undo,
+        "Recovery must refuse restoring unlocked seal over active fork lock",
     );
-    let err_str = format!("{:?}", login_res.err().unwrap());
     assert!(
-        err_str.contains("refusing to restore unlocked seal over active fork lock"),
-        "Error was: {err_str}"
+        msg.contains("refusing to restore unlocked seal over active fork lock"),
+        "Error was: {msg}"
     );
 
     // 5. Verify the disk seal is STILL locked (was not overwritten)
@@ -739,8 +761,6 @@ fn test_wallet_transaction_recover_idempotent_commit_invariants() {
             previous_commit: None,
             files: base_files.clone(),
         };
-        write_journal(&wallet_path, &master_key, &key_profile, &undo);
-
         let commit = Commit {
             version: 1,
             wallet_path: "/foreign/wallet/path".to_string(), // mismatched path
@@ -748,20 +768,17 @@ fn test_wallet_transaction_recover_idempotent_commit_invariants() {
             generation: current_gen + 1,
         };
         write_commit(&wallet_path, &master_key, &commit);
-
-        let mut app2 = AppService::new(dir.path()).expect("app2");
-        let login_res = app2.login(&folder, PASSWORD, false, "dev-1".into());
-        assert!(
-            login_res.is_err(),
-            "Mismatched commit wallet_path in forward recovery must fail"
+        let msg = run_undo_login_expect_state_conflict(
+            dir.path(),
+            &folder,
+            &wallet_path,
+            &master_key,
+            &key_profile,
+            &undo,
+            "Mismatched commit wallet_path in forward recovery",
         );
-        let err_str = format!("{:?}", login_res.err().unwrap());
-        assert!(
-            err_str.contains("invalid committed generation"),
-            "Error was: {err_str}"
-        );
-        let _ = fs::remove_file(wallet_path.join(".wallet.undo.enc"));
-        let _ = fs::remove_file(wallet_path.join(".wallet.commit.enc"));
+        assert!(msg.contains("invalid committed generation"), "Error was: {msg}");
+        remove_if_exists(&wallet_path.join(".wallet.commit.enc"));
     }
 
     // Case 5b: Commit marker has matching ID, generation (current_gen + 1), and matching wallet_path,
@@ -777,8 +794,6 @@ fn test_wallet_transaction_recover_idempotent_commit_invariants() {
             previous_commit: None,
             files: base_files.clone(),
         };
-        write_journal(&wallet_path, &master_key, &key_profile, &undo);
-
         let commit = Commit {
             version: 1,
             wallet_path: canonical_path.clone(),
@@ -786,20 +801,17 @@ fn test_wallet_transaction_recover_idempotent_commit_invariants() {
             generation: current_gen + 1,
         };
         write_commit(&wallet_path, &master_key, &commit);
-
-        let mut app2 = AppService::new(dir.path()).expect("app2");
-        let login_res = app2.login(&folder, PASSWORD, false, "dev-1".into());
-        assert!(
-            login_res.is_err(),
-            "Storage generation mismatch in forward recovery must fail"
+        let msg = run_undo_login_expect_state_conflict(
+            dir.path(),
+            &folder,
+            &wallet_path,
+            &master_key,
+            &key_profile,
+            &undo,
+            "Storage generation mismatch in forward recovery",
         );
-        let err_str = format!("{:?}", login_res.err().unwrap());
-        assert!(
-            err_str.contains("invalid committed generation"),
-            "Error was: {err_str}"
-        );
-        let _ = fs::remove_file(wallet_path.join(".wallet.undo.enc"));
-        let _ = fs::remove_file(wallet_path.join(".wallet.commit.enc"));
+        assert!(msg.contains("invalid committed generation"), "Error was: {msg}");
+        remove_if_exists(&wallet_path.join(".wallet.commit.enc"));
     }
 
     // Case 5c: Commit marker has matching ID and wallet_path,
@@ -814,8 +826,6 @@ fn test_wallet_transaction_recover_idempotent_commit_invariants() {
             previous_commit: None,
             files: base_files.clone(),
         };
-        write_journal(&wallet_path, &master_key, &key_profile, &undo);
-
         let commit = Commit {
             version: 1,
             wallet_path: canonical_path.clone(),
@@ -823,19 +833,16 @@ fn test_wallet_transaction_recover_idempotent_commit_invariants() {
             generation: current_gen + 2, // mismatched commit generation
         };
         write_commit(&wallet_path, &master_key, &commit);
-
-        let mut app2 = AppService::new(dir.path()).expect("app2");
-        let login_res = app2.login(&folder, PASSWORD, false, "dev-1".into());
-        assert!(
-            login_res.is_err(),
-            "Commit generation mismatch in forward recovery must fail"
+        let msg = run_undo_login_expect_state_conflict(
+            dir.path(),
+            &folder,
+            &wallet_path,
+            &master_key,
+            &key_profile,
+            &undo,
+            "Commit generation mismatch in forward recovery",
         );
-        let err_str = format!("{:?}", login_res.err().unwrap());
-        assert!(
-            err_str.contains("invalid committed generation"),
-            "Error was: {err_str}"
-        );
-        let _ = fs::remove_file(wallet_path.join(".wallet.undo.enc"));
-        let _ = fs::remove_file(wallet_path.join(".wallet.commit.enc"));
+        assert!(msg.contains("invalid committed generation"), "Error was: {msg}");
+        remove_if_exists(&wallet_path.join(".wallet.commit.enc"));
     }
 }
