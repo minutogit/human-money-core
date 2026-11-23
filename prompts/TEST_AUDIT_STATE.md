@@ -1,13 +1,11 @@
 # Test Audit State
 
 - **Repository:** `/home/basti/Coding/humoco/human-money-core`
-- **Updated at HEAD:** `77d2e21`
-- **Total Test Files:** 173 | **Total Test Functions:** 1111
+- **Updated at HEAD:** `d20fd93`
+- **Total Test Files:** 173 | **Total Test Functions:** 1118
 
 | Test File | Prio | Tests | Scan (C/H/M) | Status | Verified SHA | Proof / Notes |
 |---|---|---:|---|---|---|---|
-| `tests/security_audit_s01_s06_recheck_loop.rs` | P1 | 23 | 2/13/11 | ⚪ Pending | — | — |
-| `tests/security_audit_module_01_traps.rs` | P1 | 26 | 1/19/3 | ⚪ Pending | — | — |
 | `tests/validation/logic_integrity.rs` | P1 | 14 | 0/25/0 | ⚪ Pending | — | — |
 | `tests/security_audit_module_06_privacy.rs` | P1 | 15 | 0/21/4 | ⚪ Pending | — | — |
 | `tests/security_audit_s02_crypto_loop.rs` | P1 | 16 | 0/21/0 | ⚪ Pending | — | — |
@@ -89,8 +87,10 @@
 | `tests/l2_wallet_safety_tests.rs` | P1 | 4 | 0/0/0 | ⚪ Pending | — | — |
 | `tests/persistence/integrity.rs` | P1 | 9 | 0/0/0 | 🟢 Verified | `b7a8505` | mutants 10/11 viable caught (LocalIntegrityRecord::verify), 0 C/H/M |
 | `tests/security_audit_general_wildcard.rs` | P1 | 6 | 0/0/0 | 🟢 Verified | `8dcd098` | Batch 2: rewrote W23 placebo, deterministic W20 torn-binding, exact W22/W24 assertions, 0/0/0 scan, 8/11 caught (lock 3/4, binding 2/2, plausibility 3/5) |
+| `tests/security_audit_module_01_traps.rs` | P1 | 26 | 0/0/0 | 🟢 Verified | `d20fd93` | Batch 4: rewrote f06 placebo, fixed f07/f09/f12/framed/witness wrong gates & baselines, split mega-tests, 0/0/0 scan, 9/12 caught (trap_manager parse_canonical_scalar\|extract_sst_identity) |
 | `tests/security_audit_module_02_crypto.rs` | P1 | 13 | 0/0/0 | 🟢 Verified | `77d2e21` | Batch 3: un-ignored audit_02_05 + baseline, helpers & exact error matches, 0/0/0 scan, 4/5 caught (build_hkdf_info) |
 | `tests/security_audit_module_05_storage.rs` | P1 | 11 | 0/0/0 | 🟢 Verified | `77d2e21` | Batch 3: removed silent if-let, added baselines & exact StorageError matches, 0/0/0 scan, 6/11 caught (validate_archive_id) |
+| `tests/security_audit_s01_s06_recheck_loop.rs` | P1 | 30 | 0/0/0 | 🟢 Verified | `d20fd93` | Batch 4: rescued dead s01_r2 genesis check, removed s06_r2 conditional skip, split mega-tests & exact error matches, 0/0/0 scan, 13/14 caught (upstream 7/8, sig 6/6) |
 | `tests/security_audit_v051_storage_and_cli.rs` | P1 | 7 | 0/0/0 | 🟢 Verified | `8dcd098` | Batch 2: fixed rollback tamper test (InvalidFormat + StateRollbackDetected), lock baseline, 0/0/0 scan, 2/2 caught (verify_state_matches_seal) |
 | `tests/security_audit_wave4_storage.rs` | P1 | 4 | 0/0/0 | ⚪ Pending | — | — |
 | `tests/security_audit_wildcard.rs` | P1 | 24 | 0/0/0 | 🟢 Verified | `77d2e21` | Batch 3: rewrote W38/W41/W42 placebos, fixed W01/W37/R2-08 wrong-gate payloads & W39 branch, 0/0/0 scan, 9/12 viable caught (ingress 4/6, folder 2/2, balance 3/4 viable) |
