@@ -6,7 +6,7 @@
 
 use ed25519_dalek::Signer;
 use human_money_core::VoucherCoreError;
-use human_money_core::error::StandardDefinitionError;
+use human_money_core::error::{StandardDefinitionError, ValidationError};
 use human_money_core::models::voucher_standard_definition::VoucherStandardDefinition;
 
 use human_money_core::services::voucher_validation::validate_voucher_against_standard;
@@ -85,7 +85,10 @@ mod parsing_and_verification {
         invalid_toml_str =
             invalid_toml_str.replace(&TEST_ISSUER.user_id, "did:key:invalid-format-123");
         let result = VoucherStandardDefinition::from_toml(&invalid_toml_str);
-        assert!(result.is_err());
+        assert!(
+            matches!(result, Err(VoucherCoreError::KeyOrId(ref msg)) if !msg.is_empty()),
+            "malformed issuer_id must fail with KeyOrId error, got: {result:?}"
+        );
     }
 
     #[test]
@@ -321,13 +324,16 @@ mod integration_with_voucher {
             "1",
             None,
         );
-        assert!(result.is_err());
-        assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .contains("Voucher standard UUID mismatch")
-        );
+        match result {
+            Err(VoucherCoreError::Validation(ValidationError::StandardUuidMismatch {
+                expected,
+                found,
+            })) => {
+                assert_eq!(expected, MINUTO_STANDARD.0.immutable.identity.uuid);
+                assert_eq!(found, FREETALER_STANDARD.0.immutable.identity.uuid);
+            }
+            other => panic!("Expected StandardUuidMismatch, got: {other:?}"),
+        }
     }
 }
 
@@ -467,8 +473,12 @@ mod specific_parameter_constraints {
             &creator.signing_key,
         );
         assert!(
-            result_invalid.is_err(),
-            "Voucher with 4 years should be rejected (max 3 allowed)"
+            matches!(
+                result_invalid,
+                Err(VoucherCoreError::InvalidValidityDuration(ref msg))
+                    if msg.contains("exceeds the maximum allowed standard validity")
+            ),
+            "Voucher with 4 years should be rejected (max 3 allowed), got: {result_invalid:?}"
         );
 
         // 3. Attempt to create a voucher with 2 years (valid)
@@ -528,8 +538,12 @@ mod specific_parameter_constraints {
             &creator.signing_key,
         );
         assert!(
-            result_invalid.is_err(),
-            "Voucher with 2 years should be rejected when min range is 3 years"
+            matches!(
+                result_invalid,
+                Err(VoucherCoreError::InvalidValidityDuration(ref msg))
+                    if msg.contains("less than the minimum allowed standard validity range")
+            ),
+            "Voucher with 2 years should be rejected when min range is 3 years, got: {result_invalid:?}"
         );
 
         // 3. Attempt to create a voucher with 4 years (valid)
@@ -575,10 +589,6 @@ mod specific_parameter_constraints {
         );
 
         let val_result = validate_voucher_against_standard(&voucher, &standard);
-        assert!(
-            val_result.is_err(),
-            "Voucher with 2 years validity must fail validation against standard requiring min 3 years"
-        );
         match val_result {
             Err(human_money_core::error::VoucherCoreError::Validation(
                 human_money_core::error::ValidationError::ValidityDurationTooShort,
@@ -620,10 +630,6 @@ mod specific_parameter_constraints {
         );
 
         let result = validate_voucher_against_standard(&voucher, standard);
-        assert!(
-            result.is_err(),
-            "Voucher with tampered nominal unit must be rejected"
-        );
         match result {
             Err(human_money_core::error::VoucherCoreError::Validation(
                 human_money_core::error::ValidationError::NominalUnitMismatch { expected, found },
@@ -668,61 +674,53 @@ mod specific_parameter_constraints {
         // 3. Validation against standard must fail
         let result = validate_voucher_against_standard(&voucher, &standard);
         assert!(
-            result.is_err(),
-            "Signature with role 'Hacker' should be rejected"
-        );
-        assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .contains("is not an allowed signature role")
+            matches!(
+                result,
+                Err(VoucherCoreError::Validation(ValidationError::BusinessRuleViolated(ref msg)))
+                    if msg.contains("is not an allowed signature role")
+            ),
+            "Signature with role 'Hacker' should be rejected with BusinessRuleViolated, got: {result:?}"
         );
     }
 
     #[test]
     fn test_invalid_enum_parsing() {
+        let base_toml = toml::to_string(&FREETALER_STANDARD.0).unwrap();
+
         // 1. Test invalid primary_redemption_type
-        let invalid_toml_1 = FREETALER_STANDARD.0.clone();
-        let mut toml_str_1 = toml::to_string(&invalid_toml_1).unwrap();
-        // Search for the exact variant name (snake_case)
-        toml_str_1 = toml_str_1.replace(
+        let toml_str_1 = base_toml.replace(
             "primary_redemption_type = \"goods_or_services\"",
             "primary_redemption_type = \"magic\"",
         );
-
+        assert_ne!(toml_str_1, base_toml, "replacement for primary_redemption_type must apply");
         let result_1 = VoucherStandardDefinition::from_toml(&toml_str_1);
         assert!(
-            result_1.is_err(),
-            "Invalid primary_redemption_type 'magic' should fail parsing"
+            matches!(result_1, Err(VoucherCoreError::Toml(ref e)) if e.to_string().contains("unknown variant") && e.to_string().contains("magic")),
+            "Invalid primary_redemption_type 'magic' should fail TOML enum parsing, got: {result_1:?}"
         );
 
         // 2. Test invalid collateral_type
-        let invalid_toml_2 = FREETALER_STANDARD.0.clone();
-        let mut toml_str_2 = toml::to_string(&invalid_toml_2).unwrap();
-        toml_str_2 = toml_str_2.replace(
+        let toml_str_2 = base_toml.replace(
             "collateral_type = \"personal_guarantee\"",
             "collateral_type = \"gold_bars\"",
         );
-
+        assert_ne!(toml_str_2, base_toml, "replacement for collateral_type must apply");
         let result_2 = VoucherStandardDefinition::from_toml(&toml_str_2);
         assert!(
-            result_2.is_err(),
-            "Invalid collateral_type 'gold_bars' should fail parsing"
+            matches!(result_2, Err(VoucherCoreError::Toml(ref e)) if e.to_string().contains("unknown variant") && e.to_string().contains("gold_bars")),
+            "Invalid collateral_type 'gold_bars' should fail TOML enum parsing, got: {result_2:?}"
         );
 
         // 3. Test invalid privacy_mode
-        let invalid_toml_3 = FREETALER_STANDARD.0.clone();
-        let mut toml_str_3 = toml::to_string(&invalid_toml_3).unwrap();
-        // FREETALER_STANDARD uses "flexible" privacy mode
-        toml_str_3 = toml_str_3.replace(
+        let toml_str_3 = base_toml.replace(
             "privacy_mode = \"flexible\"",
             "privacy_mode = \"super_secret\"",
         );
-
+        assert_ne!(toml_str_3, base_toml, "replacement for privacy_mode must apply");
         let result_3 = VoucherStandardDefinition::from_toml(&toml_str_3);
         assert!(
-            result_3.is_err(),
-            "Invalid privacy_mode 'super_secret' should fail parsing"
+            matches!(result_3, Err(VoucherCoreError::Toml(ref e)) if e.to_string().contains("unknown variant") && e.to_string().contains("super_secret")),
+            "Invalid privacy_mode 'super_secret' should fail TOML enum parsing, got: {result_3:?}"
         );
     }
 }

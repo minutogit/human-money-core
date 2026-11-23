@@ -16,9 +16,10 @@
 //! Run: `cargo test --test services_tests services::crypto_properties`
 
 use human_money_core::MnemonicLanguage;
-use human_money_core::error::ValidationError;
+use human_money_core::error::{ValidationError, VoucherCoreError};
 use human_money_core::services::crypto::{
-    create_user_id, decrypt_data, generate_ed25519_keypair_for_tests, generate_mnemonic,
+    SymmetricEncryptionError, create_user_id, decrypt_data, encrypt_data,
+    encrypt_recipient_payload, generate_ed25519_keypair_for_tests, generate_mnemonic,
     validate_user_id,
 };
 
@@ -51,18 +52,17 @@ fn test_mnemonic_generation_covers_all_bip39_sizes() -> Result<(), Box<dyn std::
 /// must be rejected with an error.
 #[test]
 fn test_mnemonic_generation_rejects_unsupported_sizes() {
-    assert!(
-        generate_mnemonic(11, MnemonicLanguage::English).is_err(),
-        "11 words is not a BIP-39 size"
-    );
-    assert!(
-        generate_mnemonic(13, MnemonicLanguage::English).is_err(),
-        "13 words is not a BIP-39 size"
-    );
-    assert!(
-        generate_mnemonic(0, MnemonicLanguage::English).is_err(),
-        "0 words makes no sense"
-    );
+    for count in [11usize, 13, 0] {
+        let err = generate_mnemonic(count, MnemonicLanguage::English).unwrap_err();
+        let core_err = err.downcast_ref::<VoucherCoreError>();
+        assert!(
+            matches!(
+                core_err,
+                Some(VoucherCoreError::Crypto(msg)) if msg.contains("Invalid entropy length")
+            ),
+            "word_count={count} must fail with Crypto('Invalid entropy length'), got: {err:?}"
+        );
+    }
 }
 
 // =============================================================================
@@ -186,36 +186,45 @@ fn test_hkdf_info_is_independent_of_argument_order() {
 /// is implemented correctly (e.g. not using subtraction instead of addition).
 #[test]
 fn test_recipient_payload_decryption_requires_minimum_byte_length() {
-    use base64::Engine as _;
     use human_money_core::services::crypto::{
-        decrypt_recipient_payload, generate_ed25519_keypair_for_tests,
+        decrypt_recipient_payload, encode_base64, generate_ed25519_keypair_for_tests,
+        generate_ephemeral_x25519_keypair,
     };
-    let engine = base64::engine::general_purpose::STANDARD;
 
-    let (_, sk) = generate_ed25519_keypair_for_tests(Some("min-length-test"));
+    let (pk, sk) = generate_ed25519_keypair_for_tests(Some("min-length-test"));
 
-    // 43 bytes = 32 + 11 -> 1 byte missing for the nonce
+    let valid_guard = encrypt_recipient_payload(b"ok-payload", &pk, "test-id").unwrap();
+    let decrypted = decrypt_recipient_payload(&valid_guard, &sk, "test-id")
+        .expect("valid recipient payload must decrypt");
+    assert_eq!(decrypted.as_slice(), b"ok-payload");
+
+    for short_len in [43usize, 20, 21, 0] {
+        let short_payload = vec![0u8; short_len];
+        let err = decrypt_recipient_payload(&encode_base64(&short_payload), &sk, "test-id")
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                VoucherCoreError::Crypto(ref msg) if msg.contains("Invalid privacy guard length")
+            ),
+            "{short_len} bytes must fail with Invalid privacy guard length, got: {err:?}"
+        );
+    }
+
+    // 44 bytes = contributory 32-byte ephemeral PK + 12-byte nonce passes the length check
+    // and fails only at AEAD verification (`DecryptionFailed`).
+    let (eph_pk, _) = generate_ephemeral_x25519_keypair();
+    let mut min_len_payload = Vec::with_capacity(44);
+    min_len_payload.extend_from_slice(eph_pk.as_bytes());
+    min_len_payload.extend_from_slice(&[0u8; 12]);
+    let err_44 = decrypt_recipient_payload(&encode_base64(&min_len_payload), &sk, "test-id")
+        .unwrap_err();
     assert!(
-        decrypt_recipient_payload(&engine.encode([0u8; 43]), &sk, "test-id").is_err(),
-        "43 bytes (one short) must be rejected"
-    );
-
-    // 20 bytes -> far below the boundary
-    assert!(
-        decrypt_recipient_payload(&engine.encode([0u8; 20]), &sk, "test-id").is_err(),
-        "20 bytes must be rejected"
-    );
-
-    // 21 bytes -> still too short
-    assert!(
-        decrypt_recipient_payload(&engine.encode([0u8; 21]), &sk, "test-id").is_err(),
-        "21 bytes must be rejected"
-    );
-
-    // 0 bytes -> empty input must be rejected
-    assert!(
-        decrypt_recipient_payload(&engine.encode([0u8; 0]), &sk, "test-id").is_err(),
-        "empty input must be rejected"
+        matches!(
+            err_44,
+            VoucherCoreError::SymmetricEncryption(SymmetricEncryptionError::DecryptionFailed)
+        ),
+        "44 bytes must pass length check and fail AEAD with DecryptionFailed, got: {err_44:?}"
     );
 }
 
@@ -237,27 +246,32 @@ fn test_symmetric_decryption_distinguishes_length_error_from_decryption_error() 
     let mut key = [0u8; 32];
     OsRng.fill_bytes(&mut key);
 
+    let ciphertext = encrypt_data(&key, b"roundtrip").expect("encrypt baseline");
+    assert_eq!(
+        decrypt_data(&key, &ciphertext).expect("decrypt baseline"),
+        b"roundtrip"
+    );
+
     // 11 bytes -> too short for a nonce -> InvalidLength
     let err_11 = decrypt_data(&key, &[0u8; 11]).unwrap_err();
-    let err_str_11 = format!("{err_11:?}");
     assert!(
-        err_str_11.contains("InvalidLength")
-            || err_str_11.contains("nonce")
-            || err_str_11.contains("12"),
-        "Input shorter than NONCE_SIZE must produce an InvalidLength error, got: {err_str_11}"
+        matches!(err_11, SymmetricEncryptionError::InvalidLength(_)),
+        "Input shorter than NONCE_SIZE must produce SymmetricEncryptionError::InvalidLength, got: {err_11:?}"
     );
 
     // 12 bytes -> nonce OK, but no ciphertext -> DecryptionFailed (not InvalidLength)
     let err_12 = decrypt_data(&key, &[0u8; 12]).unwrap_err();
-    let err_str_12 = format!("{err_12:?}");
     assert!(
-        !err_str_12.contains("InvalidLength"),
-        "Exactly 12 bytes must pass length check and fail with DecryptionFailed, not InvalidLength. \
-         Got: {err_str_12}"
+        matches!(err_12, SymmetricEncryptionError::DecryptionFailed),
+        "Exactly 12 bytes must pass length check and fail with DecryptionFailed, got: {err_12:?}"
     );
 
-    // Empty input -> must also fail
-    assert!(decrypt_data(&key, &[]).is_err(), "Empty input must fail");
+    // Empty input -> InvalidLength
+    let err_empty = decrypt_data(&key, &[]).unwrap_err();
+    assert!(
+        matches!(err_empty, SymmetricEncryptionError::InvalidLength(_)),
+        "Empty input must fail with SymmetricEncryptionError::InvalidLength, got: {err_empty:?}"
+    );
 }
 
 // =============================================================================
@@ -363,18 +377,13 @@ fn test_user_id_prefix_cannot_contain_consecutive_hyphens() {
     );
 
     // Colons are also disallowed as characters
-    assert!(
-        create_user_id(&pub_key, Some(":prefix")).is_err(),
-        "Leading ':' must fail"
-    );
-    assert!(
-        create_user_id(&pub_key, Some("ab::cd")).is_err(),
-        "'::' must fail"
-    );
-    assert!(
-        create_user_id(&pub_key, Some("prefix:")).is_err(),
-        "Trailing ':' must fail"
-    );
+    for bad in [":prefix", "ab::cd", "prefix:"] {
+        let err = create_user_id(&pub_key, Some(bad)).unwrap_err();
+        assert!(
+            matches!(err, ValidationError::InvalidPrefixChars),
+            "'{bad}' must fail with InvalidPrefixChars, got: {err:?}"
+        );
+    }
 
     // Single hyphen remains allowed
     let r_single = create_user_id(&pub_key, Some("my-prefix"));

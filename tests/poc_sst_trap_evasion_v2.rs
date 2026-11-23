@@ -3,6 +3,7 @@
 use curve25519_dalek::constants::ED25519_BASEPOINT_POINT;
 use curve25519_dalek::edwards::EdwardsPoint;
 use curve25519_dalek::scalar::Scalar;
+use human_money_core::error::{VoucherCoreError, WalletError};
 use human_money_core::models::conflict::TransactionFingerprint;
 use human_money_core::models::voucher::{Transaction, TrapData};
 use human_money_core::services::crypto::{
@@ -69,7 +70,14 @@ fn poc_identity_swap_between_forks_evades_extraction() {
 
     let (trap_a, wit_a) = generate_sst_trap(&bob, &ds_tag, &eph, &t_a, "", &input_seed).unwrap();
     verify_sst_witness(&wit_a, &trap_a, &did_of(&bob), &ds_tag, &eph, &t_a, "").unwrap();
-    assert!(generate_sst_trap(&throwaway, &ds_tag, &eph, &t_b, "", &input_seed).is_err());
+    let err_swap = generate_sst_trap(&throwaway, &ds_tag, &eph, &t_b, "", &input_seed).unwrap_err();
+    assert!(
+        matches!(
+            err_swap,
+            VoucherCoreError::Crypto(ref m) if m.contains("not derived from the declared owner identity")
+        ),
+        "expected owner derivation rejection for throwaway identity, got: {err_swap:?}"
+    );
     // A malicious client can still create a trap for another output, then lie
     // about E. Both handover and public collision verification must reject it.
     let fake_eph = derive_stealth_ephemeral_point(&throwaway.verifying_key(), &input_seed)
@@ -78,26 +86,36 @@ fn poc_identity_swap_between_forks_evades_extraction() {
         .to_bytes();
     let (trap_b, wit_b) =
         generate_sst_trap(&throwaway, &ds_tag, &fake_eph, &t_b, "", &input_seed).unwrap();
+    let err_wit = verify_sst_witness(
+        &wit_b,
+        &trap_b,
+        &did_of(&throwaway),
+        &ds_tag,
+        &eph,
+        &t_b,
+        "",
+    )
+    .unwrap_err();
     assert!(
-        verify_sst_witness(
-            &wit_b,
-            &trap_b,
-            &did_of(&throwaway),
-            &ds_tag,
-            &eph,
-            &t_b,
-            ""
-        )
-        .is_err()
+        matches!(
+            err_wit,
+            VoucherCoreError::Crypto(ref m) if m.contains("not derived from the declared owner identity")
+        ),
+        "expected SST witness verification failure under mismatched E, got: {err_wit:?}"
     );
+    let err_extract = extract_sst_identity(
+        &ds_tag,
+        &eph,
+        &fp(&t_a, &trap_a, &eph),
+        &fp(&t_b, &trap_b, &eph),
+    )
+    .unwrap_err();
     assert!(
-        extract_sst_identity(
-            &ds_tag,
-            &eph,
-            &fp(&t_a, &trap_a, &eph),
-            &fp(&t_b, &trap_b, &eph)
-        )
-        .is_err()
+        matches!(
+            err_extract,
+            VoucherCoreError::Crypto(ref m) if m.contains("reconstructed signature masks do not match")
+        ),
+        "expected mask mismatch when identities swapped across forks, got: {err_extract:?}"
     );
 }
 
@@ -163,15 +181,19 @@ fn poc_junk_shard_steers_attribution_to_attacker_chosen_key() {
     let (trap_a, _) = generate_sst_trap(&bob, &ds_tag, &eph, &t_a, "", &[0u8; 32]).unwrap();
     let trap_j = steer_junk_shard(&scapegoat, &ds_tag, &eph, &t_a, &trap_a, &t_j);
 
+    let err_steer = extract_sst_identity(
+        &ds_tag,
+        &eph,
+        &fp(&t_a, &trap_a, &eph),
+        &fp(&t_j, &trap_j, &eph),
+    )
+    .unwrap_err();
     assert!(
-        extract_sst_identity(
-            &ds_tag,
-            &eph,
-            &fp(&t_a, &trap_a, &eph),
-            &fp(&t_j, &trap_j, &eph)
-        )
-        .is_err(),
-        "a steered junk shard must not produce an attribution"
+        matches!(
+            err_steer,
+            VoucherCoreError::Crypto(ref m) if m.contains("reconstructed signature masks do not match")
+        ),
+        "a steered junk shard must fail attribution with mask mismatch, got: {err_steer:?}"
     );
 }
 
@@ -185,7 +207,6 @@ fn poc_import_gate_accepts_contradicting_identities() {
     let scapegoat = ed25519_dalek::SigningKey::from_bytes(&rand32());
     let ds_tag = bs58::encode(rand32()).into_string();
     let eph = human_money_core::test_utils::bound_test_point(&bob);
-    let eph_s = bs58::encode(eph).into_string();
     let t_a = bs58::encode(rand32()).into_string();
     let t_b = bs58::encode(rand32()).into_string();
     let t_j = bs58::encode(rand32()).into_string();
@@ -194,7 +215,6 @@ fn poc_import_gate_accepts_contradicting_identities() {
     let (trap_b, _) = generate_sst_trap(&bob, &ds_tag, &eph, &t_b, "", &[0u8; 32]).unwrap();
     let trap_j = steer_junk_shard(&scapegoat, &ds_tag, &eph, &t_a, &trap_a, &t_j);
 
-    let _ = eph_s;
     let fp_a = fp(&t_a, &trap_a, &eph);
     let fp_b = fp(&t_b, &trap_b, &eph);
     let fp_j = fp(&t_j, &trap_j, &eph);
@@ -203,15 +223,21 @@ fn poc_import_gate_accepts_contradicting_identities() {
         extract_sst_identity(&ds_tag, &eph, &fp_a, &fp_b).unwrap(),
         pt(&bob)
     );
-    assert_ne!(
-        extract_sst_identity(&ds_tag, &eph, &fp_a, &fp_j).ok(),
-        Some(pt(&scapegoat)),
-        "steered junk shard must not prove a second, attacker-chosen identity"
+    let err_aj = extract_sst_identity(&ds_tag, &eph, &fp_a, &fp_j).unwrap_err();
+    assert!(
+        matches!(
+            err_aj,
+            VoucherCoreError::Crypto(ref m) if m.contains("reconstructed signature masks do not match")
+        ),
+        "steered junk shard (a, j) must be rejected with mask mismatch, got: {err_aj:?}"
     );
-    assert_ne!(
-        extract_sst_identity(&ds_tag, &eph, &fp_b, &fp_j).ok(),
-        Some(pt(&scapegoat)),
-        "steered junk shard must not prove a second, attacker-chosen identity"
+    let err_bj = extract_sst_identity(&ds_tag, &eph, &fp_b, &fp_j).unwrap_err();
+    assert!(
+        matches!(
+            err_bj,
+            VoucherCoreError::Crypto(ref m) if m.contains("reconstructed signature masks do not match")
+        ),
+        "steered junk shard (b, j) must be rejected with mask mismatch, got: {err_bj:?}"
     );
 }
 
@@ -223,18 +249,23 @@ fn spent_output_cannot_be_reassigned_to_a_throwaway_identity() {
     let (standard, _, _, bob, voucher, secrets) = setup_voucher_with_one_tx();
     let key = derive_recipient_holder_key(bob, &secrets.recipient_seed);
     let fake = &ACTORS.charlie.identity;
-    let result = voucher.create_transaction(
-        standard,
-        &fake.user_id,
-        &fake.signing_key,
-        &key,
-        &ACTORS.alice.identity.user_id,
-        "40",
-        Some(true),
-    );
+    let err = voucher
+        .create_transaction(
+            standard,
+            &fake.user_id,
+            &fake.signing_key,
+            &key,
+            &ACTORS.alice.identity.user_id,
+            "40",
+            Some(true),
+        )
+        .unwrap_err();
     assert!(
-        result.is_err(),
-        "knowing the input key must not permit swapping its owner DID"
+        matches!(
+            err,
+            VoucherCoreError::Crypto(ref m) if m.contains("not derived from the declared owner identity")
+        ),
+        "knowing the input key must not permit swapping its owner DID, got: {err:?}"
     );
 }
 
@@ -256,9 +287,14 @@ fn legacy_recipient_seed_does_not_confer_output_ownership() {
         legacy_key.verifying_key().to_bytes(),
     ));
     let wallet = setup_in_memory_wallet(bob);
+    let err = wallet.rederive_secret_seed(&voucher, bob).unwrap_err();
     assert!(
-        wallet.rederive_secret_seed(&voucher, bob).is_err(),
-        "raw seed keys known by the payer must never be recovered as recipient keys"
+        matches!(
+            err,
+            VoucherCoreError::Wallet(WalletError::SeedDerivationFailed { ref reason })
+                if reason.contains("Could not rederive secret seed")
+        ),
+        "raw seed keys known by the payer must never be recovered as recipient keys, got: {err:?}"
     );
     assert_eq!(
         voucher.spendable_balance(None, Some(bob)),
@@ -298,9 +334,10 @@ fn same_transaction_id_with_distinct_guards_is_valid_conflict_evidence() {
     conflict_manager::verify_proof_structure(&proof)
         .expect("same id guard equivocation is a collision");
     proof.conflicting_transactions[1] = tx;
+    let err = conflict_manager::verify_proof_structure(&proof).unwrap_err();
     assert!(
-        conflict_manager::verify_proof_structure(&proof).is_err(),
-        "an exact replay is not a conflict"
+        matches!(err, VoucherCoreError::ProofImport(ref m) if m.contains("duplicate evidence")),
+        "an exact replay is not a conflict, got: {err:?}"
     );
 }
 
@@ -367,18 +404,56 @@ fn same_id_signed_metadata_equivocation_survives_proof_import() {
     }
 }
 
-#[test]
-fn historical_junk_shard_must_not_evade_attribution_through_a_sockpuppet() {
+fn build_foreign_gossip_placeholders(
+    victim: &human_money_core::models::profile::UserIdentity,
+    ds_tag: &str,
+) -> (Vec<Transaction>, human_money_core::services::crypto::EphemeralKey) {
+    let foreign_seed = [37; 32];
+    let foreign_key =
+        human_money_core::services::crypto::derive_owned_ephemeral_key(&victim.signing_key, &foreign_seed)
+            .unwrap();
+    let foreign_eph = foreign_key.verifying_key().to_bytes();
+    let txs = [b"foreign A", b"foreign B"]
+        .into_iter()
+        .map(|id| {
+            let id = human_money_core::services::crypto::get_hash(id);
+            let (trap, _) =
+                generate_sst_trap(&victim.signing_key, ds_tag, &foreign_eph, &id, "", &foreign_seed)
+                    .unwrap();
+            Transaction {
+                t_id: id,
+                prev_hash: ds_tag.to_string(),
+                t_type: "gossip_soft_placeholder".into(),
+                sender_ephemeral_pub: Some(bs58::encode(foreign_eph).into_string()),
+                trap_data: Some(trap),
+                ..Default::default()
+            }
+        })
+        .collect();
+    (txs, foreign_key)
+}
+
+fn setup_sockpuppet_poisoned_fork(
+    standard: &human_money_core::models::voucher_standard_definition::VoucherStandardDefinition,
+    alice: &human_money_core::models::profile::UserIdentity,
+    bob: &human_money_core::models::profile::UserIdentity,
+    base: &human_money_core::models::voucher::Voucher,
+    recipient_seed: &str,
+) -> (
+    human_money_core::models::voucher::Voucher,
+    TransactionFingerprint,
+    TransactionFingerprint,
+    human_money_core::services::crypto::EphemeralKey,
+    bool,
+) {
     use human_money_core::models::profile::TransactionBundle;
     use human_money_core::services::{
-        crypto, l2_gateway,
+        l2_gateway,
         voucher_validation::{StandardRegistry, ValidationPipeline},
     };
-    use human_money_core::test_utils::{
-        ACTORS, derive_recipient_holder_key, resign_transaction_ext, setup_voucher_with_one_tx,
-    };
-    let (standard, _, alice, bob, base, secrets) = setup_voucher_with_one_tx();
-    let bob_input = derive_recipient_holder_key(bob, &secrets.recipient_seed);
+    use human_money_core::test_utils::{ACTORS, derive_recipient_holder_key, resign_transaction_ext};
+
+    let bob_input = derive_recipient_holder_key(bob, recipient_seed);
     let (honest, _) = base
         .create_transaction(
             standard,
@@ -417,16 +492,16 @@ fn historical_junk_shard_must_not_evade_attribution_through_a_sockpuppet() {
         )
         .unwrap();
     let sock_input = derive_recipient_holder_key(sock, &sock_secrets.recipient_seed);
-    let forward = poisoned.create_transaction(
-        standard,
-        &sock.user_id,
-        &sock.signing_key,
-        &sock_input,
-        &victim.user_id,
-        "40",
-        Some(true),
-    );
-    let forwarded = forward
+    let forwarded = poisoned
+        .create_transaction(
+            standard,
+            &sock.user_id,
+            &sock.signing_key,
+            &sock_input,
+            &victim.user_id,
+            "40",
+            Some(true),
+        )
         .expect("the honest forward transfer remains usable")
         .0;
     let bundle = TransactionBundle {
@@ -448,6 +523,17 @@ fn historical_junk_shard_must_not_evade_attribution_through_a_sockpuppet() {
             &honest,
         )
         .unwrap();
+    (honest, honest_fp, poisoned_fp, bob_input, accepted)
+}
+
+#[test]
+fn historical_junk_shard_must_not_evade_attribution_through_a_sockpuppet() {
+    use human_money_core::services::crypto;
+    use human_money_core::test_utils::{ACTORS, setup_voucher_with_one_tx};
+    let (standard, _, alice, bob, base, secrets) = setup_voucher_with_one_tx();
+    let victim = &ACTORS.david.identity;
+    let (honest, honest_fp, poisoned_fp, bob_input, accepted) =
+        setup_sockpuppet_poisoned_fork(standard, alice, bob, &base, &secrets.recipient_seed);
     let eph = bob_input.verifying_key().to_bytes();
     let recovered = extract_sst_identity(&honest_fp.ds_tag, &eph, &honest_fp, &poisoned_fp);
     assert!(
@@ -455,129 +541,106 @@ fn historical_junk_shard_must_not_evade_attribution_through_a_sockpuppet() {
         "honest forwarding must preserve the recipient's normal acceptance path"
     );
     assert!(
-        recovered.is_err(),
-        "the manipulated shard must fail autonomous extraction"
+        matches!(
+            recovered,
+            Err(VoucherCoreError::Crypto(ref m)) if m.contains("reconstructed signature masks do not match")
+        ),
+        "the manipulated shard must fail autonomous extraction with mask mismatch, got: {recovered:?}"
     );
-    {
-        let mut wallet = human_money_core::test_utils::setup_in_memory_wallet(alice);
-        let local_id =
-            human_money_core::Wallet::calculate_local_instance_id(&honest, &alice.user_id).unwrap();
-        wallet.add_voucher_instance(
-            local_id,
-            honest.clone(),
-            human_money_core::VoucherStatus::Active,
-        );
-        wallet.scan_and_rebuild_fingerprints().unwrap();
-        let foreign_seed = [37; 32];
-        let foreign_key =
-            crypto::derive_owned_ephemeral_key(&victim.signing_key, &foreign_seed).unwrap();
-        let foreign_eph = foreign_key.verifying_key().to_bytes();
-        let mut foreign_txs: Vec<Transaction> = [b"foreign A", b"foreign B"]
-            .into_iter()
-            .map(|id| {
-                let id = crypto::get_hash(id);
-                let (trap, _) = generate_sst_trap(
-                    &victim.signing_key,
-                    &honest_fp.ds_tag,
-                    &foreign_eph,
-                    &id,
-                    "",
-                    &foreign_seed,
-                )
-                .unwrap();
-                Transaction {
-                    t_id: id,
-                    prev_hash: honest_fp.ds_tag.clone(),
-                    t_type: "gossip_soft_placeholder".into(),
-                    sender_ephemeral_pub: Some(bs58::encode(foreign_eph).into_string()),
-                    trap_data: Some(trap),
-                    ..Default::default()
-                }
-            })
-            .collect();
-        let mut forwarded =
-            human_money_core::test_utils::sign_proof_fingerprints(&mut foreign_txs, &foreign_key);
-        forwarded.push(poisoned_fp);
-        let (wire, _) = human_money_core::services::bundle_processor::create_and_encrypt_bundle(
-            victim,
-            vec![],
-            &alice.user_id,
-            None,
-            forwarded,
-            vec![],
-            None,
-        )
+    let mut wallet = human_money_core::test_utils::setup_in_memory_wallet(alice);
+    let local_id =
+        human_money_core::Wallet::calculate_local_instance_id(&honest, &alice.user_id).unwrap();
+    wallet.add_voucher_instance(local_id, honest, human_money_core::VoucherStatus::Active);
+    wallet.scan_and_rebuild_fingerprints().unwrap();
+
+    let (mut foreign_txs, foreign_key) =
+        build_foreign_gossip_placeholders(victim, &honest_fp.ds_tag);
+    let mut forwarded =
+        human_money_core::test_utils::sign_proof_fingerprints(&mut foreign_txs, &foreign_key);
+    forwarded.push(poisoned_fp);
+    let (wire, _) = human_money_core::services::bundle_processor::create_and_encrypt_bundle(
+        victim,
+        vec![],
+        &alice.user_id,
+        None,
+        forwarded,
+        vec![],
+        None,
+    )
+    .unwrap();
+    let standards = std::collections::HashMap::from([(
+        standard.immutable.identity.uuid.clone(),
+        standard.clone(),
+    )]);
+    wallet
+        .process_encrypted_transaction_bundle(alice, &wire, None, &standards)
         .unwrap();
-        let standards = std::collections::HashMap::from([(
-            standard.immutable.identity.uuid.clone(),
-            standard.clone(),
-        )]);
-        wallet
-            .process_encrypted_transaction_bundle(alice, &wire, None, &standards)
-            .unwrap();
-        let proof = wallet
-            .proof_store
-            .proofs
-            .values()
-            .find(|entry| {
-                crypto::get_pubkey_from_user_id(&entry.proof.offender_id)
-                    .is_ok_and(|pk| pk == bob.public_key)
-            })
-            .expect("the direct victim must disclose its valid receipt and attribute Bob")
-            .proof
-            .clone();
-        assert_eq!(proof.victim_witnesses.len(), 1);
-        assert!(
-            proof
-                .fingerprints
-                .iter()
-                .all(|fp| fp.sender_ephemeral_pub == bs58::encode(eph).into_string())
-        );
-        let mut mixed = proof.clone();
-        mixed
+    let proof = wallet
+        .proof_store
+        .proofs
+        .values()
+        .find(|entry| {
+            crypto::get_pubkey_from_user_id(&entry.proof.offender_id)
+                .is_ok_and(|pk| pk == bob.public_key)
+        })
+        .expect("the direct victim must disclose its valid receipt and attribute Bob")
+        .proof
+        .clone();
+    assert_eq!(proof.victim_witnesses.len(), 1);
+    assert!(
+        proof
             .fingerprints
-            .extend(human_money_core::test_utils::sign_proof_fingerprints(
-                &mut foreign_txs,
-                &foreign_key,
-            ));
-        mixed.conflicting_transactions.extend(foreign_txs);
-        mixed.fork_point_prev_hash = honest_fp.ds_tag.clone();
-        for tx in &mut mixed.conflicting_transactions {
-            tx.t_type = "gossip_soft_placeholder".into();
-            tx.prev_hash = mixed.fork_point_prev_hash.clone();
-        }
-        mixed.proof_id = human_money_core::services::conflict_manager::derive_proof_id(
-            &mixed.offender_id,
-            &mixed.fork_point_prev_hash,
-        )
-        .unwrap();
-        mixed.reporter_signature = bs58::encode(
-            crypto::sign_ed25519(&alice.signing_key, mixed.proof_id.as_bytes()).to_bytes(),
-        )
-        .into_string();
-        let mut mixed_receiver = human_money_core::test_utils::setup_in_memory_wallet(victim);
-        let error = mixed_receiver.import_proof(mixed).unwrap_err();
-        assert!(error.to_string().contains("share one ephemeral input key"));
-        human_money_core::services::trap_manager::verify_victim_witness_disclosure(
-            &proof.victim_witnesses[0],
-            &proof.fingerprints,
-        )
-        .unwrap();
-        let mut independent = human_money_core::test_utils::setup_in_memory_wallet(victim);
-        let encoded = serde_json::to_vec(&proof).unwrap();
-        let imported = serde_json::from_slice(&encoded).unwrap();
-        independent
-            .import_proof(imported)
-            .expect("a third party must verify attribution despite the junk shard");
-        let mut tampered = proof;
-        tampered.victim_witnesses[0].sender_permanent_did = victim.user_id.clone();
-        let mut clean = human_money_core::test_utils::setup_in_memory_wallet(victim);
-        assert!(
-            clean.import_proof(tampered).is_err(),
-            "the disclosure must not frame another DID"
-        );
-        assert!(clean.proof_store.proofs.is_empty());
+            .iter()
+            .all(|fp| fp.sender_ephemeral_pub == bs58::encode(eph).into_string())
+    );
+    let mut mixed = proof.clone();
+    mixed
+        .fingerprints
+        .extend(human_money_core::test_utils::sign_proof_fingerprints(
+            &mut foreign_txs,
+            &foreign_key,
+        ));
+    mixed.conflicting_transactions.extend(foreign_txs);
+    mixed.fork_point_prev_hash = honest_fp.ds_tag.clone();
+    for tx in &mut mixed.conflicting_transactions {
+        tx.t_type = "gossip_soft_placeholder".into();
+        tx.prev_hash = mixed.fork_point_prev_hash.clone();
     }
+    mixed.proof_id = human_money_core::services::conflict_manager::derive_proof_id(
+        &mixed.offender_id,
+        &mixed.fork_point_prev_hash,
+    )
+    .unwrap();
+    mixed.reporter_signature = bs58::encode(
+        crypto::sign_ed25519(&alice.signing_key, mixed.proof_id.as_bytes()).to_bytes(),
+    )
+    .into_string();
+    let mut mixed_receiver = human_money_core::test_utils::setup_in_memory_wallet(victim);
+    let error = mixed_receiver.import_proof(mixed).unwrap_err();
+    assert!(error.to_string().contains("share one ephemeral input key"));
+    human_money_core::services::trap_manager::verify_victim_witness_disclosure(
+        &proof.victim_witnesses[0],
+        &proof.fingerprints,
+    )
+    .unwrap();
+    let mut independent = human_money_core::test_utils::setup_in_memory_wallet(victim);
+    let encoded = serde_json::to_vec(&proof).unwrap();
+    let imported = serde_json::from_slice(&encoded).unwrap();
+    independent
+        .import_proof(imported)
+        .expect("a third party must verify attribution despite the junk shard");
+    let mut tampered = proof;
+    tampered.victim_witnesses[0].sender_permanent_did = victim.user_id.clone();
+    let mut clean = human_money_core::test_utils::setup_in_memory_wallet(victim);
+    let err_tampered = clean.import_proof(tampered).unwrap_err();
+    assert!(
+        matches!(
+            err_tampered,
+            VoucherCoreError::Crypto(ref m) if m.contains("not derived from the declared owner identity")
+        ),
+        "the disclosure must not frame another DID, got: {err_tampered:?}"
+    );
+    assert!(clean.proof_store.proofs.is_empty());
 }
 
 #[test]
@@ -616,9 +679,14 @@ fn private_handover_witness_does_not_authorize_fabricated_double_spend_reports()
     )
     .unwrap();
     let mut wallet = setup_in_memory_wallet(&ACTORS.charlie.identity);
+    let err = wallet.import_proof(proof).unwrap_err();
     assert!(
-        wallet.import_proof(proof).is_err(),
-        "trap witnesses alone do not prove that E signed two spends"
+        matches!(
+            err,
+            VoucherCoreError::Wallet(WalletError::InvariantViolation { ref message })
+                if message.contains("failed trap-proof verification")
+        ),
+        "trap witnesses alone do not prove that E signed two spends, got: {err:?}"
     );
     assert!(wallet.proof_store.proofs.is_empty());
 }
@@ -714,7 +782,14 @@ fn all_output_types_have_the_same_unambiguous_owner_binding() {
         let seed = bs58::encode(key.input_seed().unwrap()).into_string();
         let eph = key.verifying_key().to_bytes();
         verify_input_owner(&owner.user_id, &seed, &eph).unwrap();
-        assert!(verify_input_owner(&fake.user_id, &seed, &eph).is_err());
+        let err = verify_input_owner(&fake.user_id, &seed, &eph).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                VoucherCoreError::Crypto(ref m) if m.contains("not derived from the declared owner identity")
+            ),
+            "fake DID must fail verify_input_owner, got: {err:?}"
+        );
     }
 }
 

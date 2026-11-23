@@ -358,9 +358,15 @@ fn test_wipe_secondary_auth_slot_preserves_integrity_and_backups_exclude_seconda
     app.logout();
     assert!(app.wipe_secondary_auth_slot(&folder).unwrap());
     assert!(!app.has_secondary_auth(&folder).unwrap());
+    let wiped_login_err = app
+        .login_with_secondary(&folder, pin_secret, false, "dev-alice".into())
+        .unwrap_err();
     assert!(
-        app.login_with_secondary(&folder, pin_secret, false, "dev-alice".into())
-            .is_err()
+        matches!(
+            wiped_login_err,
+            Error::Crypto(ref msg) if msg.contains("Secondary login failed")
+        ),
+        "login_with_secondary after wipe must fail closed, got: {wiped_login_err:?}"
     );
 
     app.login(&folder, master_pw, false, "dev-alice".into())
@@ -375,10 +381,17 @@ fn test_wipe_secondary_auth_slot_preserves_integrity_and_backups_exclude_seconda
 fn test_real_argon2_secondary_kdf_and_bounds_check() {
     let salt = [7u8; 16];
     // Bounds rejections
-    assert!(derive_secondary_key_argon2("secret", &salt, 4, 1, 1).is_err());
-    assert!(derive_secondary_key_argon2("secret", &salt, 512_000, 1, 1).is_err());
-    assert!(derive_secondary_key_argon2("secret", &salt, 64, 0, 1).is_err());
-    assert!(derive_secondary_key_argon2("secret", &salt, 64, 1, 0).is_err());
+    for (m_kib, t_cost, p_cost) in [(4, 1, 1), (512_000, 1, 1), (64, 0, 1), (64, 1, 0)] {
+        let err = derive_secondary_key_argon2("secret", &salt, m_kib, t_cost, p_cost).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                StorageError::KeyDerivationFailed { ref method, ref reason }
+                    if method == "secondary" && reason.contains("out of bounds")
+            ),
+            "out-of-bounds Argon2 params ({m_kib}, {t_cost}, {p_cost}) must fail with KeyDerivationFailed, got: {err:?}"
+        );
+    }
 
     // Valid real Argon2id execution
     let k1 = derive_secondary_key_argon2("pepper-pin-123456", &salt, 1024, 2, 1).unwrap();
@@ -390,7 +403,15 @@ fn test_real_argon2_secondary_kdf_and_bounds_check() {
 
 #[test]
 fn test_hash_smoke() {
-    assert!(!crypto::get_hash(b"smoke").is_empty());
+    let h1 = crypto::get_hash(b"smoke");
+    let h2 = crypto::get_hash(b"smoke");
+    let h_other = crypto::get_hash(b"other");
+    assert_eq!(h1, h2, "hash output must be deterministic");
+    assert_ne!(h1, h_other, "distinct inputs must produce distinct hashes");
+    assert_eq!(
+        bs58::decode(&h1).into_vec().expect("valid base58 hash").len(),
+        32
+    );
 }
 
 #[test]
@@ -519,10 +540,10 @@ fn test_elevate_session_timed_reverts_on_lock_and_expiry() {
     assert_eq!(app.get_access_mode().unwrap(), AccessMode::DailyPay);
     assert_eq!(app.get_base_access_mode().unwrap(), AccessMode::DailyPay);
 
-    // Short 1s elevation expires automatically and blocks Full-only ops again.
+    // Short 1s elevation expires deterministically and blocks Full-only ops again.
     app.elevate_session(master_pw, 1).unwrap();
     assert_eq!(app.get_access_mode().unwrap(), AccessMode::Full);
-    std::thread::sleep(std::time::Duration::from_millis(1150));
+    app.expire_session_cache_for_test();
     assert!(!app.is_session_active());
     assert_eq!(app.get_access_mode().unwrap(), AccessMode::DailyPay);
 
@@ -549,7 +570,7 @@ fn test_unlock_secondary_session_renews_expired_pin_session() {
     // Unlock secondary session for 1s and let it expire
     app.unlock_secondary_session(pin_secret, 1).unwrap();
     assert!(app.is_session_active());
-    std::thread::sleep(std::time::Duration::from_millis(1150));
+    app.expire_session_cache_for_test();
     assert!(!app.is_session_active());
 
     // Renew secondary session directly with secondary_secret (no master password needed)
@@ -562,7 +583,11 @@ fn test_unlock_secondary_session_renews_expired_pin_session() {
     // duration_seconds == 0 validates secondary_secret without caching a key
     app.unlock_secondary_session(pin_secret, 0).unwrap();
     assert!(!app.is_session_active());
-    assert!(app.load_encrypted_data("pin_renewed", None).is_err());
+    let no_session_err = app.load_encrypted_data("pin_renewed", None).unwrap_err();
+    assert!(
+        matches!(no_session_err, Error::SessionNotActive(_)),
+        "cleared session must reject load_encrypted_data with SessionNotActive, got: {no_session_err:?}"
+    );
 }
 
 #[test]
@@ -588,14 +613,15 @@ fn test_pin_session_unlock_blocked_on_full_baseline_and_wrong_override_rejected(
     assert!(!app.is_session_active());
 
     // Wrong master password override fails closed even when `base_access_mode == Full` has no cache
+    let wrong_pw_err = app
+        .require_access_mode(AccessMode::Full, Some("wrong-master"))
+        .unwrap_err();
     assert!(
-        app.require_access_mode(AccessMode::Full, Some("wrong-master"))
-            .is_err()
+        matches!(wrong_pw_err, Error::Storage(StorageError::AuthenticationFailed)),
+        "wrong master override must fail with AuthenticationFailed, got: {wrong_pw_err:?}"
     );
-    assert!(
-        app.require_access_mode(AccessMode::Full, Some(master_pw))
-            .is_ok()
-    );
+    app.require_access_mode(AccessMode::Full, Some(master_pw))
+        .expect("correct master password override must authorize Full mode");
 }
 
 #[test]
@@ -635,7 +661,7 @@ fn test_h2_require_access_mode_and_authorized_identity_fail_closed() {
 
     // 2. Expired session cache must fail closed with SessionExpired for None override.
     app.unlock_session(master_pw, 1).unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(1100));
+    app.expire_session_cache_for_test();
     assert!(matches!(
         app.require_access_mode(AccessMode::Full, None),
         Err(Error::App(AppError::SessionExpired { .. }))

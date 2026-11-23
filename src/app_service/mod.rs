@@ -619,4 +619,21 @@ impl AppService {
             _ => panic!("Service must be unlocked for this test helper"),
         }
     }
+
+    /// Backdates the active session cache's `last_activity` past `session_duration`
+    /// so integration tests can deterministically verify `SessionCache::is_expired()` without sleeping.
+    #[doc(hidden)]
+    pub fn expire_session_cache_for_test(&mut self) {
+        if let AppState::Unlocked {
+            session_cache: Some(cache),
+            ..
+        } = &mut self.state
+        {
+            let offset = cache.session_duration + Duration::from_secs(1);
+            cache.last_activity = cache
+                .last_activity
+                .checked_sub(offset)
+                .expect("monotonic clock uptime sufficient to backdate session");
+        }
+    }
 }
