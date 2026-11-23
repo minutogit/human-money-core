@@ -769,6 +769,10 @@ mod tests {
         #![proptest_config(ProptestConfig::with_cases(48))]
         #[test]
         fn collision_and_victim_disclosure_invariants(secret in any::<[u8; 32]>(), seed in any::<[u8; 32]>(), same_id in any::<bool>()) {
+            // Invariant: Honest colliding shards always extract the signer's permanent key and
+            // verify victim witness disclosure, while mismatched guard hashes, replayed identical
+            // shards, junk shards, forged L2 signatures, and wrong input seeds each fail closed
+            // at their exact verification gate.
             let sk = ed25519_dalek::SigningKey::from_bytes(&secret);
             let input = crate::services::crypto::derive_owned_ephemeral_key(&sk, &seed).unwrap();
             let eph = input.verifying_key().to_bytes();
@@ -779,7 +783,12 @@ mod tests {
             let (a, witness) = generate_sst_trap(&sk, &tag, &eph, &a_id, "guard A", &seed).unwrap();
             let (b, _) = generate_sst_trap(&sk, &tag, &eph, &b_id, "guard B", &seed).unwrap();
             verify_sst_witness(&witness, &a, &did, &tag, &eph, &a_id, "guard A").unwrap();
-            prop_assert!(verify_sst_witness(&witness, &a, &did, &tag, &eph, &a_id, "wrong").is_err());
+            let wrong_guard_res = verify_sst_witness(&witness, &a, &did, &tag, &eph, &a_id, "wrong");
+            prop_assert!(
+                matches!(wrong_guard_res, Err(VoucherCoreError::Crypto(ref m)) if m.contains("trap shard does not match witness")),
+                "Expected shard/witness mismatch on wrong guard, got: {:?}",
+                wrong_guard_res
+            );
             let fa = signed_fingerprint(&a, &input, &a_id, "guard A");
             let fb = signed_fingerprint(&b, &input, &b_id, "guard B");
             let expected = ed25519_pk_to_curve_point(&sk.verifying_key()).unwrap();
@@ -787,24 +796,46 @@ mod tests {
             let disclosure = crate::models::conflict::VictimWitnessDisclosure { fingerprint_index: 0,
                 sender_permanent_did: did, witness };
             prop_assert_eq!(verify_victim_witness_disclosure(&disclosure, &[fa.clone(), fb.clone()]).unwrap(), expected);
-            prop_assert!(verify_victim_witness_disclosure(&disclosure, &[fa.clone(), fa.clone()]).is_err());
+            let replay_disclosure_res = verify_victim_witness_disclosure(&disclosure, &[fa.clone(), fa.clone()]);
+            prop_assert!(
+                matches!(replay_disclosure_res, Err(VoucherCoreError::ProofImport(ref m)) if m.contains("two authenticated conflicting spends")),
+                "Expected ProofImport rejection on identical fingerprints, got: {:?}",
+                replay_disclosure_res
+            );
             let mut junk = b.clone();
             junk.trap_r = bs58::encode(ED25519_BASEPOINT_POINT.compress().as_bytes()).into_string();
             let signed_junk = signed_fingerprint(&junk, &input, &b_id, "guard B");
-            prop_assert!(extract_sst_identity(&tag, &eph, &fa, &signed_junk).is_err());
+            let junk_extract_res = extract_sst_identity(&tag, &eph, &fa, &signed_junk);
+            prop_assert!(
+                matches!(junk_extract_res, Err(VoucherCoreError::Crypto(ref m)) if m.contains("reconstructed signature masks do not match")),
+                "Expected mask mismatch on junk shard extraction, got: {:?}",
+                junk_extract_res
+            );
             prop_assert_eq!(verify_victim_witness_disclosure(&disclosure, &[fa.clone(), signed_junk.clone()]).unwrap(), expected);
             let mut forged = signed_junk;
             forged.layer2_signature = fa.layer2_signature.clone();
-            prop_assert!(verify_victim_witness_disclosure(&disclosure, &[fa.clone(), forged]).is_err());
+            let forged_res = verify_victim_witness_disclosure(&disclosure, &[fa.clone(), forged]);
+            prop_assert!(
+                matches!(forged_res, Err(VoucherCoreError::ProofImport(ref m)) if m.contains("two authenticated conflicting spends")),
+                "Expected ProofImport rejection on forged L2 signature, got: {:?}",
+                forged_res
+            );
             let mut bad_opening = disclosure;
             bad_opening.witness.input_seed = bs58::encode([0xff; 32]).into_string();
-            prop_assert!(verify_victim_witness_disclosure(&bad_opening, &[fa, fb]).is_err());
+            let bad_opening_res = verify_victim_witness_disclosure(&bad_opening, &[fa, fb]);
+            prop_assert!(
+                matches!(bad_opening_res, Err(VoucherCoreError::Crypto(ref m)) if m.contains("not derived from the declared owner identity")),
+                "Expected Crypto ownership error on bad input_seed, got: {:?}",
+                bad_opening_res
+            );
             prop_assert_eq!(bs58::decode(&a.trap_r).into_vec().unwrap().len() + bs58::decode(&a.trap_s).into_vec().unwrap().len(), 64);
         }
     }
 
     #[test]
     fn private_witness_cannot_reveal_the_permanent_key_via_its_nonce() {
+        // Invariant: Deriving a candidate key from witness (R_sig, s_sig) using the disclosed
+        // VRF point K_trap as nonce never recovers the signer's permanent secret scalar.
         let sk = ed25519_dalek::SigningKey::from_bytes(&[11; 32]);
         let seed = [12; 32];
         let eph = crate::services::crypto::derive_owned_ephemeral_key(&sk, &seed)
@@ -823,6 +854,9 @@ mod tests {
 
     #[test]
     fn non_deterministic_signer_nonce_cannot_evade_victim_disclosure() {
+        // Invariant: A malicious signer using a non-deterministic Schnorr nonce causes autonomous
+        // extract_sst_identity to fail closed with a mask mismatch, yet the honest victim's
+        // VictimWitnessDisclosure still provably identifies the permanent key.
         let sk = ed25519_dalek::SigningKey::from_bytes(&[21; 32]);
         let input = crate::services::crypto::derive_owned_ephemeral_key(&sk, &[22; 32]).unwrap();
         let eph = input.verifying_key().to_bytes();
@@ -847,7 +881,12 @@ mod tests {
             signed_fingerprint(&a, &input, &a_id, ""),
             signed_fingerprint(&b, &input, &b_id, ""),
         ];
-        assert!(extract_sst_identity(&tag, &eph, &fps[0], &fps[1]).is_err());
+        let extract_err = extract_sst_identity(&tag, &eph, &fps[0], &fps[1]);
+        assert!(
+            matches!(extract_err, Err(VoucherCoreError::Crypto(ref m)) if m.contains("reconstructed signature masks do not match")),
+            "Expected mask mismatch on divergent signer nonce, got: {:?}",
+            extract_err
+        );
         let disclosure = crate::models::conflict::VictimWitnessDisclosure {
             fingerprint_index: 0,
             sender_permanent_did: did,
@@ -861,37 +900,80 @@ mod tests {
 
     #[test]
     fn point_and_scalar_parsers_share_strict_canonical_subgroup_policy() {
+        // Invariant: Point and scalar parsers accept canonical prime-order inputs (positive
+        // baseline) and reject torsion points, mixed points, non-canonical y >= p, negative
+        // zero, and non-canonical scalars with the exact Crypto error message.
         use curve25519_dalek::constants::EIGHT_TORSION;
+
+        // Positive baseline: valid prime-order point, valid shard structure, canonical scalar.
+        let basepoint_b58 = bs58::encode(ED25519_BASEPOINT_POINT.compress().as_bytes()).into_string();
+        let one_b58 = bs58::encode(Scalar::ONE.as_bytes()).into_string();
+        assert_eq!(
+            parse_point_bs58(&basepoint_b58, "basepoint")
+                .expect("Positive baseline: basepoint must parse"),
+            ED25519_BASEPOINT_POINT
+        );
+        validate_shard_structure(&basepoint_b58, &one_b58)
+            .expect("Positive baseline: valid shard pair must pass structure validation");
+        assert_eq!(
+            parse_canonical_scalar(Scalar::ONE.as_bytes(), "one")
+                .expect("Positive baseline: canonical scalar must parse"),
+            Scalar::ONE
+        );
+
         for torsion in EIGHT_TORSION.iter().skip(1) {
             let point = bs58::encode(torsion.compress().as_bytes()).into_string();
-            assert!(parse_point_bs58(&point, "test").is_err());
+            let point_res = parse_point_bs58(&point, "test");
             assert!(
-                validate_shard_structure(
-                    &point,
-                    &bs58::encode(Scalar::ONE.as_bytes()).into_string()
-                )
-                .is_err()
+                matches!(point_res, Err(VoucherCoreError::Crypto(ref m)) if m.contains("Non-canonical or non-prime-order point")),
+                "Expected non-prime-order rejection for torsion point, got: {:?}",
+                point_res
+            );
+            let shard_res = validate_shard_structure(&point, &one_b58);
+            assert!(
+                matches!(shard_res, Err(VoucherCoreError::Crypto(ref m)) if m.contains("Non-canonical or non-prime-order point")),
+                "Expected non-prime-order rejection in validate_shard_structure, got: {:?}",
+                shard_res
             );
         }
         let mixed = ED25519_BASEPOINT_POINT + EIGHT_TORSION[1];
+        let mixed_res = parse_point_bs58(
+            &bs58::encode(mixed.compress().as_bytes()).into_string(),
+            "mixed",
+        );
         assert!(
-            parse_point_bs58(
-                &bs58::encode(mixed.compress().as_bytes()).into_string(),
-                "mixed"
-            )
-            .is_err()
+            matches!(mixed_res, Err(VoucherCoreError::Crypto(ref m)) if m.contains("Non-canonical or non-prime-order point")),
+            "Expected non-prime-order rejection for mixed point, got: {:?}",
+            mixed_res
         );
         let mut noncanonical = [0xff; 32];
         noncanonical[0] = 0xee;
         noncanonical[31] = 0x7f;
+        let noncanonical_res = parse_point_bs58(
+            &bs58::encode(noncanonical).into_string(),
+            "noncanonical",
+        );
         assert!(
-            parse_point_bs58(&bs58::encode(noncanonical).into_string(), "noncanonical").is_err()
+            matches!(noncanonical_res, Err(VoucherCoreError::Crypto(ref m)) if m.contains("Non-canonical Edwards point encoding")),
+            "Expected non-canonical y>=p rejection, got: {:?}",
+            noncanonical_res
         );
         let mut negative_zero = EdwardsPoint::default().compress().to_bytes();
         negative_zero[31] |= 0x80;
-        assert!(
-            parse_point_bs58(&bs58::encode(negative_zero).into_string(), "negative zero").is_err()
+        let neg_zero_res = parse_point_bs58(
+            &bs58::encode(negative_zero).into_string(),
+            "negative zero",
         );
-        assert!(parse_canonical_scalar(&[0xff; 32], "test").is_err());
+        assert!(
+            matches!(neg_zero_res, Err(VoucherCoreError::Crypto(ref m)) if m.contains("Non-canonical or non-prime-order point")),
+            "Expected negative zero rejection, got: {:?}",
+            neg_zero_res
+        );
+        let scalar_res = parse_canonical_scalar(&[0xff; 32], "test");
+        assert!(
+            matches!(scalar_res, Err(VoucherCoreError::Crypto(ref m)) if m.contains("Non-canonical scalar encoding")),
+            "Expected non-canonical scalar rejection, got: {:?}",
+            scalar_res
+        );
     }
 }

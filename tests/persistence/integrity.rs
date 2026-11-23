@@ -55,6 +55,8 @@ fn test_wallet_integrity_missing_item() {
 
 #[test]
 fn test_wallet_integrity_manipulated_item() {
+    // Invariant: Modifying the bytes of a tracked encrypted store (vouchers.enc) must cause
+    // check_integrity to report IntegrityReport::ManipulatedItems containing that file.
     let dir = tempdir().unwrap();
     let base_path = dir.path();
     let mut app = AppService::new(base_path).unwrap();
@@ -73,6 +75,9 @@ fn test_wallet_integrity_manipulated_item() {
         true,
     )
     .unwrap();
+
+    // Positive baseline: initially valid
+    assert_eq!(app.check_integrity(Some(password)).unwrap(), IntegrityReport::Valid);
 
     // 1. Fetch info to locate path
     let profiles = app.list_profiles().unwrap();
@@ -81,13 +86,13 @@ fn test_wallet_integrity_manipulated_item() {
 
     // 2. Manipulate a file
     let vouchers_file = wallet_path.join("vouchers.enc");
+    assert!(vouchers_file.exists(), "vouchers.enc must exist");
     fs::write(vouchers_file, b"corrupted data").unwrap();
 
     // 3. Check - should report ManipulatedItems
     let report = app.check_integrity(Some(password)).unwrap();
     match report {
         IntegrityReport::ManipulatedItems(items) => {
-            println!("Detected manipulated items: {:?}", items);
             assert!(items.contains(&"vouchers.enc".to_string()));
         }
         other => panic!("Expected ManipulatedItems, got {:?}", other),
@@ -96,6 +101,8 @@ fn test_wallet_integrity_manipulated_item() {
 
 #[test]
 fn test_wallet_integrity_unknown_item() {
+    // Invariant: Adding an untracked file to the wallet directory must cause check_integrity
+    // to report IntegrityReport::UnknownItems containing that filename.
     let dir = tempdir().unwrap();
     let base_path = dir.path();
     let mut app = AppService::new(base_path).unwrap();
@@ -114,6 +121,9 @@ fn test_wallet_integrity_unknown_item() {
         true,
     )
     .unwrap();
+
+    // Positive baseline: initially valid
+    assert_eq!(app.check_integrity(Some(password)).unwrap(), IntegrityReport::Valid);
 
     // 1. Fetch info to locate path
     let profiles = app.list_profiles().unwrap();
@@ -128,7 +138,6 @@ fn test_wallet_integrity_unknown_item() {
     let report = app.check_integrity(Some(password)).unwrap();
     match report {
         IntegrityReport::UnknownItems(items) => {
-            println!("Detected unknown items: {:?}", items);
             assert!(items.contains(&"unknown_attacker_file.txt".to_string()));
         }
         other => panic!("Expected UnknownItems, got {:?}", other),
@@ -137,6 +146,8 @@ fn test_wallet_integrity_unknown_item() {
 
 #[test]
 fn test_wallet_integrity_missing_digest() {
+    // Invariant: Deleting storage_integrity.json while seal.enc exists must cause check_integrity
+    // to report IntegrityReport::MissingIntegrityRecord.
     let dir = tempdir().unwrap();
     let base_path = dir.path();
     let mut app = AppService::new(base_path).unwrap();
@@ -156,6 +167,9 @@ fn test_wallet_integrity_missing_digest() {
     )
     .unwrap();
 
+    // Positive baseline: initially valid
+    assert_eq!(app.check_integrity(Some(password)).unwrap(), IntegrityReport::Valid);
+
     // 1. Fetch info to locate path
     let profiles = app.list_profiles().unwrap();
     let folder_name = &profiles[0].folder_name;
@@ -163,6 +177,7 @@ fn test_wallet_integrity_missing_digest() {
 
     // 2. Delete Integrity Record
     let integrity_file = wallet_path.join("storage_integrity.json");
+    assert!(integrity_file.exists(), "storage_integrity.json must exist");
     fs::remove_file(integrity_file).unwrap();
 
     // 3. Check - should report MissingIntegrityRecord
@@ -172,6 +187,8 @@ fn test_wallet_integrity_missing_digest() {
 
 #[test]
 fn test_wallet_integrity_invalid_signature() {
+    // Invariant: Tampering with the signed payload of storage_integrity.json must cause
+    // check_integrity to report IntegrityReport::InvalidSignature.
     let dir = tempdir().unwrap();
     let base_path = dir.path();
     let mut app = AppService::new(base_path).unwrap();
@@ -191,6 +208,9 @@ fn test_wallet_integrity_invalid_signature() {
     )
     .unwrap();
 
+    // Positive baseline: initially valid
+    assert_eq!(app.check_integrity(Some(password)).unwrap(), IntegrityReport::Valid);
+
     // 1. Fetch info to locate path
     let profiles = app.list_profiles().unwrap();
     let folder_name = &profiles[0].folder_name;
@@ -199,7 +219,6 @@ fn test_wallet_integrity_invalid_signature() {
     // 2. Manipulate Integrity Record (break signature)
     let integrity_file = wallet_path.join("storage_integrity.json");
     let content = fs::read_to_string(&integrity_file).unwrap();
-    println!("Integrity Record content: {}", content);
 
     // We manipulate the payload so that the signature breaks.
     let manipulated = content
@@ -219,6 +238,8 @@ fn test_wallet_integrity_invalid_signature() {
 
 #[test]
 fn test_wallet_integrity_repair() {
+    // Invariant: Explicit repair_integrity re-signs the current disk state so check_integrity
+    // transitions from ManipulatedItems(["vouchers.enc"]) back to Valid.
     let dir = tempdir().unwrap();
     let base_path = dir.path();
     let mut app = AppService::new(base_path).unwrap();
@@ -238,6 +259,9 @@ fn test_wallet_integrity_repair() {
     )
     .unwrap();
 
+    // Positive baseline: initially valid
+    assert_eq!(app.check_integrity(Some(password)).unwrap(), IntegrityReport::Valid);
+
     let profiles = app.list_profiles().unwrap();
     let folder_name = &profiles[0].folder_name;
     let wallet_path = base_path.join(folder_name);
@@ -246,10 +270,12 @@ fn test_wallet_integrity_repair() {
     let vouchers_file = wallet_path.join("vouchers.enc");
     fs::write(vouchers_file, b"legitimate manual change").unwrap();
 
-    // 2. Check - should report ManipulatedItems
+    // 2. Check - should report ManipulatedItems(["vouchers.enc"])
     let report = app.check_integrity(Some(password)).unwrap();
     match report {
-        IntegrityReport::ManipulatedItems(_) => (),
+        IntegrityReport::ManipulatedItems(items) => {
+            assert!(items.contains(&"vouchers.enc".to_string()));
+        }
         other => panic!("Expected ManipulatedItems, got {:?}", other),
     }
 
@@ -263,6 +289,8 @@ fn test_wallet_integrity_repair() {
 
 #[test]
 fn test_wallet_integrity_missing_bundles_meta_after_restart() {
+    // Invariant: Deleting bundles.meta.enc must persist as MissingItems(["bundles.meta.enc"])
+    // across logout/login restarts until explicit repair_integrity is invoked.
     let dir = tempdir().unwrap();
     let base_path = dir.path();
     let mut app = AppService::new(base_path).unwrap();
@@ -294,17 +322,18 @@ fn test_wallet_integrity_missing_bundles_meta_after_restart() {
     let folder_name = &profiles[0].folder_name;
     let wallet_path = base_path.join(folder_name);
 
-    // 3. Delete bundles.meta.enc
+    // 3. Delete bundles.meta.enc (must exist unconditionally)
     let bundles_meta_file = wallet_path.join("bundles.meta.enc");
-    if bundles_meta_file.exists() {
-        fs::remove_file(bundles_meta_file).unwrap();
-    }
+    assert!(
+        bundles_meta_file.exists(),
+        "Pre-condition: bundles.meta.enc must exist after profile creation"
+    );
+    fs::remove_file(&bundles_meta_file).expect("Failed to remove bundles.meta.enc");
 
     // 4. Check - should report MissingItems containing bundles.meta.enc
     let report = app.check_integrity(Some(password)).unwrap();
     match report {
         IntegrityReport::MissingItems(items) => {
-            println!("Detected missing items: {:?}", items);
             assert!(
                 items.contains(&"bundles.meta.enc".to_string()),
                 "bundles.meta.enc should be in missing items"
@@ -354,6 +383,9 @@ fn test_wallet_integrity_missing_bundles_meta_after_restart() {
 
 #[test]
 fn test_storage_integrity_after_save_encrypted_data() {
+    // Invariant: save_encrypted_data("settings", ...) must seal generic_settings.enc into
+    // storage_integrity.json so check_integrity stays Valid when untouched and flags
+    // ManipulatedItems(["generic_settings.enc"]) if modified on disk.
     let dir = tempdir().unwrap();
     let base_path = dir.path();
     let mut app = AppService::new(base_path).unwrap();
@@ -383,11 +415,11 @@ fn test_storage_integrity_after_save_encrypted_data() {
         "Initially, integrity should be valid"
     );
 
-    // 2. Save some arbitrary data (e.g., settings)
+    // 2. Save some arbitrary data (e.g., settings -> generic_settings.enc)
     app.save_encrypted_data("settings", b"{\"theme\": \"dark\"}", Some(password))
         .unwrap();
 
-    // 3. Check integrity again
+    // 3. Check integrity again (positive baseline)
     let report = app
         .check_integrity(Some(password))
         .expect("Integrity check after save failed");
@@ -396,6 +428,31 @@ fn test_storage_integrity_after_save_encrypted_data() {
         IntegrityReport::Valid,
         "Integrity should remain valid after save_encrypted_data"
     );
+
+    // 4. Tamper with generic_settings.enc to prove it is actively covered by the signed digest
+    let profiles = app.list_profiles().unwrap();
+    let settings_file = base_path
+        .join(&profiles[0].folder_name)
+        .join("generic_settings.enc");
+    assert!(
+        settings_file.exists(),
+        "generic_settings.enc must exist after save_encrypted_data"
+    );
+    fs::write(&settings_file, b"tampered-settings").unwrap();
+    let report = app.check_integrity(Some(password)).unwrap();
+    match report {
+        IntegrityReport::ManipulatedItems(items) => {
+            assert!(
+                items.contains(&"generic_settings.enc".to_string()),
+                "Expected generic_settings.enc in ManipulatedItems, got: {:?}",
+                items
+            );
+        }
+        other => panic!(
+            "Expected ManipulatedItems([\"generic_settings.enc\"]), got {:?}",
+            other
+        ),
+    }
 }
 
 #[test]

@@ -815,6 +815,8 @@ mod tests {
 
     #[test]
     fn test_tamper_detection() {
+        // Invariant: A newly created WalletSeal verifies as Valid (positive baseline), and
+        // mutating any signed payload field causes verify_integrity to return InvalidSignature.
         let identity = test_identity();
         let state_hash = get_hash("state");
         let instance_id = "device_a";
@@ -822,6 +824,13 @@ mod tests {
         let mut seal =
             WalletSeal::create_initial(&identity.user_id, &identity, &state_hash, instance_id)
                 .unwrap();
+
+        // Positive baseline before tampering
+        assert_eq!(
+            seal.verify_integrity(&identity.user_id, &identity.user_id, instance_id)
+                .unwrap(),
+            SealValidationResult::Valid
+        );
 
         // Manipulate tx_nonce
         seal.payload.tx_nonce = 999;
@@ -834,6 +843,8 @@ mod tests {
 
     #[test]
     fn test_cloning_protection() {
+        // Invariant: A seal bound to instance_a verifies as Valid on instance_a and returns
+        // DeviceMismatch { expected: instance_a, actual: instance_b } on any other instance.
         let identity = test_identity();
         let state_hash = get_hash("state");
         let instance_a = "device_a";
@@ -849,14 +860,17 @@ mod tests {
             .unwrap();
         assert_eq!(result_a, SealValidationResult::Valid);
 
-        // Verification on device B fails with DeviceMismatch
+        // Verification on device B fails with exact DeviceMismatch fields
         let result_b = seal
             .verify_integrity(&identity.user_id, &identity.user_id, instance_b)
             .unwrap();
-        assert!(matches!(
+        assert_eq!(
             result_b,
-            SealValidationResult::DeviceMismatch { .. }
-        ));
+            SealValidationResult::DeviceMismatch {
+                expected: instance_a.to_string(),
+                actual: instance_b.to_string(),
+            }
+        );
     }
 
     #[test]
@@ -983,40 +997,70 @@ mod tests {
 
     #[test]
     fn test_empty_local_instance_id_rejected() {
+        // Invariant: create_initial, update, and recover_epoch accept non-empty local_instance_id
+        // (positive baseline) and fail closed with ValidationError::InvalidTransaction on empty
+        // or whitespace-only local_instance_id values.
+        let assert_empty_instance_rejected = |res: Result<WalletSeal, VoucherCoreError>| {
+            assert!(
+                matches!(
+                    res,
+                    Err(VoucherCoreError::Validation(
+                        crate::error::ValidationError::InvalidTransaction(ref m)
+                    )) if m.contains("Local instance ID cannot be empty")
+                ),
+                "Expected InvalidTransaction for empty local_instance_id, got: {:?}",
+                res
+            );
+        };
+
         let identity = test_identity();
         let state_hash = get_hash("initial_state");
 
-        assert!(WalletSeal::create_initial(&identity.user_id, &identity, &state_hash, "").is_err());
-        assert!(
-            WalletSeal::create_initial(&identity.user_id, &identity, &state_hash, "   ").is_err()
-        );
+        assert_empty_instance_rejected(WalletSeal::create_initial(
+            &identity.user_id,
+            &identity,
+            &state_hash,
+            "",
+        ));
+        assert_empty_instance_rejected(WalletSeal::create_initial(
+            &identity.user_id,
+            &identity,
+            &state_hash,
+            "   ",
+        ));
 
+        // Positive baseline: create_initial, update, and recover_epoch succeed with valid_device.
         let seal =
             WalletSeal::create_initial(&identity.user_id, &identity, &state_hash, "valid_device")
-                .unwrap();
-        assert!(seal.update(&identity, &get_hash("state2"), "").is_err());
-        assert!(seal.update(&identity, &get_hash("state2"), "   ").is_err());
+                .expect("Positive baseline: create_initial must accept valid_device");
+        seal.update(&identity, &get_hash("state_ok"), "valid_device")
+            .expect("Positive baseline: update must accept valid_device");
+        WalletSeal::recover_epoch(
+            Some(&seal),
+            &identity.user_id,
+            &identity,
+            &get_hash("state_rec"),
+            "valid_device",
+        )
+        .expect("Positive baseline: recover_epoch must accept valid_device");
 
-        assert!(
-            WalletSeal::recover_epoch(
-                Some(&seal),
-                &identity.user_id,
-                &identity,
-                &get_hash("state2"),
-                ""
-            )
-            .is_err()
-        );
-        assert!(
-            WalletSeal::recover_epoch(
-                Some(&seal),
-                &identity.user_id,
-                &identity,
-                &get_hash("state2"),
-                "   "
-            )
-            .is_err()
-        );
+        assert_empty_instance_rejected(seal.update(&identity, &get_hash("state2"), ""));
+        assert_empty_instance_rejected(seal.update(&identity, &get_hash("state2"), "   "));
+
+        assert_empty_instance_rejected(WalletSeal::recover_epoch(
+            Some(&seal),
+            &identity.user_id,
+            &identity,
+            &get_hash("state2"),
+            "",
+        ));
+        assert_empty_instance_rejected(WalletSeal::recover_epoch(
+            Some(&seal),
+            &identity.user_id,
+            &identity,
+            &get_hash("state2"),
+            "   ",
+        ));
     }
 
     #[test]

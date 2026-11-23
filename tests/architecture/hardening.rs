@@ -16,7 +16,8 @@ mod tests {
 
     #[test]
     fn test_cleanup_synchronizes_stores() {
-        // GIVEN: A wallet with an expired fingerprint present in both stores.
+        // Invariant: run_storage_cleanup must evict expired fingerprints from
+        // known_fingerprints.local_history while preserving unexpired entries.
         let dir = tempdir().unwrap();
         let (mut service, profile) = test_utils::setup_service_with_profile(
             dir.path(),
@@ -24,25 +25,20 @@ mod tests {
             "HardeningTest1",
             PASSWORD,
         );
-        // Clean up any existing lock file
         let wallet_path = dir.path().join(&profile.folder_name);
         let lock_file = wallet_path.join(".wallet.lock");
-        if lock_file.exists() {
-            std::fs::remove_file(&lock_file).unwrap();
-        }
-        service
-            .login(&profile.folder_name, PASSWORD, false, "test-id".to_string())
-            .unwrap();
 
         let wallet = service.get_unlocked_mut_for_test().0;
         let expired_date = (Utc::now() - Duration::days(1)).to_rfc3339();
-        let key = "expired_key".to_string();
+        let fresh_date = (Utc::now() + Duration::days(30)).to_rfc3339();
+        let expired_key = "expired_key".to_string();
+        let fresh_key = "fresh_key".to_string();
 
-        let expired_fp = TransactionFingerprint {
-            ds_tag: key.clone(),
+        let make_fp = |key: &str, deletable_at: String| TransactionFingerprint {
+            ds_tag: key.to_string(),
             trap_r: String::new(),
             trap_s: String::new(),
-            deletable_at: expired_date,
+            deletable_at,
             t_id: String::new(),
             encrypted_timestamp: 0,
             created_at_ms: 0,
@@ -52,36 +48,51 @@ mod tests {
             privacy_guard_hash: String::new(),
         };
 
-        // Add the fingerprint to history
         wallet
             .known_fingerprints
             .local_history
-            .insert(key.clone(), vec![expired_fp]);
+            .insert(expired_key.clone(), vec![make_fp(&expired_key, expired_date)]);
+        wallet
+            .known_fingerprints
+            .local_history
+            .insert(fresh_key.clone(), vec![make_fp(&fresh_key, fresh_date)]);
 
         assert!(
-            wallet.known_fingerprints.local_history.contains_key(&key),
-            "Pre-condition: Fingerprint must be in history"
+            wallet.known_fingerprints.local_history.contains_key(&expired_key)
+                && wallet.known_fingerprints.local_history.contains_key(&fresh_key),
+            "Pre-condition: both expired and fresh fingerprints must be in history"
         );
 
         // WHEN: Storage cleanup is executed.
-        service.run_storage_cleanup(Some(PASSWORD)).unwrap();
+        let report = service.run_storage_cleanup(Some(PASSWORD)).unwrap();
 
-        // THEN: The fingerprint was removed from history.
+        // THEN: Only the expired fingerprint is removed; the unexpired baseline remains.
+        assert_eq!(report.expired_fingerprints_removed, 1);
         let final_wallet = service.get_unlocked_mut_for_test().0;
         assert!(
             !final_wallet
                 .known_fingerprints
                 .local_history
-                .contains_key(&key),
-            "Fingerprint should be removed from history"
+                .contains_key(&expired_key),
+            "Expired fingerprint should be removed from history"
+        );
+        assert!(
+            final_wallet
+                .known_fingerprints
+                .local_history
+                .contains_key(&fresh_key),
+            "Unexpired fingerprint must be preserved by cleanup"
         );
 
         service.logout();
+        assert!(!lock_file.exists(), "logout() must release .wallet.lock");
     }
 
     #[test]
     fn test_recovery_handles_split_transaction_chain() {
-        // GIVEN: A wallet with a voucher that was split.
+        // Invariant: Deleting seal.enc must cause AppService::login to fail closed with
+        // MissingLocalSeal, while Wallet::load still reconstructs derived own_fingerprints
+        // from the persisted split voucher chain.
         let dir = tempdir().unwrap();
         let (mut alice_service, alice_profile) = test_utils::setup_service_with_profile(
             dir.path(),
@@ -89,20 +100,8 @@ mod tests {
             "RecoveryTest3",
             PASSWORD,
         );
-        // Clean up any existing lock file
         let wallet_path = dir.path().join(&alice_profile.folder_name);
         let lock_file = wallet_path.join(".wallet.lock");
-        if lock_file.exists() {
-            std::fs::remove_file(&lock_file).unwrap();
-        }
-        alice_service
-            .login(
-                &alice_profile.folder_name,
-                PASSWORD,
-                false,
-                "test-id".to_string(),
-            )
-            .unwrap();
 
         // Create a voucher with 100 units
         let new_voucher_data = NewVoucherData {
@@ -129,15 +128,10 @@ mod tests {
             .local_instance_id
             .clone();
 
-        let wallet_path = dir.path().join(&alice_profile.folder_name);
-        alice_service.logout(); // Saves the state
-        // Manually remove lock file
-        let lock_file = wallet_path.join(".wallet.lock");
-        if lock_file.exists() {
-            std::fs::remove_file(&lock_file).unwrap();
-        }
+        alice_service.logout(); // Saves state and releases lock
+        assert!(!lock_file.exists(), "logout() must release .wallet.lock");
 
-        // Perform a split (send 40 to Bob, keep 60)
+        // Positive baseline: login succeeds while seal.enc is intact, then split (send 40, keep 60)
         alice_service
             .login(
                 &alice_profile.folder_name,
@@ -145,7 +139,7 @@ mod tests {
                 false,
                 "test-id".to_string(),
             )
-            .unwrap();
+            .expect("Positive baseline: login with valid seal.enc must succeed");
         let request = human_money_core::wallet::MultiTransferRequest {
             recipient_id: ACTORS.bob.user_id.clone(),
             sources: vec![human_money_core::wallet::SourceTransfer {
@@ -168,17 +162,17 @@ mod tests {
             .unwrap();
 
         alice_service.logout(); // Saves state with 2 transactions
-        // Manually remove lock file
-        if lock_file.exists() {
-            std::fs::remove_file(&lock_file).unwrap();
-        }
+        assert!(!lock_file.exists(), "logout() must release .wallet.lock");
 
         // WHEN: Local seal is removed, login must fail closed with MissingLocalSeal,
         // while Wallet::load directly rebuilds derived stores from vouchers.
         let seal_path = wallet_path.join("seal.enc");
-        if seal_path.exists() {
-            std::fs::remove_file(seal_path).unwrap();
-        }
+        assert!(
+            seal_path.exists(),
+            "Pre-condition: seal.enc must exist before deletion"
+        );
+        std::fs::remove_file(&seal_path).expect("failed to delete seal.enc");
+
         let login_err = alice_service
             .login(
                 &alice_profile.folder_name,
@@ -187,10 +181,14 @@ mod tests {
                 "test-id".to_string(),
             )
             .unwrap_err();
-        assert!(matches!(
-            login_err,
-            human_money_core::Error::App(human_money_core::error::AppError::MissingLocalSeal)
-        ));
+        assert!(
+            matches!(
+                login_err,
+                human_money_core::Error::App(human_money_core::error::AppError::MissingLocalSeal)
+            ),
+            "Expected MissingLocalSeal when seal.enc is deleted, got: {:?}",
+            login_err
+        );
 
         let storage = human_money_core::storage::FileStorage::new(&wallet_path);
         let auth = human_money_core::storage::AuthMethod::Password(PASSWORD);
@@ -215,7 +213,8 @@ mod tests {
 
     #[test]
     fn test_operations_on_empty_wallet_do_not_panic() {
-        // GIVEN: A brand new, empty wallet.
+        // Invariant: Maintenance operations on an empty wallet succeed deterministically with
+        // zero spurious removals or queued entries, and logout releases .wallet.lock.
         let dir = tempdir().unwrap();
         let (mut service, profile) = test_utils::setup_service_with_profile(
             dir.path(),
@@ -223,15 +222,8 @@ mod tests {
             "EmptyWalletTest",
             PASSWORD,
         );
-        // Clean up any existing lock file
         let wallet_path = dir.path().join(&profile.folder_name);
         let lock_file = wallet_path.join(".wallet.lock");
-        if lock_file.exists() {
-            std::fs::remove_file(&lock_file).unwrap();
-        }
-        service
-            .login(&profile.folder_name, PASSWORD, false, "test-id".to_string())
-            .unwrap();
 
         assert!(
             service
@@ -251,8 +243,6 @@ mod tests {
         assert_eq!(cleanup_report.expired_fingerprints_removed, 0);
         assert_eq!(cleanup_report.limit_based_fingerprints_removed, 0);
 
-        // Calling rebuild_derived_stores is part of `login` and was already tested implicitly.
-        // An explicit call confirms that it is also safe during ongoing operation.
         service
             .get_unlocked_mut_for_test()
             .0
@@ -265,28 +255,30 @@ mod tests {
         assert!(final_wallet.own_fingerprints.history.is_empty());
 
         service.logout();
+        assert!(!lock_file.exists(), "logout() must release .wallet.lock");
     }
 
     #[test]
     fn test_security_trap_detects_bad_instance_id_storage() {
+        // Invariant: AppService::create_profile must fail closed with AppError::SecurityViolation
+        // if an insecure `instance_id` file exists in the parent directory or base_storage_path,
+        // and succeed once no trap file is present.
         use human_money_core::app_service::AppService;
         use tempfile::tempdir;
 
         let dir = tempdir().unwrap();
         let tauri_app_dir = dir.path();
-
-        // We simulate that the Core works in a "wallets" subfolder
         let base_storage_path = tauri_app_dir.join("wallets");
+        let mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
-        // The careless app developer writes the file to the Tauri app folder (one level above)
-        std::fs::write(tauri_app_dir.join("instance_id"), "dummy-device-123").unwrap();
+        // 1. Parent directory trap (typical Tauri/Electron AppData folder)
+        let parent_trap = tauri_app_dir.join("instance_id");
+        std::fs::write(&parent_trap, "dummy-device-123").unwrap();
 
         let mut service = AppService::new(&base_storage_path).unwrap();
-
-        // Attempting to create a profile should immediately trigger the trap!
-        let result = service.create_profile(
+        let parent_res = service.create_profile(
             "Trap Test",
-            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+            mnemonic,
             None,
             None,
             "password",
@@ -294,14 +286,57 @@ mod tests {
             "dummy-device-123".to_string(),
             true,
         );
-
-        assert!(result.is_err(), "Die Falle hat nicht zugeschnappt!");
         assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .contains("CRITICAL SECURITY VIOLATION"),
-            "Falsche Fehlermeldung!"
+            matches!(
+                parent_res,
+                Err(human_money_core::Error::App(
+                    human_money_core::error::AppError::SecurityViolation { ref reason }
+                )) if reason.contains("CRITICAL SECURITY VIOLATION")
+            ),
+            "Expected SecurityViolation for parent instance_id trap, got: {:?}",
+            parent_res
         );
+
+        // 2. base_storage_path trap
+        std::fs::remove_file(&parent_trap).unwrap();
+        std::fs::create_dir_all(&base_storage_path).unwrap();
+        let base_trap = base_storage_path.join("instance_id");
+        std::fs::write(&base_trap, "dummy-device-123").unwrap();
+
+        let base_res = service.create_profile(
+            "Trap Test",
+            mnemonic,
+            None,
+            None,
+            "password",
+            human_money_core::services::mnemonic::MnemonicLanguage::English,
+            "dummy-device-123".to_string(),
+            true,
+        );
+        assert!(
+            matches!(
+                base_res,
+                Err(human_money_core::Error::App(
+                    human_money_core::error::AppError::SecurityViolation { ref reason }
+                )) if reason.contains("CRITICAL SECURITY VIOLATION")
+            ),
+            "Expected SecurityViolation for base_storage_path instance_id trap, got: {:?}",
+            base_res
+        );
+
+        // 3. Positive baseline: once trap files are removed, profile creation succeeds
+        std::fs::remove_file(&base_trap).unwrap();
+        service
+            .create_profile(
+                "Trap Test",
+                mnemonic,
+                None,
+                None,
+                "password",
+                human_money_core::services::mnemonic::MnemonicLanguage::English,
+                "dummy-device-123".to_string(),
+                true,
+            )
+            .expect("Positive baseline: create_profile must succeed without insecure instance_id file");
     }
 }
