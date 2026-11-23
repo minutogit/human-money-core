@@ -316,9 +316,12 @@
 #[cfg(test)]
 mod security_audit_module_01 {
     use curve25519_dalek::constants::ED25519_BASEPOINT_POINT;
-    use curve25519_dalek::edwards::EdwardsPoint;
+    use curve25519_dalek::edwards::{CompressedEdwardsY, EdwardsPoint};
+    use curve25519_dalek::scalar::Scalar;
     use ed25519_dalek::SigningKey;
     use human_money_core::NewVoucherData;
+    use human_money_core::VoucherCoreError;
+    use human_money_core::error::{ValidationError, WalletError};
     use human_money_core::models::conflict::{ProofOfDoubleSpend, TransactionFingerprint};
     use human_money_core::models::profile::PublicProfile;
     use human_money_core::models::voucher::{TrapData, ValueDefinition};
@@ -622,10 +625,13 @@ mod security_audit_module_01 {
 
         // SECURE INVARIANT: non-canonical response encodings must be rejected
         // during extraction (strict canonical parsing before any algebra).
+        let res = trap_manager::extract_sst_identity(&ds_tag, &eph_bytes, &fp_a, &malleated_fp);
         assert!(
-            trap_manager::extract_sst_identity(&ds_tag, &eph_bytes, &fp_a, &malleated_fp).is_err(),
-            "AUDIT-01-F02: SST extraction must reject non-canonical scalar \
-             encodings of the shard response"
+            matches!(
+                res,
+                Err(VoucherCoreError::Crypto(ref m)) if m.contains("Non-canonical scalar encoding")
+            ),
+            "AUDIT-01-F02: expected Non-canonical scalar encoding error, got {res:?}"
         );
     }
 
@@ -769,9 +775,14 @@ mod security_audit_module_01 {
             wallet
                 .import_proof(valid_eph_proof)
                 .expect("control: signed ephemeral offender proof stays importable");
+            let anon_res = wallet.import_proof(unauthenticated_anon);
             assert!(
-                wallet.import_proof(unauthenticated_anon).is_err(),
-                "unauthenticated anonymous offender claims must fail closed"
+                matches!(
+                    anon_res,
+                    Err(VoucherCoreError::Wallet(WalletError::InvariantViolation { ref message }))
+                        if message.contains("canonical did:key or ephemeral:")
+                ),
+                "unauthenticated anonymous offender claims must fail closed, got {anon_res:?}"
             );
         }
 
@@ -784,9 +795,12 @@ mod security_audit_module_01 {
         let (wallet, _) = victim.get_unlocked_mut_for_test();
         let result = wallet.import_proof(forged_claim);
         assert!(
-            result.is_err(),
-            "AUDIT-01-F05: imported proofs claiming a did:key offender MUST \
-             verify the attribution against stored trap proofs"
+            matches!(
+                result,
+                Err(VoucherCoreError::Wallet(WalletError::InvariantViolation { ref message }))
+                    if message.contains("did:key offender claim failed trap-proof verification")
+            ),
+            "AUDIT-01-F05: expected did:key offender verification failure, got {result:?}"
         );
     }
 
@@ -796,23 +810,20 @@ mod security_audit_module_01 {
 
     #[test]
     fn f06_placeholder_t_type_must_not_weaken_shard_count() {
-        let sk = fresh_key();
-        let expected_x = identity_point_of(&sk);
-        let prev_hash_b58 = random_b58_32();
-        let eph_b58 =
-            bs58::encode(human_money_core::test_utils::bound_test_point(&sk)).into_string();
-        let ds_tag = ds_tag_of(&prev_hash_b58, &eph_b58);
-        let eph_bytes: [u8; 32] = human_money_core::test_utils::bound_test_point(&sk);
+        let dir = tempdir().unwrap();
+        let (mut victim, _) =
+            setup_service_with_profile(dir.path(), &ACTORS.charlie, "V6", PASSWORD);
+        let reporter = ACTORS.hacker.identity.clone();
 
-        // Two REAL forks sharing one input anchor.
-        let t_id_a = random_b58_32();
-        let t_id_b = random_b58_32();
-        let (trap_a, _) =
-            trap_manager::generate_sst_trap(&sk, &ds_tag, &eph_bytes, &t_id_a, "", &[0u8; 32])
+        let offender_sk = fresh_key();
+        let offender_did =
+            human_money_core::services::crypto::create_user_id(&offender_sk.verifying_key(), None)
                 .unwrap();
-        let (trap_b, _) =
-            trap_manager::generate_sst_trap(&sk, &ds_tag, &eph_bytes, &t_id_b, "", &[0u8; 32])
-                .unwrap();
+        let prev_hash_b58 = random_b58_32();
+        let eph_b58 = bs58::encode(human_money_core::test_utils::bound_test_point(&offender_sk))
+            .into_string();
+        let (trap_a, t_id_a, trap_b, t_id_b, _ds_tag) =
+            build_honest_sst_forks(&offender_sk, &prev_hash_b58, &eph_b58);
 
         let make_tx = |t_type: &str, t_id: String, trap: Option<TrapData>| {
             let mut tx = human_money_core::models::voucher::Transaction::default();
@@ -822,38 +833,72 @@ mod security_audit_module_01 {
             tx.sender_ephemeral_pub = Some(eph_b58.clone());
             tx.t_time = "2026-08-24T12:00:00Z".to_string();
             tx.amount = "10.00".to_string();
+            tx.recipient_id = "did:key:zSomeRecipient".to_string();
             tx.trap_data = trap;
             tx
         };
 
-        // Fork 1: REAL shard but attacker-chosen transaction type string.
-        let tx1 = make_tx("gossip_soft_placeholder", t_id_a.clone(), Some(trap_a));
-        // Fork 2: REAL shard with an ordinary (empty) type.
-        let tx2 = make_tx("", t_id_b.clone(), Some(trap_b));
-        // Fork 3: genuine synthetic placeholder (no trap data).
-        let tx3 = make_tx("soft_placeholder", random_b58_32(), None);
+        // Fork 1 carries attacker-chosen placeholder t_type WITH genuine trap_data.
+        // Fork 2 is a normal transfer carrying genuine trap_data.
+        let mut conflicting = vec![
+            make_tx("gossip_soft_placeholder", t_id_a, Some(trap_a)),
+            make_tx("transfer", t_id_b, Some(trap_b)),
+        ];
+        let proof_id = derive_proof_id(&offender_did, &prev_hash_b58).unwrap();
+        let sig = sign_ed25519(&reporter.signing_key, proof_id.as_bytes());
+        let mut proof = ProofOfDoubleSpend {
+            fingerprints: human_money_core::test_utils::sign_proof_fingerprints(
+                &mut conflicting,
+                &human_money_core::test_utils::bound_test_key(&offender_sk),
+            ),
+            victim_witnesses: Vec::new(),
+            proof_id,
+            offender_id: offender_did.clone(),
+            suspected_identity: None,
+            fork_point_prev_hash: prev_hash_b58,
+            conflicting_transactions: conflicting,
+            deletable_at: "2099-01-01T00:00:00Z".to_string(),
+            reporter_id: reporter.user_id.clone(),
+            report_timestamp: chrono::Utc::now().to_rfc3339(),
+            reporter_signature: bs58::encode(sig.to_bytes()).into_string(),
+            affected_voucher_name: None,
+            voucher_standard_uuid: None,
+            resolutions: None,
+            non_redeemable_test_voucher: false,
+        };
+        let owner = human_money_core::UserIdentity {
+            signing_key: offender_sk.clone(),
+            public_key: offender_sk.verifying_key(),
+            user_id: offender_did.clone(),
+            mnemonic_entropy: None,
+            mnemonic_language: None,
+            has_bip39_passphrase: false,
+        };
+        human_money_core::test_utils::disclose_proof_receipt(&mut proof, &owner, &[0; 32], 0);
 
-        let transactions = [tx1, tx2, tx3];
+        // SECURE INVARIANT: production proof import accepts the placeholder-typed
+        // transaction carrying real trap_data and persists the did:key offender attribution.
+        let (wallet, _) = victim.get_unlocked_mut_for_test();
+        wallet
+            .import_proof(proof.clone())
+            .expect("AUDIT-01-F06: placeholder-typed real shard must still verify and import");
+        let conflicts = wallet.list_conflicts();
+        assert_eq!(conflicts.len(), 1);
+        assert_eq!(conflicts[0].offender_id, offender_did);
 
-        // SECURE INVARIANT: structural filtering by `trap_data.is_some()` keeps
-        // both REAL shards regardless of their `t_type` strings (so
-        // `"gossip_soft_placeholder"` is NOT skipped), and extracts the true key.
-        let shard_fps: Vec<TransactionFingerprint> = transactions
-            .iter()
-            .filter_map(|tx| {
-                tx.trap_data
-                    .as_ref()
-                    .map(|trap| shard_fp(&ds_tag, &tx.t_id, trap))
-            })
-            .collect();
-        assert_eq!(shard_fps.len(), 2);
-        assert_eq!(
-            trap_manager::extract_sst_identity(&ds_tag, &eph_bytes, &shard_fps[0], &shard_fps[1])
-                .expect(
-                    "AUDIT-01-F06: attacker-controlled t_type strings must not reduce \
-                     the count of verified trap shards below the attribution threshold"
-                ),
-            expected_x
+        // Negative control: genuine placeholder without trap_data fails structure check.
+        let mut missing_trap_proof = proof;
+        missing_trap_proof.conflicting_transactions[0].trap_data = None;
+        let err = human_money_core::services::conflict_manager::verify_proof_structure(
+            &missing_trap_proof,
+        );
+        assert!(
+            matches!(
+                err,
+                Err(VoucherCoreError::ProofImport(ref m))
+                    if m.contains("gossip soft placeholder missing trap_data")
+            ),
+            "expected ProofImport missing trap_data error, got {err:?}"
         );
     }
 
@@ -862,23 +907,15 @@ mod security_audit_module_01 {
     // arbitrary-shard framing MUST be rejected
     //==========================================================================
 
-    #[test]
-    fn f07_trap_anchoring_framing_arbitrary_slope_must_be_rejected() {
-        let dir = tempdir().unwrap();
-        let (mut victim, _) =
-            setup_service_with_profile(dir.path(), &ACTORS.charlie, "V9", PASSWORD);
-        let reporter = ACTORS.hacker.identity.clone();
-
-        // ------------------------------------------------------------------
-        // Positive control: a genuine SST double spend bound to the reporter's
-        // OWN key must stay importable with a did:key attribution claim.
-        // ------------------------------------------------------------------
+    fn build_honest_did_proof_for_control(
+        reporter: &human_money_core::UserIdentity,
+    ) -> ProofOfDoubleSpend {
         let attacker_sk = reporter.signing_key.clone();
         let attacker_point = identity_point_of(&attacker_sk);
         let ctrl_prev = random_b58_32();
         let ctrl_eph = bs58::encode(human_money_core::test_utils::bound_test_point(&attacker_sk))
             .into_string();
-        let (ctrl_trap_a, ctrl_t_id_a, ctrl_trap_b, ctrl_t_id_b, _ctrl_ds_tag) =
+        let (ctrl_trap_a, ctrl_t_id_a, ctrl_trap_b, ctrl_t_id_b, _) =
             build_honest_sst_forks(&attacker_sk, &ctrl_prev, &ctrl_eph);
 
         let make_ctrl_tx = |t_id: String, trap: TrapData| {
@@ -894,35 +931,26 @@ mod security_audit_module_01 {
             make_ctrl_tx(ctrl_t_id_a, ctrl_trap_a),
             make_ctrl_tx(ctrl_t_id_b, ctrl_trap_b),
         ];
-
-        // Sanity: the honest shards reconstruct exactly the reporter identity.
-        {
-            let eph_ctrl: [u8; 32] = bs58::decode(&ctrl_eph)
-                .into_vec()
-                .unwrap()
-                .try_into()
-                .unwrap();
-            let fp_ctrl_a = shard_fp(
-                &ctrl_txs[0].trap_data.as_ref().unwrap().ds_tag,
-                &ctrl_txs[0].t_id,
-                ctrl_txs[0].trap_data.as_ref().unwrap(),
-            );
-            let fp_ctrl_b = shard_fp(
-                &ctrl_txs[1].trap_data.as_ref().unwrap().ds_tag,
-                &ctrl_txs[1].t_id,
-                ctrl_txs[1].trap_data.as_ref().unwrap(),
-            );
-            assert_eq!(
-                trap_manager::extract_sst_identity(
-                    &fp_ctrl_a.ds_tag,
-                    &eph_ctrl,
-                    &fp_ctrl_a,
-                    &fp_ctrl_b,
-                )
+        let eph_ctrl: [u8; 32] = bs58::decode(&ctrl_eph)
+            .into_vec()
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let fp_ctrl_a = shard_fp(
+            &ctrl_txs[0].trap_data.as_ref().unwrap().ds_tag,
+            &ctrl_txs[0].t_id,
+            ctrl_txs[0].trap_data.as_ref().unwrap(),
+        );
+        let fp_ctrl_b = shard_fp(
+            &ctrl_txs[1].trap_data.as_ref().unwrap().ds_tag,
+            &ctrl_txs[1].t_id,
+            ctrl_txs[1].trap_data.as_ref().unwrap(),
+        );
+        assert_eq!(
+            trap_manager::extract_sst_identity(&fp_ctrl_a.ds_tag, &eph_ctrl, &fp_ctrl_a, &fp_ctrl_b)
                 .expect("control precondition: honestly bound SST shards must reconstruct"),
-                attacker_point
-            );
-        }
+            attacker_point
+        );
 
         let ctrl_offender = reporter.user_id.clone();
         let ctrl_proof_id = derive_proof_id(&ctrl_offender, &ctrl_prev).unwrap();
@@ -949,10 +977,22 @@ mod security_audit_module_01 {
         };
         human_money_core::test_utils::disclose_proof_receipt(
             &mut honest_proof,
-            &reporter,
+            reporter,
             &[0; 32],
             0,
         );
+        honest_proof
+    }
+
+    #[test]
+    fn f07_trap_anchoring_framing_arbitrary_slope_must_be_rejected() {
+        let dir = tempdir().unwrap();
+        let (mut victim, _) =
+            setup_service_with_profile(dir.path(), &ACTORS.charlie, "V9", PASSWORD);
+        let reporter = ACTORS.hacker.identity.clone();
+
+        // Positive control: genuine SST double spend bound to reporter stays importable.
+        let honest_proof = build_honest_did_proof_for_control(&reporter);
         {
             let (wallet, _) = victim.get_unlocked_mut_for_test();
             wallet
@@ -960,39 +1000,37 @@ mod security_audit_module_01 {
                 .expect("control: genuinely bound did:key attribution stays importable");
         }
 
-        // ------------------------------------------------------------------
-        // Attack: anchor two synthetic forks at the INNOCENT victim's
-        // identity. Under V2 the attacker knew an arbitrary slope `m'` and
-        // produced cryptographically genuine proofs against the victim point.
-        // Under V3 SST the attacker can only fabricate ARBITRARY shard bytes:
-        // reconstruction yields some pseudorandom point that the attacker
-        // CANNOT steer to the chosen victim key — steering would constitute
-        // an EUF-CMA forgery against Schnorr/Ed25519.
-        // ------------------------------------------------------------------
+        // Attack: anchor two synthetic forks with valid prime-order shards at innocent victim.
         let framed_did = ACTORS.charlie.identity.user_id.clone();
-        let victim_point = identity_point_of(&ACTORS.charlie.identity.signing_key);
         let atk_prev = random_b58_32();
-        let atk_eph = random_b58_32();
+        let atk_eph_seed = fresh_key();
+        let atk_eph_sk = human_money_core::test_utils::bound_test_key(&atk_eph_seed);
+        let atk_eph = bs58::encode(atk_eph_sk.verifying_key().to_bytes()).into_string();
         let atk_ds_tag = ds_tag_of(&atk_prev, &atk_eph);
 
-        // Fabricated shards: attacker-chosen compressed points / scalars (the
-        // closest V3 analogue of the V2 arbitrary-slope anchoring attack).
-        let forge_shard = || {
-            let mut r = [0u8; 32];
-            rand::thread_rng().fill_bytes(&mut r);
-            let mut s = [0u8; 32];
-            rand::thread_rng().fill_bytes(&mut s);
-            (bs58::encode(r).into_string(), bs58::encode(s).into_string())
-        };
-        let (r1, s1) = forge_shard();
-        let (r2, s2) = forge_shard();
+        let r1 = (Scalar::from(13u64) * ED25519_BASEPOINT_POINT)
+            .compress()
+            .to_bytes();
+        let s1 = Scalar::from(17u64).to_bytes();
+        let r2 = (Scalar::from(19u64) * ED25519_BASEPOINT_POINT)
+            .compress()
+            .to_bytes();
+        let s2 = Scalar::from(23u64).to_bytes();
 
-        let attack_txs = vec![
-            ("5.00", random_b58_32(), r1, s1),
-            ("7.00", random_b58_32(), r2, s2),
+        let mut attack_txs = vec![
+            (
+                random_b58_32(),
+                bs58::encode(r1).into_string(),
+                bs58::encode(s1).into_string(),
+            ),
+            (
+                random_b58_32(),
+                bs58::encode(r2).into_string(),
+                bs58::encode(s2).into_string(),
+            ),
         ]
         .into_iter()
-        .map(|(_amount, t_id, trap_r, trap_s)| {
+        .map(|(t_id, trap_r, trap_s)| {
             let mut tx = human_money_core::models::voucher::Transaction::default();
             tx.t_id = t_id;
             tx.prev_hash = atk_prev.clone();
@@ -1007,38 +1045,38 @@ mod security_audit_module_01 {
         })
         .collect::<Vec<_>>();
 
-        // EXPLOIT MATH SANITY (inverted vs. V2): the fabricated shards do NOT
-        // extract to the framed party's identity point. Whatever they
-        // reconstruct to, it is never the CHOSEN victim key.
-        {
-            let eph_bytes: [u8; 32] = bs58::decode(&atk_eph)
-                .into_vec()
-                .unwrap()
-                .try_into()
-                .unwrap();
-            let fp1 = shard_fp(
-                &atk_ds_tag,
-                &attack_txs[0].t_id,
-                attack_txs[0].trap_data.as_ref().unwrap(),
-            );
-            let fp2 = shard_fp(
-                &atk_ds_tag,
-                &attack_txs[1].t_id,
-                attack_txs[1].trap_data.as_ref().unwrap(),
-            );
-            if let Ok(x) = trap_manager::extract_sst_identity(&atk_ds_tag, &eph_bytes, &fp1, &fp2) {
-                assert_ne!(
-                    x, victim_point,
-                    "SST soundness: fabricated shards must not extract to the \
-                     chosen victim key"
-                );
-            }
-        }
+        let eph_bytes: [u8; 32] = bs58::decode(&atk_eph)
+            .into_vec()
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let fp1 = shard_fp(
+            &atk_ds_tag,
+            &attack_txs[0].t_id,
+            attack_txs[0].trap_data.as_ref().unwrap(),
+        );
+        let fp2 = shard_fp(
+            &atk_ds_tag,
+            &attack_txs[1].t_id,
+            attack_txs[1].trap_data.as_ref().unwrap(),
+        );
+        let extract_res = trap_manager::extract_sst_identity(&atk_ds_tag, &eph_bytes, &fp1, &fp2);
+        assert!(
+            matches!(
+                extract_res,
+                Err(VoucherCoreError::Crypto(ref m))
+                    if m.contains("reconstructed signature masks do not match")
+            ),
+            "fabricated valid shards must fail mask verification deterministically, got {extract_res:?}"
+        );
 
         let forged_proof_id = derive_proof_id(&framed_did, &atk_prev).unwrap();
         let forged_signature = sign_ed25519(&reporter.signing_key, forged_proof_id.as_bytes());
         let forged_framing = ProofOfDoubleSpend {
-            fingerprints: Vec::new(),
+            fingerprints: human_money_core::test_utils::sign_proof_fingerprints(
+                &mut attack_txs,
+                &atk_eph_sk,
+            ),
             victim_witnesses: Vec::new(),
             proof_id: forged_proof_id,
             offender_id: framed_did,
@@ -1055,16 +1093,15 @@ mod security_audit_module_01 {
             non_redeemable_test_voucher: false,
         };
 
-        // SECURE INVARIANT (Soll-Verhalten): a did:key attribution claim whose
-        // shards do NOT reconstruct a valid Schnorr signature under the
-        // claimed key MUST be rejected at the import boundary.
         let (wallet, _) = victim.get_unlocked_mut_for_test();
         let result = wallet.import_proof(forged_framing);
         assert!(
-            result.is_err(),
-            "AUDIT-01-F07: did:key attribution from arbitrary fabricated \
-             shards MUST be rejected (steering them to a chosen identity \
-             would constitute an EUF-CMA forgery)"
+            matches!(
+                result,
+                Err(VoucherCoreError::Wallet(WalletError::InvariantViolation { ref message }))
+                    if message.contains("did:key offender claim failed trap-proof verification")
+            ),
+            "AUDIT-01-F07: expected did:key offender trap-proof verification failure, got {result:?}"
         );
     }
 
@@ -1208,8 +1245,9 @@ mod security_audit_module_01 {
     fn f09_extract_identity_rejects_identical_shards() {
         let sk = fresh_key();
         let prev_hash_b58 = random_b58_32();
-        let eph_b58 = random_b58_32();
-        let (trap_a, t_id_a, _trap_b, _t_id_b, ds_tag) =
+        let eph_b58 =
+            bs58::encode(human_money_core::test_utils::bound_test_point(&sk)).into_string();
+        let (trap_a, t_id_a, trap_b, t_id_b, ds_tag) =
             build_honest_sst_forks(&sk, &prev_hash_b58, &eph_b58);
         let eph_bytes: [u8; 32] = bs58::decode(&eph_b58)
             .into_vec()
@@ -1217,18 +1255,25 @@ mod security_audit_module_01 {
             .try_into()
             .unwrap();
 
-        // Two DISTINCT t_ids (=> distinct canonical tau scalars!), but
-        // byte-identical shard data: no genuine fork information exists.
         let fp1 = shard_fp(&ds_tag, &t_id_a, &trap_a);
+        let fp_b = shard_fp(&ds_tag, &t_id_b, &trap_b);
+        assert_eq!(
+            trap_manager::extract_sst_identity(&ds_tag, &eph_bytes, &fp1, &fp_b)
+                .expect("baseline honest colliding shards must extract"),
+            identity_point_of(&sk)
+        );
+
+        // Two DISTINCT t_ids, but byte-identical shard data: no genuine fork information exists.
         let fp2 = shard_fp(&ds_tag, &random_b58_32(), &trap_a);
         assert_ne!(fp1.t_id, fp2.t_id);
 
-        // SECURE INVARIANT (Soll-Verhalten): degenerate fork data must be
-        // rejected with a hard error — never yield Ok(attacker-chosen data).
+        let res = trap_manager::extract_sst_identity(&ds_tag, &eph_bytes, &fp1, &fp2);
         assert!(
-            trap_manager::extract_sst_identity(&ds_tag, &eph_bytes, &fp1, &fp2).is_err(),
-            "AUDIT-01-F09: identical trap shards must be rejected as a \
-             degenerate fork instead of yielding attacker-chosen output"
+            matches!(
+                res,
+                Err(VoucherCoreError::Crypto(ref m)) if m.contains("identical trap shards")
+            ),
+            "AUDIT-01-F09: expected identical trap shards rejection, got {res:?}"
         );
     }
 
@@ -1295,15 +1340,26 @@ mod security_audit_module_01 {
                 derive_proof_id(&ws_proof.offender_id, &ws_proof.fork_point_prev_hash).unwrap();
             let sig = sign_ed25519(&reporter.signing_key, ws_proof.proof_id.as_bytes());
             ws_proof.reporter_signature = bs58::encode(sig.to_bytes()).into_string();
+            let ws_res = wallet.import_proof(ws_proof);
             assert!(
-                wallet.import_proof(ws_proof).is_err(),
-                "whitespace-obfuscated ephemeral offender_id must fail closed"
+                matches!(
+                    ws_res,
+                    Err(VoucherCoreError::Wallet(WalletError::InvariantViolation { ref message }))
+                        if message.contains("ephemeral offender_id must not contain whitespace")
+                ),
+                "whitespace-obfuscated ephemeral offender_id must fail closed, got {ws_res:?}"
             );
+            let anon_res = wallet.import_proof(build_structural_proof(
+                "anonymous ".to_string(),
+                &reporter,
+            ));
             assert!(
-                wallet
-                    .import_proof(build_structural_proof("anonymous ".to_string(), &reporter))
-                    .is_err(),
-                "non-canonical anonymous offender_id must fail closed"
+                matches!(
+                    anon_res,
+                    Err(VoucherCoreError::Wallet(WalletError::InvariantViolation { ref message }))
+                        if message.contains("canonical did:key or ephemeral:")
+                ),
+                "non-canonical anonymous offender_id must fail closed, got {anon_res:?}"
             );
         }
     }
@@ -1313,32 +1369,27 @@ mod security_audit_module_01 {
     // quarantine cross-voucher instances nor persist junk soft proofs
     //==========================================================================
 
-    #[test]
-    fn f11_import_bucket_stuffing_must_not_quarantine_cross_voucher_instances() {
-        use human_money_core::services::conflict_manager::verify_fingerprint_signature;
-
-        let dir = tempdir().unwrap();
-        let standard_toml =
-            generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
-        let (standard_def, _) = &*FREETALER_STANDARD;
-        let standards_map = standards_map_for(standard_def, &standard_toml);
-
+    fn setup_two_active_vouchers_for_victim(
+        dir: &tempfile::TempDir,
+        standards_map: &HashMap<String, String>,
+        standard_toml: &str,
+    ) -> (
+        human_money_core::app_service::AppService,
+        human_money_core::app_service::AppService,
+        String,
+    ) {
         let (mut alice, _) = setup_service_with_profile(dir.path(), &ACTORS.alice, "A12", PASSWORD);
         let (mut victim, _) =
             setup_service_with_profile(dir.path(), &ACTORS.charlie, "V12", PASSWORD);
-        let (mut hacker, _) =
-            setup_service_with_profile(dir.path(), &ACTORS.hacker, "H12", PASSWORD);
 
         let id_alice = alice.with_wallet(|w| w.get_user_id().to_string()).unwrap();
         let id_victim = victim.with_wallet(|w| w.get_user_id().to_string()).unwrap();
 
-        // Alice issues two vouchers and transfers BOTH to the victim in one
-        // bundle -> the victim holds two independent ACTIVE voucher instances.
         alice.unlock_session(PASSWORD, 300).unwrap();
         for i in 0..2 {
             alice
                 .create_new_voucher(
-                    &standard_toml,
+                    standard_toml,
                     NewVoucherData {
                         nominal_value: ValueDefinition {
                             amount: "50".to_string(),
@@ -1375,18 +1426,35 @@ mod security_audit_module_01 {
             contact_card_json: None,
         };
         let result = alice
-            .create_transfer_bundle(request, &standards_map, None, Some(PASSWORD))
+            .create_transfer_bundle(request, standards_map, None, Some(PASSWORD))
             .expect("transfer creation failed");
         victim.unlock_session(PASSWORD, 300).unwrap();
         victim
             .receive_bundle(
                 &result.bundle_bytes,
-                &standards_map,
+                standards_map,
                 None,
                 Some(PASSWORD),
                 false,
             )
             .expect("victim must accept the honest transfer");
+        (alice, victim, id_victim)
+    }
+
+    #[test]
+    fn f11_import_bucket_stuffing_must_not_quarantine_cross_voucher_instances() {
+        use human_money_core::services::conflict_manager::verify_fingerprint_signature;
+
+        let dir = tempdir().unwrap();
+        let standard_toml =
+            generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+        let (standard_def, _) = &*FREETALER_STANDARD;
+        let standards_map = standards_map_for(standard_def, &standard_toml);
+
+        let (_alice, mut victim, id_victim) =
+            setup_two_active_vouchers_for_victim(&dir, &standards_map, &standard_toml);
+        let (mut hacker, _) =
+            setup_service_with_profile(dir.path(), &ACTORS.hacker, "H12", PASSWORD);
 
         // Collect the GENUINE spend fingerprints of both received vouchers
         // from the victim's local history (these are exactly what a gossip
@@ -1498,12 +1566,112 @@ mod security_audit_module_01 {
     // must NOT accept poisoned trap shards (R5 fail-closed at handover)
     //==========================================================================
 
-    #[test]
-    fn f12_guardless_transfer_with_poisoned_trap_shards_must_be_rejected() {
-        use human_money_core::models::voucher_standard_definition::PrivacyMode;
+    fn build_guardless_poisoned_public_transfer(
+        alice: &mut human_money_core::app_service::AppService,
+        input_key: &human_money_core::services::crypto::EphemeralKey,
+        id_victim: &str,
+    ) -> Vec<u8> {
         use human_money_core::services::conflict_manager::encrypt_transaction_timestamp;
         use human_money_core::services::crypto::get_hash;
         use human_money_core::services::utils::to_canonical_json;
+
+        let mut poisoned = {
+            let (aw, _) = alice.get_unlocked_mut_for_test();
+            aw.voucher_store
+                .vouchers
+                .values()
+                .find(|i| matches!(i.status, human_money_core::VoucherStatus::Archived))
+                .expect("archived sender copy of the spend")
+                .voucher
+                .clone()
+        };
+
+        let original_ds_tag = poisoned
+            .transactions
+            .last()
+            .unwrap()
+            .trap_data
+            .as_ref()
+            .unwrap()
+            .ds_tag
+            .clone();
+
+        let mut tx = poisoned.transactions.last().unwrap().clone();
+        let dt = chrono::DateTime::parse_from_rfc3339(&tx.t_time).unwrap();
+        tx.t_time = (dt.with_timezone(&chrono::Utc) + chrono::Duration::seconds(1))
+            .to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
+        // Structurally valid prime-order point + canonical scalar so Step 1 passes
+        // and the attack tests the Step 3 R5 TrapWithoutPrivacyGuard gate directly.
+        let valid_r = (Scalar::from(7u64) * ED25519_BASEPOINT_POINT)
+            .compress()
+            .to_bytes();
+        let valid_s = Scalar::from(11u64).to_bytes();
+        tx.trap_data = Some(TrapData {
+            ds_tag: original_ds_tag,
+            trap_r: bs58::encode(valid_r).into_string(),
+            trap_s: bs58::encode(valid_s).into_string(),
+        });
+        tx.privacy_guard = None;
+
+        let mut preimage = tx.clone();
+        preimage.t_id = String::new();
+        preimage.layer2_signature = None;
+        preimage.sender_identity_signature = None;
+        preimage.trap_data = None;
+        preimage.privacy_guard = None;
+        tx.t_id = get_hash(to_canonical_json(&preimage).unwrap());
+
+        let t_id_bytes: [u8; 32] = bs58::decode(&tx.t_id)
+            .into_vec()
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let eph_bytes: [u8; 32] = bs58::decode(tx.sender_ephemeral_pub.as_deref().unwrap())
+            .into_vec()
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let enc_ts = encrypt_transaction_timestamp(&tx).unwrap();
+        let created_at_ms =
+            human_money_core::services::utils::parse_timestamp_ms(&tx.t_time).unwrap();
+        let trap = tx.trap_data.as_ref().unwrap();
+        let l2_voucher_id = extract_layer2_voucher_id(&poisoned).unwrap();
+        let payload_hash = calculate_l2_payload_hash_raw(
+            &l2_voucher_id,
+            &trap.ds_tag,
+            &t_id_bytes,
+            &eph_bytes,
+            &trap.trap_r,
+            &trap.trap_s,
+            enc_ts,
+            created_at_ms,
+            tx.deletable_at.as_deref(),
+            &privacy_guard_commitment(tx.privacy_guard.as_deref()),
+        );
+        let l2_sig = sign_ed25519(input_key, &payload_hash);
+        tx.layer2_signature = Some(bs58::encode(l2_sig.to_bytes()).into_string());
+        let id_sig = sign_ed25519(&ACTORS.alice.identity.signing_key, &t_id_bytes);
+        tx.sender_identity_signature = Some(bs58::encode(id_sig.to_bytes()).into_string());
+        *poisoned.transactions.last_mut().unwrap() = tx;
+
+        let (aw, a_identity) = alice.get_unlocked_mut_for_test();
+        let (attack_bundle, _) = aw
+            .create_and_encrypt_transaction_bundle(
+                a_identity,
+                vec![poisoned],
+                id_victim,
+                None,
+                vec![],
+                vec![],
+                None,
+            )
+            .expect("attacker bundle creation failed");
+        attack_bundle
+    }
+
+    #[test]
+    fn f12_guardless_transfer_with_poisoned_trap_shards_must_be_rejected() {
+        use human_money_core::models::voucher_standard_definition::PrivacyMode;
         use human_money_core::test_utils::create_custom_standard;
 
         // PUBLIC-mode variant of the FreeTaler standard: recipients are plain
@@ -1526,7 +1694,7 @@ mod security_audit_module_01 {
         let id_alice = alice.with_wallet(|w| w.get_user_id().to_string()).unwrap();
         let id_victim = victim.with_wallet(|w| w.get_user_id().to_string()).unwrap();
 
-        // --- Control: honest public-mode transfer is accepted. --------------
+        // Control: honest public-mode transfer is accepted.
         alice.unlock_session(PASSWORD, 300).unwrap();
         alice
             .create_new_voucher(
@@ -1537,7 +1705,7 @@ mod security_audit_module_01 {
                         ..Default::default()
                     },
                     creator_profile: PublicProfile {
-                        id: Some(id_alice.clone()),
+                        id: Some(id_alice),
                         ..Default::default()
                     },
                     validity_duration: Some("P4Y".to_string()),
@@ -1546,8 +1714,6 @@ mod security_audit_module_01 {
                 Some(PASSWORD),
             )
             .expect("voucher creation failed");
-        // Capture the genesis voucher BEFORE spending so the retained input
-        // one-time key can be reconstructed (former-holder attacker class).
         let init_voucher = {
             let (aw, _) = alice.get_unlocked_mut_for_test();
             aw.voucher_store
@@ -1598,118 +1764,20 @@ mod security_audit_module_01 {
             "control precondition"
         );
 
-        // --- Attack: sibling fork with POISONED shards and NO guard. --------
-        // Alice's archived copy holds the sent voucher state (full transfer).
-        let mut poisoned = {
-            let (aw, _) = alice.get_unlocked_mut_for_test();
-            aw.voucher_store
-                .vouchers
-                .values()
-                .find(|i| matches!(i.status, human_money_core::VoucherStatus::Archived))
-                .expect("archived sender copy of the spend")
-                .voucher
-                .clone()
-        };
+        let attack_bundle =
+            build_guardless_poisoned_public_transfer(&mut alice, &input_key, &id_victim);
 
-        let original_ds_tag = poisoned
-            .transactions
-            .last()
-            .unwrap()
-            .trap_data
-            .as_ref()
-            .unwrap()
-            .ds_tag
-            .clone();
-
-        let mut tx = poisoned.transactions.last().unwrap().clone();
-        // Fresh t_time -> fresh canonical t_id (sibling of the honest spend).
-        let dt = chrono::DateTime::parse_from_rfc3339(&tx.t_time).unwrap();
-        tx.t_time = (dt.with_timezone(&chrono::Utc) + chrono::Duration::seconds(1))
-            .to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
-        // Poison: garbage shards under the GENUINE input ds_tag.
-        let mut junk_r = [0u8; 32];
-        rand::thread_rng().fill_bytes(&mut junk_r);
-        let mut junk_s = [0u8; 32];
-        rand::thread_rng().fill_bytes(&mut junk_s);
-        tx.trap_data = Some(TrapData {
-            ds_tag: original_ds_tag,
-            trap_r: bs58::encode(junk_r).into_string(),
-            trap_s: bs58::encode(junk_s).into_string(),
-        });
-        // Strip the privacy guard entirely -> witness never verified.
-        tx.privacy_guard = None;
-
-        // Recompute the canonical t_id (preimage excludes trap/guard/sigs).
-        let mut preimage = tx.clone();
-        preimage.t_id = String::new();
-        preimage.layer2_signature = None;
-        preimage.sender_identity_signature = None;
-        preimage.trap_data = None;
-        preimage.privacy_guard = None;
-        tx.t_id = get_hash(to_canonical_json(&preimage).unwrap());
-
-        // Re-sign the V3 layer2 digest over the POISONED shards with the held
-        // input key (the attacker class legitimately owns this key).
-        let t_id_bytes: [u8; 32] = bs58::decode(&tx.t_id)
-            .into_vec()
-            .unwrap()
-            .try_into()
-            .unwrap();
-        let eph_bytes: [u8; 32] = bs58::decode(tx.sender_ephemeral_pub.as_deref().unwrap())
-            .into_vec()
-            .unwrap()
-            .try_into()
-            .unwrap();
-        let enc_ts = encrypt_transaction_timestamp(&tx).unwrap();
-        let created_at_ms =
-            human_money_core::services::utils::parse_timestamp_ms(&tx.t_time).unwrap();
-        let trap = tx.trap_data.as_ref().unwrap();
-        let l2_voucher_id = extract_layer2_voucher_id(&poisoned).unwrap();
-        let payload_hash = calculate_l2_payload_hash_raw(
-            &l2_voucher_id,
-            &trap.ds_tag,
-            &t_id_bytes,
-            &eph_bytes,
-            &trap.trap_r,
-            &trap.trap_s,
-            enc_ts,
-            created_at_ms,
-            tx.deletable_at.as_deref(),
-            &privacy_guard_commitment(tx.privacy_guard.as_deref()),
-        );
-        let l2_sig = sign_ed25519(&input_key, &payload_hash);
-        tx.layer2_signature = Some(bs58::encode(l2_sig.to_bytes()).into_string());
-        let id_sig = sign_ed25519(&ACTORS.alice.identity.signing_key, &t_id_bytes);
-        tx.sender_identity_signature = Some(bs58::encode(id_sig.to_bytes()).into_string());
-
-        *poisoned.transactions.last_mut().unwrap() = tx;
-
-        // Ship the poisoned payment directly to the victim.
-        let (attack_bundle, _) = {
-            let (aw, a_identity) = alice.get_unlocked_mut_for_test();
-            aw.create_and_encrypt_transaction_bundle(
-                a_identity,
-                vec![poisoned],
-                &id_victim,
-                None,
-                vec![],
-                vec![],
-                None,
-            )
-            .expect("attacker bundle creation failed")
-        };
-
-        // SECURE INVARIANT (Soll-Verhalten): a transaction carrying trap
-        // shards MUST present a verifying private SST witness at handover —
-        // guard-less poison must be rejected fail-closed.
         victim.unlock_session(PASSWORD, 300).unwrap();
         let result =
             victim.receive_bundle(&attack_bundle, &standards_map, None, Some(PASSWORD), false);
         assert!(
-            result.is_err(),
-            "AUDIT-01-F12: guard-less transfers carrying unverified trap \
-             shards MUST be rejected at L1 handover (R5); unverified acceptance \
-             lets offenders blind the SST autonomously"
+            matches!(
+                result,
+                Err(VoucherCoreError::Validation(
+                    ValidationError::TrapWithoutPrivacyGuard
+                ))
+            ),
+            "AUDIT-01-F12: expected ValidationError::TrapWithoutPrivacyGuard, got {result:?}"
         );
     }
 
@@ -1904,28 +1972,8 @@ mod security_audit_module_01 {
     fn guard_extract_identity_rejects_identical_tau() {
         let sk = fresh_key();
         let prev_hash_b58 = random_b58_32();
-        let eph_b58 = random_b58_32();
-        let (trap_a, t_id_a, _trap_b, _t_id_b, ds_tag) =
-            build_honest_sst_forks(&sk, &prev_hash_b58, &eph_b58);
-        let eph_bytes: [u8; 32] = bs58::decode(&eph_b58)
-            .into_vec()
-            .unwrap()
-            .try_into()
-            .unwrap();
-
-        // Same t_id twice => identical evaluation points (tau) => no fork.
-        let fp = shard_fp(&ds_tag, &t_id_a, &trap_a);
-        assert!(
-            trap_manager::extract_sst_identity(&ds_tag, &eph_bytes, &fp, &fp).is_err(),
-            "identical tau values must never yield an identity"
-        );
-    }
-
-    #[test]
-    fn guard_extract_identity_rejects_non_canonical_response() {
-        let sk = fresh_key();
-        let prev_hash_b58 = random_b58_32();
-        let eph_b58 = random_b58_32();
+        let eph_b58 =
+            bs58::encode(human_money_core::test_utils::bound_test_point(&sk)).into_string();
         let (trap_a, t_id_a, trap_b, t_id_b, ds_tag) =
             build_honest_sst_forks(&sk, &prev_hash_b58, &eph_b58);
         let eph_bytes: [u8; 32] = bs58::decode(&eph_b58)
@@ -1934,13 +1982,53 @@ mod security_audit_module_01 {
             .try_into()
             .unwrap();
 
+        let fp = shard_fp(&ds_tag, &t_id_a, &trap_a);
+        let fp_b = shard_fp(&ds_tag, &t_id_b, &trap_b);
+        assert_eq!(
+            trap_manager::extract_sst_identity(&ds_tag, &eph_bytes, &fp, &fp_b)
+                .expect("baseline honest fork pair must extract"),
+            identity_point_of(&sk)
+        );
+
+        // Same t_id twice => identical evaluation points (tau) => no fork.
+        let res = trap_manager::extract_sst_identity(&ds_tag, &eph_bytes, &fp, &fp);
+        assert!(
+            matches!(
+                res,
+                Err(VoucherCoreError::Crypto(ref m)) if m.contains("identical tau values")
+            ),
+            "expected identical tau values error, got {res:?}"
+        );
+    }
+
+    #[test]
+    fn guard_extract_identity_rejects_non_canonical_response() {
+        let sk = fresh_key();
+        let prev_hash_b58 = random_b58_32();
+        let eph_b58 =
+            bs58::encode(human_money_core::test_utils::bound_test_point(&sk)).into_string();
+        let (trap_a, t_id_a, trap_b, t_id_b, ds_tag) =
+            build_honest_sst_forks(&sk, &prev_hash_b58, &eph_b58);
+        let eph_bytes: [u8; 32] = bs58::decode(&eph_b58)
+            .into_vec()
+            .unwrap()
+            .try_into()
+            .unwrap();
+
+        let fp1 = shard_fp(&ds_tag, &t_id_a, &trap_a);
+        let fp_b_honest = shard_fp(&ds_tag, &t_id_b, &trap_b);
+        assert_eq!(
+            trap_manager::extract_sst_identity(&ds_tag, &eph_bytes, &fp1, &fp_b_honest)
+                .expect("baseline honest fork pair must extract"),
+            identity_point_of(&sk)
+        );
+
         // s2' = s2 + L: same reduced scalar, non-canonical 32-byte encoding.
         let mut s2_bytes: [u8; 32] = bs58::decode(&trap_b.trap_s).into_vec().unwrap()[..32]
             .try_into()
             .unwrap();
         add_group_order(&mut s2_bytes);
 
-        let fp1 = shard_fp(&ds_tag, &t_id_a, &trap_a);
         let fp2 = TransactionFingerprint {
             ds_tag: ds_tag.clone(),
             t_id: t_id_b,
@@ -1951,9 +2039,11 @@ mod security_audit_module_01 {
 
         let result = trap_manager::extract_sst_identity(&ds_tag, &eph_bytes, &fp1, &fp2);
         assert!(
-            result.is_err(),
-            "non-canonical response encodings (s and s+l) must be rejected \
-             instead of being treated as distinct shard data"
+            matches!(
+                result,
+                Err(VoucherCoreError::Crypto(ref m)) if m.contains("Non-canonical scalar encoding")
+            ),
+            "expected Non-canonical scalar encoding error, got {result:?}"
         );
     }
 
@@ -2504,9 +2594,17 @@ mod security_audit_module_01 {
             ww.proof_store.proofs.values().next().unwrap().proof.clone()
         };
 
+        let (mut importer, _) = setup_service_with_profile(dir.path(), &ACTORS.bob, "I", PASSWORD);
+        importer.unlock_session(PASSWORD, 300).unwrap();
+        importer
+            .import_proof(proof.clone(), Some(PASSWORD))
+            .expect("baseline unmodified ephemeral soft proof must import cleanly");
+
         // An attacker rewrites the attribution onto an innocent did:key and
-        // re-signs the report (they control the reporter anyway).
+        // re-signs the report as a colluding reporter so Gates 1–3 pass and
+        // Gate 3b (SST shard-consistency attribution) must reject it.
         proof.offender_id = ACTORS.alice.identity.user_id.clone();
+        proof.reporter_id = ACTORS.hacker.identity.user_id.clone();
         proof.proof_id = derive_proof_id(&proof.offender_id, &proof.fork_point_prev_hash).unwrap();
         let reporter_sig = sign_ed25519(
             &ACTORS.hacker.identity.signing_key,
@@ -2514,13 +2612,14 @@ mod security_audit_module_01 {
         );
         proof.reporter_signature = bs58::encode(reporter_sig.to_bytes()).into_string();
 
-        let (mut importer, _) = setup_service_with_profile(dir.path(), &ACTORS.bob, "I", PASSWORD);
-        importer.unlock_session(PASSWORD, 300).unwrap();
+        let res = importer.import_proof(proof, Some(PASSWORD));
         assert!(
-            importer.import_proof(proof, Some(PASSWORD)).is_err(),
-            "ANTI-FRAMING FIREWALL (AUDIT-01-F05): a did:key offender claim on \
-             placeholder shards that verify against NO identity MUST fail the \
-             SST shard-consistency attribution gate"
+            matches!(
+                res,
+                Err(VoucherCoreError::Wallet(WalletError::InvariantViolation { ref message }))
+                    if message.contains("did:key offender claim failed trap-proof verification")
+            ),
+            "ANTI-FRAMING FIREWALL (AUDIT-01-F05): expected did:key offender claim rejection, got {res:?}"
         );
     }
 
@@ -2651,7 +2750,14 @@ mod security_audit_module_01 {
         trap_manager::verify_sst_witness(&witness, &shard, &did, &ds_tag, &eph_bytes, &t_id, "")
             .unwrap();
         let lone = shard_fp(&ds_tag, &t_id, &shard);
-        assert!(trap_manager::extract_sst_identity(&ds_tag, &eph_bytes, &lone, &lone).is_err());
+        let lone_res = trap_manager::extract_sst_identity(&ds_tag, &eph_bytes, &lone, &lone);
+        assert!(
+            matches!(
+                lone_res,
+                Err(VoucherCoreError::Crypto(ref m)) if m.contains("identical tau values")
+            ),
+            "expected identical tau values error for lone shard, got {lone_res:?}"
+        );
         let (other, _) =
             trap_manager::generate_sst_trap(&sk, &ds_tag, &eph_bytes, "other", "", &[0u8; 32])
                 .unwrap();
@@ -2659,17 +2765,21 @@ mod security_audit_module_01 {
         let mut false_witness = witness.clone();
         false_witness.k_trap =
             bs58::encode(ED25519_BASEPOINT_POINT.compress().as_bytes()).into_string();
+        let false_res = trap_manager::verify_sst_witness(
+            &false_witness,
+            &shard,
+            &did,
+            &ds_tag,
+            &eph_bytes,
+            &t_id,
+            "",
+        );
         assert!(
-            trap_manager::verify_sst_witness(
-                &false_witness,
-                &shard,
-                &did,
-                &ds_tag,
-                &eph_bytes,
-                &t_id,
-                ""
-            )
-            .is_err()
+            matches!(
+                false_res,
+                Err(VoucherCoreError::Crypto(ref m)) if m.contains("invalid DLEQ proof for K_trap")
+            ),
+            "expected invalid DLEQ proof for K_trap error, got {false_res:?}"
         );
     }
 
@@ -2825,71 +2935,116 @@ mod security_audit_module_01 {
         )
         .expect("honest handover must verify");
 
-        // Garbage trap shard (random bytes instead of the committed point).
+        // Valid curve point != committed trap_r.
         let mut garbage_shard = shard.clone();
-        garbage_shard.trap_r = random_b58_32();
+        garbage_shard.trap_r = bs58::encode(
+            (Scalar::from(9u64) * ED25519_BASEPOINT_POINT)
+                .compress()
+                .to_bytes(),
+        )
+        .into_string();
+        let bad_r_res = trap_manager::verify_sst_witness(
+            &witness,
+            &garbage_shard,
+            &payer_did,
+            &ds_tag,
+            &eph_bytes,
+            &t_id,
+            "",
+        );
         assert!(
-            trap_manager::verify_sst_witness(
-                &witness,
-                &garbage_shard,
-                &payer_did,
-                &ds_tag,
-                &eph_bytes,
-                &t_id,
-                ""
-            )
-            .is_err(),
-            "MUST reject: garbage commitment shard"
+            matches!(
+                bad_r_res,
+                Err(VoucherCoreError::Crypto(ref m)) if m.contains("trap shard does not match witness")
+            ),
+            "MUST reject mismatched trap_r shard, got {bad_r_res:?}"
         );
 
-        // Manipulated response shard.
+        // Canonical tampered response scalar.
         let mut tampered_shard = shard.clone();
-        let mut s = [0u8; 32];
-        s[..31].copy_from_slice(&bs58::decode(&shard.trap_s).into_vec().unwrap()[..31]);
-        s[31] = s[31].wrapping_sub(1);
-        tampered_shard.trap_s = bs58::encode(s).into_string();
+        let s_arr: [u8; 32] = bs58::decode(&shard.trap_s)
+            .into_vec()
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let tampered_s = Scalar::from_canonical_bytes(s_arr).unwrap() + Scalar::ONE;
+        tampered_shard.trap_s = bs58::encode(tampered_s.to_bytes()).into_string();
+        let bad_s_res = trap_manager::verify_sst_witness(
+            &witness,
+            &tampered_shard,
+            &payer_did,
+            &ds_tag,
+            &eph_bytes,
+            &t_id,
+            "",
+        );
         assert!(
-            trap_manager::verify_sst_witness(
-                &witness,
-                &tampered_shard,
-                &payer_did,
-                &ds_tag,
-                &eph_bytes,
-                &t_id,
-                ""
-            )
-            .is_err(),
-            "MUST reject: manipulated response shard"
+            matches!(
+                bad_s_res,
+                Err(VoucherCoreError::Crypto(ref m)) if m.contains("trap shard does not match witness")
+            ),
+            "MUST reject manipulated canonical trap_s shard, got {bad_s_res:?}"
         );
 
-        // Manipulated witness components (each individually fatal).
-        let flip_point_str = |s: &str| {
-            let mut b: [u8; 32] = bs58::decode(s).into_vec().unwrap().try_into().unwrap();
-            b[0] ^= 0x01;
-            bs58::encode(b).into_string()
-        };
-        let mut w_bad_r = witness.clone();
-        w_bad_r.k_trap = flip_point_str(&witness.k_trap);
-        let mut w_bad_mr = witness.clone();
-        w_bad_mr.dleq_c = flip_point_str(&witness.dleq_c);
+        // Manipulated witness components (each individually valid-encoded & fatal).
+        let mut w_bad_k_trap = witness.clone();
+        let k_trap_bytes: [u8; 32] = bs58::decode(&witness.k_trap)
+            .into_vec()
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let bad_k_trap = (CompressedEdwardsY(k_trap_bytes).decompress().unwrap()
+            + ED25519_BASEPOINT_POINT)
+            .compress()
+            .to_bytes();
+        w_bad_k_trap.k_trap = bs58::encode(bad_k_trap).into_string();
+
+        let mut w_bad_dleq_c = witness.clone();
+        let dleq_c_bytes: [u8; 32] = bs58::decode(&witness.dleq_c)
+            .into_vec()
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let bad_dleq_c = Scalar::from_canonical_bytes(dleq_c_bytes).unwrap() + Scalar::ONE;
+        w_bad_dleq_c.dleq_c = bs58::encode(bad_dleq_c.to_bytes()).into_string();
+
         let wrong_payer = ACTORS.alice.identity.user_id.clone();
         let wrong_t_id = random_b58_32();
 
-        for (label, w, p_did, t) in [
-            ("R_sig", w_bad_r, payer_did.clone(), t_id.clone()),
-            ("M_R", w_bad_mr, payer_did.clone(), t_id.clone()),
+        for (label, w, p_did, t, expected_msg) in [
+            (
+                "k_trap",
+                w_bad_k_trap,
+                payer_did.clone(),
+                t_id.clone(),
+                "invalid DLEQ proof for K_trap",
+            ),
+            (
+                "dleq_c",
+                w_bad_dleq_c,
+                payer_did.clone(),
+                t_id.clone(),
+                "invalid DLEQ proof for K_trap",
+            ),
             (
                 "wrong payer DID",
                 witness.clone(),
                 wrong_payer,
                 t_id.clone(),
+                "Spent output is not derived from the declared owner identity",
             ),
-            ("wrong t_id", witness.clone(), payer_did, wrong_t_id),
+            (
+                "wrong t_id",
+                witness.clone(),
+                payer_did,
+                wrong_t_id,
+                "trap shard does not match witness",
+            ),
         ] {
+            let res = trap_manager::verify_sst_witness(&w, &shard, &p_did, &ds_tag, &eph_bytes, &t, "");
             assert!(
-                trap_manager::verify_sst_witness(&w, &shard, &p_did, &ds_tag, &eph_bytes, &t, "")
-                    .is_err(),
-                "MUST reject corrupted witness component: {label}"
+                matches!(res, Err(VoucherCoreError::Crypto(ref m)) if m.contains(expected_msg)),
+                "MUST reject corrupted witness component '{label}' with '{expected_msg}', got {res:?}"
             );
         }
     }
@@ -2912,8 +3067,13 @@ mod security_audit_module_01 {
             trap_manager::generate_sst_trap(&sk, &ds_tag, &eph_bytes, &t_same, "", &[0u8; 32])
                 .unwrap();
         let fp_same = shard_fp(&ds_tag, &t_same, &t1);
+        let g1_res = trap_manager::extract_sst_identity(&ds_tag, &eph_bytes, &fp_same, &fp_same);
         assert!(
-            trap_manager::extract_sst_identity(&ds_tag, &eph_bytes, &fp_same, &fp_same).is_err()
+            matches!(
+                g1_res,
+                Err(VoucherCoreError::Crypto(ref m)) if m.contains("identical tau values")
+            ),
+            "expected identical tau values error, got {g1_res:?}"
         );
 
         // Guard 2: identical shards under distinct t_ids.
@@ -2923,7 +3083,14 @@ mod security_audit_module_01 {
                 .unwrap();
         let fp_i1 = shard_fp(&ds_tag, &t_a, &t2);
         let fp_i2 = shard_fp(&ds_tag, &random_b58_32(), &t2);
-        assert!(trap_manager::extract_sst_identity(&ds_tag, &eph_bytes, &fp_i1, &fp_i2).is_err());
+        let g2_res = trap_manager::extract_sst_identity(&ds_tag, &eph_bytes, &fp_i1, &fp_i2);
+        assert!(
+            matches!(
+                g2_res,
+                Err(VoucherCoreError::Crypto(ref m)) if m.contains("identical trap shards")
+            ),
+            "expected identical trap shards error, got {g2_res:?}"
+        );
 
         // Guard 3: non-canonical response scalars (s >= q encodings).
         let t_b = random_b58_32();
@@ -2946,7 +3113,14 @@ mod security_audit_module_01 {
             trap_s: bs58::encode(s_nc).into_string(),
             ..Default::default()
         };
-        assert!(trap_manager::extract_sst_identity(&ds_tag, &eph_bytes, &fp_nc1, &fp_nc2).is_err());
+        let g3_res = trap_manager::extract_sst_identity(&ds_tag, &eph_bytes, &fp_nc1, &fp_nc2);
+        assert!(
+            matches!(
+                g3_res,
+                Err(VoucherCoreError::Crypto(ref m)) if m.contains("Non-canonical scalar encoding")
+            ),
+            "expected Non-canonical scalar encoding error, got {g3_res:?}"
+        );
 
         // Guard 4: n >= 3 shard set with ONE inconsistent extra member.
         let t_d = random_b58_32();

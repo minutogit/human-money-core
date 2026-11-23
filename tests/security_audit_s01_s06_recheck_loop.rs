@@ -6,11 +6,12 @@
 
 use ed25519_dalek::{Signer, SigningKey};
 use human_money_core::app_service::AppService;
-use human_money_core::error::ValidationError;
+use human_money_core::error::{StandardDefinitionError, ValidationError};
 use human_money_core::models::backup::{BackupProtection, BackupRestoreCredentials};
 use human_money_core::models::conflict::{
     ConflictRole, ProofStoreEntry, TransactionFingerprint, TrustStatus,
 };
+use human_money_core::models::l2_intent::IntentTerminalResolution;
 use human_money_core::models::layer2_api::{
     AnchorManifest, GenesisTicket, LockReceipt, LockReceiptKind, ObservedSlotState,
     QuorumCertificate,
@@ -30,7 +31,7 @@ use human_money_core::services::conflict_manager;
 use human_money_core::services::crypto::{
     create_user_id, decode_bs58_fixed, generate_ed25519_keypair_for_tests,
 };
-use human_money_core::services::dynamic_policy_engine::DynamicPolicyEngine;
+use human_money_core::services::dynamic_policy_engine::{DynamicPolicyEngine, PolicyEngineError};
 use human_money_core::services::l2_causality::create_output_proof;
 use human_money_core::services::l2_gateway;
 use human_money_core::services::trap_manager::{hash_to_scalar, sst_encoded_parts, sst_scalar};
@@ -85,6 +86,22 @@ fn s02_r2_detached_signature_rejects_mixed_case_and_whitespace_roles() {
     let (_pk, sk) = generate_ed25519_keypair_for_tests(None);
     let signer = test_identity(sk, None);
 
+    // Positive baseline: canonical lowercase trimmed role passes sign & validate.
+    let valid_sig = DetachedSignature::Signature(VoucherSignature {
+        voucher_id: "v-1".into(),
+        signature_id: String::new(),
+        signer_id: signer.user_id.clone(),
+        signature: String::new(),
+        role: "guarantor".to_string(),
+        signature_time: "2026-11-22T00:00:00Z".into(),
+        details: None,
+    })
+    .complete_and_sign(&signer, None, "v-1", "init-1")
+    .expect("canonical lowercase role 'guarantor' must sign cleanly");
+    valid_sig
+        .validate("init-1")
+        .expect("canonical lowercase role 'guarantor' must validate cleanly");
+
     for bad_role in [
         "Creator",
         "CREATOR",
@@ -101,57 +118,98 @@ fn s02_r2_detached_signature_rejects_mixed_case_and_whitespace_roles() {
             signature_time: "2026-11-22T00:00:00Z".into(),
             details: None,
         });
+        let sign_res = sig_obj
+            .clone()
+            .complete_and_sign(&signer, None, "v-1", "init-1");
         assert!(
-            sig_obj
-                .clone()
-                .complete_and_sign(&signer, None, "v-1", "init-1")
-                .is_err(),
-            "DetachedSignature::complete_and_sign must reject invalid role {:?}",
-            bad_role
+            matches!(
+                sign_res,
+                Err(VoucherCoreError::MismatchedSignatureData(ref m))
+                    if m.contains("non-'creator' role")
+            ),
+            "DetachedSignature::complete_and_sign must reject invalid role {:?} with MismatchedSignatureData, got {:?}",
+            bad_role,
+            sign_res
         );
+        let val_res = sig_obj.validate("init-1");
         assert!(
-            sig_obj.validate("init-1").is_err(),
-            "DetachedSignature::validate must reject invalid role {:?}",
-            bad_role
+            matches!(
+                val_res,
+                Err(VoucherCoreError::MismatchedSignatureData(ref m))
+                    if m.contains("non-'creator' role")
+            ),
+            "DetachedSignature::validate must reject invalid role {:?} with MismatchedSignatureData, got {:?}",
+            bad_role,
+            val_res
         );
     }
 }
 
 #[test]
 fn s03_r1_cel_budget_blocks_backtick_comment_and_digit_raw_string_bypasses() {
+    DynamicPolicyEngine::validate_cel_syntax("true || ((((true))))")
+        .expect("baseline valid CEL within nesting budget must pass");
+
     // Depth 9 stays safely below parser SIGABRT cliff (>12) while exceeding MAX_RULE_NESTING_DEPTH (8).
     let depth_9 = "(((((((((true)))))))))";
 
     // 1. Backtick identifier containing `//` must not swallow the rest of the line as a comment.
     let backtick_bypass = format!("has(Voucher.`a//`) || {depth_9}");
+    let bt_res = DynamicPolicyEngine::validate_cel_syntax(&backtick_bypass);
     assert!(
-        DynamicPolicyEngine::validate_cel_syntax(&backtick_bypass).is_err(),
-        "Backtick identifier with `//` must not bypass MAX_RULE_NESTING_DEPTH"
+        matches!(
+            bt_res,
+            Err(PolicyEngineError::CompilationError(ref m)) if m.contains("maximum nesting depth")
+        ),
+        "Backtick identifier with `//` must fail with nesting depth CompilationError, got {bt_res:?}"
     );
 
     // 2. Digit immediately before `r'\''` (`1r'\'`) is NUM_INT followed by raw string in CEL.g4.
     let digit_raw_bypass = format!("1r'\\' || {depth_9} || \"'\" == '\"'");
+    let dr_res = DynamicPolicyEngine::validate_cel_syntax(&digit_raw_bypass);
     assert!(
-        DynamicPolicyEngine::validate_cel_syntax(&digit_raw_bypass).is_err(),
-        "Digit-prefixed raw string must not desynchronize quote tracking"
+        matches!(
+            dr_res,
+            Err(PolicyEngineError::CompilationError(ref m)) if m.contains("maximum nesting depth")
+        ),
+        "Digit-prefixed raw string must fail with nesting depth CompilationError, got {dr_res:?}"
     );
 }
 
 #[test]
 fn s03_r2_validate_cel_syntax_enforces_static_ast_checks() {
-    // Unsupported constructs and >64 unbracketed chain must be rejected at syntax-validation time too.
+    DynamicPolicyEngine::validate_cel_syntax("true || (1 + 2 == 3)")
+        .expect("baseline valid CEL expression must pass validate_cel_syntax");
+
+    let bytes_res = DynamicPolicyEngine::validate_cel_syntax("true || b'secret' == b'secret'");
     assert!(
-        DynamicPolicyEngine::validate_cel_syntax("true || b'secret' == b'secret'").is_err(),
-        "Bytes literals inside dead branches must fail validate_cel_syntax"
+        matches!(
+            bytes_res,
+            Err(PolicyEngineError::EvaluationError(ref m))
+                if m.contains("Bytes literals are not supported")
+        ),
+        "Bytes literals inside dead branches must fail with Bytes literals EvaluationError, got {bytes_res:?}"
     );
+
+    let unknown_fn_res = DynamicPolicyEngine::validate_cel_syntax("true || max(1, 2) == 2");
     assert!(
-        DynamicPolicyEngine::validate_cel_syntax("true || max(1, 2) == 2").is_err(),
-        "Unknown CEL functions inside dead branches must fail validate_cel_syntax"
+        matches!(
+            unknown_fn_res,
+            Err(PolicyEngineError::EvaluationError(ref m))
+                if m.contains("unknown or unsupported CEL function: 'max'")
+        ),
+        "Unknown CEL functions inside dead branches must fail EvaluationError, got {unknown_fn_res:?}"
     );
+
     let deep_chain = format!("{}1 == 81", "1 + ".repeat(80));
+    let chain_res = DynamicPolicyEngine::validate_cel_syntax(&deep_chain);
     assert!(
-        DynamicPolicyEngine::validate_cel_syntax(&deep_chain).is_err(),
-        "Unbracketed operator chains exceeding MAX_AST_RECURSION_DEPTH must fail validate_cel_syntax"
+        matches!(
+            chain_res,
+            Err(PolicyEngineError::CompilationError(ref m))
+                if m.contains("maximum operator count")
+        ),
+        "Unbracketed operator chains exceeding MAX_RULE_OPERATOR_TOKENS must fail CompilationError, got {chain_res:?}"
     );
 }
 
@@ -371,6 +429,36 @@ fn setup_anchored_alice(
     (alice, voucher, local_id, manifest, anchor_id, server_keys)
 }
 
+fn make_endorsed_victim_proof_entry(
+    reporter: &UserIdentity,
+    endorser: &UserIdentity,
+    prev_b58: &str,
+    txs: Vec<Transaction>,
+) -> ProofStoreEntry {
+    let mut proof = conflict_manager::create_proof_of_double_spend(
+        "ephemeral:dummy".into(),
+        prev_b58.to_string(),
+        txs,
+        "2099-01-01T00:00:00Z".into(),
+        reporter,
+        false,
+    )
+    .unwrap();
+    let endorsement = conflict_manager::create_and_sign_resolution_endorsement(
+        &proof.proof_id,
+        endorser,
+        Some("foreign note".into()),
+    )
+    .unwrap();
+    proof.resolutions = Some(vec![endorsement]);
+    ProofStoreEntry {
+        proof,
+        local_override: false,
+        local_note: None,
+        conflict_role: ConflictRole::Victim,
+    }
+}
+
 #[test]
 fn s01_r1_assert_no_upstream_conflict_ignores_foreign_endorsements_and_checks_ds_tag() {
     let alice = &ACTORS.alice;
@@ -415,104 +503,289 @@ fn s01_r1_assert_no_upstream_conflict_ignores_foreign_endorsements_and_checks_ds
         ..Default::default()
     });
 
-    // Build Victim proof referencing a sibling tx ID on the same `ds_tag` (and a third-party endorsement).
-    let sibling_a = Transaction {
-        t_id: "tx-sibling-a".into(),
-        prev_hash: prev_b58.clone(),
-        t_type: "transfer".into(),
-        trap_data: Some(TrapData {
-            ds_tag: "ds-tag-shared".into(),
-            trap_r: "r2".into(),
-            trap_s: "s2".into(),
-        }),
-        ..Default::default()
-    };
-    let sibling_b = Transaction {
-        t_id: "tx-sibling-b".into(),
-        prev_hash: prev_b58.clone(),
-        t_type: "transfer".into(),
-        trap_data: Some(TrapData {
-            ds_tag: "ds-tag-shared".into(),
-            trap_r: "r3".into(),
-            trap_s: "s3".into(),
-        }),
-        ..Default::default()
-    };
-    let mut proof = conflict_manager::create_proof_of_double_spend(
-        "ephemeral:dummy".into(),
-        prev_b58.clone(),
-        vec![sibling_a, sibling_b],
-        "2099-01-01T00:00:00Z".into(),
-        &alice.identity,
-        false,
-    )
-    .unwrap();
-    let third_party_endorsement = conflict_manager::create_and_sign_resolution_endorsement(
-        &proof.proof_id,
-        &bob.identity,
-        Some("foreign note".into()),
-    )
-    .unwrap();
-    proof.resolutions = Some(vec![third_party_endorsement.clone()]);
+    // Positive baseline: no blocking Victim proof -> assert_no_upstream_conflict passes.
+    wallet
+        .assert_no_upstream_conflict(&voucher)
+        .expect("baseline without blocking Victim proof must pass");
 
     // 1. Even with t_id direct match + foreign ResolutionEndorsement, local_override == false MUST block.
-    let mut direct_tx_proof = conflict_manager::create_proof_of_double_spend(
-        "ephemeral:dummy".into(),
-        prev_b58,
+    let direct_entry = make_endorsed_victim_proof_entry(
+        &alice.identity,
+        &bob.identity,
+        &prev_b58,
         vec![
             Transaction {
                 t_id: "tx-local-spend".into(),
-                prev_hash: bs58::encode([0x11u8; 32]).into_string(),
+                prev_hash: prev_b58.clone(),
                 t_type: "transfer".into(),
                 ..Default::default()
             },
             Transaction {
                 t_id: "tx-evil-fork".into(),
-                prev_hash: bs58::encode([0x11u8; 32]).into_string(),
+                prev_hash: prev_b58.clone(),
                 t_type: "transfer".into(),
                 ..Default::default()
             },
         ],
-        "2099-01-01T00:00:00Z".into(),
-        &alice.identity,
-        false,
-    )
-    .unwrap();
-    let e2 = conflict_manager::create_and_sign_resolution_endorsement(
-        &direct_tx_proof.proof_id,
-        &bob.identity,
-        Some("foreign note".into()),
-    )
-    .unwrap();
-    direct_tx_proof.resolutions = Some(vec![e2]);
-    wallet.proof_store.proofs.insert(
-        direct_tx_proof.proof_id.clone(),
-        ProofStoreEntry {
-            proof: direct_tx_proof,
-            local_override: false,
-            local_note: None,
-            conflict_role: ConflictRole::Victim,
-        },
     );
+    wallet
+        .proof_store
+        .proofs
+        .insert(direct_entry.proof.proof_id.clone(), direct_entry);
+    let direct_err = wallet.assert_no_upstream_conflict(&voucher);
     assert!(
-        wallet.assert_no_upstream_conflict(&voucher).is_err(),
-        "Foreign ResolutionEndorsement must NEVER bypass assert_no_upstream_conflict when local_override is false"
+        matches!(direct_err, Err(VoucherCoreError::VoucherInQuarantine)),
+        "Foreign ResolutionEndorsement must fail with VoucherInQuarantine when local_override is false, got {direct_err:?}"
     );
 
     // 2. Sibling ds_tag overlap (without direct t_id overlap) MUST also block when local_override is false.
+    let sibling_entry = make_endorsed_victim_proof_entry(
+        &alice.identity,
+        &bob.identity,
+        &prev_b58,
+        vec![
+            Transaction {
+                t_id: "tx-sibling-a".into(),
+                prev_hash: prev_b58.clone(),
+                t_type: "transfer".into(),
+                trap_data: Some(TrapData {
+                    ds_tag: "ds-tag-shared".into(),
+                    trap_r: "r2".into(),
+                    trap_s: "s2".into(),
+                }),
+                ..Default::default()
+            },
+            Transaction {
+                t_id: "tx-sibling-b".into(),
+                prev_hash: prev_b58.clone(),
+                t_type: "transfer".into(),
+                trap_data: Some(TrapData {
+                    ds_tag: "ds-tag-shared".into(),
+                    trap_r: "r3".into(),
+                    trap_s: "s3".into(),
+                }),
+                ..Default::default()
+            },
+        ],
+    );
+    let sibling_id = sibling_entry.proof.proof_id.clone();
     wallet.proof_store.proofs.clear();
-    wallet.proof_store.proofs.insert(
-        proof.proof_id.clone(),
-        ProofStoreEntry {
-            proof,
-            local_override: false,
-            local_note: None,
-            conflict_role: ConflictRole::Victim,
-        },
+    wallet
+        .proof_store
+        .proofs
+        .insert(sibling_id.clone(), sibling_entry);
+    let sibling_err = wallet.assert_no_upstream_conflict(&voucher);
+    assert!(
+        matches!(sibling_err, Err(VoucherCoreError::VoucherInQuarantine)),
+        "Sibling fork sharing ds_tag with Victim proof must fail with VoucherInQuarantine, got {sibling_err:?}"
+    );
+
+    // 3. Explicit local_override == true lifts the block.
+    wallet
+        .proof_store
+        .proofs
+        .get_mut(&sibling_id)
+        .unwrap()
+        .local_override = true;
+    wallet
+        .assert_no_upstream_conflict(&voucher)
+        .expect("local_override=true must allow upstream spend");
+}
+
+fn build_competing_hop1_entry(
+    voucher: &Voucher,
+    alice_id: &str,
+    recipient_id: &str,
+) -> humoco_proto::LockEntry {
+    let holder_key = derive_holder_key(voucher, &ACTORS.alice.signing_key);
+    let (v_fork, _) = voucher
+        .create_transaction(
+            &FREETALER_STANDARD.0,
+            alice_id,
+            &ACTORS.alice.signing_key,
+            &holder_key,
+            recipient_id,
+            "50.00",
+            None,
+        )
+        .unwrap();
+    let c_proof = create_output_proof(&v_fork, &holder_key).unwrap();
+    let mut c_outputs = BTreeMap::new();
+    c_outputs.insert(v_fork.transactions.last().unwrap().t_id.clone(), c_proof);
+    l2_gateway::build_hop_lock_entry(&v_fork, 1, &c_outputs, None, 0).unwrap()
+}
+
+fn make_conflict_receipt(
+    sk: &SigningKey,
+    anchor_id: &[u8; 32],
+    manifest: &AnchorManifest,
+    competing_entry: &humoco_proto::LockEntry,
+    nonce: [u8; 32],
+    bucket_head: [u8; 32],
+) -> LockReceipt {
+    let lock_pub = sk.verifying_key().to_bytes();
+    let mut r = LockReceipt {
+        kind: LockReceiptKind::ConflictSeen,
+        lock_pub,
+        bucket: derive_bucket(anchor_id, &lock_pub),
+        slot: competing_entry.slot,
+        child_lock: competing_entry.child_lock,
+        entry_hash: competing_entry.entry_hash().unwrap(),
+        retain_until_quarter: manifest.retain_until_quarter,
+        write_seq: 1,
+        bucket_head,
+        recipient_nonce: nonce,
+        sig: [0; 64],
+    };
+    r.sig = sk.sign(&r.digest()).to_bytes();
+    r
+}
+
+#[test]
+fn s01_r2_genesis_competing_entry_builds_valid_fingerprint() {
+    let dir = tempdir().unwrap();
+    let pw = "pw-r2-gen";
+    let (_alice, voucher, _local_a, manifest, anchor_id, _sk) =
+        setup_anchored_alice(&dir.path().join("a"), pw);
+
+    let nonce_bytes = decode_bs58_fixed::<16>(&voucher.voucher_nonce, "voucher_nonce").unwrap();
+    let creator_prefix = human_money_core::services::crypto::get_prefix_from_user_id(
+        voucher.creator_profile.id.as_deref().unwrap(),
+    );
+    let (genesis_secret, _) = human_money_core::services::crypto::derive_ephemeral_key_pair(
+        &ACTORS.alice.signing_key,
+        &nonce_bytes,
+        "genesis",
+        creator_prefix,
+    )
+    .unwrap();
+    let ip = create_output_proof(&voucher, &genesis_secret)
+        .expect("genesis output proof with real genesis_secret must succeed");
+    let mut init_outputs = BTreeMap::new();
+    init_outputs.insert(voucher.transactions[0].t_id.clone(), ip);
+
+    let seed = humoco_proto::derive_anchor_mig_seed(
+        &ACTORS.alice.signing_key.to_bytes(),
+        b"recheck-anchor-nonce",
+    )
+    .unwrap();
+    let ds_tag = decode_bs58_fixed::<32>(&voucher.transactions[0].t_id, "init").unwrap();
+    let root_slot = derive_slot(&anchor_id, &ds_tag);
+    let gen_pub = decode_bs58_fixed::<32>(
+        voucher.transactions[0]
+            .sender_ephemeral_pub
+            .as_deref()
+            .unwrap(),
+        "gen_pub",
+    )
+    .unwrap();
+    let init_rms =
+        l2_gateway::sign_root_mig_auth(&SigningKey::from_bytes(&seed), &anchor_id, &root_slot, &gen_pub);
+
+    let gen_entry =
+        l2_gateway::build_hop_lock_entry(&voucher, 0, &init_outputs, Some(init_rms), 0).unwrap();
+    let gen_ds = l2_gateway::derive_challenge_tag_bytes(&voucher.transactions[0]).unwrap();
+
+    // Passing the local genesis entry itself fails the child_lock uniqueness guard.
+    let same_err = l2_gateway::verify_competing_entry_and_build_fingerprint(
+        &anchor_id,
+        &gen_ds,
+        &gen_entry,
+        &voucher,
+        Some(&manifest.authority.creator_mig_pub),
+        0,
     );
     assert!(
-        wallet.assert_no_upstream_conflict(&voucher).is_err(),
-        "Sibling fork sharing ds_tag with Victim proof must also block assert_no_upstream_conflict"
+        matches!(
+            same_err,
+            Err(VoucherCoreError::Validation(ValidationError::SecurityViolation(ref m)))
+                if m.contains("child_lock matches local transaction id")
+        ),
+        "identical genesis child_lock must fail with SecurityViolation, got {same_err:?}"
+    );
+
+    // Genuine competing genesis LockEntry at the same root_slot builds a valid signed fingerprint.
+    let competing_child = [0xAB; 32];
+    let del_str = voucher.transactions[0].deletable_at.as_deref().unwrap();
+    let created_ms =
+        human_money_core::services::utils::parse_timestamp_ms(&voucher.transactions[0].t_time)
+            .unwrap();
+    let del_ms = human_money_core::services::utils::parse_timestamp_ms(del_str).unwrap();
+    let mut causal_proof = humoco_proto::causal::CausalOutputProof {
+        anchor_id,
+        slot: root_slot,
+        parent_slot: [0u8; 32],
+        output_branch: 0,
+        depth: 0,
+        child_lock: competing_child,
+        sender_pubkey: gen_pub,
+        receiver_pubkey_hash: gen_entry.receiver_pubkey_hash,
+        change_pubkey_hash: None,
+        causal_sig: [0u8; 64],
+    };
+    causal_proof.causal_sig = genesis_secret
+        .sign(&causal_proof.digest().unwrap())
+        .to_bytes();
+    let payload_hash = l2_gateway::calculate_l2_payload_hash_raw(
+        "none",
+        &bs58::encode(competing_child).into_string(),
+        &competing_child,
+        &gen_pub,
+        "none",
+        "none",
+        123,
+        created_ms,
+        Some(del_str),
+        "",
+    );
+    let l2_sig = genesis_secret.sign(&payload_hash).to_bytes();
+    let pt = l2_gateway::HopPlaintextPayload {
+        is_genesis: true,
+        l2_voucher_id: l2_gateway::extract_layer2_voucher_id_bytes(&voucher).unwrap(),
+        trap_r: [0u8; 32],
+        trap_s: [0u8; 32],
+        privacy_guard_hash: None,
+        encrypted_timestamp: 123,
+        created_at_ms: created_ms,
+        deletable_at_ms: Some(del_ms),
+        layer2_signature: l2_sig,
+    };
+    let encrypted_payload = l2_gateway::encrypt_hop_payload(
+        &anchor_id,
+        &gen_ds,
+        &root_slot,
+        &competing_child,
+        &gen_pub,
+        &pt,
+    )
+    .unwrap();
+    let competing_gen_entry = humoco_proto::LockEntry {
+        slot: root_slot,
+        parent_slot: [0u8; 32],
+        output_branch: 0,
+        depth: 0,
+        child_lock: competing_child,
+        sender_pubkey: gen_pub,
+        receiver_pubkey_hash: gen_entry.receiver_pubkey_hash,
+        change_pubkey_hash: None,
+        causal_sig: causal_proof.causal_sig,
+        root_mig_sig: Some(init_rms),
+        encrypted_payload,
+        pow_nonce: 0,
+    };
+
+    let gen_fp = l2_gateway::verify_competing_entry_and_build_fingerprint(
+        &anchor_id,
+        &gen_ds,
+        &competing_gen_entry,
+        &voucher,
+        Some(&manifest.authority.creator_mig_pub),
+        0,
+    )
+    .expect("competing genesis entry must build a valid fingerprint");
+    assert!(
+        conflict_manager::verify_fingerprint_signature(&gen_fp),
+        "Genesis competing fingerprint must pass verify_fingerprint_signature"
     );
 }
 
@@ -521,7 +794,7 @@ fn s01_r2_l2_upstream_conflict_proof_roundtrips_peer_import_and_preserves_local_
     human_money_core::set_signature_bypass(false);
     let dir = tempdir().unwrap();
     let pw = "pw-r2";
-    let (mut alice, voucher, local_a, _manifest, anchor_id, _sk) =
+    let (mut alice, voucher, local_a, _manifest, _anchor_id, _sk) =
         setup_anchored_alice(&dir.path().join("a"), pw);
     let (mut bob, _) = setup_service_with_profile(&dir.path().join("b"), &ACTORS.bob, "Bob", pw);
     let (mut david, _) =
@@ -534,71 +807,12 @@ fn s01_r2_l2_upstream_conflict_proof_roundtrips_peer_import_and_preserves_local_
     let bob_id = bob.with_wallet(|w| w.get_user_id().to_string()).unwrap();
     let david_id = david.with_wallet(|w| w.get_user_id().to_string()).unwrap();
 
-    // Alice forks `voucher`: Charlie branch (becomes competing L2 LockEntry) vs Bob branch.
-    let holder_key = derive_holder_key(&voucher, &ACTORS.alice.signing_key);
-    let (v_charlie, _) = voucher
-        .create_transaction(
-            &FREETALER_STANDARD.0,
-            &alice_id,
-            &ACTORS.alice.signing_key,
-            &holder_key,
-            &ACTORS.charlie.user_id,
-            "50.00",
-            None,
-        )
-        .unwrap();
-    let c_proof = create_output_proof(&v_charlie, &holder_key).unwrap();
-    let mut c_outputs = BTreeMap::new();
-    c_outputs.insert(v_charlie.transactions.last().unwrap().t_id.clone(), c_proof);
-    let competing_entry =
-        l2_gateway::build_hop_lock_entry(&v_charlie, 1, &c_outputs, None, 0).unwrap();
-
-    // Also test genesis entry `verify_competing_entry_and_build_fingerprint` produces valid signature.
-    let init_proof = create_output_proof(&voucher, &ACTORS.alice.signing_key);
-    if let Ok(ip) = init_proof {
-        let mut init_outputs = BTreeMap::new();
-        init_outputs.insert(voucher.transactions[0].t_id.clone(), ip);
-        let init_rms = {
-            let seed = humoco_proto::derive_anchor_mig_seed(
-                &ACTORS.alice.signing_key.to_bytes(),
-                b"recheck-anchor-nonce",
-            )
-            .unwrap();
-            let ds_tag = decode_bs58_fixed::<32>(&voucher.transactions[0].t_id, "init").unwrap();
-            let root_slot = derive_slot(&anchor_id, &ds_tag);
-            let gen_pub = decode_bs58_fixed::<32>(
-                voucher.transactions[0]
-                    .sender_ephemeral_pub
-                    .as_deref()
-                    .unwrap(),
-                "gen_pub",
-            )
-            .unwrap();
-            l2_gateway::sign_root_mig_auth(
-                &SigningKey::from_bytes(&seed),
-                &anchor_id,
-                &root_slot,
-                &gen_pub,
-            )
-        };
-        let gen_entry =
-            l2_gateway::build_hop_lock_entry(&voucher, 0, &init_outputs, Some(init_rms), 0)
-                .unwrap();
-        let gen_ds = l2_gateway::derive_challenge_tag_bytes(&voucher.transactions[0]).unwrap();
-        let gen_fp = l2_gateway::verify_competing_entry_and_build_fingerprint(
-            &anchor_id, &gen_ds, &gen_entry, &voucher, None, 0,
-        )
-        .unwrap();
-        assert!(
-            conflict_manager::verify_fingerprint_signature(&gen_fp),
-            "Genesis competing fingerprint must pass verify_fingerprint_signature"
-        );
-    }
+    let competing_entry = build_competing_hop1_entry(&voucher, &alice_id, &ACTORS.charlie.user_id);
 
     let bundle_bob = alice
         .create_transfer_bundle_with_l2_intents(
             MultiTransferRequest {
-                recipient_id: bob_id.clone(),
+                recipient_id: bob_id,
                 sources: vec![SourceTransfer {
                     local_instance_id: local_a,
                     amount_to_send: "50.00".into(),
@@ -618,8 +832,7 @@ fn s01_r2_l2_upstream_conflict_proof_roundtrips_peer_import_and_preserves_local_
         .bundle_bytes;
 
     // Bob receives bundle, then forwards to David (so David holds indirect upstream conflict at hop 1).
-    let _recv_bob = bob
-        .receive_bundle(&bundle_bob, &standards, None, Some(pw), false)
+    bob.receive_bundle(&bundle_bob, &standards, None, Some(pw), false)
         .unwrap();
     let bob_local_id = bob
         .with_wallet(|w| w.voucher_store.vouchers.keys().next().unwrap().clone())
@@ -646,7 +859,7 @@ fn s01_r2_l2_upstream_conflict_proof_roundtrips_peer_import_and_preserves_local_
         .unwrap()
         .bundle_bytes;
 
-    // 1. Direct victim Bob records upstream conflict -> gets VictimWitnessDisclosure + importable proof.
+    // 1. Direct victim Bob records upstream conflict -> VictimWitnessDisclosure + peer import.
     assert!(
         bob.record_checkout_upstream_conflict(&bundle_bob, &competing_entry, 0, Some(pw))
             .unwrap()
@@ -656,26 +869,21 @@ fn s01_r2_l2_upstream_conflict_proof_roundtrips_peer_import_and_preserves_local_
     let direct_proof = bob
         .get_proof_of_double_spend(&bob_conflicts[0].proof_id)
         .unwrap();
-    assert_eq!(
-        direct_proof.victim_witnesses.len(),
-        1,
-        "Direct victim L2 proof must include VictimWitnessDisclosure"
-    );
+    assert_eq!(direct_proof.victim_witnesses.len(), 1);
     assert!(
         direct_proof
             .conflicting_transactions
             .iter()
-            .any(|tx| tx.t_type == "gossip_soft_placeholder"),
-        "Competing tx in L2 proof must use gossip_soft_placeholder"
+            .any(|tx| tx.t_type == "gossip_soft_placeholder")
     );
     eve.import_proof(direct_proof.clone(), Some(pw))
-        .expect("Peer Eve must be able to import direct L2 upstream proof cleanly");
+        .expect("Peer Eve must import direct L2 upstream proof cleanly");
     assert!(matches!(
         eve.check_reputation(&alice_id).unwrap(),
         TrustStatus::KnownOffender(_)
     ));
 
-    // Re-triggering same L2 conflict on Bob must preserve local_override and local_note!
+    // Re-triggering same L2 conflict on Bob must preserve local_override and local_note.
     bob.set_conflict_local_override(
         &direct_proof.proof_id,
         true,
@@ -688,16 +896,13 @@ fn s01_r2_l2_upstream_conflict_proof_roundtrips_peer_import_and_preserves_local_
             .unwrap()
     );
     let after_override = bob.list_conflicts().unwrap();
-    assert!(
-        after_override[0].local_override,
-        "Re-running apply_l2_upstream_conflict_and_quarantine must preserve existing local_override"
-    );
+    assert!(after_override[0].local_override);
     assert_eq!(
         after_override[0].local_note.as_deref(),
         Some("settled-offline")
     );
 
-    // 2. Indirect victim David records upstream conflict at hop 1 -> ephemeral offender_id + suspected_identity + peer-importable.
+    // 2. Indirect victim David records upstream conflict at hop 1 -> ephemeral + suspected_identity.
     assert!(
         david
             .record_checkout_upstream_conflict(&bundle_bd, &competing_entry, 0, Some(pw))
@@ -707,17 +912,15 @@ fn s01_r2_l2_upstream_conflict_proof_roundtrips_peer_import_and_preserves_local_
     let indirect_proof = david
         .get_proof_of_double_spend(&david_conflicts[0].proof_id)
         .unwrap();
-    assert!(
-        indirect_proof.offender_id.starts_with("ephemeral:"),
-        "Indirect hop conflict without victim receipt must use ephemeral: offender_id, got {}",
-        indirect_proof.offender_id
-    );
-    assert!(
-        indirect_proof.suspected_identity.is_some(),
-        "Indirect hop conflict must still retain advisory suspected_identity"
+    let expected_alice_did = create_user_id(&ACTORS.alice.public_key, None).unwrap();
+    assert!(indirect_proof.offender_id.starts_with("ephemeral:"));
+    assert_eq!(
+        indirect_proof.suspected_identity.as_deref(),
+        Some(expected_alice_did.as_str()),
+        "Indirect hop conflict must preserve exact extracted did:key suspected_identity"
     );
     eve.import_proof(indirect_proof, Some(pw))
-        .expect("Peer Eve must be able to import indirect L2 upstream proof cleanly");
+        .expect("Peer Eve must import indirect L2 upstream proof cleanly");
 }
 
 #[test]
@@ -738,24 +941,7 @@ fn s01_r3_record_intent_server_receipts_quarantines_full_transfer_and_upstream_c
         .with_wallet(|w| w.get_user_id().to_string())
         .unwrap();
 
-    // Alice double-spends hop 1: Charlie branch (submitted to L2 first) vs Bob branch.
-    let holder_key = derive_holder_key(&voucher, &ACTORS.alice.signing_key);
-    let (v_charlie, _) = voucher
-        .create_transaction(
-            &FREETALER_STANDARD.0,
-            &alice_id,
-            &ACTORS.alice.signing_key,
-            &holder_key,
-            &charlie_id,
-            "50.00",
-            None,
-        )
-        .unwrap();
-    let c_proof = create_output_proof(&v_charlie, &holder_key).unwrap();
-    let mut c_outputs = BTreeMap::new();
-    c_outputs.insert(v_charlie.transactions.last().unwrap().t_id.clone(), c_proof);
-    let competing_hop1_entry =
-        l2_gateway::build_hop_lock_entry(&v_charlie, 1, &c_outputs, None, 0).unwrap();
+    let competing_hop1_entry = build_competing_hop1_entry(&voucher, &alice_id, &charlie_id);
 
     let bundle_ab = alice
         .create_transfer_bundle_with_l2_intents(
@@ -779,9 +965,8 @@ fn s01_r3_record_intent_server_receipts_quarantines_full_transfer_and_upstream_c
         .unwrap()
         .bundle_bytes;
 
-    // Bob receives bundle_ab, then makes a FULL transfer (50.00 of 50.00) to Charlie with DurableIntent!
-    let _recv_bob = bob
-        .receive_bundle(&bundle_ab, &standards, None, Some(pw), false)
+    // Bob receives bundle_ab, then makes a FULL transfer (50.00 of 50.00) to Charlie with DurableIntent.
+    bob.receive_bundle(&bundle_ab, &standards, None, Some(pw), false)
         .unwrap();
     let bob_local_id = bob
         .with_wallet(|w| w.voucher_store.vouchers.keys().next().unwrap().clone())
@@ -806,32 +991,21 @@ fn s01_r3_record_intent_server_receipts_quarantines_full_transfer_and_upstream_c
             0,
         )
         .unwrap();
-    // On full transfer, `bob_local_id` was replaced by an Archived new_local_id!
+    assert!(!bob_send.bundle_bytes.is_empty());
     let archived_id_exists = bob
         .with_wallet(|w| !w.voucher_store.vouchers.contains_key(&bob_local_id))
         .unwrap();
     assert!(archived_id_exists);
 
     let nonce = [0x42; 32];
-    let conflict_receipt = {
-        let sk = &server_keys[0];
-        let lock_pub = sk.verifying_key().to_bytes();
-        let mut r = LockReceipt {
-            kind: LockReceiptKind::ConflictSeen,
-            lock_pub,
-            bucket: derive_bucket(&anchor_id, &lock_pub),
-            slot: competing_hop1_entry.slot,
-            child_lock: competing_hop1_entry.child_lock,
-            entry_hash: competing_hop1_entry.entry_hash().unwrap(),
-            retain_until_quarter: manifest.retain_until_quarter,
-            write_seq: 1,
-            bucket_head: [0x33; 32],
-            recipient_nonce: nonce,
-            sig: [0; 64],
-        };
-        r.sig = sk.sign(&r.digest()).to_bytes();
-        r
-    };
+    let conflict_receipt = make_conflict_receipt(
+        &server_keys[0],
+        &anchor_id,
+        &manifest,
+        &competing_hop1_entry,
+        nonce,
+        [0x33; 32],
+    );
 
     let (term, _) = bob
         .record_intent_server_receipts(
@@ -844,9 +1018,18 @@ fn s01_r3_record_intent_server_receipts_quarantines_full_transfer_and_upstream_c
             Some(pw),
         )
         .unwrap();
-    assert!(term.is_some());
+    assert!(
+        matches!(
+            term,
+            Some(IntentTerminalResolution::Conflicted {
+                resolved_at_ms: 1_760_000_100_000,
+                ..
+            })
+        ),
+        "Expected Conflicted terminal resolution at resolved_at_ms=1_760_000_100_000, got {term:?}"
+    );
 
-    // 1. Full-transfer Archived instance MUST now be Quarantined!
+    // 1. Full-transfer Archived instance MUST now be Quarantined.
     let any_quarantined = bob
         .with_wallet(|w| {
             w.voucher_store
@@ -855,46 +1038,34 @@ fn s01_r3_record_intent_server_receipts_quarantines_full_transfer_and_upstream_c
                 .any(|v| matches!(v.status, VoucherStatus::Quarantined { .. }))
         })
         .unwrap();
-    assert!(
-        any_quarantined,
-        "ConflictSeen on a full transfer must quarantine the Archived voucher instance"
-    );
+    assert!(any_quarantined);
 
-    // 2. Upstream hop 1 conflict MUST record ProofOfDoubleSpend and flag Alice as KnownOffender!
-    assert!(
-        matches!(
-            bob.check_reputation(&alice_id).unwrap(),
-            TrustStatus::KnownOffender(_)
-        ),
-        "Upstream hop ConflictSeen in record_intent_server_receipts must attribute KnownOffender"
-    );
+    // 2. Upstream hop 1 conflict MUST record ProofOfDoubleSpend and flag Alice as KnownOffender.
+    assert!(matches!(
+        bob.check_reputation(&alice_id).unwrap(),
+        TrustStatus::KnownOffender(_)
+    ));
 
-    // 3. Same check via AppService::reconcile_voucher_hop_entry on a fresh wallet holding bundle_ab:
+    // 3. Same check via AppService::reconcile_voucher_hop_entry on a fresh wallet holding bundle_ab.
     let (mut bob2, _) = setup_service_with_profile(&dir.path().join("b2"), &ACTORS.bob, "Bob2", pw);
-    let _recv_bob2 = bob2
-        .receive_bundle(&bundle_ab, &standards, None, Some(pw), false)
+    bob2.receive_bundle(&bundle_ab, &standards, None, Some(pw), false)
         .unwrap();
     let bob2_id = bob2
         .with_wallet(|w| w.voucher_store.vouchers.keys().next().unwrap().clone())
         .unwrap();
-    let _res = bob2
-        .reconcile_voucher_hop_entry(
-            &bob2_id,
-            1,
-            ObservedSlotState::Entry(&competing_hop1_entry),
-            Some(&manifest),
-            0,
-            Some(pw),
-        )
-        .unwrap();
-    assert!(
-        matches!(
-            bob2.check_reputation(&alice_id).unwrap(),
-            TrustStatus::KnownOffender(_)
-        ),
-        "reconcile_voucher_hop_entry must record upstream ProofOfDoubleSpend and attribute KnownOffender"
-    );
-    let _ = bob_send;
+    bob2.reconcile_voucher_hop_entry(
+        &bob2_id,
+        1,
+        ObservedSlotState::Entry(&competing_hop1_entry),
+        Some(&manifest),
+        0,
+        Some(pw),
+    )
+    .unwrap();
+    assert!(matches!(
+        bob2.check_reputation(&alice_id).unwrap(),
+        TrustStatus::KnownOffender(_)
+    ));
 }
 
 #[test]
@@ -996,7 +1167,7 @@ fn s01_r4_run_storage_cleanup_persists_atomically_and_login_cleanup_updates_seal
 }
 
 #[test]
-fn s01_r5_get_proof_id_priority_and_phase2_cleanup_chronological_instant() {
+fn s01_r5_get_proof_id_for_voucher_prioritizes_tx_id_over_recipient_id() {
     let alice = &ACTORS.alice;
     let bob = &ACTORS.bob;
     let (mut wallet, _id) = Wallet::new_from_mnemonic(
@@ -1109,15 +1280,28 @@ fn s01_r5_get_proof_id_priority_and_phase2_cleanup_chronological_instant() {
             "Match 1 (t_id) must beat Match 4 (recipient_id) regardless of HashMap order"
         );
     }
+}
 
-    // 2. Phase 2 cleanup: RFC3339 instant sorting & no t_id-wide collateral wipe on same-t_id equivocation.
+#[test]
+fn s01_r5_phase2_cleanup_sorts_rfc3339_instants_without_collateral_equivocation_wipe() {
+    let alice = &ACTORS.alice;
+    let (mut wallet, _id) = Wallet::new_from_mnemonic(
+        &alice.mnemonic,
+        alice.passphrase,
+        alice.prefix,
+        MnemonicLanguage::English,
+        "dev-r5-p2".to_string(),
+        false,
+    )
+    .unwrap();
+
+    // RFC3339 instant sorting: 2099-01-01T01:00:00+05:00 == 2098-12-31T20:00:00Z (older than Z instant).
     let fp_oldest_plus5 = TransactionFingerprint {
         ds_tag: "tag-tz".into(),
         t_id: "tid-tz".into(),
         encrypted_timestamp: 1,
         layer2_signature: String::new(),
         sender_ephemeral_pub: String::new(),
-        // 2099-01-01T01:00:00+05:00 == 2098-12-31T20:00:00Z (OLDER than 2099-01-01T00:00:00Z!)
         deletable_at: "2099-01-01T01:00:00+05:00".into(),
         trap_r: "r".into(),
         trap_s: "s".into(),
@@ -1135,8 +1319,6 @@ fn s01_r5_get_proof_id_priority_and_phase2_cleanup_chronological_instant() {
     fp_equiv_2.privacy_guard_hash = "guard-b".into();
     fp_equiv_2.deletable_at = "2099-02-01T00:00:00Z".into();
 
-    wallet.known_fingerprints.local_history.clear();
-    wallet.known_fingerprints.foreign_fingerprints.clear();
     wallet
         .known_fingerprints
         .local_history
@@ -1146,7 +1328,6 @@ fn s01_r5_get_proof_id_priority_and_phase2_cleanup_chronological_instant() {
         .foreign_fingerprints
         .insert("tag-eq".into(), vec![fp_equiv_1, fp_equiv_2]);
 
-    // Total = 3, max = 2 -> target_removal_count = ceil(3 * 0.10) = 1 -> only fp_oldest_plus5 removed!
     let report = wallet.run_storage_cleanup(Some(2), 5).unwrap();
     assert_eq!(report.limit_based_fingerprints_removed, 1);
     assert!(
@@ -1157,7 +1338,7 @@ fn s01_r5_get_proof_id_priority_and_phase2_cleanup_chronological_instant() {
         "Chronologically oldest +05:00 instant must be evicted before later Z instant"
     );
 
-    // Next test collateral wipe: make fp_equiv_1 the oldest (target_removal_count = 1), fp_equiv_2 MUST survive!
+    // Same-t_id equivocation cleanup: evicting oldest must NOT wipe its sibling.
     wallet.known_fingerprints.local_history.clear();
     wallet.known_fingerprints.foreign_fingerprints.clear();
     let eq_old = TransactionFingerprint {
@@ -1200,12 +1381,6 @@ fn s01_r5_get_proof_id_priority_and_phase2_cleanup_chronological_instant() {
             .get("tag-eq2")
             .map(|v| v.len()),
         Some(1)
-    );
-    // Keep clippy/unused imports happy:
-    let _ = (
-        SecondaryScope::DailyPay,
-        TransactionBundleHeader::default(),
-        TrustStatus::Clean,
     );
 }
 
@@ -1330,6 +1505,83 @@ fn memory_wallet(user: &human_money_core::test_utils::TestUser) -> Wallet {
     .0
 }
 
+fn setup_anchored_alice_and_send_to_bob(
+    standard: &VoucherStandardDefinition,
+    std_hash: &str,
+    standards_map: &HashMap<String, VoucherStandardDefinition>,
+    manifest: &AnchorManifest,
+    tickets: &[GenesisTicket],
+    anchor_id: [u8; 32],
+    mig_sk: &SigningKey,
+) -> Vec<u8> {
+    let alice = &ACTORS.alice;
+    let bob = &ACTORS.bob;
+    let anchor_hex = hex::encode(anchor_id);
+    let v = Voucher::create(
+        &alice.identity,
+        standard,
+        std_hash,
+        NewVoucherData {
+            nominal_value: ValueDefinition {
+                amount: "30.00".into(),
+                ..Default::default()
+            },
+            validity_duration: Some("P2Y".into()),
+            layer2_anchor: Some(anchor_id),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let init = &v.transactions[0];
+    let root_slot = derive_slot(
+        &anchor_id,
+        &l2_gateway::derive_challenge_tag_bytes(init).unwrap(),
+    );
+    let gen_pub: [u8; 32] = bs58::decode(init.sender_ephemeral_pub.as_deref().unwrap())
+        .into_vec()
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let rms = l2_gateway::sign_root_mig_auth(mig_sk, &anchor_id, &root_slot, &gen_pub);
+
+    let mut alice_w = memory_wallet(alice);
+    alice_w
+        .profile
+        .l2_anchor_manifests
+        .insert(anchor_hex.clone(), manifest.clone());
+    alice_w
+        .profile
+        .l2_genesis_tickets
+        .insert(anchor_hex, vec![tickets[1].clone()]);
+    alice_w
+        .profile
+        .l2_root_mig_sigs
+        .insert(init.t_id.clone(), hex::encode(rms));
+    let lid = format!("a-{}", v.voucher_id);
+    alice_w.add_voucher_instance(lid.clone(), v, VoucherStatus::Active);
+
+    alice_w
+        .execute_multi_transfer_and_bundle(
+            &alice.identity,
+            standards_map,
+            MultiTransferRequest {
+                recipient_id: bob.user_id.clone(),
+                sources: vec![SourceTransfer {
+                    local_instance_id: lid,
+                    amount_to_send: "30.00".into(),
+                }],
+                notes: None,
+                sender_profile_name: None,
+                use_privacy_mode: Some(false),
+                wot_sync_json: None,
+                contact_card_json: None,
+            },
+            None,
+        )
+        .unwrap()
+        .bundle_bytes
+}
+
 #[test]
 fn s04_r1_bundle_l2_sidecar_staging_ticket_committee_check_and_non_destructive_merge() {
     let alice = &ACTORS.alice;
@@ -1382,69 +1634,15 @@ fn s04_r1_bundle_l2_sidecar_staging_ticket_committee_check_and_non_destructive_m
         "Rejected 0-voucher bundle must leave l2_anchor_manifests empty"
     );
 
-    // Prepare a valid anchored voucher sent by Alice to Bob.
-    let v = Voucher::create(
-        &alice.identity,
+    let sent_bundle_bytes = setup_anchored_alice_and_send_to_bob(
         standard,
         std_hash,
-        NewVoucherData {
-            nominal_value: ValueDefinition {
-                amount: "30.00".into(),
-                ..Default::default()
-            },
-            validity_duration: Some("P2Y".into()),
-            layer2_anchor: Some(anchor_id),
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    let init = &v.transactions[0];
-    let root_slot = derive_slot(
-        &anchor_id,
-        &l2_gateway::derive_challenge_tag_bytes(init).unwrap(),
+        &standards_map,
+        &manifest,
+        &tickets,
+        anchor_id,
+        &mig_sk,
     );
-    let gen_pub: [u8; 32] = bs58::decode(init.sender_ephemeral_pub.as_deref().unwrap())
-        .into_vec()
-        .unwrap()
-        .try_into()
-        .unwrap();
-    let rms = l2_gateway::sign_root_mig_auth(&mig_sk, &anchor_id, &root_slot, &gen_pub);
-
-    let mut alice_w = memory_wallet(alice);
-    alice_w
-        .profile
-        .l2_anchor_manifests
-        .insert(anchor_hex.clone(), manifest);
-    alice_w
-        .profile
-        .l2_genesis_tickets
-        .insert(anchor_hex.clone(), vec![tickets[1].clone()]);
-    alice_w
-        .profile
-        .l2_root_mig_sigs
-        .insert(init.t_id.clone(), hex::encode(rms));
-    let lid = format!("a-{}", v.voucher_id);
-    alice_w.add_voucher_instance(lid.clone(), v, VoucherStatus::Active);
-
-    let sent = alice_w
-        .execute_multi_transfer_and_bundle(
-            &alice.identity,
-            &standards_map,
-            MultiTransferRequest {
-                recipient_id: bob.user_id.clone(),
-                sources: vec![SourceTransfer {
-                    local_instance_id: lid,
-                    amount_to_send: "30.00".into(),
-                }],
-                notes: None,
-                sender_profile_name: None,
-                use_privacy_mode: Some(false),
-                wot_sync_json: None,
-                contact_card_json: None,
-            },
-            None,
-        )
-        .unwrap();
 
     // (b) GenesisTicket from non-committee key must NOT be admitted even if self-signed.
     let rogue_sk = SigningKey::from_bytes(&[0x88; 32]);
@@ -1459,7 +1657,7 @@ fn s04_r1_bundle_l2_sidecar_staging_ticket_committee_check_and_non_destructive_m
     rogue_ticket.sig = rogue_sk.sign(&rogue_ticket.digest()).to_bytes();
     let opened = human_money_core::services::bundle_processor::open_and_verify_bundle(
         &bob.identity,
-        &sent.bundle_bytes,
+        &sent_bundle_bytes,
     )
     .unwrap();
     let (bundle_with_rogue, _) = create_and_encrypt_bundle_with_sync_locks(
@@ -1873,7 +2071,26 @@ fn s04_r4_multi_transfer_canonical_recipient_and_deterministic_sig_attach() {
         !matches!(err_bad_id, VoucherCoreError::VoucherNotFound(_)),
         "Expected invalid user_id error, got {err_bad_id:?}"
     );
-    let _canonical_alt_bob = create_user_id(&bob.public_key, Some("alt")).unwrap();
+    let canonical_alt_bob = create_user_id(&bob.public_key, Some("alt")).unwrap();
+    alice_w
+        .execute_multi_transfer_and_bundle(
+            &alice.identity,
+            &standards_map,
+            MultiTransferRequest {
+                recipient_id: canonical_alt_bob,
+                sources: vec![SourceTransfer {
+                    local_instance_id: "valid-src".into(),
+                    amount_to_send: "10.00".into(),
+                }],
+                notes: None,
+                sender_profile_name: None,
+                use_privacy_mode: Some(false),
+                wot_sync_json: None,
+                contact_card_json: None,
+            },
+            None,
+        )
+        .expect("Valid canonical alt-prefix recipient_id must succeed");
 
     // Subcase B: process_and_attach_signature must deterministically pick Incomplete over Archived even when Archived has empty transactions
     let v_incomplete = Voucher::create(
@@ -2153,17 +2370,19 @@ fn s06_r1_s06_r2_s06_r3_storage_archive_backup_and_symlink_hardening() {
         "Restored wallet directory must have strict 0o700 permissions"
     );
     let restored_events = restored_dir.join("events");
-    if restored_events.exists() {
-        let ev_mode = std::fs::metadata(&restored_events)
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777;
-        assert_eq!(
-            ev_mode, 0o700,
-            "Restored events directory must have strict 0o700 permissions"
-        );
-    }
+    assert!(
+        restored_events.exists(),
+        "Restored backup must contain events/ directory after voucher issuance"
+    );
+    let ev_mode = std::fs::metadata(&restored_events)
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(
+        ev_mode, 0o700,
+        "Restored events directory must have strict 0o700 permissions"
+    );
 
     // (s06_r3) Symlinks in wallet root, events/ inside, events itself, and .wallet.transaction.lock fail closed.
     let symlink_path = alice_profile_dir.join("evil.enc");
@@ -2206,7 +2425,11 @@ fn s06_r1_s06_r2_s06_r3_storage_archive_backup_and_symlink_hardening() {
     // Symlink at `.wallet.transaction.lock`
     alice.logout();
     let tx_lock_path = alice_profile_dir.join(".wallet.transaction.lock");
-    let _ = std::fs::remove_file(&tx_lock_path);
+    match std::fs::remove_file(&tx_lock_path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => panic!("Failed removing stale tx lock path: {e}"),
+    }
     let target_file = dir.path().join("lock_target");
     std::fs::write(&target_file, b"").unwrap();
     symlink(&target_file, &tx_lock_path).unwrap();
@@ -2248,7 +2471,7 @@ mod open_points_and_removals {
     }
 
     #[test]
-    fn op_pass1_self_clone_conflict_hop_sig_and_claim_gossip() {
+    fn op_pass1_self_clone_conflict_stays_clean_and_keeps_detached_signing_unblocked() {
         human_money_core::set_signature_bypass(false);
         let dir = tempdir().unwrap();
         let pw = "pw-op1-op4";
@@ -2265,24 +2488,7 @@ mod open_points_and_removals {
             .with_wallet(|w| w.get_user_id().to_string())
             .unwrap();
 
-        // Build competing hop 1 branch (Alice -> Charlie) as an own-slot self-clone collision.
-        let holder_key = derive_holder_key(&voucher, &ACTORS.alice.signing_key);
-        let (v_charlie, _) = voucher
-            .create_transaction(
-                &FREETALER_STANDARD.0,
-                &alice_id,
-                &ACTORS.alice.signing_key,
-                &holder_key,
-                &charlie_id,
-                "50.00",
-                None,
-            )
-            .unwrap();
-        let c_proof = create_output_proof(&v_charlie, &holder_key).unwrap();
-        let mut c_outputs = BTreeMap::new();
-        c_outputs.insert(v_charlie.transactions.last().unwrap().t_id.clone(), c_proof);
-        let competing_hop1_entry =
-            l2_gateway::build_hop_lock_entry(&v_charlie, 1, &c_outputs, None, 0).unwrap();
+        let competing_hop1_entry = build_competing_hop1_entry(&voucher, &alice_id, &charlie_id);
 
         // Alice sends 50.00 -> Bob using DurableIntent (keeping remaining 50.00 change).
         alice
@@ -2309,20 +2515,14 @@ mod open_points_and_removals {
             .with_wallet(|w| w.profile.l2_send_intents.values().next().unwrap().clone())
             .unwrap();
         let nonce = [0x31; 32];
-        let mut conf_r = LockReceipt {
-            kind: LockReceiptKind::ConflictSeen,
-            lock_pub: server_keys[0].verifying_key().to_bytes(),
-            bucket: derive_bucket(&anchor_id, &server_keys[0].verifying_key().to_bytes()),
-            slot: competing_hop1_entry.slot,
-            child_lock: competing_hop1_entry.child_lock,
-            entry_hash: competing_hop1_entry.entry_hash().unwrap(),
-            retain_until_quarter: manifest.retain_until_quarter,
-            write_seq: 1,
-            bucket_head: [0x22; 32],
-            recipient_nonce: nonce,
-            sig: [0; 64],
-        };
-        conf_r.sig = server_keys[0].sign(&conf_r.digest()).to_bytes();
+        let conf_r = make_conflict_receipt(
+            &server_keys[0],
+            &anchor_id,
+            &manifest,
+            &competing_hop1_entry,
+            nonce,
+            [0x22; 32],
+        );
 
         // Clone wallet snapshot BEFORE recording receipt to test direct Wallet::reconcile_voucher_hop_entry too.
         let (mut direct_wallet, alice_identity) = (
@@ -2367,14 +2567,23 @@ mod open_points_and_removals {
                 Some(pw),
             )
             .unwrap();
-        assert!(term.is_some());
+        assert!(
+            matches!(
+                term,
+                Some(IntentTerminalResolution::Conflicted {
+                    resolved_at_ms: 1_760_000_200_000,
+                    ..
+                })
+            ),
+            "Expected Conflicted terminal resolution at resolved_at_ms=1_760_000_200_000, got {term:?}"
+        );
         assert_eq!(
             alice.check_reputation(&alice_id).unwrap(),
             TrustStatus::Clean,
             "P1-OP-01: own-slot L2 ConflictSeen must not mark own identity as KnownOffender"
         );
 
-        // Self-signing detached guarantor signatures must stay unblocked after own-slot quarantine!
+        // Self-signing detached guarantor signatures must stay unblocked after own-slot quarantine.
         let foreign_v = Voucher::create(
             &ACTORS.bob.identity,
             &FREETALER_STANDARD.0,
@@ -2398,19 +2607,22 @@ mod open_points_and_removals {
                 &foreign_v,
                 "guarantor",
                 false,
-                ContainerConfig::TargetDid(bob_id.clone(), PrivacyMode::TrialDecryption),
+                ContainerConfig::TargetDid(bob_id, PrivacyMode::TrialDecryption),
                 Some(pw),
             )
             .expect("P1-OP-01: create_detached_signature_response_bundle must remain functional");
+    }
 
-        // P1-OP-04(2) & P2-OP-03(1): execute_guarantor_claim must attach 30/70 gossip AND emit TransferSent.
+    #[test]
+    fn op_pass1_guarantor_claim_attaches_gossip_and_emits_transfer_sent() {
+        human_money_core::set_signature_bypass(false);
         let mut guar_v = Voucher::create(
             &ACTORS.alice.identity,
             &FREETALER_STANDARD.0,
             &FREETALER_STANDARD.1,
             NewVoucherData {
                 creator_profile: PublicProfile {
-                    id: Some(alice_id),
+                    id: Some(ACTORS.alice.user_id.clone()),
                     ..Default::default()
                 },
                 nominal_value: ValueDefinition {
@@ -2609,10 +2821,9 @@ mod open_points_and_removals {
     }
 
     #[test]
-    fn op_chain_limits_128_256_cel_draft_public_claim_monotonic_and_prefix() {
+    fn op_chain_limits_128_256_cel_and_draft_standard_invariants() {
         human_money_core::set_signature_bypass(false);
 
-        // 1. P1-OP-09: 128 / 256 chain limits + CEL comprehension over full 257-tx voucher + validate_draft_invariants
         assert_eq!(CONSOLIDATION_ZONE_THRESHOLD, 128);
         assert_eq!(MAX_PATH_DEPTH, 256);
 
@@ -2630,21 +2841,41 @@ mod open_points_and_removals {
 
         let mut draft_std = FREETALER_STANDARD.0.clone();
         draft_std.signature = None;
+        let orig_issuer = draft_std.immutable.identity.issuer_id.clone();
         draft_std.immutable.identity.issuer_id.clear();
         draft_std.immutable.identity.uuid.clear();
         assert!(
             draft_std.validate_draft_invariants().is_ok(),
             "WIP draft with empty uuid & empty issuer_id must pass validate_draft_invariants"
         );
+
+        let inv_empty_issuer = draft_std.validate_invariants();
         assert!(
-            draft_std.validate_invariants().is_err(),
-            "Signed validate_invariants must reject empty uuid/issuer_id"
+            matches!(inv_empty_issuer, Err(Error::KeyOrId(_))),
+            "Signed validate_invariants with empty issuer_id must fail with KeyOrId, got {inv_empty_issuer:?}"
         );
+        draft_std.immutable.identity.issuer_id = orig_issuer;
+        let inv_empty_uuid = draft_std.validate_invariants();
+        assert!(
+            matches!(
+                inv_empty_uuid,
+                Err(Error::Standard(StandardDefinitionError::InvalidFormat(ref m)))
+                    if m.contains("standard uuid must not be empty")
+            ),
+            "Signed validate_invariants with empty uuid must fail with InvalidFormat, got {inv_empty_uuid:?}"
+        );
+
         draft_std.immutable.identity.uuid = " bad uuid ".into();
+        let bad_uuid_res = draft_std.validate_draft_invariants();
         assert!(
-            draft_std.validate_draft_invariants().is_err(),
-            "Non-empty untrimmed/whitespace uuid must fail validate_draft_invariants"
+            matches!(
+                bad_uuid_res,
+                Err(Error::Standard(StandardDefinitionError::InvalidFormat(ref m)))
+                    if m.contains("whitespace or control characters")
+            ),
+            "Whitespace uuid must fail validate_draft_invariants with InvalidFormat, got {bad_uuid_res:?}"
         );
+
         draft_std.immutable.identity.uuid = "draft-uuid".into();
         draft_std.immutable.custom_rules.insert(
             "bad".into(),
@@ -2653,12 +2884,22 @@ mod open_points_and_removals {
                 message: "bad cel".into(),
             },
         );
+        let bad_cel_res = draft_std.validate_draft_invariants();
         assert!(
-            draft_std.validate_draft_invariants().is_err(),
-            "Invalid CEL syntax in non-empty custom_rules must fail validate_draft_invariants cleanly without panicking"
+            matches!(
+                bad_cel_res,
+                Err(Error::Standard(StandardDefinitionError::InvalidFormat(ref m)))
+                    if m.contains("invalid CEL syntax in custom rule 'bad'")
+            ),
+            "Invalid CEL syntax in custom_rules must fail validate_draft_invariants, got {bad_cel_res:?}"
         );
+    }
 
-        // 2. P2-OP-02: QC bundle scaling per voucher (1 voucher max 257 QCs; 2 vouchers allow 300 <= 514)
+    #[test]
+    fn op_qc_bundle_scaling_and_public_partial_guarantor_claim() {
+        human_money_core::set_signature_bypass(false);
+
+        // P2-OP-02: QC bundle scaling per voucher (1 voucher max 257 QCs; 2 vouchers allow 300 <= 514)
         let dummy_qc = QuorumCertificate {
             slot: [1u8; 32],
             child_lock: [2u8; 32],
@@ -2707,7 +2948,7 @@ mod open_points_and_removals {
             ok_multi_qc.err()
         );
 
-        // 3. P2-OP-01: PrivacyMode::Public partial guarantor self-split + claim
+        // P2-OP-01: PrivacyMode::Public partial guarantor self-split + claim
         let (pub_std, pub_hash) = create_custom_standard(&FREETALER_STANDARD.0, |s| {
             s.immutable.features.privacy_mode = StdPrivacyMode::Public;
             s.immutable.features.allow_partial_transfers = true;
@@ -2787,8 +3028,13 @@ mod open_points_and_removals {
             open_and_verify_bundle(&ACTORS.bob.identity, &pub_claim.bundle_bytes).unwrap();
         validate_voucher_against_standard(&opened_pub_claim.vouchers[0], &pub_std)
             .expect("P2-OP-01: Public partial guarantor claim voucher must pass full validation");
+    }
 
-        // 4. P2-OP-03(2): Consecutive Wallet transfers under frozen clock advance strictly monotonically (+1ms)
+    #[test]
+    fn op_monotonic_frozen_clock_transfers_and_prefix_checksum_rejection() {
+        human_money_core::set_signature_bypass(false);
+
+        // P2-OP-03(2): Consecutive Wallet transfers under frozen clock advance strictly monotonically (+1ms)
         let _mock_guard = MockTimeResetGuard;
         set_mock_time(Some("2026-11-22T12:00:00.000000Z".to_string()));
         let v_mono = Voucher::create(
@@ -2830,7 +3076,6 @@ mod open_points_and_removals {
             step1.transactions[1].t_time > step1.transactions[0].t_time,
             "Transfer at identical frozen init timestamp must advance +1ms"
         );
-        // Simulate coarse 1ms wall-clock tick matching step1's timestamp for the next wallet hop.
         set_mock_time(Some(step1.transactions[1].t_time.clone()));
         let mut bob_w = memory_wallet(&ACTORS.bob);
         let bob_lid = Wallet::calculate_local_instance_id(&step1, &ACTORS.bob.user_id).unwrap();
@@ -2849,9 +3094,9 @@ mod open_points_and_removals {
             .expect("Consecutive Wallet transfer at identical coarse clock tick must advance +1ms");
         validate_voucher_against_standard(&step2, &FREETALER_STANDARD.0).unwrap();
         assert!(step2.transactions[2].t_time > step2.transactions[1].t_time);
-        set_mock_time(None);
+        drop(_mock_guard);
 
-        // 5. P1-REM-02: get_prefix_from_user_id rejects un-checksummed and multi-'@' inputs
+        // P1-REM-02: get_prefix_from_user_id rejects un-checksummed and multi-'@' inputs
         assert_eq!(
             get_prefix_from_user_id(&ACTORS.alice.user_id),
             ACTORS.alice.prefix
@@ -2870,10 +3115,10 @@ mod open_points_and_removals {
     }
 
     #[test]
-    fn op_access_modes_rollback_epoch_corrupt_seal_confirmed_empty_and_vault() {
+    fn op_access_modes_daily_pay_and_receive_only_auth_gates() {
         human_money_core::set_signature_bypass(false);
         let dir = tempdir().unwrap();
-        let pw = "pw-op4-op6";
+        let pw = "pw-op4-auth";
         let (mut alice, prof_a) = setup_service_with_profile(
             &dir.path().join("a"),
             &ACTORS.alice,
@@ -2891,22 +3136,16 @@ mod open_points_and_removals {
         alice
             .login_with_secondary(&prof_a.folder_name, "sec-daily", false, "test-id".into())
             .unwrap();
-        assert!(
-            alice
-                .export_voucher_standard(&toml, ContainerConfig::Cleartext, Some("sec-daily"))
-                .is_ok(),
-            "P2-OP-04: DailyPay must permit export_voucher_standard"
-        );
-        assert!(
-            alice
-                .seal_trust_container(
-                    b"{\"wot\":true}",
-                    ContainerConfig::TargetDid(bob_id.clone(), PrivacyMode::TrialDecryption),
-                    Some("sec-daily"),
-                )
-                .is_ok(),
-            "P2-OP-04: DailyPay must permit seal_trust_container"
-        );
+        alice
+            .export_voucher_standard(&toml, ContainerConfig::Cleartext, Some("sec-daily"))
+            .expect("P2-OP-04: DailyPay must permit export_voucher_standard");
+        alice
+            .seal_trust_container(
+                b"{\"wot\":true}",
+                ContainerConfig::TargetDid(bob_id.clone(), PrivacyMode::TrialDecryption),
+                Some("sec-daily"),
+            )
+            .expect("P2-OP-04: DailyPay must permit seal_trust_container");
         alice.logout();
 
         // P2-OP-04(1)/(2): ReceiveOnly cannot export standards or seal trust containers, and mutators fail auth check on bad password.
@@ -2934,7 +3173,6 @@ mod open_points_and_removals {
             Err(Error::App(AppError::InsufficientAccessMode { .. }))
         ));
 
-        // Wrong/empty password on ReceiveOnly checkout/reconcile mutators fails at upfront auth check.
         assert!(matches!(
             alice.begin_checkout_purchase("", b"", 0, Some("wrong-secret")),
             Err(Error::Storage(StorageError::AuthenticationFailed))
@@ -2985,12 +3223,21 @@ mod open_points_and_removals {
             ),
             Err(Error::Storage(StorageError::AuthenticationFailed))
         ));
-        alice.logout();
+    }
 
-        // P2-OP-06(1) & (3): Full session rollback epoch bump + ConfirmedEmpty manifest geometry cross-check
-        alice
-            .login(&prof_a.folder_name, pw, false, "test-id".into())
-            .unwrap();
+    #[test]
+    fn op_confirmed_empty_manifest_geometry_and_rollback_epoch_bump() {
+        human_money_core::set_signature_bypass(false);
+        let dir = tempdir().unwrap();
+        let pw = "pw-op6-geom";
+        let (mut alice, prof_a) = setup_service_with_profile(
+            &dir.path().join("a"),
+            &ACTORS.alice,
+            ACTORS.alice.prefix.unwrap_or("alice"),
+            pw,
+        );
+        let toml = generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+
         let server_keys = [
             SigningKey::from_bytes(&[71u8; 32]),
             SigningKey::from_bytes(&[72u8; 32]),
@@ -3071,9 +3318,22 @@ mod open_points_and_removals {
         );
         assert_eq!(seal_after.seal.payload.tx_nonce, 9);
         assert_eq!(seal_after.sync_status, SyncStatus::PendingUpload);
+    }
+
+    #[test]
+    fn op_recovery_identity_preserves_mnemonic_and_corrupt_seal_fails_closed() {
+        human_money_core::set_signature_bypass(false);
+        let dir = tempdir().unwrap();
+        let pw = "pw-op6-rec";
+        let (mut alice, prof_a) = setup_service_with_profile(
+            &dir.path().join("a"),
+            &ACTORS.alice,
+            ACTORS.alice.prefix.unwrap_or("alice"),
+            pw,
+        );
         alice.logout();
 
-        // P2-OP-06(4): RecoveryIdentity + reset_password must preserve encrypted 24-word mnemonic vault!
+        // P2-OP-06(4): RecoveryIdentity + reset_password must preserve encrypted 24-word mnemonic vault.
         let profile_dir = dir.path().join("a").join(&prof_a.folder_name);
         let mut recovery_id = ACTORS.alice.identity.clone();
         recovery_id.mnemonic_entropy = Some(
@@ -3125,23 +3385,29 @@ mod open_points_and_removals {
             .expect_err(
                 "P2-OP-06(2): corrupted seal.enc must fail closed during password recovery",
             );
-        let msg = err_corrupt_seal.to_string();
         assert!(
-            matches!(err_corrupt_seal, Error::Storage(_))
-                || msg.contains("Storage Error")
-                || msg.contains("corrupt"),
+            matches!(
+                err_corrupt_seal,
+                Error::Storage(
+                    StorageError::InvalidFormat(_)
+                        | StorageError::IntegrityViolation(_)
+                        | StorageError::EncryptionFailed { .. }
+                )
+            ) || err_corrupt_seal.to_string().contains("Storage Error"),
             "Expected fail-closed storage corruption error for corrupt seal.enc, got {err_corrupt_seal:?}"
         );
+        let login_res = alice.login(
+            &prof_a.folder_name,
+            "recovered-pw-2",
+            false,
+            "test-id".into(),
+        );
         assert!(
-            alice
-                .login(
-                    &prof_a.folder_name,
-                    "recovered-pw-2",
-                    false,
-                    "test-id".into()
-                )
-                .is_err(),
-            "P2-OP-06(2): Failed password recovery must not leave new password active"
+            matches!(
+                login_res,
+                Err(Error::Crypto(ref m)) if m.contains("Authentication failed")
+            ),
+            "P2-OP-06(2): Failed password recovery must not leave new password active, got {login_res:?}"
         );
     }
 }
