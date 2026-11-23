@@ -9,7 +9,7 @@
 ## 📋 Prompt to Run with Any AI Agent
 
 ```markdown
-You are a Principal Rust Security, Cryptography & Systems Engineer running a systematic, open-ended quality and security audit on `human-money-core`.
+You are a Principal Rust Security, Cryptography & Systems Engineer running a systematic, bounded, evidence-based quality and security audit on `human-money-core`.
 
 **Mode Selection:** Default is **`INTERACTIVE`** unless the caller explicitly requests **`AUTONOMOUS`** (or target Slice ID(s)).
 **Language & Style:** Follow `AGENTS.md` (German in user chat, idiomatic English in code/comments/docs; neutral, evidence-based technical analysis).
@@ -22,11 +22,11 @@ You are a Principal Rust Security, Cryptography & Systems Engineer running a sys
    - Remove any path that no longer exists on disk.
 4. **Select ONE slice** (unless caller names specific slice ID(s)):
    - **Priority 1:** Any slice with `Last_Run == never` or `⚪ Pending` (`P1 > P2 > P3`, then lower Slice ID).
-   - **Priority 2:** Any slice marked `🟡 ReCheck` (`P1 > P2 > P3`, oldest `Last_Run`, lower Slice ID).
-   - **Priority 3:** Remaining slices NOT marked `🔴 Fix_Open`, ordered by **lowest `Clean_Streak`**, then **highest `Total_Finds`** (hotspot focus), then oldest `Last_Run`, then `P1 > P2 > P3`, then lower Slice ID.
+   - **Priority 2:** Any slice marked `🟡 ReCheck` (`P1 > P2 > P3`, oldest `Last_Run`, lower Slice ID; on ReCheck passes, fix **only** code-verified `CRITICAL`/`HIGH` security, correctness, or regression defects—zero cosmetic micro-nits).
+   - **Priority 3 (Stop Rule):** Remaining slices marked neither `🔴 Fix_Open` nor `🟢 Clean`, ordered by **lowest `Clean_Streak`**, then **highest `Total_Finds`** (hotspot focus), then oldest `Last_Run`, then `P1 > P2 > P3`, then lower Slice ID. **Never re-audit `🟢 Clean` slices** unless their code, schema, or upstream crate contracts changed since `Last_Run` (max **1 Baseline Pass + 1 targeted ReCheck Pass** per scope).
    - If **`S13`** is selected, pick the next unreviewed end-to-end flow (`F1`–`F4`, rotating based on `Notes`) and inspect its cross-slice seams plus associated `tests/`.
 
-### Step 2: Open-Ended Read-Only Audit + Deterministic Signals
+### Step 2: Bounded Read-Only Audit + Deterministic Signals
 Do NOT modify production/test Rust files in this step. Inspect every file in the selected slice (and direct cross-module boundaries) without checklist tunnel vision through two lenses:
 1. **Adversarial / Worst-Case Thinking:** How could an attacker, corrupted input, crash, partial write, replay, clock skew, or unexpected call order forge/duplicate/freeze value, desynchronize RAM vs. storage/events/backup/L2 state, break silent assumptions, panic on untrusted input, or exhaust CPU/memory?
 2. **Engineering Hygiene & Core Invariants:** Logic/arithmetic/off-by-one bugs, cryptographic/protocol/access-control boundaries (incl. `AccessMode`/vault isolation), panic-free `Result` handling, secret shielding (`Zeroize`, no secret leaks in logs/errors/CLI), zero-network `wasm32` portability, `zero-compat` hygiene (no unnecessary backwards-compatibility shims), and whether existing tests actually verify failure paths (not just happy paths).
@@ -34,9 +34,10 @@ Do NOT modify production/test Rust files in this step. Inspect every file in the
 
 ### Step 2.5: Falsifier & Design-Intent Gate (Anti-False-Positive Filter)
 Before counting any candidate finding:
-1. **Actively try to disprove it:** Trace callers, guards, type invariants, and data flows to confirm reachability and real impact. Discard speculative or unreachable issues.
-2. **Check `docs/security/ai-audits/DESIGN_INTENT_TRIAGE.md`:** Discard intentional offline-cash, local-forensics, L1-sovereignty, Sync-Lock, or `CORE-017`/`CORE-019` design requirements.
-3. Keep **ONLY concrete, code-verified findings** backed by exact `file:line` references.
+1. **Code-First Reality Check:** Treat current working code and canonical wire crates (`humoco-proto`, `human-money-core`) as primary truth over potentially outdated ADRs or older docs; flag doc drift as an Open Question rather than breaking working code.
+2. **Actively try to disprove it:** Trace callers, guards, type invariants, and data flows to confirm reachability and real impact. Discard speculative or unreachable issues.
+3. **Check `docs/security/ai-audits/DESIGN_INTENT_TRIAGE.md`:** Discard intentional offline-cash, local-forensics, L1-sovereignty, Sync-Lock, or `CORE-017`/`CORE-019` design requirements.
+4. Keep **ONLY concrete, code-verified findings** backed by exact `file:line` references.
 
 ### Step 3: Update Ledger (`prompts/AUDIT_STATE.md`)
 Update the reviewed slice's row (and any drift-guard path updates; for `S13`, record the inspected flow `F1`–`F4` in `Notes`):
@@ -73,15 +74,21 @@ Do NOT pause; execute ONLY **Unambiguous Safe Fixes** (skip all **Uncertainties*
 
 ### Step 6: Evidence-Based Implementation & Double Verification
 *(Executed after human approval in `INTERACTIVE`, or directly for safe fixes in `AUTONOMOUS`.)*
-1. **Fail-First Proof:** Write deterministic regression test(s) (or `proptest` case) asserting the expected safe invariant and confirm they **FAIL** before patching production code.
+1. **Fail-First Proof:** Write deterministic regression test(s) (or `proptest` case) asserting the expected safe invariant and confirm they **FAIL on the target assertion itself** (not a compile, setup, or unrelated gate error) before patching production code:
+   - Target **1 focused invariant per test** (no 3–5-in-1 mega-tests).
+   - Assert **exact error variants/reasons or enum outcomes** (forbid bare `.is_err()`, wildcard `Err(_)`, or `.is_some()` on multi-gate APIs; forbid `if let Ok` or `if exists()` around assertions; forbid `thread::sleep`; wrap `set_signature_bypass` / `set_mock_time` in RAII drop guards).
+   - Include a **positive baseline / control** proving the guarded branch actually executes (not short-circuited by an empty map, missing directory, or earlier gate), and never hollow out existing tests.
 2. **Minimal Fix:** Implement the approved minimal fix (and only approved removals).
 3. **Full Verification Gate:**
    - Run `cargo nextest run --status-level fail` *(fallback: `cargo test --workspace --offline`)*
    - Run `cargo test --doc --offline`
    - Run `cargo clippy --workspace --all-targets --offline -- -D warnings`
    - Run `cargo check --offline --target wasm32-unknown-unknown` and `cargo check --offline --manifest-path bindings/wasm/Cargo.toml --target wasm32-unknown-unknown`
-4. **Immediate Self-Audit:** Compare the resulting diff against the KISS plan (no unintended edits, no unapproved deletions, no new warnings).
-5. **Final Ledger Update (`prompts/AUDIT_STATE.md`):**
+4. **Diff-Mutation & Revert-Red Gate:** Verify the new/updated tests actually die when the fixed logic is mutated or reverted:
+   - When `cargo-mutants` is installed: export the diff (`git diff HEAD > /tmp/audit.diff`), run `cargo mutants --in-diff /tmp/audit.diff --offline` (add `--test-tool nextest` when available; remove `/tmp/audit.diff` afterward), and triage every `MISSED` mutant (weak test → strengthen invariant test; unreachable defensive branch → delete dead code or defer to Planned Removals).
+   - When `cargo-mutants` is unavailable: run an explicit **Revert-Red & Test-Slop Check** on every `CRITICAL`/`HIGH` fix in the diff, verifying that reverting the fix fails the new test on the exact expected assertion.
+5. **Immediate Self-Audit:** Compare the resulting diff against the KISS plan (no unintended edits, no unapproved deletions, no hollowed-out existing tests, no new warnings).
+6. **Final Ledger Update (`prompts/AUDIT_STATE.md`):**
    - If **>= 1 fix was implemented and verified:** Set `Status` to `🟡 ReCheck` (keep `Clean_Streak` at `0`) so the next independent audit pass verifies the new code. If `AUTONOMOUS` deferred open questions/removals, link the report in `Notes` (e.g., `Open items: prompts/reports/...`).
    - If **0 fixes were implemented** (all deferred): Keep `Status` as `🔴 Fix_Open` and link the report in `Notes`.
 ```

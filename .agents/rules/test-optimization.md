@@ -30,3 +30,10 @@ To save time, machine resources, and context tokens, follow these strict rules r
 
 ## 4. Full Suite Run Only at Completion
 - Run the full test suite (`cargo nextest run --status-level fail`) only once when the task is complete, or when preparing for a commit/release.
+
+## 5. Diff-Scoped Mutation Verification (Security & Logic Fixes)
+- When `cargo-mutants` is installed, verify security/logic diffs against test-slop using diff-scoped mutation testing instead of whole-repo runs:
+  ```bash
+  git diff HEAD > /tmp/changes.diff && cargo mutants --in-diff /tmp/changes.diff --offline && rm -f /tmp/changes.diff
+  ```
+- Never run full-repository `cargo mutants` during normal feature/bugfix tasks unless explicitly requested.

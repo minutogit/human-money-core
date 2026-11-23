@@ -34,4 +34,5 @@ You are a Senior Rust Developer maintaining `human_money_core` — the sovereign
   - `cargo nextest run --status-level fail` *(plus `cargo test --doc`)*
   - `cargo clippy --all-targets -- -D warnings`
   - `cargo check --target wasm32-unknown-unknown` and `cargo check --manifest-path bindings/wasm/Cargo.toml`
+  - **Test & Diff Integrity:** For security/logic diffs, run `cargo mutants --in-diff <diff> --offline` (when installed) or verify a Revert-Red check; assert exact error variants + positive controls (no bare `.is_err()`, silent `if let Ok` skips, `thread::sleep`, or hollowed existing tests), and wrap `set_signature_bypass`/`set_mock_time` in RAII drop guards.
   - Keep [`STATUS.md`](STATUS.md) synced on milestones.
