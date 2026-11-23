@@ -146,8 +146,14 @@ fn test_audit_07_09_rollback_preserves_ram_pending_events() {
     app.get_wallet_mut().unwrap().pending_events.push(event);
 
     // Trigger an aborted/rollback transaction
+    // Invariant: Rollback propagates the exact transaction error and preserves RAM pending_events via StateMergeHook.
     let outcome_result = app.rollback_transaction_for_test(Some(PASSWORD));
-    assert!(outcome_result.is_err());
+    match outcome_result {
+        Err(human_money_core::Error::App(human_money_core::error::AppError::ReloadFailed {
+            ref reason,
+        })) if reason.contains("Simulated test rollback") => {}
+        other => panic!("Expected simulated test rollback ReloadFailed error, got {other:?}"),
+    }
 
     // Verify that RAM pending_events was preserved via StateMergeHook on rollback
     assert!(
@@ -160,6 +166,9 @@ fn test_audit_07_09_rollback_preserves_ram_pending_events() {
     );
 }
 
+/// Attack invariant: `TransactionOrchestrator::prepare` rejects both corrupted `seal.enc`
+/// (`StorageError::InvalidFormat`) and a stale rolled-back `seal.enc` (`Error::StateRollbackDetected`)
+/// fail-closed before executing the closure (never returning `"Simulated test rollback"`).
 #[test]
 fn test_audit_07_09_rollback_rejects_disk_tampered_state() {
     let dir = TempDir::new().unwrap();
@@ -168,19 +177,69 @@ fn test_audit_07_09_rollback_rejects_disk_tampered_state() {
 
     let profile_dir = dir.path().join(&profile.folder_name);
     let seal_file = profile_dir.join("seal.enc");
+    assert!(seal_file.exists(), "seal.enc must exist after profile setup");
 
-    // Tamper with seal.enc on disk while session is active
-    if seal_file.exists() {
-        fs::write(&seal_file, b"corrupted-seal-payload-data").unwrap();
+    // Positive baseline before tampering: orchestrator executes closure and returns Simulated test rollback.
+    match app.rollback_transaction_for_test(Some(PASSWORD)) {
+        Err(human_money_core::Error::App(human_money_core::error::AppError::ReloadFailed {
+            ref reason,
+        })) if reason.contains("Simulated test rollback") => {}
+        other => panic!("Expected baseline simulated test rollback error, got {other:?}"),
     }
 
-    // Trigger an operation that encounters an error and reloads from disk
-    let result = app.rollback_transaction_for_test(Some(PASSWORD));
-
-    // Orchestrator reload must verify state matches seal and fail closed
+    // Sub-case A: Corrupt seal.enc bytes -> prepare() load_seal fails closed with StorageError::InvalidFormat.
+    fs::write(&seal_file, b"corrupted-seal-payload-data").unwrap();
+    let err_a = app.rollback_transaction_for_test(Some(PASSWORD));
     assert!(
-        result.is_err(),
-        "Reload from tampered disk must fail closed"
+        matches!(
+            err_a,
+            Err(human_money_core::Error::Storage(
+                human_money_core::error::StorageError::InvalidFormat(_)
+            ))
+        ),
+        "Corrupted seal.enc must fail closed with StorageError::InvalidFormat, got {err_a:?}"
+    );
+
+    // Sub-case B: Stale rolled-back seal.enc with generation mismatch triggers reload + StateRollbackDetected.
+    let dir_b = TempDir::new().unwrap();
+    let (mut app_b, profile_b) =
+        test_utils::setup_service_with_profile(dir_b.path(), &ACTORS.alice, "Alice", PASSWORD);
+    let profile_dir_b = dir_b.path().join(&profile_b.folder_name);
+    let seal_v1 = fs::read(profile_dir_b.join("seal.enc")).expect("initial seal.enc");
+
+    let signed_std = test_utils::generate_signed_standard_toml(
+        "voucher_standards/freetaler_v1/standard.toml",
+    );
+    let data = human_money_core::NewVoucherData {
+        creator_profile: human_money_core::models::profile::PublicProfile {
+            id: Some(ACTORS.alice.user_id.clone()),
+            ..Default::default()
+        },
+        nominal_value: human_money_core::models::voucher::ValueDefinition {
+            amount: "10.00".to_string(),
+            ..Default::default()
+        },
+        validity_duration: Some("P1Y".to_string()),
+        ..Default::default()
+    };
+    app_b
+        .create_new_voucher(&signed_std, data, Some(PASSWORD))
+        .expect("voucher creation updates seal and generation");
+
+    // Reinstall stale v1 seal (0 vouchers) alongside advanced wallet + bumped generation to force disk reload.
+    fs::write(profile_dir_b.join("seal.enc"), &seal_v1).unwrap();
+    let gen_path = profile_dir_b.join(".wallet.generation");
+    let cur_gen: u64 = fs::read_to_string(&gen_path)
+        .expect(".wallet.generation")
+        .trim()
+        .parse()
+        .expect("u64 generation");
+    fs::write(&gen_path, (cur_gen + 1).to_string()).unwrap();
+
+    let err_b = app_b.rollback_transaction_for_test(Some(PASSWORD));
+    assert!(
+        matches!(err_b, Err(human_money_core::Error::StateRollbackDetected)),
+        "Stale seal after state change must fail closed with Error::StateRollbackDetected, got {err_b:?}"
     );
 }
 
@@ -264,7 +323,7 @@ fn test_bug_05_snapshot_refuses_when_locked() {
     );
     assert!(err.contains("locked by active process") || err.contains("Cannot access profile"));
 
-    let _ = fs::remove_file(&lock_file);
+    fs::remove_file(&lock_file).expect("must remove .wallet.lock");
 
     // Case 2: .wallet.transaction.lock held by OS flock
     #[cfg(unix)]
@@ -295,8 +354,18 @@ fn test_bug_05_snapshot_refuses_when_locked() {
                 || err.contains("Cannot access profile")
         );
 
-        let _ = tx_file.unlock();
+        tx_file.unlock().expect("must release tx flock");
     }
+
+    // Positive baseline: once both locks are cleared, CLI snapshot save succeeds.
+    let (ok, _out, err) = run_cli(
+        dir.path(),
+        &["snapshot", "save", "-u", "Alice", "-t", "unlocked-ok"],
+    );
+    assert!(
+        ok,
+        "Snapshot save must succeed after locks are released, stderr: {err}"
+    );
 }
 
 // ---------------------------------------------------------------------------

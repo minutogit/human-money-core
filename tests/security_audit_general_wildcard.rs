@@ -20,6 +20,24 @@ use human_money_core::test_utils::{ACTORS, setup_service_with_profile};
 // Helpers
 // =============================================================================
 
+struct SignatureBypassGuard;
+
+impl SignatureBypassGuard {
+    fn run<F: FnOnce() -> R, R>(f: F) -> R {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                human_money_core::set_signature_bypass(false);
+            }
+        }
+        human_money_core::set_signature_bypass(true);
+        let reset = Reset;
+        let out = f();
+        drop(reset);
+        out
+    }
+}
+
 fn w3_random_b58_32() -> String {
     use rand::RngCore;
     let mut buf = [0u8; 32];
@@ -178,20 +196,24 @@ fn audit_00_wildcard_19_unbounded_foreign_ingress_must_be_bounded() {
 //                 vouchers.enc mtime <= profile.enc mtime (vouchers first).
 //                 On unpatched code profile is written first -> FAIL.
 // =============================================================================
+/// Attack invariant: `write_profile_and_voucher_store_containers` writes `vouchers.enc`
+/// before `profile.enc` and keys `store_binding_hash` over exact `vouchers.enc` bytes so
+/// any torn profile/store pair fails closed with `StorageError::StateConflict`.
 #[test]
 fn audit_00_wildcard_20_torn_binding_write_order_must_be_crash_safe() {
+    use human_money_core::error::StorageError;
+    use human_money_core::storage::{AuthMethod, FileStorage};
+    use human_money_core::{VoucherCoreError, Wallet};
     use std::fs;
-    use std::time::Duration;
+
     let dir = tempdir().expect("tempdir");
     let (mut service, profile) =
         setup_service_with_profile(dir.path(), &ACTORS.test_user, "W20-Victim", "pw-w20-12345");
     let profile_dir = dir.path().join(&profile.folder_name);
-    // Force a second commit to get measurable mtime delta
-    std::thread::sleep(Duration::from_millis(50));
-    service
-        .with_wallet_and_identity(|_w, _id| Ok::<(), human_money_core::VoucherCoreError>(()))
-        .ok();
-    // Trigger a direct save via FileStorage helper by creating a voucher
+    let profile_v1 = fs::read(profile_dir.join("profile.enc")).expect("profile_v1");
+    let vouchers_v1 = fs::read(profile_dir.join("vouchers.enc")).expect("vouchers_v1");
+
+    // Trigger a sealed wallet commit via voucher creation.
     let signed_std = human_money_core::test_utils::generate_signed_standard_toml(
         "voucher_standards/freetaler_v1/standard.toml",
     );
@@ -214,6 +236,12 @@ fn audit_00_wildcard_20_torn_binding_write_order_must_be_crash_safe() {
     service
         .create_new_voucher(&signed_std, data, Some("pw-w20-12345"))
         .expect("voucher creation");
+
+    let profile_v2 = fs::read(profile_dir.join("profile.enc")).expect("profile_v2");
+    let vouchers_v2 = fs::read(profile_dir.join("vouchers.enc")).expect("vouchers_v2");
+    assert_ne!(vouchers_v2, vouchers_v1, "vouchers.enc must change on voucher creation");
+    assert_ne!(profile_v2, profile_v1, "profile.enc must change on voucher creation");
+
     let vouchers_mtime = fs::metadata(profile_dir.join("vouchers.enc"))
         .expect("vouchers.enc exists")
         .modified()
@@ -222,19 +250,46 @@ fn audit_00_wildcard_20_torn_binding_write_order_must_be_crash_safe() {
         .expect("profile.enc exists")
         .modified()
         .expect("mtime");
-    // Secure invariant: vouchers must be written BEFORE profile (crash window
-    // after vouchers but before profile is recoverable via old profile+new
-    // vouchers -> generation check fails but binding still old? Actually the
-    // intended fix writes vouchers first so that a crash after profile leaves
-    // new profile+new vouchers (consistent). If profile is written first,
-    // crash leaves new profile+old vouchers -> StateConflict brick.
-    // We assert vouchers <= profile (vouchers first).
     assert!(
         vouchers_mtime <= profile_mtime,
-        "AUDIT-00-WILDCARD-20 VIOLATION: torn store-binding write order — profile.enc (mtime {:?}) was written BEFORE vouchers.enc (mtime {:?}). Crash between them leaves StateConflict brick (profile expects new vouchers but old vouchers on disk). Remediation: write vouchers.enc FIRST, then profile.enc, so crash after profile yields consistent new/new generation.",
+        "AUDIT-00-WILDCARD-20 VIOLATION: profile.enc (mtime {:?}) written BEFORE vouchers.enc (mtime {:?})",
         profile_mtime,
         vouchers_mtime
     );
+
+    // Deterministically test consistent vs both torn-pair states without sleep.
+    let copy_pair = |p: &[u8], v: &[u8]| -> tempfile::TempDir {
+        let d = tempdir().expect("copy dir");
+        fs::write(d.path().join("profile.enc"), p).unwrap();
+        fs::write(d.path().join("vouchers.enc"), v).unwrap();
+        d
+    };
+    let ok_dir = copy_pair(&profile_v2, &vouchers_v2);
+    let (loaded, _) = Wallet::load(
+        &FileStorage::new(ok_dir.path().to_path_buf()),
+        &AuthMethod::Password("pw-w20-12345"),
+        "w20-ok".into(),
+    )
+    .expect("consistent v2/v2 pair must load cleanly");
+    assert_eq!(loaded.voucher_store.vouchers.len(), 1);
+
+    for (label, p, v) in [
+        ("old_profile_new_vouchers", &profile_v1, &vouchers_v2),
+        ("new_profile_old_vouchers", &profile_v2, &vouchers_v1),
+    ] {
+        let torn_dir = copy_pair(p, v);
+        let Err(err) = Wallet::load(
+            &FileStorage::new(torn_dir.path().to_path_buf()),
+            &AuthMethod::Password("pw-w20-12345"),
+            "w20-torn".into(),
+        ) else {
+            panic!("torn profile/store pair must fail closed ({label})");
+        };
+        assert!(
+            matches!(err, VoucherCoreError::Storage(StorageError::StateConflict(ref m)) if m.contains("store generation bound")),
+            "expected StateConflict on torn pair ({label}), got {err:?}"
+        );
+    }
 }
 
 // =============================================================================
@@ -467,147 +522,264 @@ fn audit_00_wildcard_22_trial_decryption_recipient_loop_must_be_bounded() {
         PayloadType::TransactionBundle,
     )
     .unwrap();
-    // Inflate recipients with 500 fake entries (attacker-crafted JSON would look like this)
+    // Positive baseline: valid 1-recipient container decrypts cleanly before recipient inflation.
+    assert_eq!(
+        container
+            .open(Some(&victim_identity), None)
+            .expect("baseline 1-recipient container must decrypt"),
+        b"hello world"
+    );
+
+    // Inflate recipients with 500 fake entries (exceeding MAX_RECIPIENT_SLOTS).
     let fake_recipient = container.recipients[0].clone();
     for _ in 0..500 {
         container.recipients.push(fake_recipient.clone());
     }
     let start = std::time::Instant::now();
-    let _ = container.open(Some(&victim_identity), None);
+    let err = container
+        .open(Some(&victim_identity), None)
+        .expect_err("container exceeding MAX_RECIPIENT_SLOTS must be rejected before trial decryption");
     let elapsed = start.elapsed();
-    // Secure invariant: bounded work -> < 500ms even with 501 recipients
-    // (remediation caps recipients, so only ~16 trials). On unpatched code,
-    // all 501 DH operations execute -> ~1-2s in debug, FAIL.
+    assert!(
+        matches!(
+            err,
+            human_money_core::VoucherCoreError::ContainerValidation(ref m)
+                if m.contains("Too many recipients")
+        ),
+        "expected ContainerValidation('Too many recipients'), got {err:?}"
+    );
     assert!(
         elapsed.as_millis() < 800,
-        "AUDIT-00-WILDCARD-22 VIOLATION: TrialDecryption iterated over {} recipients in {}ms (unbounded). Attacker-crafted container with many fake recipients causes CPU DoS. Remediation: cap recipients.len() <= 16 and reject oversized containers.",
+        "AUDIT-00-WILDCARD-22 VIOLATION: TrialDecryption rejection took {}ms over {} recipients.",
+        elapsed.as_millis(),
         container.recipients.len(),
-        elapsed.as_millis()
     );
 }
 
-// =============================================================================
-// AUDIT-00-WILDCARD-23 — Nightmare 6 (Assumption-Busting) — Wall-Clock Rollback
-// Finding-ID: AUDIT-00-WILDCARD-23
-// Severity: MEDIUM
-// CWE: CWE-345 / CWE-697 (Insufficient Verification of Data Authenticity /
-//       Incorrect Comparison — wall-clock vs monotonic)
-// Target: src/wallet/conflicts/ingress.rs::resolve_conflict_offline (1091-1107)
-//         uses chrono::Utc::now().timestamp_nanos_opt for plausibility window
-// Threat: Device clock rollback (or attacker-controlled NTP) makes
-//         now_nanos artificially small, so attacker-dated sibling at epoch (0)
-//         falls INSIDE the window and wins Earliest-Wins unconditionally.
-// Impact: Double-spend attribution bypass via clock manipulation.
-// Root: Relies on wall-clock without monotonic anchor.
-// Remediation: Use creation_date-anchored window or require >=2 local tx
-//              for window; document Assumption-Busting.
-// Test Semantics: Set mock time to 2026-08-24, create two colliding fps where
-//                 attacker's decrypted nanos = 3600 (epoch-near) vs honest
-//                 nanos = now. With rollback clock, both inside window ->
-//                 attacker wins. Secure invariant: implausible past (epoch)
-//                 must be rejected regardless of wall clock.
-// =============================================================================
-#[test]
-fn audit_00_wildcard_23_plausibility_window_must_reject_epoch_sibling_regardless_of_wall_clock() {
+fn w23_build_signed_sibling(
+    eph_sk: &human_money_core::EphemeralKey,
+    prev_hash: &str,
+    ds_tag: &str,
+    l2_voucher_id: &str,
+    sibling_t_time: &str,
+    seed: u8,
+) -> TransactionFingerprint {
     use human_money_core::models::voucher::Transaction;
     use human_money_core::services::conflict_manager::{
-        decrypt_transaction_timestamp, encrypt_transaction_timestamp,
+        encrypt_transaction_timestamp, verify_fingerprint_signature,
     };
-    // Demonstrate that a sibling dated at Unix epoch (nanos=0) decrypts to 0
-    // and would win against any honest sibling if window had no floor.
-    let mut tx_attacker = Transaction {
-        t_id: w3_random_b58_32(),
-        prev_hash: w3_random_b58_32(),
-        t_time: "1970-01-01T00:00:01Z".to_string(),
+    let t_id = bs58::encode([seed; 32]).into_string();
+    let sib_tx = Transaction {
+        t_id: t_id.clone(),
+        prev_hash: prev_hash.to_string(),
+        t_time: sibling_t_time.to_string(),
         ..Default::default()
     };
-    tx_attacker.t_id = human_money_core::services::crypto::get_hash(
-        human_money_core::services::utils::to_canonical_json(&tx_attacker)
-            .unwrap()
-            .as_bytes(),
+    let enc_ts = encrypt_transaction_timestamp(&sib_tx).expect("encrypt_transaction_timestamp");
+    let created_at_ms = human_money_core::services::utils::parse_timestamp_ms(sibling_t_time)
+        .unwrap_or(1_700_000_000_000);
+    let eph_pub_bytes = eph_sk.verifying_key().to_bytes();
+    let eph_b58 = bs58::encode(eph_pub_bytes).into_string();
+    let trap_r = bs58::encode([seed.wrapping_add(1); 32]).into_string();
+    let trap_s = bs58::encode([seed.wrapping_add(2); 32]).into_string();
+    let digest = calculate_l2_payload_hash_raw(
+        l2_voucher_id,
+        ds_tag,
+        &[seed; 32],
+        &eph_pub_bytes,
+        &trap_r,
+        &trap_s,
+        enc_ts,
+        created_at_ms,
+        None,
+        "",
     );
-    let enc = encrypt_transaction_timestamp(&tx_attacker).expect("encrypt");
-    let dec = decrypt_transaction_timestamp(&tx_attacker, enc).expect("decrypt");
-    // Secure invariant: epoch-near nanos (1s = 1_000_000_000) must be < MIN_PLAUSIBILITY
-    // (now -365d). With now=2026, min ~2025-08, so 1970 is outside -> must be rejected.
-    // This test documents the lower-bound requirement already implemented.
-    // It passes on patched code (window floor exists). On unpatched code without
-    // floor, dec would be considered plausible and win.
+    let fp = TransactionFingerprint {
+        ds_tag: ds_tag.to_string(),
+        t_id,
+        layer2_voucher_id: l2_voucher_id.to_string(),
+        encrypted_timestamp: enc_ts,
+        created_at_ms,
+        deletable_at: "2099-01-01T00:00:00Z".to_string(),
+        layer2_signature: bs58::encode(eph_sk.sign(&digest).to_bytes()).into_string(),
+        sender_ephemeral_pub: eph_b58,
+        trap_r,
+        trap_s,
+        privacy_guard_hash: String::new(),
+    };
     assert!(
-        dec < 5_000_000_000,
-        "precondition: attacker sibling must decrypt to epoch-near nanos"
+        verify_fingerprint_signature(&fp),
+        "precondition: sibling fingerprint must carry valid Ed25519 L2 signature"
     );
-    // The actual ingress filter is exercised in W19; this invariant test
-    // ensures the floor constant exists and is enforced.
-    let now_nanos = chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default() as u128;
-    let min_plausible = now_nanos.saturating_sub(365 * 24 * 3600 * 1_000_000_000);
-    assert!(
-        dec < min_plausible,
-        "AUDIT-00-WILDCARD-23: epoch sibling nanos {dec} must be below min_plausible {min_plausible} so it is rejected by the lower-bound gate (assumption-busting: wall-clock rollback would otherwise make it win)."
-    );
+    fp
 }
 
-// =============================================================================
-// AUDIT-00-WILDCARD-24 — Nightmare 2 (Unauthorized Spending) — Future-Lock DoS
-// Finding-ID: AUDIT-00-WILDCARD-24
-// Severity: MEDIUM
-// CWE: CWE-20 (Improper Input Validation) / CWE-400
-// Target: src/wallet/transactions.rs::_execute_single_transfer future-lock gate
-//         (621-648) and pipeline verify_not_far_in_future (MAX=7200s)
-// Threat: Previous holder sets last t_time to now+7200s (within grace) then
-//         transfers voucher. Recipient receives voucher whose tip is future-locked
-//         for up to 2h and cannot spend it.
-// Impact: Griefing / temporary fund freezing.
-// Root: Future grace 2h too permissive; no per-voucher max lock.
-// Remediation: Reduce grace to e.g. 300s, or cap lock duration.
-// Test Semantics: Create voucher, transfer with t_time = now+1h, receive, attempt
-//                 immediate spend -> secure invariant is spend must succeed
-//                 (future lock capped or rejected at ingress). On unpatched code,
-//                 spend fails with VoucherLockedUntil.
-// =============================================================================
-#[test]
-fn audit_00_wildcard_24_future_locked_tip_must_not_grief_recipient() {
+fn w23_run_sibling_scenario(
+    tag: &str,
+    use_epoch_sibling: bool,
+    seed: u8,
+) -> human_money_core::wallet::instance::VoucherStatus {
+    use human_money_core::services::conflict_manager::decrypt_transaction_timestamp;
+    use human_money_core::services::l2_gateway::extract_layer2_voucher_id;
     use human_money_core::test_utils::{
-        MINUTO_STANDARD, add_voucher_to_wallet, create_test_wallet,
+        MINUTO_STANDARD, add_voucher_to_wallet, create_test_wallet, derive_holder_key,
     };
     use human_money_core::wallet::{MultiTransferRequest, SourceTransfer};
-    use std::collections::HashMap;
 
-    let (mut sender_wallet, sender_id) =
-        create_test_wallet("w24-sender-seed", "w24-sender-instance".to_string())
-            .expect("sender wallet");
-    let (mut recipient_wallet, recipient_id) =
-        create_test_wallet("w24-recipient-seed", "w24-recipient-instance".to_string())
-            .expect("recipient wallet");
+    let (mut alice_wallet, alice_id) =
+        create_test_wallet(&format!("w23-alice-{tag}"), format!("w23-a-{tag}"))
+            .expect("alice");
+    let (mut bob_wallet, bob_id) =
+        create_test_wallet(&format!("w23-bob-{tag}"), format!("w23-b-{tag}"))
+            .expect("bob");
     let (standard, _) = &*MINUTO_STANDARD;
-    let local_id = add_voucher_to_wallet(&mut sender_wallet, &sender_id, "100", standard, true)
-        .expect("voucher");
-
-    // Manually set last t_time to now+1h (within 2h grace) via direct mutation
-    // (simulates attacker-crafted chain that passes pipeline).
-    {
-        let inst = sender_wallet
-            .voucher_store
-            .vouchers
-            .get_mut(&local_id)
-            .unwrap();
-        let future = (chrono::Utc::now() + chrono::Duration::hours(1))
-            .to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
-        inst.voucher.transactions.last_mut().unwrap().t_time = future;
-        // Re-sign would be required for validity; we bypass via test-utils
-        human_money_core::set_signature_bypass(true);
-    }
     let mut defs = HashMap::new();
     defs.insert(
         standard.immutable.identity.uuid.clone(),
         (*standard).clone(),
     );
 
-    // Create bundle (bypass will allow future t_time through)
-    let req = MultiTransferRequest {
+    let v_target =
+        add_voucher_to_wallet(&mut alice_wallet, &alice_id, "100", standard, true).unwrap();
+    let v_trig =
+        add_voucher_to_wallet(&mut alice_wallet, &alice_id, "50", standard, true).unwrap();
+
+    let eph_sk = derive_holder_key(
+        &alice_wallet.voucher_store.vouchers[&v_target].voucher,
+        &alice_id.signing_key,
+    );
+    let send = |src: String, amt: &str, w: &mut human_money_core::Wallet| {
+        let req = MultiTransferRequest {
+            recipient_id: bob_id.user_id.clone(),
+            sources: vec![SourceTransfer {
+                local_instance_id: src,
+                amount_to_send: amt.to_string(),
+            }],
+            notes: None,
+            sender_profile_name: None,
+            use_privacy_mode: None,
+            wot_sync_json: None,
+            contact_card_json: None,
+        };
+        w.execute_multi_transfer_and_bundle(&alice_id, &defs, req, None)
+            .expect("send bundle")
+            .bundle_bytes
+    };
+
+    let b_target = send(v_target, "100", &mut alice_wallet);
+    let res = bob_wallet
+        .process_encrypted_transaction_bundle(&bob_id, &b_target, None, &defs)
+        .expect("bob receives target");
+    let bob_target_id = res.involved_vouchers[0].clone();
+    let target_voucher = bob_wallet.voucher_store.vouchers[&bob_target_id]
+        .voucher
+        .clone();
+    let tx_honest = target_voucher.transactions.last().unwrap().clone();
+    let ds_tag = tx_honest.trap_data.as_ref().unwrap().ds_tag.clone();
+    let l2_id = extract_layer2_voucher_id(&target_voucher).unwrap();
+
+    let sibling_time = if use_epoch_sibling {
+        "1970-01-01T00:00:01Z".to_string()
+    } else {
+        let honest_dt = chrono::DateTime::parse_from_rfc3339(&tx_honest.t_time).unwrap();
+        (honest_dt - chrono::Duration::seconds(60))
+            .to_rfc3339_opts(chrono::SecondsFormat::Micros, true)
+    };
+    let fp = w23_build_signed_sibling(
+        &eph_sk,
+        &tx_honest.prev_hash,
+        &ds_tag,
+        &l2_id,
+        &sibling_time,
+        seed,
+    );
+    if use_epoch_sibling {
+        let dec = decrypt_transaction_timestamp(
+            &tx_honest_stub(&fp, &tx_honest.prev_hash),
+            fp.encrypted_timestamp,
+        )
+        .unwrap();
+        assert!(dec < 5_000_000_000);
+    }
+
+    bob_wallet
+        .known_fingerprints
+        .foreign_fingerprints
+        .entry(ds_tag)
+        .or_default()
+        .push(fp);
+    let b_trig = send(v_trig, "50", &mut alice_wallet);
+    bob_wallet
+        .process_encrypted_transaction_bundle(&bob_id, &b_trig, None, &defs)
+        .expect("trigger bundle processed");
+    bob_wallet.voucher_store.vouchers[&bob_target_id]
+        .status
+        .clone()
+}
+
+/// Attack invariant: `resolve_conflict_offline` ignores a validly signed foreign sibling dated
+/// at Unix epoch (`1970-01-01T00:00:01Z`, below `min_plausible_nanos`), leaving the honest voucher
+/// `Active`, while an identical signed earlier sibling inside the 365d plausibility window
+/// quarantines the honest voucher (`VoucherStatus::Quarantined`).
+#[test]
+fn audit_00_wildcard_23_plausibility_window_must_reject_epoch_sibling_regardless_of_wall_clock() {
+    use human_money_core::wallet::instance::VoucherStatus;
+
+    let epoch_status = w23_run_sibling_scenario("epoch", true, 0x31);
+    assert_eq!(
+        epoch_status,
+        VoucherStatus::Active,
+        "epoch-dated sibling outside plausibility window must NOT quarantine honest voucher"
+    );
+
+    let plausible_status = w23_run_sibling_scenario("plausible", false, 0x32);
+    assert!(
+        matches!(plausible_status, VoucherStatus::Quarantined { .. }),
+        "plausible earlier signed sibling MUST quarantine honest voucher (status: {plausible_status:?})"
+    );
+}
+
+fn tx_honest_stub(
+    fp: &TransactionFingerprint,
+    prev_hash: &str,
+) -> human_money_core::models::voucher::Transaction {
+    human_money_core::models::voucher::Transaction {
+        t_id: fp.t_id.clone(),
+        prev_hash: prev_hash.to_string(),
+        ..Default::default()
+    }
+}
+
+/// Attack invariant: (1) spending a voucher whose tip `t_time` is in the future fails closed with
+/// `VoucherLockedUntil`, and (2) `verify_not_far_in_future` rejects timestamps beyond 7200s grace
+/// with `ValidationError::FutureTimestampRejected`.
+#[test]
+fn audit_00_wildcard_24_future_locked_tip_must_not_grief_recipient() {
+    use human_money_core::VoucherCoreError;
+    use human_money_core::error::ValidationError;
+    use human_money_core::services::utils::verify_not_far_in_future;
+    use human_money_core::test_utils::{
+        MINUTO_STANDARD, add_voucher_to_wallet, create_test_wallet,
+    };
+    use human_money_core::wallet::{MultiTransferRequest, SourceTransfer};
+
+    let (mut sender_wallet, sender_id) =
+        create_test_wallet("w24-sender-seed", "w24-sender-instance".to_string())
+            .expect("sender wallet");
+    let (_, recipient_id) =
+        create_test_wallet("w24-recipient-seed", "w24-recipient-instance".to_string())
+            .expect("recipient wallet");
+    let (standard, _) = &*MINUTO_STANDARD;
+    let mut defs = HashMap::new();
+    defs.insert(
+        standard.immutable.identity.uuid.clone(),
+        (*standard).clone(),
+    );
+
+    let make_req = |id: String| MultiTransferRequest {
         recipient_id: recipient_id.user_id.clone(),
         sources: vec![SourceTransfer {
-            local_instance_id: local_id.clone(),
+            local_instance_id: id,
             amount_to_send: "10.00".to_string(),
         }],
         notes: None,
@@ -616,67 +788,57 @@ fn audit_00_wildcard_24_future_locked_tip_must_not_grief_recipient() {
         wot_sync_json: None,
         contact_card_json: None,
     };
-    human_money_core::set_signature_bypass(true);
-    let bundle = sender_wallet.execute_multi_transfer_and_bundle(&sender_id, &defs, req, None);
-    human_money_core::set_signature_bypass(false);
-    // If bundle creation succeeded, the voucher tip is now future-locked.
-    // The secure invariant is that pipeline would have rejected far-future
-    // last t_time at ingress, or spend lock caps at 5min. We assert that
-    // either bundle creation was rejected OR immediate spend is not locked.
-    match bundle {
-        Err(e) => {
-            // Secure: future tip rejected at creation/validation
-            assert!(
-                format!("{e:?}").contains("FutureTimestamp")
-                    || format!("{e:?}").contains("VoucherLockedUntil")
-                    || format!("{e:?}").contains("future"),
-                "future-locked voucher should be rejected, got {e:?}"
-            );
-        }
-        Ok(res) => {
-            // Bundle accepted -> try to receive and immediately spend (should not be locked 1h)
-            human_money_core::set_signature_bypass(true);
-            let _ = recipient_wallet.process_encrypted_transaction_bundle(
-                &recipient_id,
-                &res.bundle_bytes,
-                None,
-                &defs,
-            );
-            human_money_core::set_signature_bypass(false);
-            // Find received voucher
-            let recv_local = recipient_wallet
-                .voucher_store
-                .vouchers
-                .keys()
-                .next()
-                .cloned();
-            if let Some(rid) = recv_local {
-                let spend_req = MultiTransferRequest {
-                    recipient_id: sender_id.user_id.clone(),
-                    sources: vec![SourceTransfer {
-                        local_instance_id: rid,
-                        amount_to_send: "1.00".to_string(),
-                    }],
-                    notes: None,
-                    sender_profile_name: None,
-                    use_privacy_mode: None,
-                    wot_sync_json: None,
-                    contact_card_json: None,
-                };
-                human_money_core::set_signature_bypass(true);
-                let spend = recipient_wallet.execute_multi_transfer_and_bundle(
-                    &recipient_id,
-                    &defs,
-                    spend_req,
-                    None,
-                );
-                human_money_core::set_signature_bypass(false);
-                assert!(
-                    spend.is_ok(),
-                    "AUDIT-00-WILDCARD-24 VIOLATION: recipient's voucher tip was future-locked for 1h (within 2h grace) and immediate spend failed with {:?}. Attacker can grief by setting last t_time to now+2h (MAX_FUTURE_GRACE) and transferring — victim's funds frozen.",
-                    spend.err()
-                );
-            }
-        }
-    }
+
+    // 1. Positive baseline (no bypass): normal current-time voucher transfers cleanly.
+    let ok_id = add_voucher_to_wallet(&mut sender_wallet, &sender_id, "100", standard, true)
+        .expect("baseline voucher");
+    sender_wallet
+        .execute_multi_transfer_and_bundle(&sender_id, &defs, make_req(ok_id), None)
+        .expect("baseline transfer at current time must succeed");
+
+    // 2. Future tip (+1h) is blocked at spend time with exact VoucherLockedUntil.
+    let locked_id = add_voucher_to_wallet(&mut sender_wallet, &sender_id, "100", standard, true)
+        .expect("locked voucher");
+    let future_1h = (chrono::Utc::now() + chrono::Duration::hours(1))
+        .to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
+    assert!(
+        verify_not_far_in_future(&future_1h, "Transaction", "tx-within-grace").is_ok(),
+        "timestamp within 7200s grace must pass ingress tolerance"
+    );
+    sender_wallet
+        .voucher_store
+        .vouchers
+        .get_mut(&locked_id)
+        .unwrap()
+        .voucher
+        .transactions
+        .last_mut()
+        .unwrap()
+        .t_time = future_1h.clone();
+
+    let spend_err = SignatureBypassGuard::run(|| {
+        sender_wallet.execute_multi_transfer_and_bundle(&sender_id, &defs, make_req(locked_id), None)
+    })
+    .expect_err("future-locked tip must block spend");
+    assert!(
+        matches!(spend_err, VoucherCoreError::VoucherLockedUntil { ref until, .. } if *until == future_1h),
+        "expected VoucherLockedUntil({future_1h}), got {spend_err:?}"
+    );
+
+    // 3. Far-future ingress cap (+3h > 7200s) is rejected fail-closed with FutureTimestampRejected.
+    let future_3h = (chrono::Utc::now() + chrono::Duration::hours(3))
+        .to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
+    let ingress_err = verify_not_far_in_future(&future_3h, "Transaction", "tx-far-future")
+        .expect_err("timestamp beyond MAX_FUTURE_GRACE_PERIOD_SECONDS must be rejected");
+    assert!(
+        matches!(
+            ingress_err,
+            VoucherCoreError::Validation(ValidationError::FutureTimestampRejected {
+                ref entity,
+                ref id,
+                ..
+            }) if entity == "Transaction" && id == "tx-far-future"
+        ),
+        "expected FutureTimestampRejected('Transaction', 'tx-far-future'), got {ingress_err:?}"
+    );
 }

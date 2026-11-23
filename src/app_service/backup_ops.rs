@@ -755,13 +755,14 @@ mod tests {
         let backup = app
             .create_differential_backup(None, BackupProtection::MnemonicOnly, Some("1234"))
             .unwrap();
-        assert!(
+        // Invariant: MnemonicOnly backup rejects backup-password credentials via AuthenticationFailed.
+        assert!(matches!(
             app.inspect_backup(
                 &backup.encrypted_manifest_bytes,
                 &BackupRestoreCredentials::BackupPassword("1234")
-            )
-            .is_err()
-        );
+            ),
+            Err(Error::Storage(StorageError::AuthenticationFailed))
+        ));
         let inspection = app
             .inspect_backup(&backup.encrypted_manifest_bytes, &mnemonic())
             .unwrap();
@@ -773,7 +774,10 @@ mod tests {
             .unwrap()
             .0;
         let container = serde_json::from_slice(&backup.put_blobs[profile_blob]).unwrap();
-        assert!(get_file_key(&AuthMethod::Password("1234"), &container).is_err());
+        assert!(matches!(
+            get_file_key(&AuthMethod::Password("1234"), &container),
+            Err(StorageError::AuthenticationFailed)
+        ));
         assert_eq!(
             local_profile,
             fs::read(app.base_storage_path.join(folder).join("profile.enc")).unwrap()
@@ -832,13 +836,14 @@ mod tests {
                 )
                 .unwrap();
         }
-        assert!(
+        // Invariant: Wrong backup password fails authentication (never opens manifest).
+        assert!(matches!(
             app.inspect_backup(
                 &backup.encrypted_manifest_bytes,
                 &BackupRestoreCredentials::BackupPassword("1234")
-            )
-            .is_err()
-        );
+            ),
+            Err(Error::Storage(StorageError::AuthenticationFailed))
+        ));
         let next = app
             .create_differential_backup(
                 Some(&backup.encrypted_manifest_bytes),
@@ -857,18 +862,19 @@ mod tests {
             .unwrap();
         let target = tempfile::tempdir().unwrap();
         let mut restored = AppService::new(target.path()).unwrap();
+        // Invariant: Tampered blob and path-traversal inventory must fail IntegrityViolation before staging.
         backup.put_blobs.values_mut().next().unwrap()[0] ^= 1;
-        assert!(
-            restored
-                .restore_backup(
-                    &backup.encrypted_manifest_bytes,
-                    &backup.put_blobs,
-                    mnemonic(),
-                    "new",
-                    "device-b".into()
-                )
-                .is_err()
-        );
+        assert!(matches!(
+            restored.restore_backup(
+                &backup.encrypted_manifest_bytes,
+                &backup.put_blobs,
+                mnemonic(),
+                "new",
+                "device-b".into()
+            ),
+            Err(Error::Storage(StorageError::IntegrityViolation(ref msg)))
+                if msg.contains("Backup blob hash mismatch")
+        ));
         assert_eq!(fs::read_dir(target.path()).unwrap().count(), 0);
         let key = credentials_key(&backup.encrypted_manifest_bytes, &mnemonic()).unwrap();
         let mut payload = open_with_key(&backup.encrypted_manifest_bytes, &key).unwrap();
@@ -879,11 +885,11 @@ mod tests {
             serde_json::from_slice(&backup.encrypted_manifest_bytes).unwrap();
         header.ciphertext =
             B64.encode(encrypt(&key, &serde_json::to_vec(&payload).unwrap()).unwrap());
-        assert!(
-            restored
-                .inspect_backup(&serde_json::to_vec(&header).unwrap(), &mnemonic())
-                .is_err()
-        );
+        assert!(matches!(
+            restored.inspect_backup(&serde_json::to_vec(&header).unwrap(), &mnemonic()),
+            Err(Error::Storage(StorageError::IntegrityViolation(ref msg)))
+                if msg.contains("Invalid backup path")
+        ));
         assert_eq!(fs::read_dir(target.path()).unwrap().count(), 0);
     }
     #[test]
@@ -1135,7 +1141,10 @@ mod tests {
             let mut encrypted = encrypt(&key, &data).unwrap();
             let offset = index % encrypted.len();
             encrypted[offset] ^= 1;
-            proptest::prop_assert!(decrypt(&key, &encrypted).is_err());
+            proptest::prop_assert!(matches!(
+                decrypt(&key, &encrypted),
+                Err(Error::Storage(StorageError::AuthenticationFailed))
+            ));
         }
     }
 }

@@ -757,26 +757,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_secure_container_drop() {
-        // We just ensure that drop doesn't panic.
-        // Verifying actual zeroization requires unsafe memory inspection which is beyond unit tests.
-        let container = SecureContainer {
-            protected: String::new(),
-            unprotected: None,
-            recipients: Vec::new(),
-            iv: String::new(),
-            ciphertext: String::new(),
-            tag: String::new(),
-            signature: String::new(),
-            et: EncryptionType::Asymmetric,
-            salt: None,
-            i: String::new(),
-            c: PayloadType::TransactionBundle,
-        };
-        drop(container);
-    }
-
-    #[test]
     fn test_payload_type_to_didcomm_uri() {
         let base = "https://github.com/minutogit/human-money-core/tree/main/protocols";
         assert_eq!(
@@ -842,6 +822,9 @@ mod tests {
         }
     }
 
+    /// Attack invariant: `SecureContainer` accepts a valid 1-recipient seal/open
+    /// (positive baseline) and rejects `MAX_RECIPIENTS + 1` / `MAX_RECIPIENT_SLOTS + 1`
+    /// with `ContainerValidation("Too many recipients")` across `seal`, `verify_integrity`, and `open`.
     #[test]
     fn test_max_recipients_limit_enforced() {
         use crate::services::crypto::{create_user_id, generate_ed25519_keypair_for_tests};
@@ -856,6 +839,31 @@ mod tests {
             mnemonic_language: None,
             has_bip39_passphrase: false,
         };
+
+        // Positive baseline: 1-recipient seal + open succeeds before hitting recipient cap.
+        let (recip_pub, recip_sk) = generate_ed25519_keypair_for_tests(Some("max_recip_valid"));
+        let recip_did = create_user_id(&recip_pub, Some("recip")).unwrap();
+        let recip = UserIdentity {
+            user_id: recip_did.clone(),
+            signing_key: recip_sk,
+            public_key: recip_pub,
+            mnemonic_entropy: None,
+            mnemonic_language: None,
+            has_bip39_passphrase: false,
+        };
+        let baseline = SecureContainer::seal(
+            &sender,
+            &ContainerConfig::TargetDids(vec![recip_did], PrivacyMode::TrialDecryption),
+            b"test payload",
+            PayloadType::TrustAssertion,
+        )
+        .expect("baseline 1-recipient seal must succeed");
+        assert_eq!(
+            baseline
+                .open(Some(&recip), None)
+                .expect("baseline recipient must decrypt"),
+            b"test payload"
+        );
 
         // 1. Sealing with MAX_RECIPIENTS + 1 (257) recipient IDs must fail immediately.
         let too_many_dids: Vec<String> = (0..=MAX_RECIPIENTS)

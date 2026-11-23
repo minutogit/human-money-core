@@ -83,14 +83,18 @@ mod anti_spoofing_tests {
     use super::*;
     use crate::models::voucher::Voucher;
 
+    /// Attack invariant: `verify_anti_spoofing` permits `TEST-` currency unit on
+    /// test vouchers (baseline) and rejects it on live vouchers with `DeceptiveNaming`.
     #[test]
     fn test_validation_rejects_live_voucher_with_test_prefix_currency() {
         let mut voucher = Voucher::default();
-        voucher.non_redeemable_test_voucher = false;
+        voucher.non_redeemable_test_voucher = true;
         voucher.nominal_value.unit = "TEST-Euro".to_string();
+        identity::verify_anti_spoofing(&voucher)
+            .expect("test-marked voucher with TEST- prefix unit baseline must pass");
 
+        voucher.non_redeemable_test_voucher = false;
         let result = identity::verify_anti_spoofing(&voucher);
-        assert!(result.is_err());
         match result {
             Err(VoucherCoreError::Validation(ValidationError::DeceptiveNaming { reason })) => {
                 assert!(reason.contains("Currency unit 'TEST-Euro'"));
@@ -99,14 +103,18 @@ mod anti_spoofing_tests {
         }
     }
 
+    /// Attack invariant: `verify_anti_spoofing` permits `test_` standard name on
+    /// test vouchers (baseline) and rejects it on live vouchers with `DeceptiveNaming`.
     #[test]
     fn test_validation_rejects_live_voucher_with_test_prefix_standard() {
         let mut voucher = Voucher::default();
-        voucher.non_redeemable_test_voucher = false;
+        voucher.non_redeemable_test_voucher = true;
         voucher.voucher_standard.name = "test_minuto".to_string();
+        identity::verify_anti_spoofing(&voucher)
+            .expect("test-marked voucher with test_ prefix standard baseline must pass");
 
+        voucher.non_redeemable_test_voucher = false;
         let result = identity::verify_anti_spoofing(&voucher);
-        assert!(result.is_err());
         match result {
             Err(VoucherCoreError::Validation(ValidationError::DeceptiveNaming { reason })) => {
                 assert!(reason.contains("Standard name 'test_minuto'"));

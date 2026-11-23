@@ -227,16 +227,20 @@ mod tests {
         assert!(verify_nominal_value(&voucher, &standard).is_ok());
     }
 
+    /// Attack invariant: `verify_nominal_value` accepts matching unit (positive baseline)
+    /// and rejects mismatched unit with `ValidationError::NominalUnitMismatch`.
     #[test]
     fn test_verify_nominal_value_mismatch() {
         let mut voucher = Voucher::default();
-        voucher.nominal_value.unit = "Gramm Gold".to_string();
+        voucher.nominal_value.unit = "Minuten".to_string();
 
         let mut standard = VoucherStandardDefinition::default();
         standard.immutable.blueprint.unit = "Minuten".to_string();
 
+        assert!(verify_nominal_value(&voucher, &standard).is_ok());
+
+        voucher.nominal_value.unit = "Gramm Gold".to_string();
         let result = verify_nominal_value(&voucher, &standard);
-        assert!(result.is_err());
         match result {
             Err(VoucherCoreError::Validation(ValidationError::NominalUnitMismatch {
                 expected,
@@ -249,12 +253,14 @@ mod tests {
         }
     }
 
+    /// Attack invariant: `verify_validity_duration` accepts validity within `[P3Y, P5Y]`
+    /// (positive baseline) and rejects `P2Y` with `ValidationError::ValidityDurationTooShort`.
     #[test]
     fn test_verify_validity_duration_min_range_violation() {
         let mut voucher = Voucher::default();
         voucher.creation_date = "2026-01-01T00:00:00Z".to_string();
-        // 2 years validity
-        voucher.valid_until = "2028-01-01T00:00:00Z".to_string();
+        // Positive baseline: 4 years is within [3, 5] years.
+        voucher.valid_until = "2030-01-01T00:00:00Z".to_string();
 
         let mut standard = VoucherStandardDefinition::default();
         standard
@@ -265,8 +271,12 @@ mod tests {
         standard.immutable.issuance.validity_duration_range =
             vec!["P3Y".to_string(), "P5Y".to_string()];
 
+        verify_validity_duration(&voucher, &standard)
+            .expect("P4Y validity within [P3Y, P5Y] baseline must pass");
+
+        // 2 years validity violates minimum P3Y
+        voucher.valid_until = "2028-01-01T00:00:00Z".to_string();
         let result = verify_validity_duration(&voucher, &standard);
-        assert!(result.is_err());
         match result {
             Err(VoucherCoreError::Validation(ValidationError::ValidityDurationTooShort)) => {}
             other => panic!("Expected ValidityDurationTooShort, got {:?}", other),

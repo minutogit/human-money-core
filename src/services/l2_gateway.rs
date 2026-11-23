@@ -1323,19 +1323,29 @@ mod tests {
         let dec = decrypt_hop_payload(&anchor_id, &ds_tag, &entry).expect("AEAD decrypt must pass");
         assert_eq!(dec, pt);
 
+        // Invariant: ciphertext bit-flips and AAD (`child_lock`) tampering must fail AEAD authentication.
         let mut tampered = entry.clone();
         tampered.encrypted_payload[30] ^= 0x01;
-        assert!(decrypt_hop_payload(&anchor_id, &ds_tag, &tampered).is_err());
+        assert!(matches!(
+            decrypt_hop_payload(&anchor_id, &ds_tag, &tampered),
+            Err(VoucherCoreError::Validation(
+                crate::error::ValidationError::SecurityViolation(ref msg)
+            )) if msg.contains("hop AEAD decryption or authentication failed")
+        ));
 
         // Deterministic nonce check: mutating child_lock in AAD or using wrong slot fails.
         let mut wrong_child = entry.clone();
         wrong_child.child_lock[0] ^= 0xFF;
-        assert!(decrypt_hop_payload(&anchor_id, &ds_tag, &wrong_child).is_err());
+        assert!(matches!(
+            decrypt_hop_payload(&anchor_id, &ds_tag, &wrong_child),
+            Err(VoucherCoreError::Validation(
+                crate::error::ValidationError::SecurityViolation(ref msg)
+            )) if msg.contains("hop AEAD decryption or authentication failed")
+        ));
     }
 
     #[test]
     fn test_evaluate_bundle_checkout_retention_and_lucke03_creator_isolation() {
-        crate::set_signature_bypass(false);
         let creator_mig_sk = SigningKey::from_bytes(&[10; 32]);
         let g_mig_sk = SigningKey::from_bytes(&[11; 32]);
         let s1 = SigningKey::from_bytes(&[1; 32]);

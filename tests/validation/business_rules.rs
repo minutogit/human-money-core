@@ -9,8 +9,8 @@ use human_money_core::crypto::get_hash;
 use human_money_core::error::ValidationError;
 use human_money_core::test_utils;
 use human_money_core::{
-    NewVoucherData, Transaction, ValueDefinition, VoucherCoreError, crypto,
-    models::profile::PublicProfile, to_canonical_json, validate_voucher_against_standard,
+    NewVoucherData, ValueDefinition, VoucherCoreError, crypto, models::profile::PublicProfile,
+    to_canonical_json, validate_voucher_against_standard,
 };
 
 use human_money_core::test_utils::{
@@ -18,6 +18,42 @@ use human_money_core::test_utils::{
     create_male_guarantor_signature, create_voucher_for_manipulation, derive_holder_key,
     derive_recipient_holder_key,
 };
+
+struct SignatureBypassGuard;
+
+impl SignatureBypassGuard {
+    fn run<F: FnOnce() -> R, R>(f: F) -> R {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                human_money_core::set_signature_bypass(false);
+            }
+        }
+        human_money_core::set_signature_bypass(true);
+        let reset = Reset;
+        let out = f();
+        drop(reset);
+        out
+    }
+}
+
+struct MockTimeGuard;
+
+impl MockTimeGuard {
+    fn run<F: FnOnce() -> R, R>(iso: String, f: F) -> R {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                human_money_core::services::utils::set_mock_time(None);
+            }
+        }
+        human_money_core::services::utils::set_mock_time(Some(iso));
+        let reset = Reset;
+        let out = f();
+        drop(reset);
+        out
+    }
+}
 
 /// Verifies fundamental structural and logical rules.
 #[cfg(test)]
@@ -39,7 +75,7 @@ mod structural_integrity {
                 amount: "60".to_string(),
                 ..Default::default()
             },
-            validity_duration: Some("P1Y".to_string()),
+            validity_duration: Some("P4Y".to_string()),
             ..Default::default()
         };
 
@@ -64,6 +100,8 @@ mod structural_integrity {
         ));
     }
 
+    /// Attack invariant: a voucher passes validation when `valid_until >= creation_date`
+    /// (positive baseline) and fails with `ValidationError::InvalidDateLogic` once `valid_until < creation_date`.
     #[test]
     fn test_validate_voucher_when_date_logic_is_invalid_then_fails() {
         let (standard, standard_hash) = (&MINUTO_STANDARD.0, &MINUTO_STANDARD.1);
@@ -77,7 +115,7 @@ mod structural_integrity {
                 amount: "60".to_string(),
                 ..Default::default()
             },
-            validity_duration: Some("P1Y".to_string()),
+            validity_duration: Some("P4Y".to_string()),
             ..Default::default()
         };
 
@@ -94,12 +132,12 @@ mod structural_integrity {
             .signatures
             .push(create_female_guarantor_signature(&voucher));
 
+        validate_voucher_against_standard(&voucher, standard)
+            .expect("baseline voucher before valid_until corruption must pass");
+
         voucher.valid_until = "2020-01-01T00:00:00Z".to_string();
 
-        // Thanks to signature bypass, we no longer need to tediously re-sign.
-        // We only need to update voucher_id and prev_hash,
-        // as these are structurally checked for consistency.
-
+        // Update structural voucher_id so verify_voucher_hash passes and validation reaches date-logic gate.
         let mut voucher_to_hash = voucher.clone();
         voucher_to_hash.voucher_id = "".to_string();
         voucher_to_hash.transactions.clear();
@@ -111,15 +149,9 @@ mod structural_integrity {
                 crypto::get_hash(format!("{}{}", &voucher.voucher_id, &voucher.voucher_nonce));
         }
 
-        human_money_core::set_signature_bypass(true);
-        let _validation_result = validate_voucher_against_standard(&voucher, standard);
-        human_money_core::set_signature_bypass(false);
-        // --- END OF FIX ---
-
         let validation_result = validate_voucher_against_standard(&voucher, standard);
 
         let err = validation_result.unwrap_err();
-        println!("Date logic error: {:?}", err);
         assert!(matches!(
             err,
             VoucherCoreError::Validation(ValidationError::InvalidDateLogic { .. })
@@ -139,7 +171,7 @@ mod structural_integrity {
                 amount: "60".to_string(),
                 ..Default::default()
             },
-            validity_duration: Some("P1Y".to_string()),
+            validity_duration: Some("P4Y".to_string()),
             ..Default::default()
         };
         let mut voucher = human_money_core::models::voucher::Voucher::create_with_key(
@@ -149,19 +181,22 @@ mod structural_integrity {
             &creator_identity.signing_key,
         )
         .unwrap();
+        validate_voucher_against_standard(&voucher, standard)
+            .expect("baseline voucher before amount corruption must pass");
         voucher.transactions[0].amount = "not-a-number".to_string();
 
-        human_money_core::set_signature_bypass(true);
-        let validation_result = validate_voucher_against_standard(&voucher, standard);
-        human_money_core::set_signature_bypass(false);
+        let validation_result =
+            SignatureBypassGuard::run(|| validate_voucher_against_standard(&voucher, standard));
         let err = validation_result.unwrap_err();
-        println!("malformed amount err: {:?}", err);
         assert!(
             matches!(err, VoucherCoreError::AmountConversion(_)),
-            "Validation should fail with a DecimalConversionError."
+            "Validation should fail with a DecimalConversionError, got {err:?}"
         );
     }
 
+    /// Attack invariant: a valid split chain passes validation (positive baseline),
+    /// and a backdated subsequent transaction (`t_time <= prev_tx.t_time`) fails
+    /// specifically with `ValidationError::InvalidTimeOrder`.
     #[test]
     fn test_validate_voucher_when_transaction_time_order_is_invalid_then_fails() {
         let (standard, standard_hash) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
@@ -197,16 +232,26 @@ mod structural_integrity {
         )
         .unwrap();
 
+        validate_voucher_against_standard(&voucher_after_split, standard)
+            .expect("baseline valid split voucher must pass before time-order tamper");
+
         let invalid_second_time = "2020-01-01T00:00:00Z";
         voucher_after_split.transactions[1].t_time = invalid_second_time.to_string();
 
-        human_money_core::set_signature_bypass(true);
-        let validation_result = validate_voucher_against_standard(&voucher_after_split, standard);
-        human_money_core::set_signature_bypass(false);
-        // CORRECTION: P2PKH validation may fail before time-order validation.
-        // We accept any validation error as success.
-        let err = validation_result.unwrap_err();
-        assert!(matches!(err, VoucherCoreError::Validation(_)));
+        let validation_result = SignatureBypassGuard::run(|| {
+            validate_voucher_against_standard(&voucher_after_split, standard)
+        });
+        match validation_result.unwrap_err() {
+            VoucherCoreError::Validation(ValidationError::InvalidTimeOrder {
+                entity,
+                time2,
+                ..
+            }) => {
+                assert_eq!(entity, "Transaction");
+                assert_eq!(time2, invalid_second_time);
+            }
+            other => panic!("Expected ValidationError::InvalidTimeOrder, got {:?}", other),
+        }
     }
 }
 
@@ -220,15 +265,6 @@ mod behavioral_rules {
     fn load_toml_standard(path: &str) -> (human_money_core::VoucherStandardDefinition, String) {
         let toml_str = generate_signed_standard_toml(path);
         VoucherStandardDefinition::from_toml(&toml_str).unwrap()
-    }
-
-    #[test]
-    fn test_validate_voucher_when_validity_is_too_short_then_fails() {
-        // TEST REMOVED (OBSOLETE):
-        // This static check (ValidityDurationTooShort) was removed from `validate_voucher_against_standard`
-        // and replaced by the "gatekeeper" (in `create_voucher`) and "firewall" (in `create_transaction`).
-        // The test `core_logic::lifecycle::test_validity_duration_rules` (test case 1)
-        // already covers the "gatekeeper" part.
     }
 
     #[test]
@@ -254,6 +290,8 @@ mod behavioral_rules {
             &standard_hash,
             &creator_identity.signing_key,
         );
+        SignatureBypassGuard::run(|| validate_voucher_against_standard(&voucher, &standard))
+            .expect("baseline P1Y voucher must pass validity check before extending");
         let creation_dt = chrono::DateTime::parse_from_rfc3339(&voucher.creation_date).unwrap();
         let long_validity_dt = creation_dt + chrono::Duration::days(365 * 6);
         voucher.valid_until = long_validity_dt.to_rfc3339();
@@ -272,9 +310,8 @@ mod behavioral_rules {
                 crypto::get_hash_from_slices(&[&v_id_bytes, &v_nonce_bytes]);
         }
 
-        human_money_core::set_signature_bypass(true);
-        let result = validate_voucher_against_standard(&voucher, &standard);
-        human_money_core::set_signature_bypass(false);
+        let result =
+            SignatureBypassGuard::run(|| validate_voucher_against_standard(&voucher, &standard));
         assert!(matches!(
             result.unwrap_err(),
             VoucherCoreError::Validation(ValidationError::ValidityDurationTooLong { max_allowed, .. })
@@ -331,78 +368,92 @@ mod behavioral_rules {
         .unwrap();
         voucher.transactions[0].amount = "100.123".to_string();
 
-        human_money_core::set_signature_bypass(true);
-        let result2 = validate_voucher_against_standard(&voucher, &standard);
-        human_money_core::set_signature_bypass(false);
+        let result2 =
+            SignatureBypassGuard::run(|| validate_voucher_against_standard(&voucher, &standard));
         assert!(matches!(
             result2.unwrap_err(),
-            VoucherCoreError::Validation(ValidationError::InvalidAmountPrecision { path, max_places: 2, found: 3 }) if path == "nominal_value.amount" || path == "transactions[0].amount"
+            VoucherCoreError::Validation(ValidationError::InvalidAmountPrecision { path, max_places: 2, found: 3 }) if path == "nominal_value.amount"
         ));
     }
 
+    /// Attack invariant: a full `transfer` transaction whose amount matches a sibling
+    /// split output in `valid_previous_outputs` but differs from the sender's own P2PKH-bound
+    /// input balance MUST be rejected with `ValidationError::FullTransferAmountMismatch`.
     #[test]
     fn test_validate_voucher_when_full_transfer_amount_mismatches_then_fails() {
-        // CORRECTION: We need the secrets to construct a valid P2PKH spend
-        let (standard, _, _, recipient, mut voucher, recipient_secrets) =
-            test_utils::setup_voucher_with_one_tx();
+        let (standard, standard_hash) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
+        let alice = &ACTORS.alice;
+        let bob = &ACTORS.bob;
+        let charlie = &ACTORS.charlie;
 
-        // 1. Prepare P2PKH keys
-        let sender_ephem_key =
-            derive_recipient_holder_key(recipient, &recipient_secrets.recipient_seed);
-        let sender_ephem_pub_str =
-            bs58::encode(sender_ephem_key.verifying_key().to_bytes()).into_string();
+        let initial_voucher = human_money_core::models::voucher::Voucher::create_with_key(
+            NewVoucherData {
+                creator_profile: PublicProfile {
+                    id: Some(alice.user_id.clone()),
+                    ..Default::default()
+                },
+                nominal_value: ValueDefinition {
+                    amount: "100.00".to_string(),
+                    ..Default::default()
+                },
+                validity_duration: Some("P1Y".to_string()),
+                ..Default::default()
+            },
+            standard,
+            standard_hash,
+            &alice.signing_key,
+        )
+        .unwrap();
 
-        let last_valid_tx = voucher.transactions.last().unwrap();
-        let prev_hash = crypto::get_hash(to_canonical_json(last_valid_tx).unwrap());
+        let (voucher_after_split, secrets) = initial_voucher
+            .create_transaction(
+                standard,
+                &alice.user_id,
+                &alice.signing_key,
+                derive_holder_key(&initial_voucher, &alice.signing_key),
+                &bob.user_id,
+                "60.00",
+                None,
+            )
+            .unwrap();
 
-        let mut invalid_transfer_tx = Transaction {
-            sender_identity_signature: None,
-            t_id: "".to_string(),
-            prev_hash,
-            t_type: "transfer".to_string(),
-            t_time: human_money_core::services::utils::get_current_timestamp(),
-            sender_id: Some(recipient.user_id.clone()),
-            recipient_id: ACTORS.charlie.user_id.clone(),
-            amount: "10.00".to_string(),
-            sender_remaining_amount: None,
-            // P2PKH Setup
-            receiver_ephemeral_pub_hash: None,
-            sender_ephemeral_pub: Some(sender_ephem_pub_str.clone()),
-            privacy_guard: None,
-            trap_data: None,
-            layer2_signature: None,
-            deletable_at: None,
-            change_ephemeral_pub_hash: None,
-        };
+        let bob_holder_key = derive_recipient_holder_key(bob, &secrets.recipient_seed);
+        let (valid_transfer_voucher, _) = voucher_after_split
+            .create_transaction(
+                standard,
+                &bob.user_id,
+                &bob.signing_key,
+                &bob_holder_key,
+                &charlie.user_id,
+                "60.00",
+                None,
+            )
+            .unwrap();
 
-        // Create dummy anchor for receiver
-        let dummy_anchor = Some("DummyHash".to_string());
-        invalid_transfer_tx.receiver_ephemeral_pub_hash = dummy_anchor.clone();
+        // Positive baseline: full 60.00 transfer from Bob to Charlie passes without bypass.
+        validate_voucher_against_standard(&valid_transfer_voucher, standard)
+            .expect("baseline full 60.00 transfer must pass");
 
-        // 2. Generate L2 Signature (New: directly on t_id)
-        invalid_transfer_tx.t_id = "".to_string();
-        invalid_transfer_tx.layer2_signature = None;
-        invalid_transfer_tx.sender_identity_signature = None;
+        // Mutate Bob's transfer amount to "40.00" (Alice's sibling split remainder),
+        // keeping valid_previous_outputs satisfied while violating FullTransferAmountMismatch.
+        let mut mutated = valid_transfer_voucher;
+        mutated.transactions[2].amount = "40.00".to_string();
 
-        let tx_json = to_canonical_json(&invalid_transfer_tx).unwrap();
-        invalid_transfer_tx.t_id = crypto::get_hash(tx_json);
-
-        let t_id_raw = bs58::decode(&invalid_transfer_tx.t_id).into_vec().unwrap();
-        let l2_sig = sender_ephem_key.sign(&t_id_raw);
-        invalid_transfer_tx.layer2_signature = Some(bs58::encode(l2_sig.to_bytes()).into_string());
-
-        let signed_tx = invalid_transfer_tx; // No re-signing required
-        voucher.transactions.push(signed_tx);
-
-        human_money_core::set_signature_bypass(true);
-        let result = validate_voucher_against_standard(&voucher, standard);
-        human_money_core::set_signature_bypass(false);
-
-        // CORRECTION: P2PKH may fail before business rules. Any validation error is acceptable.
-        assert!(matches!(
-            result.unwrap_err(),
-            VoucherCoreError::Validation(_)
-        ));
+        let result =
+            SignatureBypassGuard::run(|| validate_voucher_against_standard(&mutated, standard));
+        match result.unwrap_err() {
+            VoucherCoreError::Validation(ValidationError::FullTransferAmountMismatch {
+                expected,
+                found,
+            }) => {
+                assert_eq!(expected, "60.00");
+                assert_eq!(found, "40.00");
+            }
+            other => panic!(
+                "Expected ValidationError::FullTransferAmountMismatch(60.00 vs 40.00), got {:?}",
+                other
+            ),
+        }
     }
 
     #[test]
@@ -677,18 +728,18 @@ mod behavioral_rules {
             voucher = update_voucher_hashes_for_test(voucher);
 
             // 3. Action: Attempt to send (creator -> third party)
-            human_money_core::set_signature_bypass(true);
-            let result = human_money_core::models::voucher::Transaction::create(
-                &voucher,
-                standard_a,
-                &setup.creator_pc.user_id,
-                &setup.creator_pc.signing_key,
-                derive_holder_key(&voucher, &setup.creator_pc.signing_key),
-                &setup.user_b.user_id,
-                "100",
-                None,
-            );
-            human_money_core::set_signature_bypass(false);
+            let result = SignatureBypassGuard::run(|| {
+                human_money_core::models::voucher::Transaction::create(
+                    &voucher,
+                    standard_a,
+                    &setup.creator_pc.user_id,
+                    &setup.creator_pc.signing_key,
+                    derive_holder_key(&voucher, &setup.creator_pc.signing_key),
+                    &setup.user_b.user_id,
+                    "100",
+                    None,
+                )
+            });
 
             // 4. Expectation: Firewall fails
             assert!(matches!(
@@ -724,18 +775,18 @@ mod behavioral_rules {
             voucher = update_voucher_hashes_for_test(voucher);
 
             // Action: Send to Creator_Mobil (same PK, different prefix)
-            human_money_core::set_signature_bypass(true);
-            let result = human_money_core::models::voucher::Transaction::create(
-                &voucher,
-                standard_a,
-                &setup.creator_pc.user_id,
-                &setup.creator_pc.signing_key,
-                derive_holder_key(&voucher, &setup.creator_pc.signing_key), // Init->Tx1
-                &setup.creator_mobil.user_id,
-                "100",
-                None,
-            );
-            human_money_core::set_signature_bypass(false);
+            let result = SignatureBypassGuard::run(|| {
+                human_money_core::models::voucher::Transaction::create(
+                    &voucher,
+                    standard_a,
+                    &setup.creator_pc.user_id,
+                    &setup.creator_pc.signing_key,
+                    derive_holder_key(&voucher, &setup.creator_pc.signing_key), // Init->Tx1
+                    &setup.creator_mobil.user_id,
+                    "100",
+                    None,
+                )
+            });
             assert!(result.is_ok());
         }
 
@@ -773,26 +824,22 @@ mod behavioral_rules {
                 human_money_core::services::utils::add_iso8601_duration(now, "P18M").unwrap();
             let future_time_str = future_time.to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
 
-            human_money_core::services::utils::set_mock_time(Some(future_time_str));
-
-            // Action: User_B (non-creator) sends to User_C
             let user_b_ephemeral_key =
                 derive_recipient_holder_key(setup.user_b, &secrets_b.recipient_seed);
 
             // Action: User_B (non-creator) sends to User_C
-            let result = human_money_core::models::voucher::Transaction::create(
-                &voucher_at_b,
-                standard_a,
-                &setup.user_b.user_id,
-                &setup.user_b.signing_key,
-                &user_b_ephemeral_key, // User B proves ownership
-                &setup.user_c.user_id,
-                "100",
-                None,
-            );
-
-            // Reset Mock Time
-            human_money_core::services::utils::set_mock_time(None);
+            let result = MockTimeGuard::run(future_time_str, || {
+                human_money_core::models::voucher::Transaction::create(
+                    &voucher_at_b,
+                    standard_a,
+                    &setup.user_b.user_id,
+                    &setup.user_b.signing_key,
+                    &user_b_ephemeral_key, // User B proves ownership
+                    &setup.user_c.user_id,
+                    "100",
+                    None,
+                )
+            });
 
             assert!(result.is_ok());
         }
@@ -887,6 +934,9 @@ mod behavioral_rules {
             )
             .expect("Voucher creation should succeed");
 
+            validate_voucher_against_standard(&voucher, standard)
+                .expect("baseline minted voucher must pass L2 anchor verification");
+
             let init_tx = &voucher.transactions[0];
             let original_l2_sig = init_tx.layer2_signature.clone();
 
@@ -894,23 +944,6 @@ mod behavioral_rules {
                 init_tx.sender_ephemeral_pub.is_some(),
                 "Voucher must have sender ephemeral key"
             );
-
-            // Derive Genesis Key to simulate valid Proof Signature update (bypassing Proof check)
-            let nonce_bytes = bs58::decode(&voucher.voucher_nonce).into_vec().unwrap();
-            let prefix = creator
-                .user_id
-                .split(':')
-                .next()
-                .unwrap_or(&creator.user_id)
-                .to_string();
-            let (_genesis_secret, _) =
-                human_money_core::services::crypto::derive_ephemeral_key_pair(
-                    &creator.signing_key,
-                    &nonce_bytes,
-                    "genesis",
-                    Some(&prefix),
-                )
-                .unwrap();
 
             let mut corrupted_voucher = voucher.clone();
             let new_date = "2099-01-01T00:00:00Z".to_string();
@@ -932,16 +965,16 @@ mod behavioral_rules {
             // 2. Add the OLD L2 Signature (which doesn't match the new t_id)
             manual_tx.layer2_signature = original_l2_sig;
 
-            // 3. Sign Identity (L1) with Creator Key to pass that check
-            if manual_tx.sender_id.is_some() {
-                let t_id_raw = bs58::decode(&manual_tx.t_id).into_vec().unwrap();
-                let id_sig = human_money_core::services::crypto::sign_ed25519(
-                    &creator.signing_key,
-                    &t_id_raw,
-                );
-                manual_tx.sender_identity_signature =
-                    Some(bs58::encode(id_sig.to_bytes()).into_string());
-            }
+            // 3. Sign Identity (L1) with Creator Key unconditionally so L2 anchor gate is isolated
+            assert!(
+                manual_tx.sender_id.is_some(),
+                "init transaction must carry sender_id for creator signature"
+            );
+            let t_id_raw = bs58::decode(&manual_tx.t_id).into_vec().unwrap();
+            let id_sig =
+                human_money_core::services::crypto::sign_ed25519(&creator.signing_key, &t_id_raw);
+            manual_tx.sender_identity_signature =
+                Some(bs58::encode(id_sig.to_bytes()).into_string());
 
             corrupted_voucher.transactions[0] = manual_tx;
 
@@ -953,7 +986,7 @@ mod behavioral_rules {
                     VoucherCoreError::Validation(ValidationError::InvalidTransaction(msg))
                     if msg.contains("layer2_signature")
                 ),
-                "Manipulation of valid_until should break Layer 2 signature (hash mismatch)"
+                "Manipulation of deletable_at should break Layer 2 signature (hash mismatch)"
             );
         }
     }
