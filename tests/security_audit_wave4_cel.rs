@@ -172,6 +172,7 @@
 // misaligned-index rules yield Ok(_) instead of Err. GREEN after remediation.
 
 use human_money_core::app_service::AppService;
+use human_money_core::error::{StandardDefinitionError, ValidationError, VoucherCoreError};
 use human_money_core::models::profile::UserIdentity;
 use human_money_core::models::voucher_standard_definition::{
     SignatureBlock, VoucherStandardDefinition,
@@ -348,9 +349,16 @@ fn install_then_resign_on_disk() -> (
     same_issuer_forged.mutable.metadata.issuer_name = "Phish Community".to_string();
     let same_issuer_forged_toml =
         sign_and_serialize(same_issuer_forged.clone(), &audit_attacker(), false);
+    let res_forged_toml = VoucherStandardDefinition::from_toml(&same_issuer_forged_toml);
     assert!(
-        VoucherStandardDefinition::from_toml(&same_issuer_forged_toml).is_err(),
-        "S03-F7: attacker signature under foreign key must fail when immutable.identity.issuer_id stays pristine"
+        matches!(
+            res_forged_toml,
+            Err(VoucherCoreError::Standard(
+                StandardDefinitionError::InvalidSignature
+            ))
+        ),
+        "S03-F7: attacker signature under foreign key must fail with InvalidSignature when immutable.identity.issuer_id stays pristine, got: {:?}",
+        res_forged_toml
     );
     // Re-parse parsed struct from TOML so verify_standard_identity sees the forged struct directly.
     let forged_def: VoucherStandardDefinition =
@@ -481,27 +489,43 @@ fn finding102_usage_time_gate_must_reject_attacker_resigned_definition() {
     // Attack 1: mutable rewritten + signed with attacker key while immutable.identity.issuer_id stays pristine.
     let res_forged = verify_standard_identity(&voucher, &forged_same_issuer);
     assert!(
-        res_forged.is_err(),
-        "AUDIT-W4-CEL-102 FAIL: forged mutable signature under attacker key was accepted: {:?}",
+        matches!(
+            res_forged,
+            Err(VoucherCoreError::Standard(
+                StandardDefinitionError::InvalidSignature
+            ))
+        ),
+        "AUDIT-W4-CEL-102 FAIL: expected InvalidSignature for forged mutable signature under attacker key, got: {:?}",
         res_forged
     );
 
     // Attack 2: attacker replaces immutable.identity.issuer_id and re-signs with attacker key -> logic_hash mismatches voucher!
     let res_swapped = verify_standard_identity(&voucher, &swapped_reloaded);
     assert!(
-        res_swapped.is_err(),
-        "AUDIT-W4-CEL-102 FAIL: swapped immutable issuer_id definition passed verify_standard_identity: {:?}",
+        matches!(
+            res_swapped,
+            Err(VoucherCoreError::Standard(
+                StandardDefinitionError::StandardHashMismatch
+            ))
+        ),
+        "AUDIT-W4-CEL-102 FAIL: expected StandardHashMismatch for swapped immutable issuer_id, got: {:?}",
         res_swapped
     );
 
     // Optional TOFU pin also rejects swapped issuer_id cleanly.
+    let res_pin = VoucherStandardDefinition::from_toml_with_issuer_pin(
+        &swapped_toml,
+        Some(&audit_issuer().user_id),
+    );
     assert!(
-        VoucherStandardDefinition::from_toml_with_issuer_pin(
-            &swapped_toml,
-            Some(&audit_issuer().user_id),
-        )
-        .is_err(),
-        "AUDIT-W4-CEL-102: explicit issuer pin must reject swapped issuer_id"
+        matches!(
+            res_pin,
+            Err(VoucherCoreError::Standard(
+                StandardDefinitionError::IssuerPinViolation
+            ))
+        ),
+        "AUDIT-W4-CEL-102: expected IssuerPinViolation for swapped issuer_id, got: {:?}",
+        res_pin
     );
 }
 
@@ -520,9 +544,13 @@ fn finding102_round_up_loosening_must_not_admit_overlong_validity() {
     // voucher genuinely violates the maximum validity ("P1M").
     let baseline = verify_validity_duration(&voucher, &pristine);
     assert!(
-        baseline.is_err(),
-        "precondition: voucher validity (11+ months) must violate the P1M maximum \
-         against the pristine definition, got {:?}",
+        matches!(
+            baseline,
+            Err(VoucherCoreError::Validation(
+                ValidationError::ValidityDurationTooLong { ref max_allowed }
+            )) if max_allowed == "P1M"
+        ),
+        "precondition: voucher validity (11+ months) must fail with ValidityDurationTooLong(P1M), got {:?}",
         baseline
     );
 
@@ -535,8 +563,28 @@ fn finding102_round_up_loosening_must_not_admit_overlong_validity() {
         Some("P1Y")
     );
     // Pristine voucher must fail identity/hash check against both tampered definitions!
-    assert!(verify_standard_identity(&voucher, &forged_same_issuer).is_err());
-    assert!(verify_standard_identity(&voucher, &swapped_reloaded).is_err());
+    let res_forged = verify_standard_identity(&voucher, &forged_same_issuer);
+    assert!(
+        matches!(
+            res_forged,
+            Err(VoucherCoreError::Standard(
+                StandardDefinitionError::InvalidSignature
+            ))
+        ),
+        "Expected InvalidSignature for forged definition, got: {:?}",
+        res_forged
+    );
+    let res_swapped = verify_standard_identity(&voucher, &swapped_reloaded);
+    assert!(
+        matches!(
+            res_swapped,
+            Err(VoucherCoreError::Standard(
+                StandardDefinitionError::StandardHashMismatch
+            ))
+        ),
+        "Expected StandardHashMismatch for swapped definition, got: {:?}",
+        res_swapped
+    );
 }
 
 /// CONTROL: compliant vouchers keep passing and pristine gates stay green.
@@ -573,13 +621,12 @@ fn finding103_multibyte_prefix_bypasses_negated_position_rule() {
     let result = DynamicPolicyEngine::evaluate_rule("Voucher.unit[1] != 'E'", &state);
 
     assert!(
-        !matches!(result, Ok(true)),
-        "AUDIT-W4-CEL-103 BYTE/CHAR DIVERGENCE: rule \"Voucher.unit[1] != 'E'\" evaluated \
-         to Ok(true) although character #1 of the field genuinely IS 'E'. The interpreter \
-         indexes BYTES (objects.rs:545-548): byte 1 is a UTF-8 continuation byte -> \
-         str.get(1..2) -> None -> Value::Null; `Null != 'E'` -> true vacuously bypasses \
-         the signed positional restriction. Expected: Err(...) (fail-closed) or \
-         Ok(false) (char-exact modeling). Got: {:?}",
+        matches!(
+            result,
+            Err(PolicyEngineError::EvaluationError(ref msg))
+                if msg.contains("StringIndexUndefined(1)")
+        ),
+        "AUDIT-W4-CEL-103 BYTE/CHAR DIVERGENCE: expected StringIndexUndefined(1), got: {:?}",
         result
     );
 }
@@ -601,23 +648,23 @@ fn finding103_misaligned_index_must_fail_closed_not_invent_values() {
 
     let neq = DynamicPolicyEngine::evaluate_rule(&rule_neq, &state);
     assert!(
-        neq.is_err(),
-        "AUDIT-W4-CEL-103 FAIL-OPEN: misaligned index produced an invented value and \
-         \"Voucher.unit[2] != '\\u{{0000}}'\" returned {:?} instead of Err. The \
-         interpreter yields Null (byte slice fails) making the inequality vacuously \
-         true; the pre-check even fabricates '\\0'. Undefined string indexing must \
-         fail closed.",
+        matches!(
+            neq,
+            Err(PolicyEngineError::EvaluationError(ref msg))
+                if msg.contains("StringIndexUndefined(2)")
+        ),
+        "AUDIT-W4-CEL-103 FAIL-OPEN: expected StringIndexUndefined(2), got: {:?}",
         neq
     );
 
     let eq = DynamicPolicyEngine::evaluate_rule(&rule_eq, &state);
     assert!(
-        eq.is_err(),
-        "AUDIT-W4-CEL-103 EVALUATOR DIVERGENCE: equality against a fabricated NUL \
-         returned {:?} instead of Err. The two evaluators disagree (pre-check: \
-         synthetic '\\\\0'; interpreter: Null), so the verdict depends on which one \
-         wins rather than on a defined contract. Misaligned/OOB-char string indexing \
-         must fail closed.",
+        matches!(
+            eq,
+            Err(PolicyEngineError::EvaluationError(ref msg))
+                if msg.contains("StringIndexUndefined(2)")
+        ),
+        "AUDIT-W4-CEL-103 EVALUATOR DIVERGENCE: expected StringIndexUndefined(2), got: {:?}",
         eq
     );
 }

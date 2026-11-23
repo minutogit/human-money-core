@@ -47,26 +47,45 @@ fn test_mnemonic_entropy_conversion_roundtrip() {
     }
 
     // Error check: Invalid entropy lengths (e.g. 15 bytes, 33 bytes)
-    assert!(MnemonicProcessor::from_entropy(&[0u8; 15], MnemonicLanguage::English).is_err());
-    assert!(MnemonicProcessor::from_entropy(&[0u8; 33], MnemonicLanguage::English).is_err());
-    assert!(MnemonicProcessor::from_entropy(&[0u8; 15], MnemonicLanguage::German).is_err());
-    assert!(MnemonicProcessor::from_entropy(&[0u8; 33], MnemonicLanguage::German).is_err());
+    for invalid_len in [15usize, 33] {
+        let en_res = MnemonicProcessor::from_entropy(&vec![0u8; invalid_len], MnemonicLanguage::English);
+        assert!(
+            matches!(en_res, Err(Error::Crypto(ref msg)) if msg.contains("Invalid entropy")),
+            "Expected Crypto Invalid entropy error for {invalid_len}B English, got: {:?}",
+            en_res
+        );
+        let de_res = MnemonicProcessor::from_entropy(&vec![0u8; invalid_len], MnemonicLanguage::German);
+        assert!(
+            matches!(de_res, Err(Error::Crypto(ref msg)) if msg.contains("Invalid entropy length")),
+            "Expected Crypto Invalid entropy length error for {invalid_len}B German, got: {:?}",
+            de_res
+        );
+    }
 
     // Error check: Invalid checksum in German phrase
     let bad_checksum_german =
         "abbau abbau abbau abbau abbau abbau abbau abbau abbau abbau abbau abbau";
     let res = MnemonicProcessor::to_entropy(bad_checksum_german, MnemonicLanguage::German);
-    assert!(res.is_err());
-    assert!(res.unwrap_err().to_string().contains("checksum mismatch"));
+    assert!(
+        matches!(res, Err(Error::Crypto(ref msg)) if msg.contains("checksum mismatch")),
+        "Expected Crypto checksum mismatch error, got: {:?}",
+        res
+    );
 
     // Error check: Invalid word in German phrase (CWE-209 safe message)
     let bad_word_german =
         "abbau abbau abbau abbau abbau abbau abbau abbau abbau abbau abbau invalidgermanword";
     let res = MnemonicProcessor::to_entropy(bad_word_german, MnemonicLanguage::German);
-    assert!(res.is_err());
-    let err_msg = res.unwrap_err().to_string();
-    assert!(err_msg.contains("Nummer"));
-    assert!(!err_msg.contains("invalidgermanword"));
+    match res {
+        Err(Error::Crypto(msg)) => {
+            assert!(msg.contains("Nummer"), "Expected word-index diagnostic, got: {msg}");
+            assert!(
+                !msg.contains("invalidgermanword"),
+                "CWE-209 leak: error echoed invalid word: {msg}"
+            );
+        }
+        other => panic!("Expected Err(Error::Crypto(_)) for invalid German word, got: {:?}", other),
+    }
 }
 
 /// Test 2: create_profile(..., retain_mnemonic = true) -> export_mnemonic
@@ -95,8 +114,8 @@ fn test_create_profile_retain_mnemonic_and_password_verified_export() {
     let export_result = app
         .export_mnemonic(password)
         .expect("export_mnemonic must succeed with correct password");
-    assert!(export_result.is_some());
-    let (exported_phrase, exported_lang, has_passphrase) = export_result.unwrap();
+    let (exported_phrase, exported_lang, has_passphrase) = export_result
+        .expect("export_mnemonic must return Some when retain_mnemonic is true");
     assert_eq!(exported_phrase, mnemonic);
     assert_eq!(exported_lang, MnemonicLanguage::English);
     assert!(
@@ -108,25 +127,28 @@ fn test_create_profile_retain_mnemonic_and_password_verified_export() {
 
     // 2. Wrong password fails
     let wrong_res = app.export_mnemonic("wrong-password");
-    assert!(wrong_res.is_err());
-    assert!(matches!(
-        wrong_res.unwrap_err(),
-        Error::Storage(StorageError::AuthenticationFailed)
-    ));
+    assert!(
+        matches!(wrong_res, Err(Error::Storage(StorageError::AuthenticationFailed))),
+        "Expected AuthenticationFailed, got: {:?}",
+        wrong_res
+    );
 
     // 3. Empty password fails
     let empty_res = app.export_mnemonic("");
-    assert!(empty_res.is_err());
-    assert!(matches!(
-        empty_res.unwrap_err(),
-        Error::Storage(StorageError::EmptyPassword)
-    ));
+    assert!(
+        matches!(empty_res, Err(Error::Storage(StorageError::EmptyPassword))),
+        "Expected EmptyPassword, got: {:?}",
+        empty_res
+    );
 
     // 4. Locked wallet fails
     app.logout();
     let locked_res = app.export_mnemonic(password);
-    assert!(locked_res.is_err());
-    assert!(matches!(locked_res.unwrap_err(), Error::WalletLocked));
+    assert!(
+        matches!(locked_res, Err(Error::WalletLocked)),
+        "Expected WalletLocked, got: {:?}",
+        locked_res
+    );
 }
 
 /// Test 3: Silent-Wipe protection test

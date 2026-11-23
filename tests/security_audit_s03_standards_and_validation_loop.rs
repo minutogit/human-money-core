@@ -426,8 +426,8 @@ fn s03_f4_standard_verify_signature_rejects_whitespace_issuer_id_and_oversized_s
     ws_std.immutable.identity.issuer_id = format!(" {} ", orig_issuer);
     let res_ws = ws_std.verify_signature();
     assert!(
-        res_ws.is_err(),
-        "S03-F4 FAIL: verify_signature accepted whitespace-padded issuer_id; got {:?}",
+        matches!(res_ws, Err(VoucherCoreError::KeyOrId(ref msg)) if msg.to_lowercase().contains("whitespace")),
+        "S03-F4 FAIL: expected KeyOrId whitespace rejection, got {:?}",
         res_ws
     );
 
@@ -811,8 +811,9 @@ fn s03_f5_missing_p2pkh_output_anchors_and_unexpected_change_anchor_rejected() {
 
     let res_l1_missing_recv = validate_voucher_against_standard(&v_missing_recv, standard);
     assert!(
-        res_l1_missing_recv.is_err(),
-        "S03-F5 FAIL: transfer missing receiver_ephemeral_pub_hash passed validate_voucher_against_standard"
+        matches!(res_l1_missing_recv, Err(VoucherCoreError::Validation(ValidationError::InvalidTransaction(ref msg))) if msg.contains("receiver_ephemeral_pub_hash")),
+        "S03-F5 FAIL: expected InvalidTransaction(missing receiver_ephemeral_pub_hash), got {:?}",
+        res_l1_missing_recv
     );
 
     let bundle_missing_recv = TransactionBundle {
@@ -830,8 +831,9 @@ fn s03_f5_missing_p2pkh_output_anchors_and_unexpected_change_anchor_rejected() {
         false,
     );
     assert!(
-        res_pipe_missing_recv.is_err(),
-        "S03-F5 FAIL: bundle missing receiver_ephemeral_pub_hash passed ValidationPipeline"
+        matches!(res_pipe_missing_recv, Err(VoucherCoreError::Validation(ValidationError::InvalidTransaction(ref msg))) if msg.contains("receiver_ephemeral_pub_hash")),
+        "S03-F5 FAIL: expected pipeline InvalidTransaction(missing receiver_ephemeral_pub_hash), got {:?}",
+        res_pipe_missing_recv
     );
 
     // Compute valid 32-byte receiver hash for B and C
@@ -856,9 +858,11 @@ fn s03_f5_missing_p2pkh_output_anchors_and_unexpected_change_anchor_rejected() {
         true,
     );
     v_split_no_change.transactions.push(tx_split_no_change);
+    let res_split_no_change = validate_voucher_against_standard(&v_split_no_change, standard);
     assert!(
-        validate_voucher_against_standard(&v_split_no_change, standard).is_err(),
-        "S03-F5 FAIL: split missing change_ephemeral_pub_hash passed validation"
+        matches!(res_split_no_change, Err(VoucherCoreError::Validation(ValidationError::InvalidTransaction(ref msg))) if msg.contains("change_ephemeral_pub_hash")),
+        "S03-F5 FAIL: expected InvalidTransaction(missing change_ephemeral_pub_hash), got {:?}",
+        res_split_no_change
     );
 
     // 3. Genuinely signed transfer with spurious `change_ephemeral_pub_hash: Some(...)`
@@ -880,9 +884,12 @@ fn s03_f5_missing_p2pkh_output_anchors_and_unexpected_change_anchor_rejected() {
     v_transfer_spurious_change
         .transactions
         .push(tx_transfer_spurious_change);
+    let res_spurious_change =
+        validate_voucher_against_standard(&v_transfer_spurious_change, standard);
     assert!(
-        validate_voucher_against_standard(&v_transfer_spurious_change, standard).is_err(),
-        "S03-F5 FAIL: transfer with spurious change_ephemeral_pub_hash passed validation"
+        matches!(res_spurious_change, Err(VoucherCoreError::Validation(ValidationError::InvalidTransaction(ref msg))) if msg.contains("change_ephemeral_pub_hash")),
+        "S03-F5 FAIL: expected InvalidTransaction(spurious change_ephemeral_pub_hash), got {:?}",
+        res_spurious_change
     );
 }
 
@@ -1102,16 +1109,20 @@ fn s03_f5_chain_option_eq_and_fail_closed_valid_until_and_flexible_sender_hygien
     // 3. `validate_privacy_mode` in Flexible mode rejects `Some("anonymous")` and whitespace `sender_id`
     let mut v_anon_sender = voucher_at_bob.clone();
     v_anon_sender.transactions[1].sender_id = Some(ANONYMOUS_ID.to_string());
+    let res_anon_sender = validate_privacy_mode(&v_anon_sender, &PrivacyMode::Flexible);
     assert!(
-        validate_privacy_mode(&v_anon_sender, &PrivacyMode::Flexible).is_err(),
-        "S03-F5 FAIL: Flexible mode accepted explicit sender_id = \"anonymous\""
+        matches!(res_anon_sender, Err(VoucherCoreError::Validation(ValidationError::PrivacyModeViolation { ref reason, .. })) if reason.contains("anonymous")),
+        "S03-F5 FAIL: expected PrivacyModeViolation for explicit anonymous sender_id, got {:?}",
+        res_anon_sender
     );
 
     let mut v_ws_sender = voucher_at_bob;
     v_ws_sender.transactions[1].sender_id = Some(format!(" {} ", alice.user_id));
+    let res_ws_sender = validate_privacy_mode(&v_ws_sender, &PrivacyMode::Flexible);
     assert!(
-        validate_privacy_mode(&v_ws_sender, &PrivacyMode::Flexible).is_err(),
-        "S03-F5 FAIL: Flexible mode accepted whitespace-padded sender_id"
+        matches!(res_ws_sender, Err(VoucherCoreError::Validation(ValidationError::InvalidTransaction(ref msg))) if msg.contains("sender_id")),
+        "S03-F5 FAIL: expected InvalidTransaction for whitespace-padded sender_id, got {:?}",
+        res_ws_sender
     );
 
     // 4. `verify_transaction_basics` rejects oversized `voucher_nonce` before decoding
@@ -1318,8 +1329,14 @@ fn s03_f8_standard_validate_invariants_rejects_malformed_issuance_config() {
         mutate(&mut candidate);
         let res = candidate.validate_invariants();
         assert!(
-            res.is_err(),
-            "S03-F8 FAIL: validate_invariants accepted invalid config ({label})"
+            matches!(
+                res,
+                Err(VoucherCoreError::Standard(
+                    StandardDefinitionError::InvalidFormat(_)
+                ))
+            ),
+            "S03-F8 FAIL: expected InvalidFormat for invalid config ({label}), got {:?}",
+            res
         );
     }
 
