@@ -1,20 +1,17 @@
 # Test Audit State
 
 - **Repository:** `/home/basti/Coding/humoco/human-money-core`
-- **Updated at HEAD:** `b7a8505`
-- **Total Test Files:** 173 | **Total Test Functions:** 1113
+- **Updated at HEAD:** `8dcd098`
+- **Total Test Files:** 173 | **Total Test Functions:** 1111
 
 | Test File | Prio | Tests | Scan (C/H/M) | Status | Verified SHA | Proof / Notes |
 |---|---|---:|---|---|---|---|
 | `tests/security_audit_s01_s06_recheck_loop.rs` | P1 | 23 | 2/13/11 | ⚪ Pending | — | — |
 | `tests/security_audit_module_01_traps.rs` | P1 | 26 | 1/19/3 | ⚪ Pending | — | — |
 | `tests/core_logic/security/vulnerabilities.rs` | P1 | 10 | 1/11/3 | ⚪ Pending | — | — |
-| `tests/validation/business_rules.rs` | P1 | 17 | 1/10/1 | ⚪ Pending | — | — |
 | `tests/security_audit_wildcard.rs` | P1 | 24 | 1/9/1 | ⚪ Pending | — | — |
 | `tests/security_audit_module_05_storage.rs` | P1 | 11 | 1/5/1 | ⚪ Pending | — | — |
 | `tests/security_audit_module_02_crypto.rs` | P1 | 13 | 1/3/2 | ⚪ Pending | — | — |
-| `tests/security_audit_general_wildcard.rs` | P1 | 6 | 1/2/2 | ⚪ Pending | — | — |
-| `tests/security_audit_v051_storage_and_cli.rs` | P1 | 7 | 1/2/2 | ⚪ Pending | — | — |
 | `tests/validation/logic_integrity.rs` | P1 | 14 | 0/25/0 | ⚪ Pending | — | — |
 | `tests/security_audit_module_06_privacy.rs` | P1 | 15 | 0/21/4 | ⚪ Pending | — | — |
 | `tests/security_audit_s02_crypto_loop.rs` | P1 | 16 | 0/21/0 | ⚪ Pending | — | — |
@@ -36,7 +33,6 @@
 | `tests/core_021_rotation_claims_and_swap.rs` | P1 | 5 | 0/6/4 | ⚪ Pending | — | — |
 | `tests/security_audit_module_04_integrity.rs` | P1 | 10 | 0/6/3 | ⚪ Pending | — | — |
 | `tests/security_audit_s06_storage_archive_lock_loop.rs` | P1 | 6 | 0/6/5 | ⚪ Pending | — | — |
-| `src/app_service/backup_ops.rs` | P1 | 9 | 0/5/0 | ⚪ Pending | — | — |
 | `tests/poc_sst_trap_evasion.rs` | P1 | 5 | 0/5/0 | ⚪ Pending | — | — |
 | `tests/security_audit_module_03_cel.rs` | P1 | 24 | 0/5/0 | ⚪ Pending | — | — |
 | `tests/security_audit_v051_conflicts_and_sai.rs` | P1 | 12 | 0/5/2 | ⚪ Pending | — | — |
@@ -50,9 +46,6 @@
 | `tests/security_audit_defensive_wave5.rs` | P1 | 7 | 0/3/0 | ⚪ Pending | — | — |
 | `tests/security_audit_s04_voucher_wallet_utils_loop.rs` | P1 | 8 | 0/3/5 | ⚪ Pending | — | — |
 | `tests/validation/signature_reuse.rs` | P1 | 3 | 0/3/0 | ⚪ Pending | — | — |
-| `src/services/l2_gateway.rs` | P1 | 3 | 0/2/0 | ⚪ Pending | — | — |
-| `src/services/voucher_validation/identity.rs` | P1 | 3 | 0/2/0 | ⚪ Pending | — | — |
-| `src/services/voucher_validation/mod.rs` | P1 | 2 | 0/2/0 | ⚪ Pending | — | — |
 | `tests/core_020_sync_locks.rs` | P1 | 5 | 0/2/2 | ⚪ Pending | — | — |
 | `tests/mutation_hardening_l2_and_reconciliation.rs` | P1 | 8 | 0/2/2 | ⚪ Pending | — | — |
 | `tests/security_audit_module_07_l2_checkout.rs` | P1 | 9 | 0/2/0 | ⚪ Pending | — | — |
@@ -60,7 +53,6 @@
 | `tests/security_audit_wave4_wildcard.rs` | P1 | 7 | 0/2/1 | ⚪ Pending | — | — |
 | `src/app_service/checkout.rs` | P1 | 6 | 0/1/2 | ⚪ Pending | — | — |
 | `src/app_service/l2_intents.rs` | P1 | 4 | 0/1/1 | ⚪ Pending | — | — |
-| `src/models/secure_container.rs` | P1 | 5 | 0/1/0 | ⚪ Pending | — | — |
 | `tests/core_logic/security/privacy_mode_compliance.rs` | P1 | 3 | 0/1/2 | ⚪ Pending | — | — |
 | `tests/core_logic/wot_conformance.rs` | P1 | 2 | 0/1/3 | ⚪ Pending | — | — |
 | `tests/e2e_a9_sync_locks.rs` | P1 | 9 | 0/1/6 | ⚪ Pending | — | — |
@@ -70,15 +62,20 @@
 | `tests/security_audit_wave4_privacy.rs` | P1 | 1 | 0/1/0 | ⚪ Pending | — | — |
 | `tests/validation/validity_rounding.rs` | P1 | 3 | 0/1/0 | ⚪ Pending | — | — |
 | `tests/wallet_api/conflict_management.rs` | P1 | 6 | 0/1/1 | ⚪ Pending | — | — |
+| `src/app_service/backup_ops.rs` | P1 | 9 | 0/0/0 | 🟢 Verified | `8dcd098` | Batch 2: replaced 6 bare is_err (incl. proptest) with exact StorageError matches, 0/0/0 scan, 5/8 viable caught (open_with_key) |
 | `src/app_service/conflicts.rs` | P1 | 3 | 0/0/0 | ⚪ Pending | — | — |
 | `src/models/seal.rs` | P1 | 11 | 0/0/0 | 🟢 Verified | `b7a8505` | mutants 31/43 viable caught (WalletSeal), 0 C/H/M |
+| `src/models/secure_container.rs` | P1 | 4 | 0/0/0 | 🟢 Verified | `8dcd098` | Batch 2: deleted 0-assertion Drop test, added baseline, 0/0/0 scan, 6/12 viable caught (SecureContainer::seal) |
 | `src/models/storage_integrity.rs` | P1 | 1 | 0/0/0 | ⚪ Pending | — | — |
 | `src/services/crypto/identity.rs` | P1 | 4 | 0/0/0 | ⚪ Pending | — | — |
 | `src/services/crypto/keys.rs` | P1 | 5 | 0/0/0 | ⚪ Pending | — | — |
 | `src/services/crypto/symmetric.rs` | P1 | 1 | 0/0/0 | ⚪ Pending | — | — |
 | `src/services/crypto/utils.rs` | P1 | 6 | 0/0/0 | ⚪ Pending | — | — |
 | `src/services/dynamic_policy_engine.rs` | P1 | 1 | 0/0/0 | ⚪ Pending | — | — |
+| `src/services/l2_gateway.rs` | P1 | 3 | 0/0/0 | 🟢 Verified | `8dcd098` | Batch 2: exact AEAD SecurityViolation assertions, removed stray bypass reset, 0/0/0 scan, 4/4 viable caught (decrypt_hop_payload) |
 | `src/services/trap_manager.rs` | P1 | 4 | 0/0/0 | 🟢 Verified | `b7a8505` | mutants 18/23 caught (parsers + victim disclosure), 0 C/H/M |
+| `src/services/voucher_validation/identity.rs` | P1 | 3 | 0/0/0 | 🟢 Verified | `8dcd098` | Batch 2: removed redundant is_err, added positive baselines, 0/0/0 scan, 8/15 caught (verify_nominal_value\|verify_validity_duration) |
+| `src/services/voucher_validation/mod.rs` | P1 | 2 | 0/0/0 | 🟢 Verified | `8dcd098` | Batch 2: removed redundant is_err, added positive baselines, 0/0/0 scan, 2/2 caught (verify_anti_spoofing) |
 | `src/services/voucher_validation/signatures.rs` | P1 | 2 | 0/0/0 | ⚪ Pending | — | — |
 | `tests/architecture/hardening.rs` | P1 | 4 | 0/0/0 | 🟢 Verified | `b7a8505` | mutants 1/1 caught (check_instance_id_trap), 0 C/H/M |
 | `tests/architecture/reproduce_integrity_bug.rs` | P1 | 0 | 0/0/0 | ⚪ Pending | — | — |
@@ -94,8 +91,11 @@
 | `tests/core_logic/security/state_and_collaboration.rs` | P1 | 3 | 0/0/0 | ⚪ Pending | — | — |
 | `tests/l2_wallet_safety_tests.rs` | P1 | 4 | 0/0/0 | ⚪ Pending | — | — |
 | `tests/persistence/integrity.rs` | P1 | 9 | 0/0/0 | 🟢 Verified | `b7a8505` | mutants 10/11 viable caught (LocalIntegrityRecord::verify), 0 C/H/M |
+| `tests/security_audit_general_wildcard.rs` | P1 | 6 | 0/0/0 | 🟢 Verified | `8dcd098` | Batch 2: rewrote W23 placebo, deterministic W20 torn-binding, exact W22/W24 assertions, 0/0/0 scan, 8/11 caught (lock 3/4, binding 2/2, plausibility 3/5) |
+| `tests/security_audit_v051_storage_and_cli.rs` | P1 | 7 | 0/0/0 | 🟢 Verified | `8dcd098` | Batch 2: fixed rollback tamper test (InvalidFormat + StateRollbackDetected), lock baseline, 0/0/0 scan, 2/2 caught (verify_state_matches_seal) |
 | `tests/security_audit_wave4_storage.rs` | P1 | 4 | 0/0/0 | ⚪ Pending | — | — |
 | `tests/sync_locks_slot_uniqueness.rs` | P1 | 3 | 0/0/2 | ⚪ Pending | — | — |
+| `tests/validation/business_rules.rs` | P1 | 16 | 0/0/0 | 🟢 Verified | `8dcd098` | Batch 2: deleted empty stub, fixed FullTransferAmountMismatch & InvalidTimeOrder, RAII guards, 0/0/0 scan, 9/10 caught (validate_issuance_firewall) |
 | `tests/validation/mod.rs` | P1 | 0 | 0/0/0 | ⚪ Pending | — | — |
 | `tests/validation/unit_service.rs` | P1 | 3 | 0/0/0 | ⚪ Pending | — | — |
 | `tests/validation/voucher_naming.rs` | P1 | 2 | 0/0/0 | ⚪ Pending | — | — |
