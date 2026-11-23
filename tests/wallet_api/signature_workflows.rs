@@ -19,8 +19,8 @@ use human_money_core::{
     services::voucher_validation,
     test_utils::{
         self, ACTORS, FREETALER_STANDARD, MINUTO_STANDARD, add_voucher_to_wallet,
-        create_additional_signature_data, create_voucher_for_manipulation, debug_open_container,
-        generate_signed_standard_toml, setup_in_memory_wallet,
+        create_voucher_for_manipulation, debug_open_container, generate_signed_standard_toml,
+        setup_in_memory_wallet,
     },
 };
 use std::{fs, path::PathBuf};
@@ -82,7 +82,6 @@ fn setup_voucher_for_alice(
 ///     required guarantors is not met.
 #[test]
 fn api_wallet_full_signature_workflow() {
-    human_money_core::set_signature_bypass(true);
     let alice = &ACTORS.alice;
     let bob = &ACTORS.bob;
     let mut alice_wallet = setup_in_memory_wallet(&alice.identity);
@@ -91,8 +90,16 @@ fn api_wallet_full_signature_workflow() {
 
     let (voucher, local_id) = setup_voucher_for_alice(&mut alice_wallet, &alice.identity);
     let (minuto_standard, _) = (&MINUTO_STANDARD.0, &MINUTO_STANDARD.1);
+    let initial_validation =
+        voucher_validation::validate_voucher_against_standard(&voucher, minuto_standard);
     assert!(
-        voucher_validation::validate_voucher_against_standard(&voucher, minuto_standard).is_err()
+        matches!(
+            initial_validation,
+            Err(VoucherCoreError::Validation(ValidationError::BusinessRuleViolated(ref msg)))
+                if msg.contains("guarantor is required")
+        ),
+        "Expected guarantor rule BusinessRuleViolated before guarantor signatures, got: {:?}",
+        initial_validation
     );
 
     let request_container_bytes = alice_wallet
@@ -149,7 +156,6 @@ fn api_wallet_full_signature_workflow() {
 
     let validation_result =
         voucher_validation::validate_voucher_against_standard(&instance.voucher, minuto_standard);
-    dbg!(&validation_result);
 
     assert!(matches!(
         validation_result.unwrap_err(),
@@ -166,7 +172,6 @@ fn api_wallet_full_signature_workflow() {
 /// 3.  The attempt fails with `NotAnIntendedRecipient`.
 #[test]
 fn api_wallet_signature_fail_wrong_recipient() {
-    human_money_core::set_signature_bypass(true);
     let alice = &ACTORS.alice;
     let bob = &ACTORS.bob;
     let eve = &ACTORS.hacker;
@@ -201,7 +206,6 @@ fn api_wallet_signature_fail_wrong_recipient() {
 ///     authentication error (AEAD).
 #[test]
 fn api_wallet_signature_fail_tampered_container() {
-    human_money_core::set_signature_bypass(true);
     let alice = &ACTORS.alice;
     let bob = &ACTORS.bob;
     let mut alice_wallet = setup_in_memory_wallet(&alice.identity);
@@ -225,14 +229,21 @@ fn api_wallet_signature_fail_tampered_container() {
         )
         .unwrap();
 
+    // Positive baseline: untampered response attaches cleanly.
+    let mut baseline_wallet = alice_wallet.clone();
+    baseline_wallet
+        .process_and_attach_signature(&alice.identity, &response_bytes, None)
+        .expect("untampered signature response must attach");
+
     let mut container: SecureContainer = serde_json::from_slice(&response_bytes).unwrap();
 
     // Tamper with the Base64 ciphertext string to trigger an AEAD error.
     let mut chars: Vec<char> = container.ciphertext.chars().collect();
-    if chars.len() > 10 {
-        // Swap a character to invalidate the signature.
-        chars[10] = if chars[10] == 'A' { 'B' } else { 'A' };
-    }
+    assert!(
+        chars.len() > 10,
+        "ciphertext must exceed 10 characters before tampering"
+    );
+    chars[10] = if chars[10] == 'A' { 'B' } else { 'A' };
     container.ciphertext = chars.into_iter().collect();
     let tampered_bytes = serde_json::to_vec(&container).unwrap();
 
@@ -256,7 +267,6 @@ fn api_wallet_signature_fail_tampered_container() {
 ///     with ID of B to which the signature should be attached.
 #[test]
 fn api_wallet_signature_fail_mismatched_voucher_id() {
-    human_money_core::set_signature_bypass(true);
     let alice = &ACTORS.alice;
     let bob = &ACTORS.bob;
     let mut alice_wallet = setup_in_memory_wallet(&alice.identity);
@@ -317,7 +327,6 @@ fn api_wallet_signature_fail_mismatched_voucher_id() {
 /// 3.  The process fails with `InvalidPayloadType`.
 #[test]
 fn api_wallet_signature_fail_wrong_payload_type() {
-    human_money_core::set_signature_bypass(true);
     let alice = &ACTORS.alice;
     let mut alice_wallet = setup_in_memory_wallet(&alice.identity);
     let (_, local_id) = setup_voucher_for_alice(&mut alice_wallet, &alice.identity);
@@ -357,7 +366,6 @@ fn api_wallet_signature_fail_wrong_payload_type() {
 /// 6.  Voucher details display the new signature.
 #[test]
 fn api_app_service_full_signature_workflow() {
-    human_money_core::set_signature_bypass(true);
     let freetaler_standard_toml =
         generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
     let dir_creator = tempdir().unwrap();
@@ -427,10 +435,6 @@ fn api_app_service_full_signature_workflow() {
         // The sender (creator) is known; we do not need to extract them from the container.
         debug_open_container(&request_bytes, guarantor_identity).unwrap()
     };
-    let _signature_data = create_additional_signature_data(
-        service_guarantor.get_unlocked_mut_for_test().1,
-        "Verified by external party.",
-    );
 
     let response_bytes = service_guarantor
         .create_detached_signature_response_bundle(
@@ -484,7 +488,6 @@ fn api_app_service_full_signature_workflow() {
 /// 5.  The voucher then has a signature from Bob.
 #[test]
 fn api_wallet_signature_roundtrip_minuto_required() {
-    human_money_core::set_signature_bypass(true);
     let alice = &ACTORS.alice;
     let mut alice_wallet = setup_in_memory_wallet(&alice.identity);
     let bob = &ACTORS.bob;
@@ -583,9 +586,69 @@ fn api_wallet_signature_roundtrip_minuto_required() {
 ///     `Incomplete`, but with an updated reason.
 /// 6.  **Assertion 3:** After attaching the second (and final required) signature,
 ///     the voucher status changes to `Active`.
+#[allow(clippy::too_many_arguments)]
+fn attach_guarantor_signature_via_service(
+    service_creator: &mut human_money_core::app_service::AppService,
+    service_guarantor: &mut human_money_core::app_service::AppService,
+    guarantor_folder: &str,
+    guarantor_id: &str,
+    gender: &str,
+    service_offer: Option<&str>,
+    needs: Option<&str>,
+    local_id: &str,
+    minuto_map: &std::collections::HashMap<String, String>,
+    password: &str,
+) -> human_money_core::wallet::types::VoucherDetails {
+    let request_bytes = service_creator
+        .create_signing_request_bundle(
+            local_id,
+            ContainerConfig::TargetDid(guarantor_id.to_string(), PrivacyMode::TrialDecryption),
+            None,
+            Some(password),
+        )
+        .expect("Failed to create signing request for guarantor");
+
+    service_guarantor
+        .login(guarantor_folder, password, false, "test-id".to_string())
+        .unwrap();
+    {
+        let (wallet_g, _) = service_guarantor.get_unlocked_mut_for_test();
+        wallet_g.profile.gender = Some(gender.to_string());
+        if let Some(offer) = service_offer {
+            wallet_g.profile.service_offer = Some(offer.to_string());
+        }
+        if let Some(n) = needs {
+            wallet_g.profile.needs = Some(n.to_string());
+        }
+    }
+
+    let request_bundle = service_guarantor
+        .open_voucher_signing_request(&request_bytes, None)
+        .expect("Guarantor must open signing request");
+    let creator_id = service_creator
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
+    let response_bytes = service_guarantor
+        .create_detached_signature_response_bundle(
+            &request_bundle.voucher,
+            "guarantor",
+            true,
+            ContainerConfig::TargetDid(creator_id, PrivacyMode::TrialDecryption),
+            Some(password),
+        )
+        .expect("Failed to create signature response from guarantor");
+
+    service_creator
+        .process_and_attach_signature(&response_bytes, minuto_map, None, Some(password))
+        .expect("Failed to attach guarantor signature");
+
+    service_creator
+        .with_wallet(|w| w.get_voucher_details(local_id).unwrap())
+        .unwrap()
+}
+
 #[test]
 fn test_full_guarantor_workflow_via_app_service() {
-    human_money_core::set_signature_bypass(true);
     // --- 1. Setup: Simulate three separate users ---
     let dir_creator = tempdir().expect("Failed to create temp dir for creator");
     let dir_g1 = tempdir().expect("Failed to create temp dir for guarantor1");
@@ -593,7 +656,7 @@ fn test_full_guarantor_workflow_via_app_service() {
     let password = "password123";
 
     let minuto_standard_toml =
-        generate_signed_standard_toml("voucher_standards/minuto_v1/standard.toml"); // Creator Service
+        generate_signed_standard_toml("voucher_standards/minuto_v1/standard.toml");
     let creator = &ACTORS.alice;
     let (mut service_creator, _) =
         test_utils::setup_service_with_profile(dir_creator.path(), creator, "Creator", password);
@@ -620,10 +683,9 @@ fn test_full_guarantor_workflow_via_app_service() {
         .unwrap();
 
     // --- 2. Step 1: Creation of incomplete voucher ---
-    // NOW CALL THE FIXED API FUNCTION
     let voucher_data = NewVoucherData {
         creator_profile: human_money_core::models::profile::PublicProfile {
-            id: Some(creator_id.clone()),
+            id: Some(creator_id),
             ..Default::default()
         },
         nominal_value: ValueDefinition {
@@ -634,11 +696,9 @@ fn test_full_guarantor_workflow_via_app_service() {
         ..Default::default()
     };
 
-    // Thanks to the patch in `command_handler.rs`, this function should now
-    // correctly create an `Incomplete` voucher instead of panicking.
-    let _created_voucher = service_creator
+    service_creator
         .create_new_voucher(&minuto_standard_toml, voucher_data, Some(password))
-        .expect("create_new_voucher should now succeed for incomplete vouchers");
+        .expect("create_new_voucher should succeed for incomplete vouchers");
 
     let summary = service_creator
         .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
@@ -656,130 +716,54 @@ fn test_full_guarantor_workflow_via_app_service() {
         VoucherStatus::Incomplete { .. }
     ));
 
-    // --- 4. Step 2: Simulate signing process ---
-
-    // --- Signature from Guarantor 1 ---
-    let _request_bundle_1 = service_creator
-        .create_signing_request_bundle(
-            &local_id,
-            ContainerConfig::TargetDid(g1_id.clone(), PrivacyMode::TrialDecryption),
-            None,
-            Some(password),
-        )
-        .expect("Failed to create signing request for G1");
-
-    // FIX: We must populate G1's (Guarantor 1) profile with
-    // gender data *before* the signature is created.
-    service_g1
-        .login(
-            &profile_g1.folder_name,
-            password,
-            false,
-            "test-id".to_string(),
-        )
-        .unwrap();
-    let (wallet_g1, _) = service_g1.get_unlocked_mut_for_test();
-    wallet_g1.profile.gender = Some("1".to_string());
-    wallet_g1.profile.service_offer = Some("Test Service Offer".to_string());
-    wallet_g1.profile.needs = Some("Test Needs".to_string());
-
-    // Note: In the new structure, create_detached_signature_response_bundle
-    // only sets details if include_details=true and the AppService supports it.
-    // Here we must directly create a signature with details.
-    let response_bundle_1 = service_g1
-        .create_detached_signature_response_bundle(
-            &details_before.voucher,
-            "guarantor",
-            true, // include_details
-            ContainerConfig::TargetDid(
-                service_creator
-                    .with_wallet(|w| w.get_user_id().to_string())
-                    .unwrap(),
-                PrivacyMode::TrialDecryption,
-            ),
-            Some(password),
-        )
-        .expect("Failed to create signature response from G1");
+    // --- 4. Step 2: Attach male guarantor, verify still Incomplete ---
     let minuto_map = std::collections::HashMap::from([(
         MINUTO_STANDARD.0.immutable.identity.uuid.clone(),
-        minuto_standard_toml.clone(),
+        minuto_standard_toml,
     )]);
-    service_creator
-        .process_and_attach_signature(&response_bundle_1, &minuto_map, None, Some(password))
-        .expect("Failed to attach G1's signature");
-    let details_mid = service_creator
-        .with_wallet(|w| w.get_voucher_details(&local_id).unwrap())
-        .unwrap();
+    let details_mid = attach_guarantor_signature_via_service(
+        &mut service_creator,
+        &mut service_g1,
+        &profile_g1.folder_name,
+        &g1_id,
+        "1",
+        Some("Test Service Offer"),
+        Some("Test Needs"),
+        &local_id,
+        &minuto_map,
+        password,
+    );
     assert!(matches!(
         details_mid.status,
         VoucherStatus::Incomplete { .. }
     ));
 
-    // --- Signature from Guarantor 2 ---
-    let _request_bundle_2 = service_creator
-        .create_signing_request_bundle(
-            &local_id,
-            ContainerConfig::TargetDid(g2_id.clone(), PrivacyMode::TrialDecryption),
-            None,
-            Some(password),
-        )
-        .expect("Failed to create signing request for G2");
-
-    // FIX: We must populate G2's (Guarantor 2) profile with
-    // gender data *before* the signature is created.
-    service_g2
-        .login(
-            &profile_g2.folder_name,
-            password,
-            false,
-            "test-id".to_string(),
-        )
-        .unwrap();
-    let (wallet_g2, _) = service_g2.get_unlocked_mut_for_test();
-    wallet_g2.profile.gender = Some("2".to_string());
-
-    // Note: In the new structure, create_detached_signature_response_bundle
-    // only sets details if include_details=true and the AppService supports it.
-    let response_bundle_2 = service_g2
-        .create_detached_signature_response_bundle(
-            &details_mid.voucher,
-            "guarantor",
-            true, // include_details
-            ContainerConfig::TargetDid(
-                service_creator
-                    .with_wallet(|w| w.get_user_id().to_string())
-                    .unwrap(),
-                PrivacyMode::TrialDecryption,
-            ),
-            Some(password),
-        )
-        .expect("Failed to create signature response from G2");
-    service_creator
-        .process_and_attach_signature(&response_bundle_2, &minuto_map, None, Some(password))
-        .expect("Failed to attach G2's signature");
-
-    // --- 5. Assertion 3: Verify final `Active` state ---
-    let details_after = service_creator
-        .with_wallet(|w| w.get_voucher_details(&local_id).unwrap())
-        .unwrap();
+    // --- 5. Step 3: Attach female guarantor -> transitions to `Active` ---
+    let details_after = attach_guarantor_signature_via_service(
+        &mut service_creator,
+        &mut service_g2,
+        &profile_g2.folder_name,
+        &g2_id,
+        "2",
+        None,
+        None,
+        &local_id,
+        &minuto_map,
+        password,
+    );
     assert_eq!(
         details_after.status,
         VoucherStatus::Active,
         "Final voucher status should be Active"
     );
-    // Verify nested gender data
-    // FIX: Index 0 is the creator. Guarantors are at index 1 and 2.
+
     let g1_sig = details_after
         .voucher
         .signatures
         .iter()
         .find(|s| s.signer_id == g1_id)
         .unwrap();
-    assert_eq!(
-        g1_sig.details.as_ref().unwrap().gender.as_deref(),
-        Some("1")
-    );
-    // Verify new fields
+    assert_eq!(g1_sig.details.as_ref().unwrap().gender.as_deref(), Some("1"));
     assert_eq!(
         g1_sig.details.as_ref().unwrap().service_offer.as_deref(),
         Some("Test Service Offer")
@@ -789,17 +773,13 @@ fn test_full_guarantor_workflow_via_app_service() {
         Some("Test Needs")
     );
 
-    // Verify Guarantor 2
     let g2_sig = details_after
         .voucher
         .signatures
         .iter()
         .find(|s| s.signer_id == g2_id)
         .unwrap();
-    assert_eq!(
-        g2_sig.details.as_ref().unwrap().gender.as_deref(),
-        Some("2")
-    );
+    assert_eq!(g2_sig.details.as_ref().unwrap().gender.as_deref(), Some("2"));
 }
 
 /// Tests signature roundtrip for a standard with optional signatures (FreeTaler).
@@ -812,7 +792,6 @@ fn test_full_guarantor_workflow_via_app_service() {
 /// 5.  The voucher then has a signature, even though it was not required.
 #[test]
 fn api_wallet_signature_roundtrip_silver_optional() {
-    human_money_core::set_signature_bypass(true);
     let alice = &ACTORS.alice;
     let mut alice_wallet = setup_in_memory_wallet(&alice.identity);
     let bob = &ACTORS.bob;
@@ -881,7 +860,6 @@ fn api_wallet_signature_roundtrip_silver_optional() {
 /// Tests signature request and response via symmetric encryption (password).
 #[test]
 fn api_app_service_symmetric_signature_workflow() {
-    human_money_core::set_signature_bypass(true);
     let freetaler_standard_toml =
         generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
     let dir_creator = tempdir().unwrap();
@@ -1004,7 +982,6 @@ fn api_app_service_symmetric_signature_workflow() {
 /// 3. Expectation: Ok(()). The signatures list is subsequently reduced.
 #[test]
 fn test_remove_signature_success_incomplete_state() {
-    human_money_core::set_signature_bypass(true);
     let alice = &ACTORS.alice;
     let bob = &ACTORS.bob;
     let mut alice_wallet = setup_in_memory_wallet(&alice.identity);
@@ -1088,7 +1065,6 @@ fn test_remove_signature_success_incomplete_state() {
 /// 4. Expectation: Err(SignatureRemovalRequiresIncomplete).
 #[test]
 fn test_remove_signature_fails_active_state() {
-    human_money_core::set_signature_bypass(true);
     let alice = &ACTORS.alice;
     let bob = &ACTORS.bob;
     let charlie = &ACTORS.charlie;
@@ -1213,15 +1189,15 @@ fn test_remove_signature_fails_active_state() {
     assert_eq!(instance_after.status, VoucherStatus::Active);
 }
 
-/// Tests that removing a signature sets status to Incomplete.
+/// Tests that guarantor signatures cannot be removed once a voucher reaches `Active` status.
 ///
 /// ### Scenario:
-/// 1. Voucher requires exactly 2 guarantors according to standard. It has 2 guarantors and is in Active status.
-/// 2. remove_signature is successfully called for one of the guarantors.
-/// 3. Expectation: Ok(()). The deletion succeeds, but status transitions to Incomplete.
+/// 1. Voucher requires 2 guarantors according to standard, receives them, and transitions to `Active` status.
+/// 2. `remove_signature` is called for one of the guarantors.
+/// 3. Expectation: `Err(SignatureRemovalRequiresIncomplete(Active))`; status remains `Active` and the
+///    guarantor signature is preserved (preventing unauthorized status downgrades).
 #[test]
 fn test_remove_signature_triggers_status_downgrade() {
-    human_money_core::set_signature_bypass(true);
     let alice = &ACTORS.alice;
     let bob = &ACTORS.male_guarantor;
     let charlie = &ACTORS.female_guarantor;
@@ -1333,7 +1309,6 @@ fn test_remove_signature_triggers_status_downgrade() {
 /// 3. Expectation: Err(CannotRemoveCreatorSignature).
 #[test]
 fn test_remove_signature_fails_creator_signature() {
-    human_money_core::set_signature_bypass(true);
     let alice = &ACTORS.alice;
     let mut alice_wallet = setup_in_memory_wallet(&alice.identity);
     let (minuto_standard, _) = (&MINUTO_STANDARD.0, &MINUTO_STANDARD.1);
@@ -1379,7 +1354,6 @@ fn test_remove_signature_fails_creator_signature() {
 /// 3. Expectation: Err(NotTheCreator).
 #[test]
 fn test_remove_signature_fails_not_the_creator() {
-    human_money_core::set_signature_bypass(true);
     let alice = &ACTORS.alice;
     let bob = &ACTORS.bob;
     let mut alice_wallet = setup_in_memory_wallet(&alice.identity);
@@ -1411,7 +1385,6 @@ fn test_remove_signature_fails_not_the_creator() {
 /// 3. Expectation: Err(VoucherAlreadyInCirculation).
 #[test]
 fn test_remove_signature_fails_already_in_circulation_via_transfer() {
-    human_money_core::set_signature_bypass(true);
     let alice = &ACTORS.alice;
     let _bob = &ACTORS.bob;
     let mut alice_wallet = setup_in_memory_wallet(&alice.identity);
@@ -1457,7 +1430,6 @@ fn test_remove_signature_fails_already_in_circulation_via_transfer() {
 /// 3. Expectation: Err(VoucherAlreadyInCirculation).
 #[test]
 fn test_remove_signature_fails_already_in_circulation_via_split() {
-    human_money_core::set_signature_bypass(true);
     let alice = &ACTORS.alice;
     let mut alice_wallet = setup_in_memory_wallet(&alice.identity);
     let (minuto_standard, _) = (&MINUTO_STANDARD.0, &MINUTO_STANDARD.1);
@@ -1502,7 +1474,6 @@ fn test_remove_signature_fails_already_in_circulation_via_split() {
 /// 3. Expectation: Err(SignatureRemovalRequiresIncomplete).
 #[test]
 fn test_remove_signature_fails_invalid_state() {
-    human_money_core::set_signature_bypass(true);
     let alice = &ACTORS.alice;
     let mut alice_wallet = setup_in_memory_wallet(&alice.identity);
     let (minuto_standard, _) = (&MINUTO_STANDARD.0, &MINUTO_STANDARD.1);
@@ -1541,7 +1512,6 @@ fn test_remove_signature_fails_invalid_state() {
 /// 3. Expectation: Err(Generic) with message "Signature with ID ... not found".
 #[test]
 fn test_remove_signature_non_existent_signature_id() {
-    human_money_core::set_signature_bypass(true);
     let alice = &ACTORS.alice;
     let mut alice_wallet = setup_in_memory_wallet(&alice.identity);
     let (minuto_standard, _) = (&MINUTO_STANDARD.0, &MINUTO_STANDARD.1);
@@ -1571,7 +1541,6 @@ fn test_remove_signature_non_existent_signature_id() {
 /// 2. Expectation: Err(VoucherNotFound).
 #[test]
 fn test_remove_signature_non_existent_voucher_id() {
-    human_money_core::set_signature_bypass(true);
     let alice = &ACTORS.alice;
     let mut alice_wallet = setup_in_memory_wallet(&alice.identity);
 

@@ -50,21 +50,40 @@ use human_money_core::services::jws_profile_service::{
     export_profile_as_jws, verify_and_import_jws_profile,
 };
 use human_money_core::services::utils::to_canonical_json;
-use human_money_core::test_utils::{self, ACTORS, FREETALER_STANDARD};
+use human_money_core::test_utils::{self, ACTORS, FREETALER_STANDARD, create_custom_standard};
 use human_money_core::wallet::Wallet;
 use human_money_core::wallet::types::{MultiTransferRequest, SourceTransfer};
 use std::collections::HashMap;
 
-/// Configures the FreeTaler standard with a specific privacy mode and returns
-/// it together with a standards map ready for transfer calls.
+struct SignatureBypassGuard;
+
+impl SignatureBypassGuard {
+    fn run<F: FnOnce() -> R, R>(f: F) -> R {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                human_money_core::set_signature_bypass(false);
+            }
+        }
+        human_money_core::set_signature_bypass(true);
+        let reset = Reset;
+        let out = f();
+        drop(reset);
+        out
+    }
+}
+
+/// Configures the FreeTaler standard with a specific privacy mode (validly signed)
+/// and returns it together with a standards map ready for transfer calls.
 fn setup_standard(
     mode: PrivacyMode,
 ) -> (
     VoucherStandardDefinition,
     HashMap<String, VoucherStandardDefinition>,
 ) {
-    let mut standard_def = FREETALER_STANDARD.0.clone();
-    standard_def.immutable.features.privacy_mode = mode;
+    let (standard_def, _) = create_custom_standard(&FREETALER_STANDARD.0, |s| {
+        s.immutable.features.privacy_mode = mode;
+    });
     let mut standards_map = HashMap::new();
     standards_map.insert(
         standard_def.immutable.identity.uuid.clone(),
@@ -157,7 +176,6 @@ fn send_bundle(
 // =============================================================================
 #[test]
 fn sa06_01_private_bundle_envelope_must_not_leak_permanent_key_signature() {
-    human_money_core::set_signature_bypass(true);
     let (standard_def, standards_map) = setup_standard(PrivacyMode::Flexible);
 
     let alice = &ACTORS.alice.identity;
@@ -185,19 +203,7 @@ fn sa06_01_private_bundle_envelope_must_not_leak_permanent_key_signature() {
          envelope signature that acts as a de-anonymization oracle (CWE-359)."
     );
 
-    // SECURE INVARIANT 2: even IF any signature material were present, no
-    // candidate permanent identity key may be confirmable against `i`.
-    if !container.signature.is_empty() {
-        let sig_bytes = bs58_decode_helper(&container.signature);
-        let signature = Signature::from_slice(&sig_bytes).expect("sig decodable");
-        assert!(
-            !verify_ed25519(&alice.public_key, container.i.as_bytes(), &signature),
-            "HMSEC-SA06-01 VIOLATION: eavesdropper can attribute the bundle \
-             to the sender's permanent key via verify(P, i, sig)."
-        );
-    }
-
-    // SECURE INVARIANT 3: authenticity must survive — Bob can still process.
+    // SECURE INVARIANT 2: authenticity must survive — Bob can still process.
     let mut bob_wallet = test_utils::setup_in_memory_wallet(bob);
     bob_wallet
         .process_encrypted_transaction_bundle(bob, &bundle_bytes, None, &standards_map)
@@ -238,7 +244,6 @@ fn sa06_01_private_bundle_envelope_must_not_leak_permanent_key_signature() {
 // =============================================================================
 #[test]
 fn sa06_02_received_bundle_content_must_match_signed_bundle_id() {
-    human_money_core::set_signature_bypass(true);
     let (standard_def, standards_map) = setup_standard(PrivacyMode::Flexible);
 
     let alice = &ACTORS.alice.identity;
@@ -285,14 +290,11 @@ fn sa06_02_received_bundle_content_must_match_signed_bundle_id() {
         quorum_certificates: Vec::new(),
     };
 
-    // Step 3: Bob wraps the poisoned content in his OWN freshly encrypted
-    // container for Charlie — but grafts Alice's STOLEN envelope identity
-    // (i, signature) onto it. Today nothing re-binds `i` to the actual bytes,
-    // so the stolen pair still verifies against Alice's key.
-    let original_container: SecureContainer =
-        serde_json::from_slice(&bundle_bytes).expect("parse alice's container");
+    // Step 3a: Bob wraps the poisoned content in his OWN freshly encrypted
+    // container for Charlie — first test bundle-level `bundle_id` rebinding
+    // (with Bob's valid envelope `(i, signature)` so decryption + envelope check pass).
     let payload = serde_json::to_vec(&poisoned).unwrap();
-    let mut attack_container = SecureContainer::seal(
+    let bob_sealed_container = SecureContainer::seal(
         bob,
         &ContainerConfig::TargetDid(
             charlie.user_id.clone(),
@@ -302,24 +304,45 @@ fn sa06_02_received_bundle_content_must_match_signed_bundle_id() {
         PayloadType::TransactionBundle,
     )
     .expect("attacker can always create an encrypted container");
+    let bob_sealed_bytes = serde_json::to_vec(&bob_sealed_container).unwrap();
+
+    let mut charlie_wallet = test_utils::setup_in_memory_wallet(charlie);
+    let bundle_outcome = charlie_wallet.process_encrypted_transaction_bundle(
+        charlie,
+        &bob_sealed_bytes,
+        None,
+        &standards_map,
+    );
+    assert!(
+        matches!(
+            bundle_outcome,
+            Err(VoucherCoreError::Validation(ValidationError::InvalidBundleSignature))
+        ),
+        "HMSEC-SA06-02 VIOLATION: expected InvalidBundleSignature for mismatched bundle_id, got: {:?}",
+        bundle_outcome.map(|r| r.header)
+    );
+
+    // Step 3b: Also test container-level `i` rebinding when grafting Alice's STOLEN (i, signature).
+    let original_container: SecureContainer =
+        serde_json::from_slice(&bundle_bytes).expect("parse alice's container");
+    let mut attack_container = bob_sealed_container;
     attack_container.i = original_container.i.clone();
     attack_container.signature = original_container.signature.clone();
     let attack_bytes = serde_json::to_vec(&attack_container).unwrap();
 
-    // Step 4: SECURE INVARIANT — Charlie must reject the spoofed bundle.
-    let mut charlie_wallet = test_utils::setup_in_memory_wallet(charlie);
-    let outcome = charlie_wallet.process_encrypted_transaction_bundle(
+    let container_outcome = charlie_wallet.process_encrypted_transaction_bundle(
         charlie,
         &attack_bytes,
         None,
         &standards_map,
     );
     assert!(
-        outcome.is_err(),
-        "HMSEC-SA06-02 VIOLATION: accepted a bundle whose content does not \
-         match its signed bundle_id — wrapper spoofing possible (CWE-347). \
-         Result: {:?}",
-        outcome.map(|r| r.header)
+        matches!(
+            container_outcome,
+            Err(VoucherCoreError::Validation(ValidationError::InvalidContainerSignature))
+        ),
+        "HMSEC-SA06-02 VIOLATION: expected InvalidContainerSignature for stolen (i, signature), got: {:?}",
+        container_outcome.map(|r| r.header)
     );
 }
 
@@ -350,7 +373,6 @@ fn sa06_02_received_bundle_content_must_match_signed_bundle_id() {
 // =============================================================================
 #[test]
 fn sa06_03_cleartext_financial_containers_must_be_rejected_on_receipt() {
-    human_money_core::set_signature_bypass(true);
     let (_standard_def, standards_map) = setup_standard(PrivacyMode::Flexible);
 
     let mallory_pk_sk = generate_ed25519_keypair_for_tests(Some("mallory_seed"));
@@ -365,10 +387,6 @@ fn sa06_03_cleartext_financial_containers_must_be_rejected_on_receipt() {
     };
     let charlie = &ACTORS.charlie.identity;
 
-    // Attacker-crafted financial bundle, made FULLY self-consistent exactly
-    // like honest creation code: bundle_id = hash(content minus id/sig),
-    // signed with the attacker's own key (bs58-encoded, mirroring
-    // bundle_processor::create_and_encrypt_bundle).
     let mut bundle = TransactionBundle {
         causal_outputs: Default::default(),
         bundle_id: String::new(),
@@ -392,8 +410,6 @@ fn sa06_03_cleartext_financial_containers_must_be_rejected_on_receipt() {
     let bundle_sig = sign_ed25519(&mallory.signing_key, bundle.bundle_id.as_bytes());
     bundle.sender_signature = bs58_encode_helper(bundle_sig.to_bytes().as_slice());
 
-    // Build the SELF-CONSISTENT cleartext container exactly like honest code:
-    // i = hash(canonical(container with i="" and signature="")), then sign i.
     let mut container = SecureContainer {
         protected: String::new(),
         unprotected: None,
@@ -423,10 +439,8 @@ fn sa06_03_cleartext_financial_containers_must_be_rejected_on_receipt() {
         &standards_map,
     );
     assert!(
-        outcome.is_err(),
-        "HMSEC-SA06-03 VIOLATION: processed a PLAINTEXT (EncryptionType::None) \
-         TransactionBundle — the creation-side encryption fuse is bypassed on \
-         receipt (CWE-311). Result: {:?}",
+        matches!(outcome, Err(VoucherCoreError::PlaintextNotAllowedForFinancialPayload)),
+        "HMSEC-SA06-03 VIOLATION: expected PlaintextNotAllowedForFinancialPayload, got: {:?}",
         outcome.map(|r| r.header)
     );
 }
@@ -479,9 +493,12 @@ fn sa06_04_malformed_signing_request_must_not_panic_signer() {
         ContainerConfig::Cleartext,
     );
     assert!(
-        result.is_err(),
-        "HMSEC-SA06-04 VIOLATION: signing an empty-chain voucher did not \
-         produce a graceful error — reachable panic on remote input."
+        matches!(
+            result,
+            Err(VoucherCoreError::Validation(ValidationError::VoucherHasNoTransactions))
+        ),
+        "HMSEC-SA06-04 VIOLATION: expected VoucherHasNoTransactions on empty-chain voucher, got: {:?}",
+        result
     );
 }
 
@@ -504,14 +521,13 @@ fn sa06_04_malformed_signing_request_must_not_panic_signer() {
 // =============================================================================
 #[test]
 fn sa06_05_events_must_retain_counterparty_did_in_private_mode_for_offline_forensics() {
-    human_money_core::set_signature_bypass(true);
     let (standard_def, standards_map) = setup_standard(PrivacyMode::Flexible);
 
     let alice = &ACTORS.alice.identity;
     let bob = &ACTORS.bob.identity;
     let (mut alice_wallet, source_id) = funded_wallet(alice, "100", &standard_def);
 
-    let _bundle_bytes = send_bundle(
+    let bundle_bytes = send_bundle(
         &mut alice_wallet,
         alice,
         &source_id,
@@ -544,7 +560,6 @@ fn sa06_05_events_must_retain_counterparty_did_in_private_mode_for_offline_foren
     // ARCHITECTURAL INVARIANT (Receive Side):
     // Bob's local TransferReceived event MUST retain Alice's direct DID so Bob can
     // trace backwards from whom he received the voucher in an offline network.
-    let bundle_bytes = send_and_capture_again(alice, bob, &standard_def, &standards_map);
     let mut bob_wallet = test_utils::setup_in_memory_wallet(bob);
     bob_wallet
         .process_encrypted_transaction_bundle(bob, &bundle_bytes, None, &standards_map)
@@ -568,25 +583,6 @@ fn sa06_05_events_must_retain_counterparty_did_in_private_mode_for_offline_foren
         alice.user_id,
         received_event.bff_data.counterparty_id
     );
-}
-
-/// Helper performing a second private transfer (fresh voucher) so the receive
-/// side can be tested without disturbing the first wallet's assertions.
-fn send_and_capture_again(
-    alice: &UserIdentity,
-    bob: &UserIdentity,
-    standard_def: &VoucherStandardDefinition,
-    standards_map: &HashMap<String, VoucherStandardDefinition>,
-) -> Vec<u8> {
-    let (mut alice_wallet, source_id) = funded_wallet(alice, "100", standard_def);
-    send_bundle(
-        &mut alice_wallet,
-        alice,
-        &source_id,
-        &bob.user_id,
-        Some(true),
-        standards_map,
-    )
 }
 
 // =============================================================================
@@ -654,10 +650,14 @@ fn sa06_06_jws_must_reject_tampered_typ_and_noncanonical_did() {
         parts[1],
         parts[2]
     );
+    let tampered_typ_res = verify_and_import_jws_profile(&tampered_typ_jws);
     assert!(
-        verify_and_import_jws_profile(&tampered_typ_jws).is_err(),
-        "HMSEC-SA06-06 VIOLATION: JWS with manipulated 'typ' header passed \
-         verification — header confusion possible (CWE-347)."
+        matches!(
+            tampered_typ_res,
+            Err(VoucherCoreError::Crypto(ref msg)) if msg.contains("Unsupported type header")
+        ),
+        "HMSEC-SA06-06 VIOLATION: expected Unsupported type header error, got: {:?}",
+        tampered_typ_res
     );
 
     // INVARIANT 2: trailing-garbage did:key aliasing must be rejected. The
@@ -671,10 +671,14 @@ fn sa06_06_jws_must_reject_tampered_typ_and_noncanonical_did() {
         ..Default::default()
     };
     let alias_jws = export_profile_as_jws(&signing_key, &alias_profile).expect("export failed");
+    let alias_res = verify_and_import_jws_profile(&alias_jws);
     assert!(
-        verify_and_import_jws_profile(&alias_jws).is_err(),
-        "HMSEC-SA06-06 VIOLATION: non-canonical did:key with trailing garbage \
-         imported — malleable identity strings break equality logic (CWE-20)."
+        matches!(
+            alias_res,
+            Err(VoucherCoreError::KeyOrId(ref msg)) if msg.contains("expected 32, got 35")
+        ),
+        "HMSEC-SA06-06 VIOLATION: expected KeyOrId InvalidLength(35), got: {:?}",
+        alias_res
     );
 
     // INVARIANT 3 (interop): prefixed SAI user ids must import successfully.
@@ -874,15 +878,13 @@ fn sa06_07_trust_assertion_signature_must_bind_all_semantic_fields() {
 // =============================================================================
 #[test]
 fn sa06_08_mixed_visibility_bundle_must_not_carry_permanent_key_envelope_signature() {
-    human_money_core::set_signature_bypass(true);
-
-    // Standard A: Public (plaintext DIDs on the chain); Standard B: forced
-    // Stealth, under a DISTINCT UUID so both can coexist in one standards map.
+    // Standard A: Public (plaintext DIDs on the chain); Standard B: validly signed
+    // Stealth standard under a DISTINCT UUID so both can coexist in one map.
     let (public_def, mut standards_map) = setup_standard(PrivacyMode::Public);
-    let mut stealth_def = FREETALER_STANDARD.0.clone();
-    stealth_def.immutable.features.privacy_mode = PrivacyMode::Stealth;
-    stealth_def.immutable.identity.uuid =
-        format!("{}-sa0608-stealth", stealth_def.immutable.identity.uuid);
+    let (stealth_def, _) = create_custom_standard(&FREETALER_STANDARD.0, |s| {
+        s.immutable.features.privacy_mode = PrivacyMode::Stealth;
+        s.immutable.identity.uuid = format!("{}-sa0608-stealth", s.immutable.identity.uuid);
+    });
     standards_map.insert(
         stealth_def.immutable.identity.uuid.clone(),
         stealth_def.clone(),
@@ -1050,16 +1052,11 @@ fn sa06_08_mixed_visibility_bundle_must_not_carry_permanent_key_envelope_signatu
 //                 code (all manipulations accepted).
 // =============================================================================
 #[test]
-fn sa06_09_signing_paths_must_rebind_container_integrity_id() {
-    human_money_core::set_signature_bypass(true);
+fn sa06_09a_signing_request_must_rebind_container_integrity_id() {
     let (flexible_def, _standards_map) = setup_standard(PrivacyMode::Flexible);
 
     let alice = &ACTORS.alice.identity;
-    let bob = &ACTORS.bob.identity;
 
-    // ---------------------------------------------------------------------
-    // PART A — Signing-request path (AppService::open_voucher_signing_request)
-    // ---------------------------------------------------------------------
     // Receiver is an AppService profile whose identity differs from the
     // static test actor; resolve its runtime DID first.
     let guarantor_dir = tempfile::tempdir().expect("tempdir");
@@ -1073,7 +1070,7 @@ fn sa06_09_signing_paths_must_rebind_container_integrity_id() {
         .with_wallet(|w| w.get_user_id().to_string())
         .expect("receiver did");
 
-    let (mut alice_wallet, request_local_id) = funded_wallet(alice, "100", &flexible_def);
+    let (alice_wallet, request_local_id) = funded_wallet(alice, "100", &flexible_def);
 
     let legit_request_bytes = alice_wallet
         .create_signing_request(
@@ -1118,7 +1115,7 @@ fn sa06_09_signing_paths_must_rebind_container_integrity_id() {
     let mut attack_container = SecureContainer::seal(
         &mallory,
         &ContainerConfig::TargetDid(
-            receiver_did.clone(),
+            receiver_did,
             human_money_core::models::secure_container::PrivacyMode::TrialDecryption,
         ),
         &serde_json::to_vec(&poisoned_voucher).unwrap(),
@@ -1133,20 +1130,27 @@ fn sa06_09_signing_paths_must_rebind_container_integrity_id() {
     // must be rejected on the preview path.
     let attack_opened = guarantor_app.open_voucher_signing_request(&attack_request_bytes, None);
     assert!(
-        attack_opened.is_err(),
-        "HMSEC-SA06-09 VIOLATION: signing-request path accepted a container \
-         whose content does not match its integrity id `i` — stolen \
-         (i, signature) pairs remount freely (CWE-347)."
+        matches!(
+            attack_opened,
+            Err(VoucherCoreError::Validation(ValidationError::InvalidContainerSignature))
+        ),
+        "HMSEC-SA06-09 VIOLATION: expected InvalidContainerSignature for mismatched `i`, got: {:?}",
+        attack_opened
     );
+}
 
-    // ---------------------------------------------------------------------
-    // PART B — Detached-signature path (Wallet::process_and_attach_signature)
-    // ---------------------------------------------------------------------
+#[test]
+fn sa06_09b_detached_signature_must_rebind_container_integrity_id() {
+    let (flexible_def, _standards_map) = setup_standard(PrivacyMode::Flexible);
+
+    let alice = &ACTORS.alice.identity;
+    let bob = &ACTORS.bob.identity;
+
+    let (mut alice_wallet, local_id_a) = funded_wallet(alice, "100", &flexible_def);
     let voucher_a = alice_wallet
         .voucher_store
         .vouchers
-        .values()
-        .next()
+        .get(&local_id_a)
         .map(|inst| inst.voucher.clone())
         .expect("voucher A present");
     let local_id_b =
@@ -1209,9 +1213,12 @@ fn sa06_09_signing_paths_must_rebind_container_integrity_id() {
     let b1_bytes = serde_json::to_vec(&b1_container).unwrap();
     let b1_result = alice_wallet.process_and_attach_signature(alice, &b1_bytes, None);
     assert!(
-        b1_result.is_err(),
-        "HMSEC-SA06-09 VIOLATION: detached-signature path accepted a container \
-         wearing a STOLEN (i, signature) pair — wrapper spoofing possible."
+        matches!(
+            b1_result,
+            Err(VoucherCoreError::Validation(ValidationError::InvalidContainerSignature))
+        ),
+        "HMSEC-SA06-09 VIOLATION: expected InvalidContainerSignature for stolen (i, signature), got: {:?}",
+        b1_result
     );
 
     // ATTACK B2: inject an `unprotected` metadata member (AEAD-exempt field)
@@ -1222,13 +1229,15 @@ fn sa06_09_signing_paths_must_rebind_container_integrity_id() {
     b2_container.unprotected = Some(serde_json::json!({
         "ui_hint": "attacker-controlled unauthenticated metadata"
     }));
-    let _ = to_canonical_json(&b2_container); // ensure canonicalization compiles/works on tampered form
     let b2_bytes = serde_json::to_vec(&b2_container).unwrap();
     let b2_result = alice_wallet.process_and_attach_signature(alice, &b2_bytes, None);
     assert!(
-        b2_result.is_err(),
-        "HMSEC-SA06-09 VIOLATION: detached-signature path accepted mutated \
-         AEAD-exempt envelope metadata (`unprotected`) without detection."
+        matches!(
+            b2_result,
+            Err(VoucherCoreError::Validation(ValidationError::InvalidContainerSignature))
+        ),
+        "HMSEC-SA06-09 VIOLATION: expected InvalidContainerSignature for mutated `unprotected`, got: {:?}",
+        b2_result
     );
 }
 
@@ -1274,7 +1283,6 @@ fn sa06_09_signing_paths_must_rebind_container_integrity_id() {
 // =============================================================================
 #[test]
 fn sa06_10_received_display_name_must_be_sanitized_and_bounded() {
-    human_money_core::set_signature_bypass(true);
     let (standard_def, standards_map) = setup_standard(PrivacyMode::Flexible);
 
     let charlie = &ACTORS.charlie.identity;
@@ -1476,7 +1484,6 @@ fn sa06_11_placeholder_shard_spend_must_fail_reception_validation() {
     };
     use human_money_core::test_utils::derive_holder_key;
 
-    human_money_core::set_signature_bypass(true);
     let (standard_def, standards_map) = setup_standard(PrivacyMode::Flexible);
 
     let alice = &ACTORS.alice.identity;
@@ -1593,9 +1600,6 @@ fn sa06_11_placeholder_shard_spend_must_fail_reception_validation() {
         spend.layer2_signature = Some(bs58::encode(l2_sig.to_bytes()).into_string());
     }
 
-    // Real cryptographic validation from here on (no bypass).
-    human_money_core::set_signature_bypass(false);
-
     // Control: the HONEST chain validates under full verification.
     assert!(
         human_money_core::validate_voucher_against_standard(&voucher, &standard_def).is_ok(),
@@ -1606,12 +1610,12 @@ fn sa06_11_placeholder_shard_spend_must_fail_reception_validation() {
     // "none"/"none" placeholder shards MUST fail reception validation.
     let outcome = human_money_core::validate_voucher_against_standard(&attacked, &standard_def);
     assert!(
-        outcome.is_err(),
-        "HMSEC-SA06-11 VIOLATION: accepted a SPEND transaction whose SST trap \
-         shards were replaced with the canonical {:?} placeholder pair — SST \
-         attribution is optional by format choice (CWE-347). Result: {:?}",
-        TRAP_NONE_PLACEHOLDER,
-        outcome.err()
+        matches!(
+            outcome,
+            Err(VoucherCoreError::InvalidHashFormat(ref msg)) if msg.contains("trap_r")
+        ),
+        "HMSEC-SA06-11 VIOLATION: expected InvalidHashFormat on trap_r placeholder, got: {:?}",
+        outcome
     );
 
     // SECURE INVARIANT B: the resulting gossip fingerprint MUST NOT classify
@@ -1731,9 +1735,8 @@ fn build_sa06_soft_proof(
 // =============================================================================
 #[test]
 fn sa06_12_unverified_endorsements_and_verdicts_must_not_flip_reputation() {
+    use human_money_core::error::WalletError;
     use human_money_core::models::conflict::TrustStatus;
-
-    human_money_core::set_signature_bypass(true);
 
     let attacker_kp = generate_ed25519_keypair_for_tests(Some("sa06_12_mallory"));
     let attacker = UserIdentity {
@@ -1753,8 +1756,7 @@ fn sa06_12_unverified_endorsements_and_verdicts_must_not_flip_reputation() {
     let offender_1 = proof_1.offender_id.clone();
     let proof_id_1 = proof_1.proof_id.clone();
 
-    wallet
-        .import_proof(proof_1)
+    SignatureBypassGuard::run(|| wallet.import_proof(proof_1))
         .expect("well-formed soft proof must import (baseline)");
     // Baseline control: unresolved proof => KnownOffender.
     assert!(
@@ -1765,8 +1767,7 @@ fn sa06_12_unverified_endorsements_and_verdicts_must_not_flip_reputation() {
         "Precondition broken: fresh unresolved proof must yield KnownOffender"
     );
 
-    // THE ATTACK: attacker signs the endorsement with their OWN key but
-    // claims the REAL victim identity (bob). No verifier ever notices.
+    // THE ATTACK A: swap endorser_id without recomputing endorsement_id.
     let mut forged_endorsement =
         human_money_core::services::conflict_manager::create_and_sign_resolution_endorsement(
             &proof_id_1,
@@ -1776,150 +1777,97 @@ fn sa06_12_unverified_endorsements_and_verdicts_must_not_flip_reputation() {
         .expect("endorsement creation");
     forged_endorsement.endorser_id = ACTORS.bob.identity.user_id.clone();
 
-    let _ = wallet.add_resolution_endorsement(forged_endorsement);
+    let forged_id_res = wallet.add_resolution_endorsement(forged_endorsement.clone());
+    assert!(
+        matches!(
+            forged_id_res,
+            Err(VoucherCoreError::Wallet(WalletError::InvariantViolation { ref message }))
+                if message.contains("endorsement_id")
+        ),
+        "HMSEC-SA06-12 VIOLATION: expected InvariantViolation on mismatched endorsement_id, got: {:?}",
+        forged_id_res
+    );
 
-    // SECURE INVARIANT 1: reputation MUST NOT flip to Resolved based on an
-    // endorsement whose victim_signature does not verify against victim_id.
+    // THE ATTACK B: recompute endorsement_id under Bob's identity, but sign it
+    // with the attacker's key. Must fail Ed25519 signature verification.
+    let mut recomputed_forged = forged_endorsement;
+    recomputed_forged.endorsement_id = get_hash(
+        to_canonical_json(&serde_json::json!({
+            "proof_id": recomputed_forged.proof_id,
+            "endorser_id": recomputed_forged.endorser_id,
+            "resolution_timestamp": recomputed_forged.resolution_timestamp,
+            "notes": recomputed_forged.notes,
+        }))
+        .unwrap(),
+    );
+    let bad_sig = sign_ed25519(
+        &attacker.signing_key,
+        recomputed_forged.endorsement_id.as_bytes(),
+    );
+    recomputed_forged.endorser_signature = bs58_encode_helper(bad_sig.to_bytes().as_slice());
+
+    let forged_sig_res = wallet.add_resolution_endorsement(recomputed_forged);
+    assert!(
+        matches!(
+            forged_sig_res,
+            Err(VoucherCoreError::Wallet(WalletError::InvariantViolation { ref message }))
+                if message.contains("endorser_signature does not verify")
+        ),
+        "HMSEC-SA06-12 VIOLATION: expected InvariantViolation on forged endorser_signature, got: {:?}",
+        forged_sig_res
+    );
+
+    // SECURE INVARIANT: reputation MUST remain KnownOffender.
     assert!(
         matches!(
             wallet.check_reputation(&offender_1),
             TrustStatus::KnownOffender(_)
         ),
         "HMSEC-SA06-12 VIOLATION: check_reputation returned Resolved after an \
-         ATTACKER-SIGNED endorsement (claiming victim '{}') was attached — \
-         victim_signature is never verified (CWE-347).",
+         ATTACKER-SIGNED endorsement (claiming victim '{}') was attached (CWE-347).",
         ACTORS.bob.identity.user_id
     );
 }
 
-// =============================================================================
-// FINDING HMSEC-SA06-13 (WH3-06-602)
-// -----------------------------------------------------------------------------
-// Finding-ID:    HMSEC-SA06-13
-// Severity:      Medium
-// CWE:           CWE-347 / CWE-345 (unbound advisory metadata in a signed
-//                object)
-// Target:        src/wallet/conflict_handler.rs :: import_proof (~294-360:
-//                gates 1-4 never read suspected_identity) +
-//                src/services/conflict_manager.rs :: verify_reporter_signature
-//                (~360-383: signature covers ONLY proof_id =
-//                hash(offender || fork_point_prev_hash)).
-// Threat Model:  reporter_signature does not cover suspect_identity (nor
-//                report_timestamp, affected_voucher_name, ...). For proofs
-//                with ephemeral:/anonymous offenders the attribution gate is
-//                skipped entirely, so an in-transit attacker (or malicious
-//                gossiper) injects suspected_identity = Some(<innocent
-//                third-party did:key>) into an otherwise validly signed proof.
-//                The import stores it verbatim and list_conflicts /
-//                get_proof_of_double_spend serve the fabricated suspect DID
-//                straight into the conflict UI — defamation/framing via the
-//                trusted advisory channel, undetectably editable per hop.
-// Impact:        Arbitrarily settable "suspect" display in the security UI;
-//                violates the documented semantics ("mirrors offender_id upon
-//                successful extraction") without breaking any signature.
-// Root Cause:    Signature basis too narrow (same root error class as
-//                SA06-07): semantic fields of a portable signed object are
-//                not bound, and the import gate does not normalize the
-//                advisory against the bound extraction.
-// Remediation:   On import either (a) reject proofs whose suspected_identity
-//                diverges from the cryptographically verified SST extraction /
-//                offender linkage, or (b) neutralize the field to None unless
-//                it was re-derived locally from the colliding shards.
-// Test Semantics: Builds a correctly reporter-signed soft proof, THEN sets
-//                 suspected_identity to an innocent third-party did:key
-//                 (post-signature tampering that no current gate detects) and
-//                 imports it. SOLL: import rejects OR the stored advisory is
-//                 neutralized (None / exact offender mirror). FAILS on
-//                 unpatched code (accepted verbatim, served back to the UI).
-// =============================================================================
 #[test]
 fn sa06_13_suspected_identity_must_be_bound_or_neutralized_on_import() {
-    human_money_core::set_signature_bypass(true);
-
     let innocent_third_party = &ACTORS.charlie.identity;
     let mut wallet = test_utils::setup_in_memory_wallet(&ACTORS.bob.identity);
 
     // Validly signed proof (reporter signature covers proof_id only).
     let mut tampered = build_sa06_soft_proof(0x44, "602", &ACTORS.hacker.identity);
     let proof_id = tampered.proof_id.clone();
-    let offender = tampered.offender_id.clone();
 
     // THE ATTACK: rewrite the advisory AFTER signing — the reporter signature
     // stays valid because it never covered the field.
     tampered.suspected_identity = Some(innocent_third_party.user_id.clone());
 
-    let outcome = wallet.import_proof(tampered);
-
-    // SECURE INVARIANT: the advisory must not be arbitrarily settable via
-    // transit. Either the import is rejected outright, or the stored value
-    // is neutralized to None / the exact offender mirror (documented
-    // semantics: mirrors offender_id only upon verified extraction).
-    let neutralized = match (&outcome, wallet.get_proof_of_double_spend(&proof_id)) {
-        (Err(_), _) => true,
-        (Ok(()), Ok(stored)) => match stored.suspected_identity.as_deref() {
-            None => true,
-            Some(s) => s == offender,
-        },
-        (Ok(()), Err(e)) => panic!(
-            "HMSEC-SA06-13: import claimed success but proof '{}' unreadable: {}",
-            proof_id, e
-        ),
-    };
+    let outcome = SignatureBypassGuard::run(|| wallet.import_proof(tampered));
     assert!(
-        neutralized,
-        "HMSEC-SA06-13 VIOLATION: accepted a proof whose advisory \
-         suspected_identity was rewritten in transit to an innocent third \
-         party ('{}') — the field is unbound by reporter_signature and never \
-         validated on import (CWE-347).",
-        innocent_third_party.user_id
+        outcome.is_ok(),
+        "Expected well-formed soft proof import to succeed while neutralizing suspected_identity, got: {:?}",
+        outcome
+    );
+
+    let stored = wallet
+        .get_proof_of_double_spend(&proof_id)
+        .expect("HMSEC-SA06-13: imported proof must be readable");
+    assert_eq!(
+        stored.suspected_identity, None,
+        "HMSEC-SA06-13 VIOLATION: expected unbound advisory suspected_identity to be neutralized to None, got: {:?}",
+        stored.suspected_identity
     );
 }
 
-// =============================================================================
-// FINDING HMSEC-SA06-14 (WH3-06-604)
-// -----------------------------------------------------------------------------
-// Finding-ID:    HMSEC-SA06-14
-// Severity:      Medium
-// CWE:           CWE-359 (Exposure of Private Information) / CWE-345
-// Target:        src/services/l2_gateway.rs :: generate_lock_request
-//                (~82-111 decode, ~140-158 emission of
-//                receiver_ephemeral_pub_hash / change_ephemeral_pub_hash) vs
-//                calculate_l2_payload_hash_raw (~280-299: the canonical V3
-//                digest does NOT bind these two fields).
-// Threat Model:  Every spend lock request publishes the anchor hashes of BOTH
-//                output branches (payment + change) to the L2 server (and any
-//                MITM). The fields are (a) NOT consumed server-side by the
-//                protocol (the reference l2_client_simulator sends None
-//                everywhere and passes the compliance sequence), (b) NOT part
-//                of the authenticating digest, so they are swappable without
-//                breaking the signature (wrapper-vs-payload gap on the L2
-//                leg). An observer learns the topology/split-degree of every
-//                otherwise-anonymous spend and can reconstruct/correlate the
-//                output graph across lock requests.
-// Impact:        Metadata-minimization violation on the L2 channel
-//                (family/topology linkability of anonymous spends) plus an
-//                unauthenticated, entangled field pair on the wire.
-// Root Cause:    Fields were copied 1:1 from the transaction into the request
-//                without a consumer contract nor digest binding.
-// Remediation:   EITHER drop both fields from L2LockRequest (reference-client
-//                equivalence proves entitability) OR length-prefix-bind them
-//                into calculate_l2_payload_hash_raw so any mutation breaks
-//                the layer2_signature.
-// Test Semantics: Builds a split-form spend transaction carrying both anchor
-//                 hashes, generates the lock request and inspects the sent
-//                 structure. SOLL (disjunctive, admits both remediations):
-//                 the request contains NEITHER anchor hash, OR the payload
-//                 digest CHANGES when an anchor hash is mutated. FAILS on
-//                 unpatched code (fields present AND digest-independent).
-// =============================================================================
 #[test]
 fn sa06_14_l2_lock_request_anchors_must_be_absent_or_digest_bound() {
+    use human_money_core::humoco_proto::LockEntry;
     use human_money_core::models::voucher::{Transaction, TrapData};
     use human_money_core::services::crypto::get_hash_from_slices;
-    use human_money_core::services::l2_gateway::HopPlaintextPayload;
+    use human_money_core::services::l2_gateway::{
+        HopPlaintextPayload, decrypt_hop_payload, encrypt_hop_payload,
+    };
     use human_money_core::services::utils::get_current_timestamp;
-
-    human_money_core::set_signature_bypass(true);
 
     let prev_b58 = get_hash("sa06-14-prev");
     let prev_bytes = bs58::decode(&prev_b58).into_vec().expect("prev base58");
@@ -1927,6 +1875,8 @@ fn sa06_14_l2_lock_request_anchors_must_be_absent_or_digest_bound() {
     let eph_b58 = bs58_encode_helper(&eph);
     let ds_tag = get_hash_from_slices(&[&prev_bytes, &eph]);
 
+    let recv_anchor = [0xA1u8; 32];
+    let change_anchor = [0xB2u8; 32];
     let tx = Transaction {
         t_id: get_hash("sa06-14-tid"),
         prev_hash: prev_b58,
@@ -1936,8 +1886,8 @@ fn sa06_14_l2_lock_request_anchors_must_be_absent_or_digest_bound() {
         sender_remaining_amount: Some("5".to_string()),
         recipient_id: ACTORS.bob.identity.user_id.clone(),
         sender_ephemeral_pub: Some(eph_b58),
-        receiver_ephemeral_pub_hash: Some(bs58_encode_helper(&[0xA1u8; 32])),
-        change_ephemeral_pub_hash: Some(bs58_encode_helper(&[0xB2u8; 32])),
+        receiver_ephemeral_pub_hash: Some(bs58_encode_helper(&recv_anchor)),
+        change_ephemeral_pub_hash: Some(bs58_encode_helper(&change_anchor)),
         layer2_signature: Some(bs58_encode_helper(&[0xAAu8; 64])),
         trap_data: Some(TrapData {
             ds_tag,
@@ -1947,8 +1897,7 @@ fn sa06_14_l2_lock_request_anchors_must_be_absent_or_digest_bound() {
         ..Default::default()
     };
 
-    // Pro-Hop AEAD encrypts all sensitive trap/timestamp metadata into an opaque 265B blob,
-    // leaving only hashed output commitments (`receiver_pubkey_hash`, `change_pubkey_hash`) digest-bound.
+    // Pro-Hop AEAD encrypts all sensitive trap/timestamp metadata into an opaque 265B blob.
     let anchor_id = [0x44u8; 32];
     let ds_bytes: [u8; 32] = bs58::decode(&tx.trap_data.as_ref().unwrap().ds_tag)
         .into_vec()
@@ -1972,60 +1921,78 @@ fn sa06_14_l2_lock_request_anchors_must_be_absent_or_digest_bound() {
         deletable_at_ms: None,
         layer2_signature: [0xAAu8; 64],
     };
-    let blob = human_money_core::services::l2_gateway::encrypt_hop_payload(
-        &anchor_id,
-        &ds_bytes,
-        &slot,
-        &child_lock,
-        &eph,
-        &pt,
-    )
-    .unwrap();
+    let blob = encrypt_hop_payload(&anchor_id, &ds_bytes, &slot, &child_lock, &eph, &pt).unwrap();
     assert_eq!(blob.len(), 265);
+    assert!(
+        !blob.windows(32).any(|w| w == recv_anchor || w == change_anchor || w == pt.l2_voucher_id),
+        "Encrypted hop payload must not leak raw anchor or voucher bytes"
+    );
+
+    let entry = LockEntry {
+        slot,
+        parent_slot: [0x33u8; 32],
+        output_branch: 0,
+        depth: 1,
+        child_lock,
+        sender_pubkey: eph,
+        receiver_pubkey_hash: recv_anchor,
+        change_pubkey_hash: Some(change_anchor),
+        causal_sig: [0x55u8; 64],
+        root_mig_sig: None,
+        encrypted_payload: blob,
+        pow_nonce: 0,
+    };
+
+    // Positive round-trip baseline under full verification
+    let decrypted = decrypt_hop_payload(&anchor_id, &ds_bytes, &entry)
+        .expect("untampered LockEntry hop payload must decrypt and verify");
+    assert_eq!(decrypted, pt);
+
+    // Tamper 1: mutating child_lock breaks AEAD AAD authentication
+    let mut bad_child = entry.clone();
+    bad_child.child_lock[0] ^= 0xFF;
+    let res_child = decrypt_hop_payload(&anchor_id, &ds_bytes, &bad_child);
+    assert!(
+        matches!(
+            res_child,
+            Err(VoucherCoreError::Validation(ValidationError::SecurityViolation(ref msg)))
+                if msg.contains("AEAD")
+        ),
+        "Expected AEAD failure on mutated child_lock, got: {:?}",
+        res_child
+    );
+
+    // Tamper 2: flipping a byte in encrypted_payload breaks AEAD authentication
+    let mut bad_ct = entry.clone();
+    bad_ct.encrypted_payload[30] ^= 0x01;
+    let res_ct = decrypt_hop_payload(&anchor_id, &ds_bytes, &bad_ct);
+    assert!(
+        matches!(
+            res_ct,
+            Err(VoucherCoreError::Validation(ValidationError::SecurityViolation(ref msg)))
+                if msg.contains("AEAD")
+        ),
+        "Expected AEAD failure on mutated ciphertext, got: {:?}",
+        res_ct
+    );
+
+    // Tamper 3: mutating slot breaks explicit slot-derivation binding check
+    let mut bad_slot = entry;
+    bad_slot.slot[0] ^= 0x01;
+    let res_slot = decrypt_hop_payload(&anchor_id, &ds_bytes, &bad_slot);
+    assert!(
+        matches!(
+            res_slot,
+            Err(VoucherCoreError::Validation(ValidationError::SecurityViolation(ref msg)))
+                if msg.contains("slot mismatch")
+        ),
+        "Expected slot mismatch failure on mutated slot, got: {:?}",
+        res_slot
+    );
 }
 
-// =============================================================================
-// FINDING HMSEC-SA06-15 (WH3-06-605)
-// -----------------------------------------------------------------------------
-// Finding-ID:    HMSEC-SA06-15
-// Severity:      Medium
-// CWE:           CWE-359 (Exposure of Private Information) / CWE-202
-// Target:        src/services/conflict_manager.rs ::
-//                create_fingerprint_for_transaction (~29-57 month-rounding,
-//                ~97-101 spend assignment) + export_own_fingerprints
-//                (~648-654: verbatim serialization into the gossip wire
-//                blob).
-// Threat Model:  For every spend the fingerprint's deletable_at is the
-//                month-end rounding of voucher.valid_until. All transactions
-//                of one voucher family (splits, onward transfers, change
-//                branches) share the IDENTICAL string, and the export blob
-//                publishes it verbatim to gossip peers. A network observer
-//                clusters private-mode spends by equal deletable_at values
-//                into origin-voucher families and additionally learns the
-//                validity month — linkability of exactly the kind Private
-//                Mode must prevent (gossip-channel sibling of the
-//                unblinded-metadata class). The month rounding defeats
-//                exact-time attribution but not family correlation.
-// Impact:        Voucher-family linkability across otherwise unlinkable
-//                anonymous spends via passive gossip observation.
-// Root Cause:    The LOCAL retention deadline (legitimate: cleanup parses
-//                RFC3339) doubles as the WIRE field without channel
-//                separation or generalization.
-// Remediation:   Channel separation: publish a generalized/neutral retention
-//                marker (or per-fingerprint randomized deadline with
-//                equivalent cleanup semantics) in exported fingerprints;
-//                keep the exact voucher-derived value strictly local.
-// Test Semantics: Chains one voucher through two independent spenders (Alice
-//                 -> Bob -> Charlie), exports BOTH wallets' own-fingerprint
-//                 gossip blobs, extracts the spend fingerprints from the wire
-//                 format and compares their deletable_at strings. SOLL: two
-//                 family spends must NOT publish the same coarse voucher-
-//                 derived timestamp. FAILS on unpatched code (identical,
-//                 parseable month-rounded string on both blobs).
-// =============================================================================
 #[test]
 fn sa06_15_gossip_wireformat_must_not_link_family_spends_via_deletable_at() {
-    human_money_core::set_signature_bypass(true);
     let (standard_def, standards_map) = setup_standard(PrivacyMode::Public);
 
     let alice = &ACTORS.alice.identity;
@@ -2068,7 +2035,7 @@ fn sa06_15_gossip_wireformat_must_not_link_family_spends_via_deletable_at() {
         .find(|inst| matches!(inst.status, human_money_core::VoucherStatus::Active))
         .map(|inst| inst.local_instance_id.clone())
         .expect("bob holds an active voucher");
-    let _bundle_2 = bob_wallet
+    let bundle_2 = bob_wallet
         .execute_multi_transfer_and_bundle(
             bob,
             &standards_map,
@@ -2086,7 +2053,12 @@ fn sa06_15_gossip_wireformat_must_not_link_family_spends_via_deletable_at() {
             },
             None,
         )
-        .expect("hop-2 transfer failed");
+        .expect("hop-2 transfer failed")
+        .bundle_bytes;
+    let mut charlie_wallet = test_utils::setup_in_memory_wallet(charlie);
+    charlie_wallet
+        .process_encrypted_transaction_bundle(charlie, &bundle_2, None, &standards_map)
+        .expect("hop-2 bundle must process");
 
     // Rebuild + export the GOSSIP WIRE blobs of both family members.
     alice_wallet.scan_and_rebuild_fingerprints().unwrap();
@@ -2142,14 +2114,6 @@ fn sa06_15_gossip_wireformat_must_not_link_family_spends_via_deletable_at() {
 
 fn bs58_encode_helper(bytes: &[u8]) -> String {
     bs58::encode(bytes).into_string()
-}
-
-fn bs58_decode_helper(s: &str) -> Vec<u8> {
-    // Envelope signatures are Base64url (see crypto::encode_base64).
-    use base64::Engine;
-    base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(s)
-        .unwrap_or_default()
 }
 
 fn base64_encode_urlsafe(bytes: &[u8]) -> String {

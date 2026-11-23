@@ -20,7 +20,7 @@ use human_money_core::models::voucher_standard_definition::{
     ImmutableZone, VoucherStandardDefinition,
 };
 use human_money_core::services::crypto::{
-    EphemeralKey, ValidatedUserId, create_user_id, decrypt_recipient_payload,
+    EphemeralKey, GetPubkeyError, ValidatedUserId, create_user_id, decrypt_recipient_payload,
     decrypt_symmetric_password, derive_ed25519_keypair, derive_owned_ephemeral_key,
     derive_stealth_ephemeral_point, ed25519_pk_to_curve_point, encrypt_data,
     encrypt_symmetric_password, generate_ed25519_keypair_for_tests, get_ds_tag,
@@ -137,17 +137,29 @@ fn s02_f1_mnemonic_to_seed_normalizes_whitespace_case_and_nfkd() {
     // 4. Oversized mnemonic input DoS guard (> 2048 bytes)
     let oversized = "abbau ".repeat(500);
     for lang in [MnemonicLanguage::English, MnemonicLanguage::German] {
+        let ent_res = MnemonicProcessor::to_entropy(&oversized, lang);
         assert!(
-            MnemonicProcessor::to_entropy(&oversized, lang).is_err(),
-            "Oversized input must fail to_entropy for {lang}"
+            matches!(
+                ent_res,
+                Err(VoucherCoreError::Crypto(ref msg)) if msg.contains("maximum allowed length")
+            ),
+            "Oversized input must fail to_entropy with length guard for {lang}, got: {ent_res:?}"
         );
+        let val_res = MnemonicProcessor::validate(&oversized, lang);
         assert!(
-            MnemonicProcessor::validate(&oversized, lang).is_err(),
-            "Oversized input must fail validate for {lang}"
+            matches!(
+                val_res,
+                Err(VoucherCoreError::Crypto(ref msg)) if msg.contains("maximum allowed length")
+            ),
+            "Oversized input must fail validate with length guard for {lang}, got: {val_res:?}"
         );
+        let seed_res = MnemonicProcessor::to_seed(&oversized, "", lang);
         assert!(
-            MnemonicProcessor::to_seed(&oversized, "", lang).is_err(),
-            "Oversized input must fail to_seed for {lang}"
+            matches!(
+                seed_res,
+                Err(VoucherCoreError::Crypto(ref msg)) if msg.contains("maximum allowed length")
+            ),
+            "Oversized input must fail to_seed with length guard for {lang}, got: {seed_res:?}"
         );
     }
 }
@@ -205,7 +217,16 @@ fn s02_f2_verify_signatures_requires_creator_signature() {
         ),
         "S02-F2: verify_signatures must reject voucher missing creator signature, got {res_sigs:?}"
     );
-    assert!(validate_voucher_against_standard(&voucher, &standard).is_err());
+    let res_std = validate_voucher_against_standard(&voucher, &standard);
+    assert!(
+        matches!(
+            res_std,
+            Err(VoucherCoreError::Validation(
+                ValidationError::InvalidCreatorSignature { .. }
+            ))
+        ),
+        "S02-F2: validate_voucher_against_standard must reject voucher missing creator signature, got {res_std:?}"
+    );
 }
 
 #[test]
@@ -268,18 +289,27 @@ fn s02_f2_verify_signatures_rejects_whitespace_obfuscated_signer_and_creator_ids
         &init_t_id,
     );
     v_ws_signer.signatures.push(ws_sig);
+    let ws_signer_res = verify_signatures(&v_ws_signer, &standard);
     assert!(
-        verify_signatures(&v_ws_signer, &standard).is_err(),
-        "S02-F2: verify_signatures must reject whitespace-obfuscated signer_id"
+        matches!(
+            ws_signer_res,
+            Err(VoucherCoreError::Validation(ValidationError::InvalidCreatorId(ref msg)))
+                if msg.contains("canonical identity grammar")
+        ),
+        "S02-F2: verify_signatures must reject whitespace-obfuscated signer_id, got: {ws_signer_res:?}"
     );
 
     // Case B: whitespace-obfuscated creator_profile.id
     let mut v_ws_creator = base_voucher;
     let orig_creator_id = v_ws_creator.creator_profile.id.clone().unwrap();
     v_ws_creator.creator_profile.id = Some(format!(" {}", orig_creator_id));
+    let ws_creator_res = verify_signatures(&v_ws_creator, &standard);
     assert!(
-        verify_signatures(&v_ws_creator, &standard).is_err(),
-        "S02-F2: verify_signatures must reject whitespace-obfuscated creator_profile.id"
+        matches!(
+            ws_creator_res,
+            Err(VoucherCoreError::Validation(ValidationError::InvalidCreatorId(_)))
+        ),
+        "S02-F2: verify_signatures must reject whitespace-obfuscated creator_profile.id, got: {ws_creator_res:?}"
     );
 }
 
@@ -289,10 +319,24 @@ fn s02_f3_detached_signature_rejects_non_canonical_signer_and_creator_role() {
     let bob = &ACTORS.bob.identity;
     let init_t_id = voucher.transactions[0].t_id.clone();
 
-    for bad_signer in [
-        format!("evil@evil@{}", bob.user_id),
-        format!("bad:000@{}", bob.user_id),
-        format!(" {}\n", bob.user_id),
+    // Positive control: canonical signer and permitted non-'creator' role must sign & validate.
+    let valid_sig = DetachedSignature::Signature(VoucherSignature {
+        role: "guarantor".to_string(),
+        ..Default::default()
+    })
+    .complete_and_sign(bob, None, &voucher.voucher_id, &init_t_id)
+    .expect("valid guarantor role must sign");
+    assert!(
+        valid_sig.validate(&init_t_id).is_ok(),
+        "valid guarantor detached signature must validate"
+    );
+
+    let bob_root_did = bob.user_id.split('@').next_back().unwrap();
+    for (bad_signer, expected_err_substr) in [
+        (format!("evil@evil@{}", bob.user_id), "Invalid prefix"),
+        (format!("bad:000@{}", bob.user_id), "Invalid prefix"),
+        (format!("bad:000@{}", bob_root_did), "checksum"),
+        (format!(" {}\n", bob.user_id), "whitespace"),
     ] {
         let sig = sign_detached_raw(
             VoucherSignature {
@@ -308,9 +352,13 @@ fn s02_f3_detached_signature_rejects_non_canonical_signer_and_creator_role() {
             &init_t_id,
         );
         let detached = DetachedSignature::Signature(sig);
+        let val_res = detached.validate(&init_t_id);
         assert!(
-            detached.validate(&init_t_id).is_err(),
-            "S02-F3: DetachedSignature::validate must reject non-canonical signer_id '{bad_signer}'"
+            matches!(
+                val_res,
+                Err(VoucherCoreError::KeyOrId(ref msg)) if msg.contains(expected_err_substr)
+            ),
+            "S02-F3: DetachedSignature::validate must reject non-canonical signer_id '{bad_signer}' with '{expected_err_substr}', got: {val_res:?}"
         );
     }
 
@@ -320,11 +368,14 @@ fn s02_f3_detached_signature_rejects_non_canonical_signer_and_creator_role() {
             role: bad_role.to_string(),
             ..Default::default()
         });
+        let sign_res = sig_for_sign.complete_and_sign(bob, None, &voucher.voucher_id, &init_t_id);
         assert!(
-            sig_for_sign
-                .complete_and_sign(bob, None, &voucher.voucher_id, &init_t_id)
-                .is_err(),
-            "S02-F3: complete_and_sign must reject role '{bad_role}'"
+            matches!(
+                sign_res,
+                Err(VoucherCoreError::MismatchedSignatureData(ref msg))
+                    if msg.contains("non-'creator' role")
+            ),
+            "S02-F3: complete_and_sign must reject role '{bad_role}' with MismatchedSignatureData, got: {sign_res:?}"
         );
 
         let crafted = sign_detached_raw(
@@ -340,11 +391,14 @@ fn s02_f3_detached_signature_rejects_non_canonical_signer_and_creator_role() {
             &bob.signing_key,
             &init_t_id,
         );
+        let val_role_res = DetachedSignature::Signature(crafted).validate(&init_t_id);
         assert!(
-            DetachedSignature::Signature(crafted)
-                .validate(&init_t_id)
-                .is_err(),
-            "S02-F3: validate must reject role '{bad_role}'"
+            matches!(
+                val_role_res,
+                Err(VoucherCoreError::MismatchedSignatureData(ref msg))
+                    if msg.contains("non-'creator' role")
+            ),
+            "S02-F3: validate must reject role '{bad_role}' with MismatchedSignatureData, got: {val_role_res:?}"
         );
     }
 }
@@ -450,9 +504,13 @@ fn s02_f4_decrypt_symmetric_password_rejects_empty_password() {
     let mut empty_key = [0u8; 32];
     pbkdf2::pbkdf2::<hmac::Hmac<sha2::Sha512>>(b"", &salt, 1, &mut empty_key).unwrap();
     let forged_ct = encrypt_data(&empty_key, b"forged-empty-pw-payload").unwrap();
+    let empty_pw_res = decrypt_symmetric_password(&forged_ct, "", &salt);
     assert!(
-        decrypt_symmetric_password(&forged_ct, "", &salt).is_err(),
-        "S02-F4: decrypt_symmetric_password must fail closed on empty password even for valid AEAD tag"
+        matches!(
+            empty_pw_res,
+            Err(VoucherCoreError::Crypto(ref msg)) if msg.contains("Password cannot be empty")
+        ),
+        "S02-F4: decrypt_symmetric_password must fail closed on empty password, got: {empty_pw_res:?}"
     );
 }
 
@@ -468,32 +526,52 @@ fn s02_f5_curve_point_firewall_rejects_identity_and_torsion_keys() {
     for (label, bytes) in [("order-2", order2_bytes), ("identity", identity_bytes)] {
         let weak_pk = EdPublicKey::from_bytes(&bytes)
             .unwrap_or_else(|_| panic!("{label} must deserialize as EdPublicKey bytes"));
+        let curve_res = ed25519_pk_to_curve_point(&weak_pk);
         assert!(
-            ed25519_pk_to_curve_point(&weak_pk).is_err(),
-            "S02-F5: ed25519_pk_to_curve_point must reject {label} point"
+            matches!(
+                curve_res,
+                Err(VoucherCoreError::Crypto(ref msg)) if msg.contains("prime-order")
+            ),
+            "S02-F5: ed25519_pk_to_curve_point must reject {label} point, got: {curve_res:?}"
         );
+        let stealth_res = derive_stealth_ephemeral_point(&weak_pk, &[7u8; 32]);
         assert!(
-            derive_stealth_ephemeral_point(&weak_pk, &[7u8; 32]).is_err(),
-            "S02-F5: derive_stealth_ephemeral_point must reject {label} point"
+            matches!(
+                stealth_res,
+                Err(VoucherCoreError::Crypto(ref msg)) if msg.contains("prime-order")
+            ),
+            "S02-F5: derive_stealth_ephemeral_point must reject {label} point, got: {stealth_res:?}"
         );
+        let uid_res = create_user_id(&weak_pk, None);
         assert!(
-            create_user_id(&weak_pk, None).is_err(),
-            "S02-F5: create_user_id must reject {label} point"
+            matches!(
+                uid_res,
+                Err(ValidationError::InvalidCreatorId(ref msg)) if msg.contains("prime-order")
+            ),
+            "S02-F5: create_user_id must reject {label} point, got: {uid_res:?}"
         );
     }
 }
 
 #[test]
 fn s02_f5_from_stealth_scalar_rejects_mismatched_and_zero_scalar() {
+    let zero_res =
+        EphemeralKey::from_stealth_scalar(Scalar::ZERO, ED25519_BASEPOINT_POINT, [1u8; 32]);
     assert!(
-        EphemeralKey::from_stealth_scalar(Scalar::ZERO, ED25519_BASEPOINT_POINT, [1u8; 32])
-            .is_err(),
-        "S02-F5: from_stealth_scalar must reject Scalar::ZERO"
+        matches!(
+            zero_res,
+            Err(VoucherCoreError::Crypto(ref msg)) if msg.contains("Invalid stealth scalar")
+        ),
+        "S02-F5: from_stealth_scalar must reject Scalar::ZERO, got: {zero_res:?}"
     );
+    let mismatch_res =
+        EphemeralKey::from_stealth_scalar(Scalar::from(2u64), ED25519_BASEPOINT_POINT, [1u8; 32]);
     assert!(
-        EphemeralKey::from_stealth_scalar(Scalar::from(2u64), ED25519_BASEPOINT_POINT, [1u8; 32],)
-            .is_err(),
-        "S02-F5: from_stealth_scalar must reject mismatched scalar and public_point"
+        matches!(
+            mismatch_res,
+            Err(VoucherCoreError::Crypto(ref msg)) if msg.contains("Invalid stealth scalar")
+        ),
+        "S02-F5: from_stealth_scalar must reject mismatched scalar and public_point, got: {mismatch_res:?}"
     );
     assert!(
         EphemeralKey::from_stealth_scalar(
@@ -530,28 +608,38 @@ fn s02_f6_pre_decode_dos_guards_reject_oversized_inputs() {
     let huge_b58 = "1".repeat(100_000);
     let huge_did = format!("did:key:z{}", huge_b58);
 
+    let res_pk = get_pubkey_from_user_id(&huge_did);
     assert!(
-        get_pubkey_from_user_id(&huge_did).is_err(),
-        "S02-F6: get_pubkey_from_user_id must reject oversized DID input"
+        matches!(res_pk, Err(GetPubkeyError::InvalidLength(len)) if len == huge_did.len()),
+        "S02-F6: get_pubkey_from_user_id must reject oversized DID input, got: {res_pk:?}"
     );
+    let res_val_uid = ValidatedUserId::parse(&huge_did);
     assert!(
-        ValidatedUserId::parse(&huge_did).is_err(),
-        "S02-F6: ValidatedUserId::parse must reject oversized DID input"
+        matches!(res_val_uid, Err(GetPubkeyError::InvalidLength(len)) if len == huge_did.len()),
+        "S02-F6: ValidatedUserId::parse must reject oversized DID input, got: {res_val_uid:?}"
     );
     assert!(
         !validate_user_id(&huge_did),
         "S02-F6: validate_user_id must reject oversized DID input"
     );
+    let res_ds = get_ds_tag(&huge_b58, &huge_b58);
     assert!(
-        get_ds_tag(&huge_b58, &huge_b58).is_err(),
-        "S02-F6: get_ds_tag must reject oversized Base58 inputs"
+        matches!(
+            res_ds,
+            Err(VoucherCoreError::Crypto(ref msg)) if msg.contains("maximum Base58 length")
+        ),
+        "S02-F6: get_ds_tag must reject oversized Base58 inputs, got: {res_ds:?}"
     );
 
     let (pk, sk) = generate_ed25519_keypair_for_tests(Some("s02-f6-recipient"));
     let uid = create_user_id(&pk, None).unwrap();
+    let res_guard = decrypt_recipient_payload(&"A".repeat(100_000), &sk, &uid);
     assert!(
-        decrypt_recipient_payload(&"A".repeat(100_000), &sk, &uid).is_err(),
-        "S02-F6: decrypt_recipient_payload must reject oversized Base64 guard"
+        matches!(
+            res_guard,
+            Err(VoucherCoreError::Crypto(ref msg)) if msg.contains("maximum allowed length")
+        ),
+        "S02-F6: decrypt_recipient_payload must reject oversized Base64 guard, got: {res_guard:?}"
     );
 }
 
@@ -698,9 +786,13 @@ fn s02_f8_secure_container_open_optional_identity_enforces_asymmetric_guard() {
         PayloadType::VoucherStandardDefinition,
     )
     .expect("Asymmetric seal to zero-seed DID must succeed");
+    let locked_open_res = asym.open(None, None);
     assert!(
-        asym.open(None, None).is_err(),
-        "S02-F8: locked container open must fail closed for asymmetric payloads instead of falling back to [0u8; 32]"
+        matches!(
+            locked_open_res,
+            Err(VoucherCoreError::Crypto(ref msg)) if msg.contains("Recipient identity is required")
+        ),
+        "S02-F8: locked container open must fail closed for asymmetric payloads, got: {locked_open_res:?}"
     );
 }
 
@@ -720,21 +812,27 @@ fn s02_f9_get_pubkey_from_user_id_enforces_strict_canonical_validation() {
         pk
     );
 
-    // 2. Hostile / non-canonical encodings must all be rejected.
-    let malformed = [
-        format!("evil@evil@{}", root_id),
-        format!("alice@{}", root_id),
-        format!("alice:BAD@{}", root_id),
-        format!("{}\n{}", &root_id[..12], &root_id[12..]),
-        format!("alice-phone:BAD {}", sai_id),
-    ];
-    for candidate in &malformed {
-        assert!(
-            get_pubkey_from_user_id(candidate).is_err(),
-            "S02-F9: non-canonical user ID '{}' must be rejected by get_pubkey_from_user_id",
-            candidate
-        );
-    }
+    // 2. Hostile / non-canonical encodings must all be rejected with exact variants.
+    assert!(matches!(
+        get_pubkey_from_user_id(&format!("evil@evil@{}", root_id)),
+        Err(GetPubkeyError::InvalidPrefix)
+    ));
+    assert!(matches!(
+        get_pubkey_from_user_id(&format!("alice@{}", root_id)),
+        Err(GetPubkeyError::InvalidPrefix)
+    ));
+    assert!(matches!(
+        get_pubkey_from_user_id(&format!("alice:BAD@{}", root_id)),
+        Err(GetPubkeyError::InvalidChecksum)
+    ));
+    assert!(matches!(
+        get_pubkey_from_user_id(&format!("{}\n{}", &root_id[..12], &root_id[12..])),
+        Err(GetPubkeyError::UnexpectedWhitespace)
+    ));
+    assert!(matches!(
+        get_pubkey_from_user_id(&format!("alice-phone:BAD {}", sai_id)),
+        Err(GetPubkeyError::UnexpectedWhitespace)
+    ));
 }
 
 #[test]
