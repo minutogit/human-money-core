@@ -1,15 +1,11 @@
 # Test Audit State
 
 - **Repository:** `/home/basti/Coding/humoco/human-money-core`
-- **Updated at HEAD:** `699e701`
+- **Updated at HEAD:** `beee591`
 - **Total Test Files:** 173 | **Total Test Functions:** 1120
 
 | Test File | Prio | Tests | Scan (C/H/M) | Status | Verified SHA | Proof / Notes |
 |---|---|---:|---|---|---|---|
-| `tests/validation/forward_compatibility.rs` | P1 | 3 | 0/4/0 | ⚪ Pending | — | — |
-| `tests/architecture/security_audit_fixes.rs` | P1 | 4 | 0/3/0 | ⚪ Pending | — | — |
-| `tests/core_logic/security/trap_verification.rs` | P1 | 6 | 0/3/0 | ⚪ Pending | — | — |
-| `tests/security_audit_defensive_wave5.rs` | P1 | 7 | 0/3/0 | ⚪ Pending | — | — |
 | `tests/security_audit_s04_voucher_wallet_utils_loop.rs` | P1 | 8 | 0/3/5 | ⚪ Pending | — | — |
 | `tests/validation/signature_reuse.rs` | P1 | 3 | 0/3/0 | ⚪ Pending | — | — |
 | `tests/core_020_sync_locks.rs` | P1 | 5 | 0/2/2 | ⚪ Pending | — | — |
@@ -45,6 +41,7 @@
 | `src/services/voucher_validation/signatures.rs` | P1 | 2 | 0/0/0 | ⚪ Pending | — | — |
 | `tests/architecture/hardening.rs` | P1 | 4 | 0/0/0 | 🟢 Verified | `b7a8505` | mutants 1/1 caught (check_instance_id_trap), 0 C/H/M |
 | `tests/architecture/reproduce_integrity_bug.rs` | P1 | 0 | 0/0/0 | ⚪ Pending | — | — |
+| `tests/architecture/security_audit_fixes.rs` | P1 | 4 | 0/0/0 | 🟢 Verified | `beee591` | Batch 12: rescued 2 wrong-gate placebos (canonical t_id so decode_bs58_fixed is reached for malformed/short sender_ephemeral_pub), exact InvalidTransaction & SignatureDecodeError checks + baselines, 0/0/0 scan, 6/6 caught (verify_transaction_integrity_and_signature) |
 | `tests/architecture/security_hardening.rs` | P1 | 3 | 0/0/0 | 🟢 Verified | `b7a8505` | mutants 13/20 viable caught (dh.rs), rewrote empty stub, 0 C/H/M |
 | `tests/core_021_rotation_claims_and_swap.rs` | P1 | 6 | 0/0/0 | 🟢 Verified | `2a8d99a` | Batch 9: split 3 mega-tests (<160L) & verified g_takeover, replaced all 6 bare is_err & daily_pay checks with exact InsufficientAccessMode/InvalidClaimRecipient/SecurityViolation/AuthenticationFailed/rotation checks, 0/0/0 scan, 3/3 viable caught (build_guarantor_takeover_proposal) |
 | `tests/core_logic/flow_integrity.rs` | P1 | 1 | 0/0/0 | ⚪ Pending | — | — |
@@ -58,6 +55,7 @@
 | `tests/core_logic/security/root_account.rs` | P1 | 10 | 0/0/0 | ⚪ Pending | — | — |
 | `tests/core_logic/security/standard_validation.rs` | P1 | 5 | 0/0/0 | ⚪ Pending | — | — |
 | `tests/core_logic/security/state_and_collaboration.rs` | P1 | 3 | 0/0/0 | ⚪ Pending | — | — |
+| `tests/core_logic/security/trap_verification.rs` | P1 | 6 | 0/0/0 | 🟢 Verified | `beee591` | Batch 12: eliminated set_signature_bypass via resign_transaction_ext so ds_tag mismatch hits chain check cleanly, exact Crypto assertions + baselines, 0/0/0 scan, 3/3 caught (compute_tau / verify_sst_witness / generate_sst_trap) |
 | `tests/core_logic/security/vulnerabilities.rs` | P1 | 10 | 0/0/0 | 🟢 Verified | `77d2e21` | Batch 3: RAII SignatureBypassGuard, fixed split/remainder/tamper gates + baseline, deterministic fuzzing RNG, 0/0/0 scan, 2/2 caught (verify_voucher_hash) |
 | `tests/e2e_g3_rotation_and_swap.rs` | P1 | 7 | 0/0/0 | 🟢 Verified | `699e701` | Batch 11: replaced fixed sleeps in g3_02/g3_05 with bounded server readiness polling & added HUMOCO_SYNC_SERVER_BIN relocatable binary lookup, exact LÜCKE-03/nomination/inactivity/LockEntry assertions, extracted G3 helpers (<150L), 0/0/0 scan, 4/5 caught (is_server_trusted_for_checkout) |
 | `tests/l2_wallet_safety_tests.rs` | P1 | 4 | 0/0/0 | ⚪ Pending | — | — |
@@ -68,6 +66,7 @@
 | `tests/recovery_mnemonic_retention.rs` | P1 | 5 | 0/0/0 | 🟢 Verified | `66493f0` | Batch 8: replaced 9 bare is_err & 1 bare is_some with exact Error::Crypto/StorageError/WalletLocked matches and CWE-209 assertion, 0/0/0 scan, 3/3 caught (MnemonicProcessor::from_entropy) |
 | `tests/secondary_auth_and_vault_isolation.rs` | P1 | 10 | 0/0/0 | 🟢 Verified | `402c578` | Batch 7: replaced 3x 1.1s sleep with deterministic expire_session_cache_for_test seam, replaced 7 bare is_err with exact StorageError/SessionNotActive/Crypto errors, strengthened test_hash_smoke, 0/0/0 scan, 6/6 caught (validate_secondary_kdf_params) |
 | `tests/security_audit_conflict_and_traps.rs` | P1 | 6 | 0/0/0 | 🟢 Verified | `2a8d99a` | Batch 9: replaced all 3 sleep(5ms) calls with RAII MockTimeGuard monotonic past timestamps, replaced 4 bare is_err with exact Crypto/InvalidTransaction/ProofImport matches, 0/0/0 scan, 8/11 caught (extract_sst_identity) |
+| `tests/security_audit_defensive_wave5.rs` | P1 | 7 | 0/0/0 | 🟢 Verified | `beee591` | Batch 12: rescued dead assert!(true) malformed-shard placebo & wrong-gate unsigned oversized-shard placebo with validly signed spends + 64/65-char bounds, exact WalletError::StandardNotFound & InvalidTransaction checks + baselines, 0/0/0 scan, 8/8 caught (validate_shard_structure) |
 | `tests/security_audit_general_wildcard.rs` | P1 | 6 | 0/0/0 | 🟢 Verified | `8dcd098` | Batch 2: rewrote W23 placebo, deterministic W20 torn-binding, exact W22/W24 assertions, 0/0/0 scan, 8/11 caught (lock 3/4, binding 2/2, plausibility 3/5) |
 | `tests/security_audit_loop_regressions.rs` | P1 | 22 | 0/0/0 | 🟢 Verified | `3ff1fb4` | Batch 6: RAII SignatureBypassGuard + positive baseline in a1_1, replaced 13 bare is_err & 1 bare is_some with exact PolicyEngine/Wallet/Insufficient/StateRollback/Confirmed checks, split mega-tests (<160L), 0/0/0 scan, 2/2 viable caught (select_best_peer) |
 | `tests/security_audit_module_01_traps.rs` | P1 | 26 | 0/0/0 | 🟢 Verified | `d20fd93` | Batch 4: rewrote f06 placebo, fixed f07/f09/f12/framed/witness wrong gates & baselines, split mega-tests, 0/0/0 scan, 9/12 caught (trap_manager parse_canonical_scalar\ |
@@ -92,6 +91,7 @@
 | `tests/services/crypto_properties.rs` | P1 | 18 | 0/0/0 | 🟢 Verified | `402c578` | Batch 7: fixed wrong-gate STANDARD-vs-URL_SAFE_NO_PAD base64 padding bug in min-len decryption + 44B AEAD boundary & baselines, replaced 11 bare is_err with exact VoucherCoreError/SymmetricEncryptionError/ValidationError, 0/0/0 scan, 13/14 caught (create_user_id) |
 | `tests/sync_locks_slot_uniqueness.rs` | P1 | 3 | 0/0/2 | ⚪ Pending | — | — |
 | `tests/validation/business_rules.rs` | P1 | 16 | 0/0/0 | 🟢 Verified | `8dcd098` | Batch 2: deleted empty stub, fixed FullTransferAmountMismatch & InvalidTimeOrder, RAII guards, 0/0/0 scan, 9/10 caught (validate_issuance_firewall) |
+| `tests/validation/forward_compatibility.rs` | P1 | 3 | 0/0/0 | 🟢 Verified | `beee591` | Batch 12: eliminated all 3 set_signature_bypass calls & wildcard Validation(_) arm via Voucher::create_with_key & exact TransactionTypeNotAllowed/InvalidSignature checks + baselines, 0/0/0 scan, 2/5 caught (validate_transaction_types; both non-split mutants caught) |
 | `tests/validation/logic_integrity.rs` | P1 | 14 | 0/0/0 | 🟢 Verified | `992d107` | Batch 5: fixed wrong-gate/placebo date, sender-owner, hash-fallback & P2PKH-isolation tests, RAII bypass guards, baselines & exact ValidationError matches, 0/0/0 scan, 4/5 caught (validate_transaction_types) |
 | `tests/validation/mod.rs` | P1 | 0 | 0/0/0 | ⚪ Pending | — | — |
 | `tests/validation/privacy_modes.rs` | P1 | 3 | 0/0/0 | 🟢 Verified | `699e701` | Batch 11: eliminated all 3 set_signature_bypass(true) calls & unsigned stub hacks via create_custom_standard, Transaction::create & resign_transaction_ext, exact PrivacyModeViolation checks with positive baselines, 0/0/0 scan, 11/14 caught (validate_privacy_mode) |
