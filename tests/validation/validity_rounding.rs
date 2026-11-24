@@ -53,9 +53,21 @@ fn test_validation_accepts_valid_voucher_with_rounded_max_duration_yearly() {
         .signatures
         .push(create_female_guarantor_signature(&voucher));
 
-    // 2. Validate the voucher against the standard.
-    // Despite rounding up to the end of the year (e.g. 5.4 years), the voucher must be valid,
-    // because it does not exceed the maximum base duration (5 years) plus standard rounding.
+    // 2. Verify valid_until was actually rounded up and validation passes.
+    let creation_dt = chrono::DateTime::parse_from_rfc3339(&voucher.creation_date)
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    let expected_rounded = human_money_core::services::utils::round_up_date(
+        human_money_core::services::utils::add_iso8601_duration(creation_dt, "P5Y").unwrap(),
+        "P1Y",
+    )
+    .unwrap()
+    .to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
+    assert_eq!(
+        voucher.valid_until, expected_rounded,
+        "valid_until should be rounded up to calendar year end"
+    );
+
     let validation_result = validate_voucher_against_standard(&voucher, &custom_standard);
     assert!(
         validation_result.is_ok(),
@@ -104,6 +116,21 @@ fn test_validation_accepts_quarterly_and_half_year_rounding() {
             .signatures
             .push(create_female_guarantor_signature(&voucher));
 
+        let creation_dt = chrono::DateTime::parse_from_rfc3339(&voucher.creation_date)
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let expected_rounded = human_money_core::services::utils::round_up_date(
+            human_money_core::services::utils::add_iso8601_duration(creation_dt, "P3Y").unwrap(),
+            rounding_rule,
+        )
+        .unwrap()
+        .to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
+        assert_eq!(
+            voucher.valid_until, expected_rounded,
+            "valid_until should be rounded up according to {}",
+            rounding_rule
+        );
+
         let validation_result = validate_voucher_against_standard(&voucher, &custom_standard);
         assert!(
             validation_result.is_ok(),
@@ -150,6 +177,16 @@ fn test_validation_rejects_voucher_exceeding_rounded_max_duration() {
         .signatures
         .push(create_female_guarantor_signature(&voucher));
 
+    // Positive baseline: unmutated rounded voucher must pass verify_validity_duration.
+    assert!(
+        human_money_core::services::voucher_validation::verify_validity_duration(
+            &voucher,
+            &custom_standard,
+        )
+        .is_ok(),
+        "Positive baseline failed: unmutated rounded voucher must pass verify_validity_duration"
+    );
+
     // Manipulate valid_until to 1 year beyond the allowed rounded maximum
     let original_valid_until_dt =
         chrono::DateTime::parse_from_rfc3339(&voucher.valid_until).unwrap();
@@ -166,10 +203,6 @@ fn test_validation_rejects_voucher_exceeding_rounded_max_duration() {
             &voucher,
             &custom_standard,
         );
-    assert!(
-        validation_result.is_err(),
-        "Validation should fail when valid_until exceeds rounded max duration"
-    );
 
     match validation_result {
         Err(VoucherCoreError::Validation(ValidationError::ValidityDurationTooLong {

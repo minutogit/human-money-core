@@ -1,13 +1,29 @@
 #[cfg(test)]
 mod tests {
-    use human_money_core::models::voucher::ANONYMOUS_ID;
+    use ed25519_dalek::{Signature, VerifyingKey};
+    use human_money_core::error::{VoucherCoreError, WalletError};
+    use human_money_core::models::voucher::{ANONYMOUS_ID, Transaction};
     use human_money_core::models::voucher_standard_definition::PrivacyMode;
+    use human_money_core::services::crypto::decode_bs58_fixed;
     use human_money_core::test_utils::{
         ACTORS, MINUTO_STANDARD, add_voucher_to_wallet, create_custom_standard,
         setup_in_memory_wallet,
     };
     use human_money_core::wallet::types::{MultiTransferRequest, SourceTransfer};
     use std::collections::HashMap;
+
+    fn assert_valid_sender_identity_signature(tx: &Transaction, expected_pk: &VerifyingKey) {
+        let sig_b58 = tx
+            .sender_identity_signature
+            .as_deref()
+            .expect("expected sender_identity_signature for public sender");
+        let sig_bytes =
+            decode_bs58_fixed::<64>(sig_b58, "sender_identity_signature").expect("valid sig bs58");
+        let t_id_raw = decode_bs58_fixed::<32>(&tx.t_id, "t_id").expect("valid t_id bs58");
+        expected_pk
+            .verify_strict(&t_id_raw, &Signature::from_bytes(&sig_bytes))
+            .expect("sender_identity_signature must cryptographically verify over decoded t_id");
+    }
 
     #[test]
     fn test_public_mode_compliance() {
@@ -64,10 +80,10 @@ mod tests {
         let instance = bob_wallet.voucher_store.vouchers.get(bob_local_id).unwrap();
         let last_tx = instance.voucher.transactions.last().unwrap();
 
-        // Assert: DIDs are visible
+        // Assert: DIDs are visible and identity signature is cryptographically valid
         assert_eq!(last_tx.sender_id, Some(alice.identity.user_id.clone()));
         assert_eq!(last_tx.recipient_id, bob.identity.user_id);
-        assert!(last_tx.sender_identity_signature.is_some());
+        assert_valid_sender_identity_signature(last_tx, &alice.identity.public_key);
 
         // 4. Try to use privacy mode (Must Fail)
         let request_private = MultiTransferRequest {
@@ -88,13 +104,14 @@ mod tests {
             request_private,
             None,
         );
-        assert!(result.is_err());
-        assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .contains("Cannot use privacy mode on a public standard")
-        );
+        match result {
+            Err(VoucherCoreError::Wallet(WalletError::InvariantViolation { ref message }))
+                if message == "Cannot use privacy mode on a public standard" => {}
+            other => panic!(
+                "Expected WalletError::InvariantViolation for privacy mode on public standard, got: {:?}",
+                other
+            ),
+        }
     }
 
     #[test]
@@ -160,10 +177,10 @@ mod tests {
             .last()
             .unwrap();
 
-        // Assert: Sender visible, Recipient ANONYMOUS
+        // Assert: Sender visible with valid identity signature, Recipient ANONYMOUS
         assert_eq!(tx_pub.sender_id, Some(alice.identity.user_id.clone()));
         assert_eq!(tx_pub.recipient_id, ANONYMOUS_ID);
-        assert!(tx_pub.sender_identity_signature.is_some());
+        assert_valid_sender_identity_signature(tx_pub, &alice.identity.public_key);
 
         // Case B: Flexible + Privacy ON
         // Find remaining amount from Alice
@@ -278,8 +295,9 @@ mod tests {
             .last()
             .unwrap();
 
-        // Assert: Both ANONYMOUS
+        // Assert: Both ANONYMOUS and no sender identity signature
         assert!(tx.sender_id.is_none());
         assert_eq!(tx.recipient_id, ANONYMOUS_ID);
+        assert!(tx.sender_identity_signature.is_none());
     }
 }

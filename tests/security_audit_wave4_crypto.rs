@@ -107,6 +107,7 @@ use human_money_core::services::crypto::symmetric::{encrypt_data, encrypt_data_w
 use human_money_core::services::crypto::{
     create_user_id, encode_base64, generate_ed25519_keypair_for_tests, get_hash, sign_ed25519,
 };
+use human_money_core::VoucherCoreError;
 use human_money_core::to_canonical_json;
 use sha2::Sha256;
 use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret};
@@ -149,16 +150,14 @@ mod security_audit_wave4_crypto {
             payload,
             PayloadType::VoucherForSigning,
         );
-        assert!(
-            attack.is_err(),
-            "SECURITY VIOLATION AUDIT-W4-CRY-302: create_secure_container accepted \
-             ContainerConfig::Password(\"\") and sealed the payload under \
-             PBKDF2-HMAC-SHA512(\"\", salt) — a key every offline scanner can derive \
-             in seconds given the public envelope format (salt travels NEXT TO the \
-             ciphertext). Parity invariant with HMSEC-SA05-10: no exchange/at-rest \
-             artifact may ever be sealed under an empty or entropy-less secret \
-             (CWE-521/CWE-1392)."
-        );
+        match attack {
+            Err(VoucherCoreError::Crypto(ref msg)) if msg == "Password cannot be empty" => {}
+            other => panic!(
+                "SECURITY VIOLATION AUDIT-W4-CRY-302: expected Crypto(\"Password cannot be empty\") \
+                 instead of accepting ContainerConfig::Password(\"\") (CWE-521/CWE-1392), got: {:?}",
+                other
+            ),
+        }
 
         // Positive control (must keep passing after the fix): a real PIN seals
         // and reopens end-to-end.
@@ -292,18 +291,13 @@ mod security_audit_wave4_crypto {
                  (SA02-01) is broken.",
                 String::from_utf8_lossy(&opened)
             ),
-            Err(err) => {
-                let msg = err.to_string();
-                assert!(
-                    msg.contains("not in the list of recipients"),
-                    "AUDIT-W4-CRY-301 hardening drift: the forged container was rejected \
-                     for the WRONG reason ('{}'). Expected the recipient-mismatch error \
-                     produced by the was_contributory() skip AFTER successful protected-\
-                     header parsing and CEK decoding — an incidental parse failure would \
-                     void this hardening proof.",
-                    msg
-                );
-            }
+            Err(VoucherCoreError::NotAnIntendedRecipient) => {}
+            Err(other) => panic!(
+                "AUDIT-W4-CRY-301 hardening drift: expected NotAnIntendedRecipient \
+                 produced by the was_contributory() skip AFTER successful protected-\
+                 header parsing and CEK decoding, got: {:?}",
+                other
+            ),
         }
     }
 }

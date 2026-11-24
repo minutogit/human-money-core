@@ -11,7 +11,7 @@
 //! `services/voucher_math/balance.rs` (issuance attribution + ordering).
 
 use ed25519_dalek::SigningKey;
-use human_money_core::VoucherCoreError;
+use human_money_core::{StorageError, VoucherCoreError};
 use human_money_core::archive::FileVoucherArchive;
 use human_money_core::error::ValidationError;
 use human_money_core::models::profile::PublicProfile;
@@ -223,16 +223,16 @@ fn wh4_04_501_init_without_attributed_creator_must_fail_validation() {
     // creator must be rejected end-to-end -- the init party gate must not
     // silently skip, and issuance attribution must be mandatory.
     let result = validate_voucher_against_standard(&voucher, standard);
-    assert!(
-        result.is_err(),
-        "AUDIT-W4-INT-501 VIOLATION: accepted a voucher under trusted standard \
-         UUID '{}' whose creator_profile.id is None and whose init transaction \
-         is sent/received solely by the attacker's did:key. Every issuance \
-         gate (init party check chain.rs:511-520, optional creator signature \
-         signatures.rs:26-42/69-89, firewall balance.rs:33-39) is conditioned \
-         on the omitted field, enabling unattributed self-issuance. Got: Ok(())",
-        standard.immutable.identity.uuid
-    );
+    match result {
+        Err(VoucherCoreError::Validation(ValidationError::BusinessRuleViolated(ref msg)))
+            if msg.contains("creator_profile.id is missing") => {}
+        other => panic!(
+            "AUDIT-W4-INT-501 VIOLATION: expected BusinessRuleViolated for missing \
+             creator_profile.id under standard UUID '{}', got: {:?}",
+            standard.immutable.identity.uuid,
+            other
+        ),
+    }
 }
 
 // =============================================================================
@@ -284,8 +284,9 @@ fn wh4_04_501_init_without_attributed_creator_must_fail_validation() {
 // `verify_transactions` returns Err(InvalidTimeOrder). On unpatched code the
 // string comparison accepts the chain (Ok(())), so this test FAILS.
 // =============================================================================
-#[test]
-fn wh4_04_502_chain_time_ordering_must_reject_offset_confusion() {
+/// Builds a cryptographically self-consistent two-transaction FreeTaler voucher
+/// with caller-supplied `t_init` and `t_transfer` timestamps for WH4-04-502.
+fn build_wh4_502_two_tx_voucher(t_init: &str, t_transfer: &str) -> Voucher {
     let (standard, logic_hash) = &*FREETALER_STANDARD;
 
     // --- Key material ---
@@ -303,13 +304,6 @@ fn wh4_04_502_chain_time_ordering_must_reject_offset_confusion() {
         .into_vec()
         .expect("decode nonce");
 
-    // Mixed-offset attack times:
-    //   string order : T_TRANSFER > T_INIT   ('1' > '0' at index 10)
-    //   instant order: T_TRANSFER < T_INIT   (+14:00 maps 13:00 back to
-    //                                         2026-01-01T23:00:00Z)
-    const T_INIT: &str = "2026-01-02T00:00:00Z";
-    const T_TRANSFER: &str = "2026-01-02T13:00:00+14:00";
-
     // Header (voucher_id over canonical header, empty tx/sig lists).
     let mut voucher = Voucher {
         voucher_standard: VoucherStandard {
@@ -319,7 +313,7 @@ fn wh4_04_502_chain_time_ordering_must_reject_offset_confusion() {
         },
         voucher_id: String::new(),
         voucher_nonce: voucher_nonce.clone(),
-        creation_date: T_INIT.to_string(),
+        creation_date: t_init.to_string(),
         valid_until: "2031-01-02T00:00:00Z".to_string(),
         non_redeemable_test_voucher: true,
         nominal_value: ValueDefinition {
@@ -349,7 +343,7 @@ fn wh4_04_502_chain_time_ordering_must_reject_offset_confusion() {
         t_id: String::new(),
         prev_hash: get_hash_from_slices(&[&voucher_id_bytes, &voucher_nonce_decoded]),
         t_type: "init".to_string(),
-        t_time: T_INIT.to_string(),
+        t_time: t_init.to_string(),
         sender_id: Some(attacker_did.clone()),
         recipient_id: attacker_did.clone(),
         amount: "100.00".to_string(),
@@ -377,7 +371,7 @@ fn wh4_04_502_chain_time_ordering_must_reject_offset_confusion() {
         Some(&genesis_key),
     );
 
-    // --- transfer transaction with hostile mixed-offset t_time ---
+    // --- transfer transaction with caller-specified t_time ---
     let transfer_prev_hash =
         get_hash(to_canonical_json(&signed_init).expect("canonicalize signed init"));
     let input_pub_bytes = holder_key.verifying_key().to_bytes();
@@ -386,7 +380,7 @@ fn wh4_04_502_chain_time_ordering_must_reject_offset_confusion() {
         t_id: String::new(),
         prev_hash: transfer_prev_hash.clone(),
         t_type: "transfer".to_string(),
-        t_time: T_TRANSFER.to_string(),
+        t_time: t_transfer.to_string(),
         sender_id: None, // stealth-style anonymous spend of the held input
         recipient_id: human_money_core::models::voucher::ANONYMOUS_ID.to_string(),
         amount: "100.00".to_string(), // full-balance transfer
@@ -434,6 +428,28 @@ fn wh4_04_502_chain_time_ordering_must_reject_offset_confusion() {
 
     voucher.transactions.push(signed_init);
     voucher.transactions.push(signed_transfer);
+    voucher
+}
+
+#[test]
+fn wh4_04_502_chain_time_ordering_must_reject_offset_confusion() {
+    let (standard, _logic_hash) = &*FREETALER_STANDARD;
+
+    // Mixed-offset attack times:
+    //   string order : T_TRANSFER > T_INIT   ('1' > '0' at index 10)
+    //   instant order: T_TRANSFER < T_INIT   (+14:00 maps 13:00 back to
+    //                                         2026-01-01T23:00:00Z)
+    const T_INIT: &str = "2026-01-02T00:00:00Z";
+    const T_TRANSFER: &str = "2026-01-02T13:00:00+14:00";
+
+    // Positive control: strictly instant-ordered two-tx chain must verify cleanly.
+    let ordered_voucher = build_wh4_502_two_tx_voucher(T_INIT, "2026-01-02T01:00:00Z");
+    assert!(
+        verify_transactions(&ordered_voucher, standard).is_ok(),
+        "Positive control failed: strictly ordered two-tx chain must pass verify_transactions"
+    );
+
+    let voucher = build_wh4_502_two_tx_voucher(T_INIT, T_TRANSFER);
 
     // Precondition sanity (string domain): the hostile interior timestamp
     // sorts AFTER the tip, which is exactly why the raw string guard passes.
@@ -446,18 +462,22 @@ fn wh4_04_502_chain_time_ordering_must_reject_offset_confusion() {
     // evaluated on PARSED instants, not raw strings -- the offset-confused
     // interior transaction (instant 2026-01-01T23:00:00Z, i.e. BEFORE its
     // predecessor) must be rejected as InvalidTimeOrder.
-    let result = verify_transactions(&voucher, standard);
-    match result {
-        Err(VoucherCoreError::Validation(ValidationError::InvalidTimeOrder { .. })) => {}
+    let expected_transfer_tid = voucher.transactions[1].t_id.clone();
+    match verify_transactions(&voucher, standard) {
+        Err(VoucherCoreError::Validation(ValidationError::InvalidTimeOrder {
+            entity,
+            id,
+            time1,
+            time2,
+        })) => {
+            assert_eq!(entity, "Transaction");
+            assert_eq!(id, expected_transfer_tid);
+            assert_eq!(time1, T_INIT);
+            assert_eq!(time2, T_TRANSFER);
+        }
         other => panic!(
-            "AUDIT-W4-INT-502 VIOLATION: verify_transactions accepted a chain \
-             whose interior t_time '{}' (instant 2026-01-01T23:00:00Z) is \
-             instant-wise BEFORE its predecessor '{}' (2026-01-02T00:00:00Z) \
-             but sorts lexicographically after it. Raw RFC3339 string \
-             comparison at chain.rs:177 defeats chronology. Got: {:?}",
-            T_TRANSFER,
-            T_INIT,
-            other.map(|_| "Ok(())")
+            "AUDIT-W4-INT-502 VIOLATION: expected InvalidTimeOrder, got: {:?}",
+            other
         ),
     }
 }
@@ -534,6 +554,12 @@ fn wh4_04_k4_committed_multi_send_must_not_silently_lose_forensics() {
 
     // The forensic archive and the incompleteness report are keyed by the
     // domain-stable voucher_id, not by the wallet-local instance id.
+    let id_a_voucher_id = sender_wallet
+        .get_voucher_instance(&id_a)
+        .expect("source A instance missing")
+        .voucher
+        .voucher_id
+        .clone();
     let id_b_voucher_id = sender_wallet
         .get_voucher_instance(&id_b)
         .expect("source B instance missing")
@@ -570,27 +596,22 @@ fn wh4_04_k4_committed_multi_send_must_not_silently_lose_forensics() {
         Some(&archive),
     );
 
-    // Precondition: the financial commit itself must have succeeded (the
-    // archive fault must NOT abort a committed send -- best-effort phase).
+    let send_res = result.expect("injected archive fault must not abort committed send");
+    let archived_a = archive
+        .get_archived_voucher(&id_a_voucher_id)
+        .expect("healthy source A pre-state must be archived");
+    assert_eq!(archived_a.voucher_id, id_a_voucher_id);
     assert!(
-        result.is_ok(),
-        "test precondition violated: injected archive fault aborted the send"
+        matches!(
+            archive.get_archived_voucher(&id_b_voucher_id),
+            Err(StorageError::NotFound)
+        ),
+        "Precondition broken: blocker file must prevent archiving source B"
     );
-
-    // SECURE INVARIANT (Soll-Verhalten): a committed multi-source send may
-    // never SILENTLY truncate the forensic archive. Either every transferred
-    // pre-state is archived, or the caller is informed about the gap.
-    let forensic_complete = archive.get_archived_voucher(&id_b_voucher_id).is_ok();
-    let gap_reported = result
-        .as_ref()
-        .map(|r| r.forensic_archive_incomplete.contains(&id_b_voucher_id))
-        .unwrap_or(false);
-    assert!(
-        forensic_complete || gap_reported,
-        "AUDIT-W4-INT-503 VIOLATION: atomically committed 2-source send \
-         returned Ok(()) while the pre-state of voucher '{}' was lost in \
-         the best-effort archiving loop with no completeness signal to the \
-         caller (transaction_handler.rs:1073-1097).",
-        id_b
+    assert_eq!(
+        send_res.forensic_archive_incomplete,
+        vec![id_b_voucher_id],
+        "AUDIT-W4-INT-503 VIOLATION: committed 2-source send must report exactly \
+         the blocked voucher_id as incomplete (transaction_handler.rs:1073-1097)."
     );
 }

@@ -940,15 +940,23 @@ mod tests {
         .unwrap();
 
         assert!(app.pending_l2_send_intent(&anchored_lid).is_ok());
-        assert!(app.pending_l2_send_intent(&offline_lid).is_err());
+        match app.pending_l2_send_intent(&offline_lid) {
+            Err(Error::Validation(crate::error::ValidationError::SecurityViolation(ref msg)))
+                if msg == "pending intent missing" => {}
+            other => panic!(
+                "Expected SecurityViolation(\"pending intent missing\"), got: {:?}",
+                other
+            ),
+        }
         assert_eq!(app.unresolved_l2_send_intents().unwrap().len(), 1);
     }
 
-    #[test]
-    fn partial_guarantor_claim_stages_durable_intent_and_quarantines_on_hop0_conflict() {
-        let dir = tempdir().unwrap();
-        let (mut app, keys, manifest, standards) = intent_fixture(dir.path());
-        let toml_str = standards.values().next().unwrap().clone();
+    fn setup_guarantor_signed_anchored_voucher_for_bob(
+        app: &mut AppService,
+        keys: &[SigningKey; 3],
+        manifest: &AnchorManifest,
+        standards: &HashMap<String, String>,
+    ) -> (tempfile::TempDir, tempfile::TempDir, AppService, String, String) {
         let anchor_id = manifest.rev1_anchor_id().unwrap();
 
         let dir_g = tempdir().unwrap();
@@ -993,7 +1001,7 @@ mod tests {
             )
             .unwrap();
         let updated_alice_lid = app
-            .process_and_attach_signature(&sig_bytes, &standards, None, Some("pw"))
+            .process_and_attach_signature(&sig_bytes, standards, None, Some("pw"))
             .unwrap();
 
         // Alice transfers full 100.00 voucher to Bob using DurableIntent so we get causal proofs + entries [0, 1]
@@ -1011,7 +1019,7 @@ mod tests {
                     wot_sync_json: None,
                     contact_card_json: None,
                 },
-                &standards,
+                standards,
                 None,
                 Some("pw"),
                 0,
@@ -1081,13 +1089,23 @@ mod tests {
         let recv = app_bob
             .receive_bundle(
                 &transfer_res.bundle_bytes,
-                &standards,
+                standards,
                 None,
                 Some("pw"),
                 false,
             )
             .unwrap();
         let bob_local_id = recv.involved_vouchers[0].clone();
+        (dir_g, dir_bob, app_bob, bob_local_id, g1_uid)
+    }
+
+    #[test]
+    fn partial_guarantor_claim_stages_durable_intent_and_quarantines_on_hop0_conflict() {
+        let dir = tempdir().unwrap();
+        let (mut app, keys, manifest, standards) = intent_fixture(dir.path());
+        let toml_str = standards.values().next().unwrap().clone();
+        let (_dir_g, _dir_bob, mut app_bob, bob_local_id, g1_uid) =
+            setup_guarantor_signed_anchored_voucher_for_bob(&mut app, &keys, &manifest, &standards);
 
         // Execute partial guarantor claim (40.00 of 100.00) with DurableIntent
         let (_claim_res, claim_intent_opt) = app_bob
@@ -1134,7 +1152,14 @@ mod tests {
                 0,
             )
             .unwrap_err();
-        assert!(blocked_err.to_string().contains("blocked"), "{blocked_err}");
+        assert!(
+            matches!(
+                blocked_err,
+                Error::Validation(crate::error::ValidationError::SecurityViolation(ref msg))
+                    if msg == "Split change voucher is blocked by unresolved or conflicted parent intent"
+            ),
+            "Expected exact blocked split-change SecurityViolation, got: {blocked_err:?}"
+        );
 
         // Server reports ConflictSeen on HOP 0 (split entry, entries[0].slot)!
         let split_entry = &claim_intent.entries[0];

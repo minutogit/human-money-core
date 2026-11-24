@@ -82,8 +82,9 @@ fn setup_standard(
     VoucherStandardDefinition,
     HashMap<String, VoucherStandardDefinition>,
 ) {
-    let mut standard_def = FREETALER_STANDARD.0.clone();
-    standard_def.immutable.features.privacy_mode = mode;
+    let (standard_def, _) = test_utils::create_custom_standard(&FREETALER_STANDARD.0, |s| {
+        s.immutable.features.privacy_mode = mode;
+    });
     let mut standards_map = HashMap::new();
     standards_map.insert(
         standard_def.immutable.identity.uuid.clone(),
@@ -139,7 +140,6 @@ fn is_invisible_format_char(c: char) -> bool {
 // =============================================================================
 #[test]
 fn wh4_06_701_received_notes_must_be_sanitized_and_bounded_in_bundle_history() {
-    human_money_core::set_signature_bypass(true);
     let (standard_def, standards_map) = setup_standard(PrivacyMode::Flexible);
 
     let charlie = &ACTORS.charlie.identity;
@@ -250,6 +250,12 @@ fn wh4_06_701_received_notes_must_be_sanitized_and_bounded_in_bundle_history() {
         !has_forbidden_chars,
         "AUDIT-W4-PRIV-701 VIOLATION: stored bundle notes contain control/\
          invisible/bidi-manipulating characters straight from the wire."
+    );
+    let expected_sanitized = "A".repeat(MAX_RECEIVED_NOTES_CHARS_SOLL);
+    assert_eq!(
+        stored_header.notes.as_deref(),
+        Some(expected_sanitized.as_str()),
+        "AUDIT-W4-PRIV-701: expected control/invisible prefix stripped and filler bounded to exact limit"
     );
 
     // -------------------------------------------------------------------
