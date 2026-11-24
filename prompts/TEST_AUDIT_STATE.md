@@ -1,24 +1,19 @@
 # Test Audit State
 
 - **Repository:** `/home/basti/Coding/humoco/human-money-core`
-- **Updated at HEAD:** `10ba2dd`
+- **Updated at HEAD:** `f567125`
 - **Total Test Files:** 173 | **Total Test Functions:** 1125
 
 | Test File | Prio | Tests | Scan (C/H/M) | Status | Verified SHA | Proof / Notes |
 |---|---|---:|---|---|---|---|
-| `src/app_service/l2_intents.rs` | P1 | 4 | 0/1/1 | ⚪ Pending | — | — |
-| `tests/core_logic/security/privacy_mode_compliance.rs` | P1 | 3 | 0/1/2 | ⚪ Pending | — | — |
 | `tests/core_logic/wot_conformance.rs` | P1 | 2 | 0/1/3 | ⚪ Pending | — | — |
 | `tests/e2e_a9_sync_locks.rs` | P1 | 9 | 0/1/6 | ⚪ Pending | — | — |
 | `tests/mutation_hardening_traps_and_conflicts.rs` | P1 | 15 | 0/1/0 | ⚪ Pending | — | — |
-| `tests/security_audit_wave4_crypto.rs` | P1 | 2 | 0/1/0 | ⚪ Pending | — | — |
-| `tests/security_audit_wave4_integrity.rs` | P1 | 3 | 0/1/1 | ⚪ Pending | — | — |
-| `tests/security_audit_wave4_privacy.rs` | P1 | 1 | 0/1/0 | ⚪ Pending | — | — |
-| `tests/validation/validity_rounding.rs` | P1 | 3 | 0/1/0 | ⚪ Pending | — | — |
 | `tests/wallet_api/conflict_management.rs` | P1 | 6 | 0/1/1 | ⚪ Pending | — | — |
 | `src/app_service/backup_ops.rs` | P1 | 9 | 0/0/0 | 🟢 Verified | `8dcd098` | Batch 2: replaced 6 bare is_err (incl. proptest) with exact StorageError matches, 0/0/0 scan, 5/8 viable caught (open_with_key) |
 | `src/app_service/checkout.rs` | P1 | 6 | 0/0/0 | 🟢 Verified | `10ba2dd` | Batch 14: exact SecurityViolation, VoucherNotActive(Quarantined) & StorageError(InvalidDataBlockName/NotFound) checks, extracted shared fork helper, 0/0/0 scan, mutants: 2/6 caught (4 unviable) in app_service::checkout::replay_checkout_purchase |
 | `src/app_service/conflicts.rs` | P1 | 3 | 0/0/0 | ⚪ Pending | — | — |
+| `src/app_service/l2_intents.rs` | P1 | 4 | 0/0/0 | 🟢 Verified | `f567125` | Batch 15: exact SecurityViolation assertions (pending intent missing & blocked split change) + extracted setup helper, 0/0/0 scan, mutants: 1/3 caught (2 unviable) in app_service::l2_intents |
 | `src/models/seal.rs` | P1 | 11 | 0/0/0 | 🟢 Verified | `b7a8505` | mutants 31/43 viable caught (WalletSeal), 0 C/H/M |
 | `src/models/secure_container.rs` | P1 | 4 | 0/0/0 | 🟢 Verified | `8dcd098` | Batch 2: deleted 0-assertion Drop test, added baseline, 0/0/0 scan, 6/12 viable caught (SecureContainer::seal) |
 | `src/models/storage_integrity.rs` | P1 | 1 | 0/0/0 | ⚪ Pending | — | — |
@@ -46,6 +41,7 @@
 | `tests/core_logic/security/identity_trap_audit.rs` | P1 | 8 | 0/0/0 | 🟢 Verified | `b7a8505` | mutants 44/53 viable caught (SST trap/witness/extract), 0 C/H/M |
 | `tests/core_logic/security/mod.rs` | P1 | 0 | 0/0/0 | ⚪ Pending | — | — |
 | `tests/core_logic/security/privacy_evasion.rs` | P1 | 8 | 0/0/0 | 🟢 Verified | `2a8d99a` | Batch 9: removed all 7 set_signature_bypass(true) calls via signed create_custom_standard & resign_transaction_ext, rescued wrong-gate key-reuse & mixed-mode placebos with baselines and exact ValidationError/Crypto checks, 0/0/0 scan, 12/14 caught (validate_privacy_mode) |
+| `tests/core_logic/security/privacy_mode_compliance.rs` | P1 | 3 | 0/0/0 | 🟢 Verified | `f567125` | Batch 15: cryptographic sender_identity_signature verification helper + exact WalletError::InvariantViolation check + stealth None check, 0/0/0 scan, mutants: 3/3 caught in models::voucher::create_transaction_internal |
 | `tests/core_logic/security/root_account.rs` | P1 | 10 | 0/0/0 | ⚪ Pending | — | — |
 | `tests/core_logic/security/standard_validation.rs` | P1 | 5 | 0/0/0 | ⚪ Pending | — | — |
 | `tests/core_logic/security/state_and_collaboration.rs` | P1 | 3 | 0/0/0 | ⚪ Pending | — | — |
@@ -82,6 +78,9 @@
 | `tests/security_audit_v051_conflicts_and_sai.rs` | P1 | 12 | 0/0/0 | 🟢 Verified | `0eb6866` | Batch 10: eliminated all 4 set_signature_bypass calls & wall-clock sleep via RAII MockTimeGuard & signed flows, rescued 3 dead placebos (Archived loser/winner, MAX_PROOFS=1000 tiered eviction, MAX_FOREIGN_BUCKET_CAP=150 cap), 0/0/0 scan, 6/6 caught (insert_proof_entry_with_cap) |
 | `tests/security_audit_v051_storage_and_cli.rs` | P1 | 7 | 0/0/0 | 🟢 Verified | `8dcd098` | Batch 2: fixed rollback tamper test (InvalidFormat + StateRollbackDetected), lock baseline, 0/0/0 scan, 2/2 caught (verify_state_matches_seal) |
 | `tests/security_audit_wave4_cel.rs` | P1 | 8 | 0/0/0 | 🟢 Verified | `66493f0` | Batch 8: replaced 8 bare is_err + helper/negation checks with exact InvalidSignature/StandardHashMismatch/IssuerPinViolation/ValidityDurationTooLong/StringIndexUndefined matches, 0/0/0 scan, 4/4 caught (verify_standard_identity) |
+| `tests/security_audit_wave4_crypto.rs` | P1 | 2 | 0/0/0 | 🟢 Verified | `f567125` | Batch 15: exact Crypto(\"Password cannot be empty\") and NotAnIntendedRecipient assertions (no bare is_err/string check), 0/0/0 scan, mutants: 4/5 caught in models::secure_container |
+| `tests/security_audit_wave4_integrity.rs` | P1 | 3 | 0/0/0 | 🟢 Verified | `f567125` | Batch 15: exact BusinessRuleViolated & InvalidTimeOrder field checks, strict forensics conjunction (NotFound + exact incomplete vec) + extracted helper & positive control, 0/0/0 scan, mutants: 4/5 caught in voucher_validation::chain |
+| `tests/security_audit_wave4_privacy.rs` | P1 | 1 | 0/0/0 | 🟢 Verified | `f567125` | Batch 15: removed set_signature_bypass(true) via signed create_custom_standard + exact sanitized notes assertion, 0/0/0 scan, mutants: 8/8 caught in wallet::transactions |
 | `tests/security_audit_wave4_storage.rs` | P1 | 4 | 0/0/0 | ⚪ Pending | — | — |
 | `tests/security_audit_wave4_traps.rs` | P1 | 3 | 0/0/0 | 🟢 Verified | `10ba2dd` | Batch 14: strict MissingLayer2Signature, TrustStatus::Clean, init-fingerprint baseline + conjunction & exact bucket cap equality, 0/0/0 scan, mutants: 6/6 caught in conflict_manager::import_foreign_fingerprints* |
 | `tests/security_audit_wave4_wildcard.rs` | P1 | 7 | 0/0/0 | 🟢 Verified | `10ba2dd` | Batch 14: strict InvalidTimeOrder, VoucherNotActive(Endorsed), StorageError(Io/NotFound) & IntegrityReport::Valid asserts + explicit signature error check, 0/0/0 scan, mutants: 1/6 caught in transactions::ingress::classify_detached_signature_status |
@@ -97,6 +96,7 @@
 | `tests/validation/signature_reuse.rs` | P1 | 3 | 0/0/0 | 🟢 Verified | `a9a5e92` | Batch 13: rescued wrong-gate placebo in test_prevent_signature_reuse_in_init (re-signed creator sig so stolen guarantor g1 InvalidSignatureId is reached), exact DuplicateIdentityDetected checks + baselines, 0/0/0 scan, 3/3 caught (verify_signatures) |
 | `tests/validation/standard_definition.rs` | P1 | 26 | 0/0/0 | 🟢 Verified | `402c578` | Batch 7: added silent-noop .replace guard & Toml unknown-variant check in test_invalid_enum_parsing, replaced 10 bare is_err with exact KeyOrId/ValidationError/InvalidValidityDuration, 0/0/0 scan, 3/3 caught (get_localized_text) |
 | `tests/validation/unit_service.rs` | P1 | 3 | 0/0/0 | ⚪ Pending | — | — |
+| `tests/validation/validity_rounding.rs` | P1 | 3 | 0/0/0 | 🟢 Verified | `f567125` | Batch 15: exact microsecond rounded valid_until equality checks + unmutated positive baseline & removed redundant is_err, 0/0/0 scan, mutants: 4/7 caught in voucher_validation::identity::verify_validity_duration |
 | `tests/validation/voucher_naming.rs` | P1 | 2 | 0/0/0 | ⚪ Pending | — | — |
 | `tests/wallet_api/conflict_detection.rs` | P1 | 18 | 0/0/1 | ⚪ Pending | — | — |
 | `tests/wallet_api/signature_workflows.rs` | P1 | 20 | 0/0/0 | 🟢 Verified | `992d107` | Batch 5: removed all 20 set_signature_bypass calls, extracted guarantor helper (<160L), removed dbg!/dead code, added tampered baseline, 0/0/0 scan, 9/9 caught (remove_signature) |
