@@ -5,6 +5,7 @@
 
 use curve25519_dalek::constants::ED25519_BASEPOINT_POINT;
 use curve25519_dalek::scalar::Scalar;
+use human_money_core::error::{ValidationError, VoucherCoreError};
 use human_money_core::models::conflict::TransactionFingerprint;
 use human_money_core::models::voucher::TrapData;
 use human_money_core::services::crypto::{
@@ -106,9 +107,14 @@ fn poc_fresh_nonce_per_fork_evades_identity_extraction() {
     verify_sst_witness(&wit_a, &trap_a, &did, &ds_tag, &eph, &t_a, "").unwrap();
 
     // Recipient B REJECTS payment under Fix 1!
+    let res_b = verify_sst_witness(&wit_b, &trap_b, &did, &ds_tag, &eph, &t_b, "");
     assert!(
-        verify_sst_witness(&wit_b, &trap_b, &did, &ds_tag, &eph, &t_b, "").is_err(),
-        "Fix 1 enforced: recipient must reject forged/fresh-nonce trap line!"
+        matches!(
+            res_b,
+            Err(VoucherCoreError::Crypto(ref msg))
+                if msg.contains("non-deterministic signature masks")
+        ),
+        "Fix 1 enforced: recipient must reject forged/fresh-nonce trap masks, got: {res_b:?}"
     );
 
     // If both forks are generated honestly under the attacker's key:
@@ -183,18 +189,24 @@ fn poc_retained_recipient_seed_cross_identity_fork_evades_extraction() {
     // Alice attempts to sign using h_blind as the secret scalar:
     let forged_sig_h =
         human_money_core::services::crypto::sign_ed25519_scalar(&h_blind, &p_eph, message);
+    let err_h = bob_vk
+        .verify_strict(message, &forged_sig_h)
+        .expect_err("Fix 2: Alice cannot forge Bob's stealth signature using only the blinding scalar");
     assert!(
-        bob_vk.verify_strict(message, &forged_sig_h).is_err(),
-        "Fix 2: Alice cannot forge Bob's stealth signature using only the blinding scalar"
+        err_h.to_string().contains("Verification equation was not satisfied"),
+        "Expected strict Ed25519 verification failure for blinding-scalar forgery, got: {err_h}"
     );
 
     // Alice also cannot sign using her own secret key scalar:
     let alice_scalar = get_secret_scalar(&alice);
     let forged_sig_alice =
         human_money_core::services::crypto::sign_ed25519_scalar(&alice_scalar, &p_eph, message);
+    let err_alice = bob_vk
+        .verify_strict(message, &forged_sig_alice)
+        .expect_err("Fix 2: Alice cannot forge Bob's stealth signature using Alice's own identity scalar");
     assert!(
-        bob_vk.verify_strict(message, &forged_sig_alice).is_err(),
-        "Fix 2: Alice cannot forge Bob's stealth signature using Alice's own identity scalar"
+        err_alice.to_string().contains("Verification equation was not satisfied"),
+        "Expected strict Ed25519 verification failure for Alice-scalar forgery, got: {err_alice}"
     );
 }
 
@@ -278,10 +290,15 @@ fn poc_genesis_resignature_creates_two_uncolliding_copies() {
     // SECURITY (FIX 3): The creator signature in signatures[0] binds the complete
     // canonical hash of the genesis transaction. Modifying sender_identity_signature
     // alters init_tx_hash, invalidating signatures[0]. Copy B is rejected fail-closed.
+    let expected_creator_sig_id = base_b.signatures[0].signature_id.clone();
     let val_err = validate_voucher_against_standard(&base_b, &standard);
     assert!(
-        val_err.is_err(),
-        "Copy B with re-randomized genesis signature must fail standard validation"
+        matches!(
+            val_err,
+            Err(VoucherCoreError::Validation(ValidationError::InvalidSignatureId(ref id)))
+                if id == &expected_creator_sig_id
+        ),
+        "Copy B with re-randomized genesis signature must fail creator signature binding (InvalidSignatureId), got: {val_err:?}"
     );
 
     // Legitimate double-spend of base_a: spends from the authentic voucher must collide on ds_tag.
@@ -356,8 +373,12 @@ fn poc_extract_sst_identity_missing_ephemeral_pub_equality_guard() {
     // extract_sst_identity now rejects two fingerprints with DIFFERENT sender_ephemeral_pub:
     let res = extract_sst_identity(&ds_tag, &eph_a, &fp_a, &fp_b);
     assert!(
-        res.is_err(),
-        "extract_sst_identity must enforce sender_ephemeral_pub equality against eph_pub"
+        matches!(
+            res,
+            Err(VoucherCoreError::Crypto(ref msg))
+                if msg.contains("sender_ephemeral_pub mismatch")
+        ),
+        "extract_sst_identity must enforce sender_ephemeral_pub equality against eph_pub, got: {res:?}"
     );
 }
 
@@ -384,18 +405,12 @@ fn poc_mixed_local_and_gossip_proof_omits_trap_data_and_fails_import() {
     let mut fp_a = fp(&t_a, &trap_a);
     fp_a.sender_ephemeral_pub = eph_str.clone();
     let mut fp_b = fp(&t_b, &trap_b);
-    fp_b.sender_ephemeral_pub = eph_str.clone();
+    fp_b.sender_ephemeral_pub = eph_str;
     let extracted_id = extract_sst_identity(&ds_tag, &eph, &fp_a, &fp_b).unwrap();
     let real_id = ed25519_pk_to_curve_point(&offender.verifying_key()).unwrap();
     assert_eq!(extracted_id, real_id);
 
-    // Local transaction A (full) + synthetic soft_placeholder B as built in ingress.rs:
-    let _tx_a = Transaction {
-        t_id: t_a,
-        sender_ephemeral_pub: Some(eph_str),
-        trap_data: Some(trap_a),
-        ..Default::default()
-    };
+    // Synthetic soft_placeholder B as built in ingress.rs from a gossip fingerprint:
     let synthetic_tx_b = Transaction {
         t_id: t_b,
         t_type: "soft_placeholder".to_string(),

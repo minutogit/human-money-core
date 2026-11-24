@@ -219,12 +219,17 @@ fn s06_f4_wallet_lock_guard_creates_dir_and_rejects_symlink_or_oversized_lock() 
     let alias = dir.path().join(".").join("new_wallet_dir");
     let storage_a = FileStorage::new(&missing);
     let storage_b = FileStorage::new(&alias);
-    let _guard_a = WalletLockGuard::new(&storage_a).unwrap();
+    let guard_a = WalletLockGuard::new(&storage_a).unwrap();
+    let err_alias = WalletLockGuard::new(&storage_b);
     assert!(
-        WalletLockGuard::new(&storage_b).is_err(),
-        "aliased path on initially missing directory must resolve to the same canonical PROCESS_LOCK_TABLE key"
+        matches!(
+            err_alias,
+            Err(StorageError::LockFailed(ref msg)) if msg.contains("already in use")
+        ),
+        "aliased path on initially missing directory must resolve to the same canonical PROCESS_LOCK_TABLE key, got: {:?}",
+        err_alias.err()
     );
-    drop(_guard_a);
+    drop(guard_a);
 
     // 2. Unparseable lock content treated as stale cleanly
     fs::write(storage_a.get_lock_file_path(), b"not-a-pid").unwrap();
@@ -236,11 +241,17 @@ fn s06_f4_wallet_lock_guard_creates_dir_and_rejects_symlink_or_oversized_lock() 
 
     // 4. Oversized lock file (> 64 B) rejected fail-closed
     fs::write(storage_a.get_lock_file_path(), vec![b'1'; 65]).unwrap();
+    let err_oversized = WalletLockGuard::new(&storage_a);
     assert!(
-        WalletLockGuard::new(&storage_a).is_err(),
-        "oversized lock file must be rejected"
+        matches!(
+            err_oversized,
+            Err(StorageError::InvalidFormat(ref msg)) if msg.contains("exceeds maximum size")
+        ),
+        "oversized lock file must be rejected with InvalidFormat, got: {:?}",
+        err_oversized.err()
     );
-    let _ = fs::remove_file(storage_a.get_lock_file_path());
+    fs::remove_file(storage_a.get_lock_file_path())
+        .expect("cleanup must remove oversized lock fixture");
 
     // 5. Symlinked .wallet.lock rejected fail-closed on Unix
     #[cfg(unix)]
@@ -248,11 +259,18 @@ fn s06_f4_wallet_lock_guard_creates_dir_and_rejects_symlink_or_oversized_lock() 
         let target = dir.path().join("decoy.txt");
         fs::write(&target, b"1").unwrap();
         symlink(&target, storage_a.get_lock_file_path()).unwrap();
+        let err_symlink = WalletLockGuard::new(&storage_a);
         assert!(
-            WalletLockGuard::new(&storage_a).is_err(),
-            "symlinked lock file must be rejected fail-closed"
+            matches!(
+                err_symlink,
+                Err(StorageError::IntegrityViolation(ref msg))
+                    if msg.contains("non-regular lock file or symlink")
+            ),
+            "symlinked lock file must be rejected fail-closed with IntegrityViolation, got: {:?}",
+            err_symlink.err()
         );
-        let _ = fs::remove_file(storage_a.get_lock_file_path());
+        fs::remove_file(storage_a.get_lock_file_path())
+            .expect("cleanup must remove symlink lock fixture");
     }
 }
 
@@ -288,7 +306,14 @@ fn s06_f6_storage_and_archive_reject_symlinks_oversized_and_bad_block_names() {
     let gen_path = storage.user_storage_path.join(".wallet.generation");
     let orig_gen = fs::read(&gen_path).unwrap();
     fs::write(&gen_path, vec![b'1'; 65]).unwrap();
-    assert!(storage.read_generation().is_err());
+    let gen_err = storage.read_generation();
+    assert!(
+        matches!(
+            gen_err,
+            Err(StorageError::InvalidFormat(ref msg)) if msg.contains("exceeds maximum size limit")
+        ),
+        "oversized .wallet.generation must be rejected with InvalidFormat, got: {gen_err:?}"
+    );
     fs::write(&gen_path, &orig_gen).unwrap();
 
     // 4. Oversized .secondary_auth.json (> 64 KiB) rejected
@@ -298,7 +323,8 @@ fn s06_f6_storage_and_archive_reject_symlinks_oversized_and_bad_block_names() {
         !storage.has_secondary_slot(),
         "oversized .secondary_auth.json must fail to load"
     );
-    let _ = fs::remove_file(&sec_path);
+    fs::remove_file(&sec_path)
+        .expect("cleanup must remove oversized .secondary_auth.json fixture");
 
     // 5. Unix permissions (0o600 / 0o700) and symlink rejection
     #[cfg(unix)]
@@ -400,7 +426,16 @@ fn s06_f7_auth_before_optional_read_empty_secret_rejection_and_reset_password_or
         "active_gossip.enc",
         "seal.enc",
     ] {
-        let _ = fs::remove_file(storage.user_storage_path.join(opt_file));
+        let opt_path = storage.user_storage_path.join(opt_file);
+        match fs::remove_file(&opt_path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => panic!("unexpected cleanup error for {opt_file}: {e}"),
+        }
+        assert!(
+            !opt_path.exists(),
+            "precondition: {opt_file} must not exist"
+        );
     }
 
     assert!(matches!(
@@ -457,9 +492,13 @@ fn s06_q1_per_file_hkdf_subkeys_reject_cross_file_ciphertext_swaps() {
     //    must fail closed on AEAD decryption rather than deserializing an empty ProofStore!
     let vouchers_bytes = fs::read(storage.user_storage_path.join("vouchers.enc")).unwrap();
     fs::write(storage.user_storage_path.join("proofs.enc"), vouchers_bytes).unwrap();
+    let proofs_err = storage.load_proofs(&auth);
     assert!(
-        storage.load_proofs(&auth).is_err(),
-        "copying vouchers.enc over proofs.enc must fail per-file subkey decryption"
+        matches!(
+            proofs_err,
+            Err(StorageError::InvalidFormat(ref msg)) if msg.contains("Failed to decrypt proofs.enc")
+        ),
+        "copying vouchers.enc over proofs.enc must fail per-file subkey decryption, got: {proofs_err:?}"
     );
 
     // 2. Local sidecar swap (`.local_alpha.enc` copied over `.local_beta.enc`) must also fail.
@@ -475,8 +514,9 @@ fn s06_q1_per_file_hkdf_subkeys_reject_cross_file_ciphertext_swaps() {
         alpha_bytes,
     )
     .unwrap();
+    let sidecar_err = storage.load_local_sidecar_data(&auth, "beta");
     assert!(
-        storage.load_local_sidecar_data(&auth, "beta").is_err(),
-        "swapping local sidecar ciphertexts must fail per-file subkey decryption"
+        matches!(sidecar_err, Err(StorageError::AuthenticationFailed)),
+        "swapping local sidecar ciphertexts must fail per-file subkey decryption with AuthenticationFailed, got: {sidecar_err:?}"
     );
 }

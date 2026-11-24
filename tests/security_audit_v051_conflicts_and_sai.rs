@@ -66,16 +66,17 @@ use human_money_core::models::conflict::{
     ConflictRole, ProofOfDoubleSpend, ProofStoreEntry, TransactionFingerprint, TrustStatus,
 };
 use human_money_core::models::profile::TransactionBundleHeader;
-use human_money_core::models::voucher::{Transaction, ValueDefinition, Voucher};
+use human_money_core::models::voucher::{Transaction, TrapData, ValueDefinition, Voucher};
 use human_money_core::models::voucher_standard_definition::{
     PrivacyMode, VoucherStandardDefinition,
 };
 use human_money_core::services::conflict_manager::{
     self, create_and_sign_resolution_endorsement, derive_proof_id,
 };
-use human_money_core::services::crypto::{self, create_user_id, get_hash, sign_ed25519};
+use human_money_core::services::crypto::{self, create_user_id, sign_ed25519};
+use human_money_core::services::l2_gateway;
 use human_money_core::services::trap_manager::generate_sst_trap;
-use human_money_core::services::utils::to_canonical_json;
+use human_money_core::services::utils::{self, to_canonical_json};
 use human_money_core::test_utils::{
     self, ACTORS, FREETALER_STANDARD, setup_in_memory_wallet, sign_proof_fingerprints,
 };
@@ -139,14 +140,34 @@ fn create_test_voucher(identity: &UserIdentity) -> Voucher {
     .expect("Voucher creation failed")
 }
 
+struct MockTimeGuard;
+
+impl MockTimeGuard {
+    fn set(rfc3339: &str) -> Self {
+        human_money_core::utils::set_mock_time(Some(rfc3339.to_string()));
+        Self
+    }
+
+    fn advance(&self, rfc3339: &str) {
+        human_money_core::utils::set_mock_time(Some(rfc3339.to_string()));
+    }
+}
+
+impl Drop for MockTimeGuard {
+    fn drop(&mut self) {
+        human_money_core::utils::set_mock_time(None);
+    }
+}
+
 fn setup_public_standard() -> (
     VoucherStandardDefinition,
     String,
     HashMap<String, VoucherStandardDefinition>,
 ) {
-    let mut standard_def = FREETALER_STANDARD.0.clone();
-    standard_def.immutable.features.privacy_mode = PrivacyMode::Public;
-    let standard_hash = get_hash(to_canonical_json(&standard_def.immutable).unwrap());
+    let (standard_def, standard_hash) =
+        test_utils::create_custom_standard(&FREETALER_STANDARD.0, |s| {
+            s.immutable.features.privacy_mode = PrivacyMode::Public;
+        });
 
     let mut standards_map = HashMap::new();
     standards_map.insert(
@@ -226,7 +247,6 @@ fn test_v051_01_check_reputation_detects_offender_via_prefixed_sai_alias() {
 
 #[test]
 fn test_v051_01_spendable_balance_matches_prefixed_sai_and_bare_did() {
-    human_money_core::set_signature_bypass(true);
     let (standard_def, _standard_hash, standards_map) = setup_public_standard();
 
     let mut alice_wallet = test_utils::setup_in_memory_wallet(&ACTORS.alice.identity);
@@ -320,8 +340,6 @@ fn test_v051_01_spendable_balance_matches_prefixed_sai_and_bare_did() {
         Decimal::ZERO,
         "SAI sub-accounts remain isolated for spendable balances while sharing person-level reputation"
     );
-
-    human_money_core::set_signature_bypass(false);
 }
 
 // =============================================================================
@@ -506,129 +524,308 @@ fn test_v051_02_legitimate_victim_endorsement_requires_local_override_for_resolv
 // [VULNERABILITY 3] AUDIT-01-V051-03: import_proof Monotonic Status & Predecessor Floor
 // =============================================================================
 
+fn create_public_base_and_holder(
+    owner: &UserIdentity,
+    standard: &VoucherStandardDefinition,
+    standard_hash: &str,
+) -> (Voucher, crypto::EphemeralKey) {
+    let base = Voucher::create_with_key(
+        NewVoucherData {
+            creator_profile: human_money_core::models::profile::PublicProfile {
+                id: Some(owner.user_id.clone()),
+                ..Default::default()
+            },
+            nominal_value: ValueDefinition {
+                amount: "100.00".to_string(),
+                ..Default::default()
+            },
+            validity_duration: Some("P4Y".to_string()),
+            ..Default::default()
+        },
+        standard,
+        standard_hash,
+        &owner.signing_key,
+    )
+    .expect("base voucher creation failed");
+    let holder = test_utils::derive_holder_key(&base, &owner.signing_key);
+    (base, holder)
+}
+
+fn resign_spend_timestamp(
+    branch: &mut Voucher,
+    owner: &UserIdentity,
+    holder: &crypto::EphemeralKey,
+    new_t_time: &str,
+) -> (Transaction, TransactionFingerprint) {
+    let vid = l2_gateway::extract_layer2_voucher_id(branch).unwrap();
+    let mut tx = branch.transactions.last().unwrap().clone();
+    tx.t_time = new_t_time.to_string();
+
+    let mut tx_for_tid = tx.clone();
+    tx_for_tid.t_id.clear();
+    tx_for_tid.layer2_signature = None;
+    tx_for_tid.sender_identity_signature = None;
+    tx_for_tid.trap_data = None;
+    tx_for_tid.privacy_guard = None;
+    tx.t_id = crypto::get_hash(to_canonical_json(&tx_for_tid).unwrap());
+
+    let t_id_raw = crypto::decode_bs58_fixed::<32>(&tx.t_id, "t_id").unwrap();
+    tx.sender_identity_signature = Some(
+        bs58::encode(sign_ed25519(&owner.signing_key, &t_id_raw).to_bytes()).into_string(),
+    );
+
+    let eph_str = tx.sender_ephemeral_pub.clone().unwrap();
+    let eph_bytes = crypto::decode_bs58_fixed::<32>(&eph_str, "sender_ephemeral_pub").unwrap();
+    let trap = tx.trap_data.as_ref().unwrap();
+    let enc_ts = conflict_manager::encrypt_transaction_timestamp(&tx).unwrap();
+    let created_at_ms = utils::parse_timestamp_ms(&tx.t_time).unwrap();
+    let guard = l2_gateway::privacy_guard_commitment(tx.privacy_guard.as_deref());
+    let l2_hash = l2_gateway::calculate_l2_payload_hash_raw(
+        &vid,
+        &trap.ds_tag,
+        &t_id_raw,
+        &eph_bytes,
+        &trap.trap_r,
+        &trap.trap_s,
+        enc_ts,
+        created_at_ms,
+        None,
+        &guard,
+    );
+    tx.layer2_signature = Some(bs58::encode(holder.sign(&l2_hash).to_bytes()).into_string());
+
+    branch.transactions.pop();
+    branch.transactions.push(tx.clone());
+    let fp = conflict_manager::create_fingerprint_for_transaction(&tx, branch).unwrap();
+    (tx, fp)
+}
+
 #[test]
 fn test_v051_03_import_proof_never_resurrects_quarantined_or_archived_voucher() {
-    human_money_core::set_signature_bypass(true);
+    let clock = MockTimeGuard::set("2026-01-01T00:00:00Z");
 
     let alice = &ACTORS.alice;
     let mut wallet = setup_in_memory_wallet(alice);
 
-    let mut voucher = create_test_voucher(&alice.identity);
+    let (standard_def, standard_hash, _) = setup_public_standard();
+    let (base, holder) = create_public_base_and_holder(alice, &standard_def, &standard_hash);
 
-    let fork_prev = bs58::encode([88u8; 32]).into_string();
-    let eph_pub = bs58::encode([77u8; 32]).into_string();
+    clock.advance("2026-06-01T10:00:00Z");
+    let branch_early = Transaction::create(
+        &base,
+        &standard_def,
+        &alice.user_id,
+        &alice.identity.signing_key,
+        holder.clone(),
+        &ACTORS.bob.user_id,
+        "100.00",
+        Some(false),
+    )
+    .expect("early spend creation failed")
+    .0;
 
-    let mut tx_early = Transaction::default();
-    tx_early.t_id = bs58::encode([1u8; 32]).into_string();
-    tx_early.t_time = "2026-06-01T10:00:00Z".to_string();
-    tx_early.prev_hash = fork_prev.clone();
-    tx_early.sender_ephemeral_pub = Some(eph_pub.clone());
+    clock.advance("2026-06-01T11:00:00Z");
+    let branch_late = Transaction::create(
+        &base,
+        &standard_def,
+        &alice.user_id,
+        &alice.identity.signing_key,
+        holder,
+        &ACTORS.charlie.user_id,
+        "100.00",
+        Some(false),
+    )
+    .expect("late spend creation failed")
+    .0;
+    drop(clock);
 
-    let mut tx_late = Transaction::default();
-    tx_late.t_id = bs58::encode([2u8; 32]).into_string();
-    tx_late.t_time = "2026-06-01T11:00:00Z".to_string();
-    tx_late.prev_hash = fork_prev.clone();
-    tx_late.sender_ephemeral_pub = Some(eph_pub);
+    let tx_early = branch_early.transactions.last().unwrap().clone();
+    let tx_late = branch_late.transactions.last().unwrap().clone();
+    let fp_early =
+        conflict_manager::create_fingerprint_for_transaction(&tx_early, &branch_early).unwrap();
+    let fp_late =
+        conflict_manager::create_fingerprint_for_transaction(&tx_late, &branch_late).unwrap();
 
-    voucher.transactions.push(tx_early.clone());
-
-    // Voucher was already quarantined (e.g. by an L2 verdict)
-    let instance_id = "inst_quarantined_1".to_string();
+    // Register Quarantined winner, Archived winner/loser, AND an Active loser control
+    // before calling import_proof once so all transitions run in the same FullyVerified pass.
+    let quarantined_id = "inst_quarantined_1".to_string();
     wallet.add_voucher_instance(
-        instance_id.clone(),
-        voucher.clone(),
+        quarantined_id.clone(),
+        branch_early.clone(),
         VoucherStatus::Quarantined {
             reason: "Prior Layer 2 Conflict Verdict".to_string(),
         },
     );
-
-    // Import proof containing [tx_early, tx_late] where tx_early is the winner (earlier time)
-    let proof = build_test_proof(
-        &ACTORS.hacker.user_id,
-        &fork_prev,
-        vec![tx_early.clone(), tx_late.clone()],
+    let archived_winner_id = "inst_archived_winner".to_string();
+    wallet.add_voucher_instance(
+        archived_winner_id.clone(),
+        branch_early,
+        VoucherStatus::Archived,
     );
+    let archived_loser_id = "inst_archived_loser".to_string();
+    wallet.add_voucher_instance(
+        archived_loser_id.clone(),
+        branch_late.clone(),
+        VoucherStatus::Archived,
+    );
+    let active_loser_id = "inst_active_loser".to_string();
+    wallet.add_voucher_instance(
+        active_loser_id.clone(),
+        branch_late,
+        VoucherStatus::Active,
+    );
+
+    let eph_pub = tx_early.sender_ephemeral_pub.clone().unwrap();
+    let fork_prev = tx_early.prev_hash.clone();
+    let mut proof = build_test_proof(
+        &format!("ephemeral:{eph_pub}"),
+        &fork_prev,
+        vec![tx_early, tx_late],
+    );
+    proof.fingerprints = vec![fp_early, fp_late];
 
     wallet
         .import_proof(proof)
-        .expect("import_proof should succeed");
+        .expect("signed proof import must succeed without bypass");
 
-    let instance = wallet.voucher_store.vouchers.get(&instance_id).unwrap();
-    assert!(
-        matches!(instance.status, VoucherStatus::Quarantined { .. }),
-        "Importing proof MUST NEVER resurrect a Quarantined voucher back to Active! Status was: {:?}",
-        instance.status
-    );
-
-    // Test with Archived status as well
-    let archived_id = "inst_archived_1".to_string();
-    wallet.add_voucher_instance(archived_id.clone(), voucher, VoucherStatus::Archived);
-
-    let proof2 = build_test_proof(&ACTORS.hacker.user_id, &fork_prev, vec![tx_early, tx_late]);
-    let _ = wallet.import_proof(proof2);
-
-    let archived_inst = wallet.voucher_store.vouchers.get(&archived_id).unwrap();
     assert_eq!(
-        archived_inst.status,
-        VoucherStatus::Archived,
-        "Importing proof MUST NOT mutate Archived voucher status"
+        wallet.voucher_store.vouchers.get(&quarantined_id).unwrap().status,
+        VoucherStatus::Quarantined {
+            reason: "Prior Layer 2 Conflict Verdict".to_string(),
+        },
+        "Importing proof MUST NEVER resurrect a Quarantined voucher back to Active!"
     );
-
-    human_money_core::set_signature_bypass(false);
+    assert_eq!(
+        wallet.voucher_store.vouchers.get(&archived_winner_id).unwrap().status,
+        VoucherStatus::Archived,
+        "Importing proof MUST NOT mutate Archived winner voucher status"
+    );
+    assert_eq!(
+        wallet.voucher_store.vouchers.get(&archived_loser_id).unwrap().status,
+        VoucherStatus::Archived,
+        "Importing proof MUST NOT quarantine an Archived loser voucher"
+    );
+    assert_eq!(
+        wallet.voucher_store.vouchers.get(&active_loser_id).unwrap().status,
+        VoucherStatus::Quarantined {
+            reason: "Lost race in imported proof".to_string(),
+        },
+        "Positive baseline: Active losing branch must be quarantined when FullyVerified runs"
+    );
 }
 
 #[test]
 fn test_v051_03_import_proof_disqualifies_epoch_backdated_transaction() {
-    human_money_core::set_signature_bypass(true);
+    let clock = MockTimeGuard::set("2026-01-01T00:00:00Z");
 
     let alice = &ACTORS.alice;
-    let mut wallet = setup_in_memory_wallet(alice);
+    let (standard_def, standard_hash, _) = setup_public_standard();
+    let (base, holder) = create_public_base_and_holder(alice, &standard_def, &standard_hash);
 
-    let mut voucher = create_test_voucher(&alice.identity);
-    voucher.creation_date = "2026-01-01T00:00:00Z".to_string();
-    if !voucher.transactions.is_empty() {
-        voucher.transactions[0].t_time = "2026-01-01T00:00:00Z".to_string();
-    }
+    clock.advance("2026-06-01T11:00:00Z");
+    let branch_valid_earlier = Transaction::create(
+        &base,
+        &standard_def,
+        &alice.user_id,
+        &alice.identity.signing_key,
+        holder.clone(),
+        &ACTORS.charlie.user_id,
+        "100.00",
+        Some(false),
+    )
+    .expect("valid earlier spend creation failed")
+    .0;
 
-    let fork_prev = bs58::encode([89u8; 32]).into_string();
-    let eph_pub = bs58::encode([78u8; 32]).into_string();
+    clock.advance("2026-06-01T12:00:00Z");
+    let branch_honest = Transaction::create(
+        &base,
+        &standard_def,
+        &alice.user_id,
+        &alice.identity.signing_key,
+        holder.clone(),
+        &ACTORS.bob.user_id,
+        "100.00",
+        Some(false),
+    )
+    .expect("honest spend creation failed")
+    .0;
 
-    let mut tx_honest = Transaction::default();
-    tx_honest.t_id = bs58::encode([3u8; 32]).into_string();
-    tx_honest.t_time = "2026-06-01T12:00:00Z".to_string();
-    tx_honest.prev_hash = fork_prev.clone();
-    tx_honest.sender_ephemeral_pub = Some(eph_pub.clone());
+    clock.advance("2026-06-01T13:00:00Z");
+    let mut branch_backdated = Transaction::create(
+        &base,
+        &standard_def,
+        &alice.user_id,
+        &alice.identity.signing_key,
+        holder.clone(),
+        &ACTORS.david.user_id,
+        "100.00",
+        Some(false),
+    )
+    .expect("backdated spend creation failed")
+    .0;
+    drop(clock);
 
-    voucher.transactions.push(tx_honest.clone());
-
-    let instance_id = "inst_active_honest".to_string();
-    wallet.add_voucher_instance(instance_id.clone(), voucher, VoucherStatus::Active);
-
-    // Attacker crafts an epoch-backdated sibling transaction ("1970-01-01")
-    let mut tx_backdated = Transaction::default();
-    tx_backdated.t_id = bs58::encode([4u8; 32]).into_string();
-    tx_backdated.t_time = "1970-01-01T00:00:01Z".to_string();
-    tx_backdated.prev_hash = fork_prev.clone();
-    tx_backdated.sender_ephemeral_pub = Some(eph_pub);
-
-    let proof = build_test_proof(
-        &ACTORS.hacker.user_id,
-        &fork_prev,
-        vec![tx_honest, tx_backdated],
+    let (tx_backdated, fp_backdated) = resign_spend_timestamp(
+        &mut branch_backdated,
+        alice,
+        &holder,
+        "1970-01-01T00:00:01Z",
     );
 
-    wallet
-        .import_proof(proof)
-        .expect("import_proof should succeed");
+    let tx_honest = branch_honest.transactions.last().unwrap().clone();
+    let tx_valid_earlier = branch_valid_earlier.transactions.last().unwrap().clone();
+    let fp_honest =
+        conflict_manager::create_fingerprint_for_transaction(&tx_honest, &branch_honest).unwrap();
+    let fp_valid_earlier = conflict_manager::create_fingerprint_for_transaction(
+        &tx_valid_earlier,
+        &branch_valid_earlier,
+    )
+    .unwrap();
 
-    let instance = wallet.voucher_store.vouchers.get(&instance_id).unwrap();
+    let mut wallet = setup_in_memory_wallet(alice);
+    let instance_id = "inst_active_honest".to_string();
+    wallet.add_voucher_instance(
+        instance_id.clone(),
+        branch_honest.clone(),
+        VoucherStatus::Active,
+    );
+
+    let eph_str = tx_honest.sender_ephemeral_pub.clone().unwrap();
+    let offender = format!("ephemeral:{eph_str}");
+    let fork_prev = tx_honest.prev_hash.clone();
+    let mut backdated_proof = build_test_proof(
+        &offender,
+        &fork_prev,
+        vec![tx_honest.clone(), tx_backdated],
+    );
+    backdated_proof.fingerprints = vec![fp_honest.clone(), fp_backdated];
+
+    wallet
+        .import_proof(backdated_proof)
+        .expect("signed proof import must succeed without bypass");
+
     assert_eq!(
-        instance.status,
+        wallet.voucher_store.vouchers.get(&instance_id).unwrap().status,
         VoucherStatus::Active,
         "Active voucher must NOT be quarantined by an epoch-backdated sibling earlier than the predecessor floor!"
     );
 
-    human_money_core::set_signature_bypass(false);
+    // Positive baseline: a valid earlier sibling >= predecessor floor DOES quarantine the honest branch.
+    let mut control_wallet = setup_in_memory_wallet(alice);
+    control_wallet.add_voucher_instance(instance_id.clone(), branch_honest, VoucherStatus::Active);
+    let mut earlier_proof =
+        build_test_proof(&offender, &fork_prev, vec![tx_honest, tx_valid_earlier]);
+    earlier_proof.fingerprints = vec![fp_honest, fp_valid_earlier];
+    control_wallet
+        .import_proof(earlier_proof)
+        .expect("control proof import must succeed");
+    assert_eq!(
+        control_wallet.voucher_store.vouchers.get(&instance_id).unwrap().status,
+        VoucherStatus::Quarantined {
+            reason: "Lost race in imported proof".to_string(),
+        },
+        "Positive baseline: non-backdated earlier sibling >= predecessor floor must quarantine honest branch"
+    );
 }
 
 // =============================================================================
@@ -652,7 +849,10 @@ fn test_v051_04_proof_store_eviction_protects_known_offender_against_ephemeral_s
     tx_b.prev_hash = fork_legit.clone();
     tx_b.sender_ephemeral_pub = Some(bs58::encode([102u8; 32]).into_string());
 
-    let legit_proof = build_test_proof(&mallory_did, &fork_legit, vec![tx_a, tx_b]);
+    let mut legit_proof = build_test_proof(&mallory_did, &fork_legit, vec![tx_a, tx_b]);
+    // Ensure legit_proof is strictly older than all incoming clamped soft proofs
+    // so tier separation (not timestamp ordering) is what protects it.
+    legit_proof.report_timestamp = (Utc::now() - Duration::hours(1)).to_rfc3339();
     let legit_id = legit_proof.proof_id.clone();
 
     wallet.proof_store.proofs.insert(
@@ -665,33 +865,75 @@ fn test_v051_04_proof_store_eviction_protects_known_offender_against_ephemeral_s
         },
     );
 
-    // Pre-fill the proof store up to MAX_PROOFS (1000) using ephemeral soft proofs
-    // with future timestamps ("9999-12-31T23:59:59Z")
-    for i in 0..1005 {
-        let mut eph_bytes = [0u8; 32];
-        eph_bytes[0..4].copy_from_slice(&(i as u32).to_le_bytes());
-        let eph_str = bs58::encode(eph_bytes).into_string();
-        let fake_eph_offender = format!("ephemeral:{}", eph_str);
+    let eph_key = crypto::derive_owned_ephemeral_key(&ACTORS.hacker.signing_key, &[90u8; 32])
+        .expect("ephemeral key derivation failed");
+    let eph_str = bs58::encode(eph_key.verifying_key().to_bytes()).into_string();
+    let fake_eph_offender = format!("ephemeral:{eph_str}");
 
-        let mut fork_bytes = [0u8; 32];
-        fork_bytes[0..4].copy_from_slice(&(i as u32).to_le_bytes());
-        let fork_i = bs58::encode(fork_bytes).into_string();
+    let make_signed_soft_proof = |tag: &str, report_timestamp: String| {
+        let fork_i = crypto::get_hash(format!("flood_fork_{tag}").as_bytes());
+        let mut txs = vec![
+            Transaction {
+                t_id: crypto::get_hash(format!("flood_tx1_{tag}").as_bytes()),
+                t_type: "gossip_soft_placeholder".to_string(),
+                prev_hash: fork_i.clone(),
+                sender_ephemeral_pub: Some(eph_str.clone()),
+                trap_data: Some(TrapData {
+                    ds_tag: fork_i.clone(),
+                    trap_r: bs58::encode([1u8; 32]).into_string(),
+                    trap_s: bs58::encode([2u8; 32]).into_string(),
+                }),
+                ..Default::default()
+            },
+            Transaction {
+                t_id: crypto::get_hash(format!("flood_tx2_{tag}").as_bytes()),
+                t_type: "gossip_soft_placeholder".to_string(),
+                prev_hash: fork_i.clone(),
+                sender_ephemeral_pub: Some(eph_str.clone()),
+                trap_data: Some(TrapData {
+                    ds_tag: fork_i.clone(),
+                    trap_r: bs58::encode([3u8; 32]).into_string(),
+                    trap_s: bs58::encode([4u8; 32]).into_string(),
+                }),
+                ..Default::default()
+            },
+        ];
+        let fps = sign_proof_fingerprints(&mut txs, &eph_key);
+        let mut soft_proof = build_test_proof(&fake_eph_offender, &fork_i, txs);
+        soft_proof.fingerprints = fps;
+        soft_proof.report_timestamp = report_timestamp;
+        soft_proof
+    };
 
-        let mut tx1 = Transaction::default();
-        tx1.t_id = bs58::encode([104u8; 32]).into_string();
-        tx1.prev_hash = fork_i.clone();
-        tx1.sender_ephemeral_pub = Some(eph_str.clone());
-
-        let mut tx2 = Transaction::default();
-        tx2.t_id = bs58::encode([106u8; 32]).into_string();
-        tx2.prev_hash = fork_i.clone();
-        tx2.sender_ephemeral_pub = Some(eph_str);
-
-        let mut soft_proof = build_test_proof(&fake_eph_offender, &fork_i, vec![tx1, tx2]);
-        soft_proof.report_timestamp = "9999-12-31T23:59:59Z".to_string();
-
-        let _ = wallet.import_proof(soft_proof);
+    // Fill the proof store past MAX_PROOFS (1000) using signed ephemeral soft proofs
+    // carrying future timestamps ("9999-12-31T23:59:59Z")
+    for i in 0..1005u32 {
+        let soft_proof =
+            make_signed_soft_proof(&i.to_string(), "9999-12-31T23:59:59Z".to_string());
+        wallet
+            .import_proof(soft_proof)
+            .expect("signed ephemeral soft proof must be imported");
     }
+
+    assert_eq!(
+        wallet.proof_store.proofs.len(),
+        1000,
+        "ProofStore must reach and remain capped at MAX_PROOFS (1000)"
+    );
+
+    // Boundary check: a valid older tier-0 soft proof must not evict a newer tier-0 proof.
+    let ancient_soft_proof = make_signed_soft_proof(
+        "ancient",
+        (Utc::now() - Duration::hours(2)).to_rfc3339(),
+    );
+    let ancient_id = ancient_soft_proof.proof_id.clone();
+    wallet
+        .import_proof(ancient_soft_proof)
+        .expect("valid ancient soft proof import must return Ok(())");
+    assert!(
+        !wallet.proof_store.proofs.contains_key(&ancient_id),
+        "Older same-tier soft proof must not displace newer tier-0 entries"
+    );
 
     // Assert the legitimate permanent-DID KnownOffender proof was NOT evicted!
     assert!(
@@ -706,25 +948,43 @@ fn test_v051_04_proof_store_eviction_protects_known_offender_against_ephemeral_s
 
 #[test]
 fn test_v051_04_import_proof_clamps_future_report_timestamp() {
-    human_money_core::set_signature_bypass(true);
-
     let alice = &ACTORS.alice;
     let mut wallet = setup_in_memory_wallet(alice);
 
     let fork = bs58::encode([91u8; 32]).into_string();
-    let eph_str = bs58::encode(ACTORS.bob.public_key.to_bytes()).into_string();
+    let eph_key = crypto::derive_owned_ephemeral_key(&ACTORS.bob.signing_key, &[91u8; 32])
+        .expect("ephemeral key derivation failed");
+    let eph_str = bs58::encode(eph_key.verifying_key().to_bytes()).into_string();
+    let ds_tag = crypto::get_ds_tag(&fork, &eph_str).unwrap();
 
-    let mut tx1 = Transaction::default();
-    tx1.t_id = bs58::encode([107u8; 32]).into_string();
-    tx1.prev_hash = fork.clone();
-    tx1.sender_ephemeral_pub = Some(eph_str.clone());
+    let mut txs = vec![
+        Transaction {
+            t_id: bs58::encode([107u8; 32]).into_string(),
+            prev_hash: fork.clone(),
+            sender_ephemeral_pub: Some(eph_str.clone()),
+            trap_data: Some(TrapData {
+                ds_tag: ds_tag.clone(),
+                trap_r: bs58::encode([11u8; 32]).into_string(),
+                trap_s: bs58::encode([12u8; 32]).into_string(),
+            }),
+            ..Default::default()
+        },
+        Transaction {
+            t_id: bs58::encode([108u8; 32]).into_string(),
+            prev_hash: fork.clone(),
+            sender_ephemeral_pub: Some(eph_str.clone()),
+            trap_data: Some(TrapData {
+                ds_tag,
+                trap_r: bs58::encode([13u8; 32]).into_string(),
+                trap_s: bs58::encode([14u8; 32]).into_string(),
+            }),
+            ..Default::default()
+        },
+    ];
+    let fps = sign_proof_fingerprints(&mut txs, &eph_key);
 
-    let mut tx2 = Transaction::default();
-    tx2.t_id = bs58::encode([108u8; 32]).into_string();
-    tx2.prev_hash = fork.clone();
-    tx2.sender_ephemeral_pub = Some(eph_str.clone());
-
-    let mut proof = build_test_proof(&format!("ephemeral:{}", eph_str), &fork, vec![tx1, tx2]);
+    let mut proof = build_test_proof(&format!("ephemeral:{eph_str}"), &fork, txs);
+    proof.fingerprints = fps;
     proof.report_timestamp = "9999-12-31T23:59:59Z".to_string();
     let proof_id = proof.proof_id.clone();
 
@@ -743,8 +1003,6 @@ fn test_v051_04_import_proof_clamps_future_report_timestamp() {
         parsed <= now + Duration::minutes(5),
         "Clamped timestamp must not exceed current wall clock"
     );
-
-    human_money_core::set_signature_bypass(false);
 }
 
 // =============================================================================
@@ -760,6 +1018,7 @@ fn test_v051_05_quarantine_pairs_ingress_deduplicates_across_time_and_respects_b
     let seed = [47u8; 32];
     let input = crypto::derive_owned_ephemeral_key(&sender.signing_key, &seed).unwrap();
     let eph = input.verifying_key().to_bytes();
+    let eph_str = bs58::encode(eph).into_string();
     let tag = crypto::get_hash(b"test_quarantine_dedup_tag");
 
     let id1 = crypto::get_hash(b"test_spend_1");
@@ -770,21 +1029,21 @@ fn test_v051_05_quarantine_pairs_ingress_deduplicates_across_time_and_respects_b
 
     let mut txs = vec![
         Transaction {
-            t_id: id1.clone(),
+            t_id: id1,
             prev_hash: tag.clone(),
             t_type: "gossip_soft_placeholder".into(),
             t_time: "2026-01-01T00:00:00Z".into(),
-            sender_ephemeral_pub: Some(bs58::encode(eph).into_string()),
-            trap_data: Some(trap1),
+            sender_ephemeral_pub: Some(eph_str.clone()),
+            trap_data: Some(trap1.clone()),
             ..Default::default()
         },
         Transaction {
-            t_id: id2.clone(),
+            t_id: id2,
             prev_hash: tag.clone(),
             t_type: "gossip_soft_placeholder".into(),
             t_time: "2026-01-02T00:00:00Z".into(),
-            sender_ephemeral_pub: Some(bs58::encode(eph).into_string()),
-            trap_data: Some(trap2),
+            sender_ephemeral_pub: Some(eph_str.clone()),
+            trap_data: Some(trap2.clone()),
             ..Default::default()
         },
     ];
@@ -797,12 +1056,39 @@ fn test_v051_05_quarantine_pairs_ingress_deduplicates_across_time_and_respects_b
     let test_voucher = create_test_voucher(&alice.identity);
     let vouchers = vec![test_voucher];
 
-    // Deliver the exact same pair in 3 consecutive calls separated by 1ms
-    for _ in 0..3 {
-        std::thread::sleep(std::time::Duration::from_millis(1));
+    // Deliver the exact same pair, rewrite stored local deletable_at deterministically
+    // to force differing retention timestamps, and re-deliver 2 more times without sleep.
+    wallet
+        .process_received_fingerprints(&header, &vouchers, &[], &[[fp1.clone(), fp2.clone()]])
+        .expect("initial quarantine pair processing must succeed");
+    assert_eq!(
+        wallet
+            .known_fingerprints
+            .foreign_fingerprints
+            .get(&tag)
+            .expect("bucket should exist")
+            .len(),
+        2
+    );
+    assert_eq!(wallet.active_gossip.quarantine_relay_pool.len(), 1);
+
+    for fp in wallet
+        .known_fingerprints
+        .foreign_fingerprints
+        .get_mut(&tag)
+        .unwrap()
+    {
+        fp.deletable_at = "2026-01-01T00:00:00.000000Z".to_string();
+    }
+    for pair in &mut wallet.active_gossip.quarantine_relay_pool {
+        pair[0].deletable_at = "2026-01-01T00:00:00.000000Z".to_string();
+        pair[1].deletable_at = "2026-01-01T00:00:00.000000Z".to_string();
+    }
+
+    for _ in 0..2 {
         wallet
             .process_received_fingerprints(&header, &vouchers, &[], &[[fp1.clone(), fp2.clone()]])
-            .expect("processing should succeed");
+            .expect("repeat processing should succeed");
     }
 
     let bucket = wallet
@@ -814,22 +1100,45 @@ fn test_v051_05_quarantine_pairs_ingress_deduplicates_across_time_and_respects_b
     assert_eq!(
         bucket.len(),
         2,
-        "Exact duplicate quarantine pair must be deduplicated by (t_id, privacy_guard_hash) across time!"
+        "Exact duplicate quarantine pair must be deduplicated across differing retention timestamps!"
+    );
+    assert_eq!(
+        wallet.active_gossip.quarantine_relay_pool.len(),
+        1,
+        "quarantine_relay_pool must also deduplicate identical pairs across retention timestamps"
     );
 
-    // Deliver 200 distinct pairs to test MAX_FOREIGN_BUCKET_CAP (150)
-    let dummy_vouchers: Vec<_> = (0..100)
-        .map(|_| create_test_voucher(&alice.identity))
-        .collect();
-
-    for i in 0..200 {
-        let mut f_a = fp1.clone();
-        f_a.t_id = format!("tx_bulk_{}_a", i);
-        let mut f_b = fp2.clone();
-        f_b.t_id = format!("tx_bulk_{}_b", i);
+    // Deliver 100 distinct validly signed pairs (200 entries) to hit MAX_FOREIGN_BUCKET_CAP (150)
+    for i in 0..100usize {
+        let mut bulk_txs = vec![
+            Transaction {
+                t_id: crypto::get_hash(format!("bulk_spend_{i}_a").as_bytes()),
+                prev_hash: tag.clone(),
+                t_type: "gossip_soft_placeholder".into(),
+                t_time: "2026-01-03T00:00:00Z".into(),
+                sender_ephemeral_pub: Some(eph_str.clone()),
+                trap_data: Some(trap1.clone()),
+                ..Default::default()
+            },
+            Transaction {
+                t_id: crypto::get_hash(format!("bulk_spend_{i}_b").as_bytes()),
+                prev_hash: tag.clone(),
+                t_type: "gossip_soft_placeholder".into(),
+                t_time: "2026-01-04T00:00:00Z".into(),
+                sender_ephemeral_pub: Some(eph_str.clone()),
+                trap_data: Some(trap2.clone()),
+                ..Default::default()
+            },
+        ];
+        let signed_bulk = sign_proof_fingerprints(&mut bulk_txs, &input);
 
         wallet
-            .process_received_fingerprints(&header, &dummy_vouchers, &[], &[[f_a, f_b]])
+            .process_received_fingerprints(
+                &header,
+                &vouchers,
+                &[],
+                &[[signed_bulk[0].clone(), signed_bulk[1].clone()]],
+            )
             .expect("bulk processing should succeed");
     }
 
@@ -839,11 +1148,12 @@ fn test_v051_05_quarantine_pairs_ingress_deduplicates_across_time_and_respects_b
         .get(&tag)
         .unwrap();
 
-    assert!(
-        bucket_after.len() <= conflict_manager::MAX_FOREIGN_BUCKET_CAP,
-        "Bucket length ({}) must not exceed MAX_FOREIGN_BUCKET_CAP ({})",
+    assert_eq!(
         bucket_after.len(),
-        conflict_manager::MAX_FOREIGN_BUCKET_CAP
+        conflict_manager::MAX_FOREIGN_BUCKET_CAP,
+        "Bucket must fill to MAX_FOREIGN_BUCKET_CAP ({}) and stop there (got {})",
+        conflict_manager::MAX_FOREIGN_BUCKET_CAP,
+        bucket_after.len()
     );
 }
 

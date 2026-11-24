@@ -528,13 +528,14 @@ fn finding04_import_same_uuid_divergent_content_must_not_overwrite_installed_sta
     let result = app.import_voucher_standard(toml_weakened.as_bytes(), None, None, &standards_dir);
 
     assert!(
-        result.is_err(),
+        matches!(
+            result,
+            Err(human_money_core::Error::App(
+                human_money_core::error::AppError::StandardAlreadyInstalled { ref uuid }
+            )) if uuid == "audit-m03-0004-uuid"
+        ),
         "AUDIT-M03-004 SILENT OVERWRITE: importing a divergent standard under an \
-         already-installed UUID returned Ok({:?}) and silently replaced the \
-         installation. Existing vouchers bound to the previous hash are bricked \
-         and newly created ones escape the original rules. Expected: Err(...) \
-         (conflict detection, fail-closed).",
-        result
+         already-installed UUID must fail with StandardAlreadyInstalled; got {result:?}."
     );
     assert_eq!(
         fs::read_to_string(&installed_file).expect("installed standard still readable"),
@@ -929,7 +930,11 @@ fn finding07_comprehension_over_non_array_range_must_err_not_panic() {
              comprehending over a string range is unsupported — must be Err(...) \
              (fail-closed)."
         ),
-        Ok(Err(_)) => {} // secure fail-closed behavior
+        Ok(Err(PolicyEngineError::EvaluationError(ref msg)))
+            if msg.contains("cannot iterate non-array comprehension range (got string)") => {}
+        Ok(Err(other)) => panic!(
+            "AUDIT-M03-007: expected EvaluationError rejecting string comprehension range, got: {other:?}"
+        ),
     }
 
     // Trigger B: realistic Minuto-shaped state — `nominal_value.unit` is a
@@ -955,7 +960,11 @@ fn finding07_comprehension_over_non_array_range_must_err_not_panic() {
             "AUDIT-M03-007 FAIL-OPEN: comprehension over a string-typed field evaluated to \
              Ok(_) — must be Err(...) (fail-closed)."
         ),
-        Ok(Err(_)) => {} // secure fail-closed behavior
+        Ok(Err(PolicyEngineError::EvaluationError(ref msg)))
+            if msg.contains("cannot iterate non-array comprehension range (got string)") => {}
+        Ok(Err(other)) => panic!(
+            "AUDIT-M03-007: expected EvaluationError rejecting string comprehension range, got: {other:?}"
+        ),
     }
 }
 
@@ -1025,7 +1034,11 @@ fn finding08_map_literal_comprehension_must_be_deterministic_or_fail_closed() {
         match DynamicPolicyEngine::evaluate_rule(RULE, &empty_state) {
             // Uniform fail-closed rejection is an ACCEPTABLE remediated outcome;
             // only MIXED boolean verdicts prove non-determinism.
-            Err(_) => {}
+            Err(PolicyEngineError::EvaluationError(ref msg))
+                if msg.contains("cannot iterate non-array comprehension range") => {}
+            Err(other) => panic!(
+                "AUDIT-M03-008: unexpected error for map-literal comprehension: {other:?}"
+            ),
             Ok(true) => saw_true = true,
             Ok(false) => saw_false = true,
         }
@@ -1149,12 +1162,13 @@ fn finding09_import_must_reject_path_traversal_and_absolute_uuid() {
     let res_traversal =
         app.import_voucher_standard(toml_traversal.as_bytes(), None, None, &standards_dir);
     assert!(
-        res_traversal.is_err(),
-        "AUDIT-M03-009 PATH TRAVERSAL: import accepted uuid '../m03_w3_escape_probe' \
-         and returned Ok({res_traversal:?}). The import path joins the unsanitized \
-         immutable.identity.uuid into the filesystem while delete_voucher_standard \
-         explicitly rejects '/', backslash and '..' — asymmetric protection. \
-         Expected: Err(...) (fail-closed)."
+        matches!(
+            res_traversal,
+            Err(human_money_core::Error::App(
+                human_money_core::error::AppError::InvalidStandardUuid { ref uuid }
+            )) if uuid == "../m03_w3_escape_probe"
+        ),
+        "AUDIT-M03-009 PATH TRAVERSAL: expected AppError::InvalidStandardUuid for '../m03_w3_escape_probe', got: {res_traversal:?}"
     );
     assert!(
         !standards_dir
@@ -1173,12 +1187,8 @@ fn finding09_import_must_reject_path_traversal_and_absolute_uuid() {
 
     // --- Variant B: ABSOLUTE path injection (join replaces the base) --------
     let abs_probe = dir.path().join("m03_w3_abs_probe");
-    let toml_absolute = signed_standard_toml(
-        abs_probe.to_str().expect("utf-8 temp path"),
-        "Absolute Probe",
-        2,
-        &issuer,
-    );
+    let expected_abs_uuid = abs_probe.to_str().expect("utf-8 temp path");
+    let toml_absolute = signed_standard_toml(expected_abs_uuid, "Absolute Probe", 2, &issuer);
     assert!(
         VoucherStandardDefinition::from_toml(&toml_absolute).is_ok(),
         "precondition: absolute-path-uuid standard must be self-consistently signed"
@@ -1186,10 +1196,13 @@ fn finding09_import_must_reject_path_traversal_and_absolute_uuid() {
     let res_absolute =
         app.import_voucher_standard(toml_absolute.as_bytes(), None, None, &standards_dir);
     assert!(
-        res_absolute.is_err(),
-        "AUDIT-M03-009 ABSOLUTE PATH INJECTION: import accepted absolute uuid '{}' \
-         (Path::join semantics replace the base directory entirely). Expected: \
-         Err(...) (fail-closed).",
+        matches!(
+            res_absolute,
+            Err(human_money_core::Error::App(
+                human_money_core::error::AppError::InvalidStandardUuid { ref uuid }
+            )) if uuid == expected_abs_uuid
+        ),
+        "AUDIT-M03-009 ABSOLUTE PATH INJECTION: expected AppError::InvalidStandardUuid for '{}', got: {res_absolute:?}",
         abs_probe.display()
     );
     assert!(
@@ -1288,13 +1301,13 @@ fn finding10_usage_time_identity_check_must_reject_tampered_mutable_zone_and_str
     let result = verify_standard_identity(&voucher, &def);
 
     assert!(
-        result.is_err(),
-        "AUDIT-M03-010 USAGE-TIME INTEGRITY GAP: verify_standard_identity accepted a \
-         definition whose [mutable] zone was rewritten (issuer_name/homepage_url set to \
-         phishing values) and whose issuer signature was stripped AFTER import. The \
-         Ed25519 signature is checked exactly once (import); the usage-time identity \
-         gate re-checks only uuid + immutable hash, so mutable-zone phishing content \
-         and signature removal remain invisible for the lifetime of the installation. \
-         Expected: Err(...) (defense-in-depth enforcement at usage time). Got Ok(())."
+        matches!(
+            result,
+            Err(human_money_core::error::VoucherCoreError::Standard(
+                human_money_core::error::StandardDefinitionError::MissingSignatureBlock
+            ))
+        ),
+        "AUDIT-M03-010 USAGE-TIME INTEGRITY GAP: expected StandardDefinitionError::MissingSignatureBlock \
+         when [mutable] zone was rewritten and issuer signature stripped, got: {result:?}"
     );
 }
