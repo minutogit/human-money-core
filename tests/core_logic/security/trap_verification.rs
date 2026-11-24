@@ -2,14 +2,18 @@ use curve25519_dalek::constants::ED25519_BASEPOINT_POINT;
 use curve25519_dalek::edwards::CompressedEdwardsY;
 use curve25519_dalek::scalar::Scalar;
 use ed25519_dalek::SigningKey;
+use human_money_core::VoucherCoreError;
 use human_money_core::services::crypto::{
     create_user_id, ed25519_pk_to_curve_point, get_hash_from_slices,
 };
+use human_money_core::services::l2_gateway::extract_layer2_voucher_id;
 use human_money_core::services::trap_manager::{
     TrapWitness, compute_tau, generate_sst_trap, verify_sst_witness,
 };
 use human_money_core::services::voucher_validation::validate_voucher_against_standard;
-use human_money_core::test_utils::setup_voucher_with_one_tx;
+use human_money_core::test_utils::{
+    derive_holder_key, resign_transaction_ext, setup_voucher_with_one_tx,
+};
 use rand::rngs::OsRng;
 
 /// Mirrors the production ds_tag derivation: H(prev_hash || revealed eph key).
@@ -165,49 +169,40 @@ fn test_sst_random_mask_substitution_is_futile() {
     // reconstructs the signer identity (verified extensively elsewhere).
 }
 
+/// Attack invariant: manipulating `trap_data.ds_tag` on an otherwise validly signed
+/// transaction (no signature bypass) must be rejected by the semantic DS-Tag binding check.
 #[test]
-fn test_sst_ds_tag_manipulation_detected_with_bypass() {
-    // Attack: Manipulate the trap context (ds_tag) to NOT match Hash(Input).
-    // This requires bypassing signature verification because the layer2
-    // digest covers the shards. The structural ds_tag check must STILL fire.
-    human_money_core::set_signature_bypass(true);
-
-    let (standard, _hash, _creator, _recipient, mut voucher, _secrets) =
+fn test_sst_ds_tag_manipulation_detected_with_valid_signature() {
+    let (standard, _hash, creator, _recipient, mut voucher, _secrets) =
         setup_voucher_with_one_tx();
+    validate_voucher_against_standard(&voucher, standard)
+        .expect("untampered spend baseline must pass validation");
 
-    // Manipulate the trap context in the transaction.
-    // The original ds_tag is valid. We overwrite it with a different valid
-    // hash so only the semantic input-binding check can detect the fraud.
+    let holder_key = derive_holder_key(&voucher, &creator.signing_key);
+    let l2_vid = extract_layer2_voucher_id(&voucher).expect("valid layer2 voucher id");
+
     let wrong_ds_tag = get_hash_from_slices(&[b"totally_unrelated_context"]);
-    voucher
-        .transactions
-        .last_mut()
-        .unwrap()
-        .trap_data
+    let mut tx = voucher.transactions.pop().expect("spend transaction");
+    tx.trap_data
         .as_mut()
         .expect("Trap data missing")
-        .ds_tag = wrong_ds_tag;
+        .ds_tag = wrong_ds_tag.clone();
+    voucher.transactions.push(resign_transaction_ext(
+        tx,
+        &creator.signing_key,
+        &l2_vid,
+        Some(&holder_key),
+    ));
 
-    // Now validate.
-    // The signature check is bypassed. But the chain validation deep inside
-    // `validate_voucher_against_standard` recomputes:
-    //   expected_ds_tag = H(prev_hash || sender_ephemeral_pub)
-    // and rejects any mismatch (context confusion / replay across inputs).
-    let result = validate_voucher_against_standard(&voucher, standard);
-
-    assert!(
-        result.is_err(),
-        "Manipulation of the trap ds_tag must be detected even with signature bypass!"
-    );
-
-    let err_msg = format!("{}", result.err().unwrap());
-    assert!(
-        err_msg.contains("DS-Tag"),
-        "Error message should indicate trap ds_tag mismatch. Got: {}",
-        err_msg
-    );
-
-    human_money_core::set_signature_bypass(false);
+    match validate_voucher_against_standard(&voucher, standard) {
+        Err(VoucherCoreError::Crypto(ref msg))
+            if msg.contains("Trap DS-Tag does not match expected input")
+                && msg.contains(&wrong_ds_tag) => {}
+        other => panic!(
+            "Expected VoucherCoreError::Crypto DS-Tag mismatch for manipulated ds_tag, got: {:?}",
+            other
+        ),
+    }
 }
 
 #[test]
@@ -223,14 +218,11 @@ fn test_hash_to_curve_not_default() {
     );
 }
 
+/// Attack invariant: `verify_sst_witness` accepts a genuine witness for the same
+/// `(sk, ds_tag, eph)` (baseline) and rejects a forged `s*G == R` zero-challenge witness
+/// strictly with `Crypto("signature does not verify")`.
 #[test]
 fn test_sst_zero_challenge_forgery_rejected() {
-    // This test mathematically proves that the SST witness verification
-    // enforces a non-zero challenge. If the challenge c were erroneously 0,
-    // the verification equation s*G == R + c*X collapses to s*G == R, which
-    // an attacker can satisfy WITHOUT knowing the payer key by choosing
-    // R = s*G. We actively construct this forgery and require the verifier
-    // to reject it, hardening the system against zero-challenge regressions.
     let victim_sk = SigningKey::generate(&mut OsRng);
     let payer_did = create_user_id(&victim_sk.verifying_key(), None).unwrap();
 
@@ -238,6 +230,20 @@ fn test_sst_zero_challenge_forgery_rejected() {
         bs58::encode(human_money_core::test_utils::bound_test_point(&victim_sk)).into_string();
     let eph = human_money_core::test_utils::bound_test_point(&victim_sk);
     let ds_tag = ds_tag_of(b"zero_challenge_tag", &eph_b58);
+
+    // Positive baseline: honest witness for the same input parameters verifies cleanly.
+    let (honest_trap, honest_witness) =
+        generate_sst_trap(&victim_sk, &ds_tag, &eph, "some_t_id", "", &[0u8; 32]).unwrap();
+    verify_sst_witness(
+        &honest_witness,
+        &honest_trap,
+        &payer_did,
+        &ds_tag,
+        &eph,
+        "some_t_id",
+        "",
+    )
+    .expect("honest SST witness baseline must verify");
 
     // ZKP FORGERY: choose s randomly (without knowing the payer secret) and
     // set R = s * G. This satisfies s*G == R + 0*X for ANY payer identity.
@@ -271,18 +277,12 @@ fn test_sst_zero_challenge_forgery_rejected() {
     );
 
     // Verification must NOT succeed: with a correctly computed non-zero
-    // challenge, s*G == R but R + c*X != R, so the forgery fails. If
-    // calculate_challenge() were to (erroneously) return 0, verification
-    // would succeed — which is exactly the regression this test pins down.
-    assert!(
-        verify_result.is_err(),
-        "The SST witness check must fail for a forged signature where s*G == R, \
-         which means the challenge c must not be zero"
-    );
-    let err_msg = verify_result.err().unwrap().to_string();
-    assert!(
-        err_msg.contains("signature does not verify"),
-        "Expected signature-equation rejection, got: {}",
-        err_msg
-    );
+    // challenge, s*G == R but R + c*X != R, so the forgery fails.
+    match verify_result {
+        Err(VoucherCoreError::Crypto(ref msg)) if msg.contains("signature does not verify") => {}
+        other => panic!(
+            "Expected VoucherCoreError::Crypto('signature does not verify') for zero-challenge forgery, got: {:?}",
+            other
+        ),
+    }
 }

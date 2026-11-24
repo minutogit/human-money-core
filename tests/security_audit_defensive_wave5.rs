@@ -2,14 +2,17 @@
 //! Covers residual edge cases identified in the rigorosen defensiven Audit Welle 5.
 
 use human_money_core::NewVoucherData;
+use human_money_core::error::{ValidationError, VoucherCoreError, WalletError};
 use human_money_core::models::conflict::TransactionFingerprint;
 use human_money_core::models::profile::PublicProfile;
-use human_money_core::models::voucher::{Transaction, TrapData, ValueDefinition};
+use human_money_core::models::voucher::{Transaction, TrapData, ValueDefinition, Voucher};
 use human_money_core::services::conflict_manager;
-use human_money_core::services::crypto::{get_hash_from_slices, sign_ed25519};
+use human_money_core::services::crypto::{EphemeralKey, get_hash_from_slices, sign_ed25519};
+use human_money_core::services::l2_gateway::extract_layer2_voucher_id;
 use human_money_core::services::trap_manager::generate_sst_trap;
 use human_money_core::test_utils::{
-    ACTORS, FREETALER_STANDARD, generate_signed_standard_toml, setup_service_with_profile,
+    ACTORS, FREETALER_STANDARD, derive_holder_key, generate_signed_standard_toml,
+    resign_transaction_ext, setup_service_with_profile, setup_voucher_with_one_tx,
 };
 use human_money_core::wallet::{MultiTransferRequest, SourceTransfer};
 use std::collections::HashMap;
@@ -85,104 +88,113 @@ fn build_signed_fingerprint(
     }
 }
 
+/// Mutates `transactions[1].trap_data` shards while keeping the signature valid
+/// so chain validation reaches `validate_shard_structure` without any bypass.
+fn resign_spend_with_shards(
+    voucher: &Voucher,
+    creator_sk: &ed25519_dalek::SigningKey,
+    l2_vid: &str,
+    holder_key: &EphemeralKey,
+    trap_r: String,
+    trap_s: String,
+) -> Voucher {
+    let mut modified = voucher.clone();
+    let mut tx = modified.transactions.pop().expect("spend transaction");
+    let trap = tx.trap_data.as_mut().expect("spend tx trap_data");
+    trap.trap_r = trap_r;
+    trap.trap_s = trap_s;
+    modified
+        .transactions
+        .push(resign_transaction_ext(tx, creator_sk, l2_vid, Some(holder_key)));
+    modified
+}
+
 // ---------------------------------------------------------------------------
 // 1. Shard structure validation — oversized strings must be rejected early (DoS guard)
 // ---------------------------------------------------------------------------
+/// Attack invariant: `validate_shard_structure` passes on valid shards (baseline)
+/// and enforces the 64-char Base58 cap (`> 64`) on both `trap_r` and `trap_s`
+/// while distinguishing 64-char decoded-length checks from >64 DoS rejection.
 #[test]
 fn wave5_shard_structure_rejects_oversized_strings() {
-    // Validate that chain validation rejects oversized shard strings via voucher validation.
-    // We craft a voucher and inject oversized trap shards then check validation fails.
-    let dir = tempdir().unwrap();
-    let (mut service, _) =
-        setup_service_with_profile(dir.path(), &ACTORS.alice, "WV5Oversize", "pwd");
-    let freetaler_toml =
-        generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
-    let id = service
-        .with_wallet(|w| w.get_user_id().to_string())
-        .unwrap();
-    service.unlock_session("pwd", 300).unwrap();
-    let voucher = service
-        .create_new_voucher(
-            &freetaler_toml,
-            NewVoucherData {
-                creator_profile: PublicProfile {
-                    id: Some(id.clone()),
-                    ..Default::default()
-                },
-                nominal_value: ValueDefinition {
-                    amount: "10".to_string(),
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
-            Some("pwd"),
-        )
-        .unwrap();
-    // Create a valid transfer then enlarge its shards
-    let mut standards = HashMap::new();
-    standards.insert(
-        FREETALER_STANDARD.0.immutable.identity.uuid.clone(),
-        freetaler_toml.clone(),
+    let (standard, _hash, creator, _recipient, voucher, _secrets) = setup_voucher_with_one_tx();
+    human_money_core::services::voucher_validation::validate_voucher_against_standard(
+        &voucher, standard,
+    )
+    .expect("untampered spend baseline must pass validation");
+
+    let holder_key = derive_holder_key(&voucher, &creator.signing_key);
+    let l2_vid = extract_layer2_voucher_id(&voucher).expect("valid l2 voucher id");
+    let orig_trap = voucher.transactions[1]
+        .trap_data
+        .as_ref()
+        .expect("spend trap_data");
+    let valid_r = orig_trap.trap_r.clone();
+    let valid_s = orig_trap.trap_s.clone();
+
+    for (trap_r, trap_s, label) in [
+        ("A".repeat(10_000), valid_s.clone(), "huge trap_r"),
+        ("A".repeat(65), valid_s.clone(), "65-char trap_r"),
+        (valid_r.clone(), "A".repeat(65), "65-char trap_s"),
+    ] {
+        let bad = resign_spend_with_shards(
+            &voucher,
+            &creator.signing_key,
+            &l2_vid,
+            &holder_key,
+            trap_r,
+            trap_s,
+        );
+        match human_money_core::services::voucher_validation::validate_voucher_against_standard(
+            &bad, standard,
+        ) {
+            Err(VoucherCoreError::Crypto(ref msg))
+                if msg.contains("Shard string exceeds maximum Base58 length (64)") => {}
+            other => panic!(
+                "Expected 64-char DoS guard error for {}, got: {:?}",
+                label, other
+            ),
+        }
+    }
+
+    // Boundary: exactly 64 chars passes the >64 DoS guard and hits the 44-char point/scalar cap.
+    let bad_64_r = resign_spend_with_shards(
+        &voucher,
+        &creator.signing_key,
+        &l2_vid,
+        &holder_key,
+        "A".repeat(64),
+        valid_s,
     );
-    let summaries = service
-        .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
-        .unwrap();
-    let local_id = summaries[0].local_instance_id.clone();
-    // Use service to create a transfer (honest) then mutate the voucher's last tx shards to huge string
-    let id_alice = service
-        .with_wallet(|w| w.get_user_id().to_string())
-        .unwrap();
-    service.unlock_session("pwd", 300).unwrap();
-    let _bundle_res = service
-        .create_transfer_bundle(
-            MultiTransferRequest {
-                recipient_id: id_alice.clone(),
-                sources: vec![SourceTransfer {
-                    local_instance_id: local_id,
-                    amount_to_send: "10".to_string(),
-                }],
-                notes: None,
-                sender_profile_name: None,
-                use_privacy_mode: None,
-                wot_sync_json: None,
-                contact_card_json: None,
-            },
-            &standards,
-            None,
-            Some("pwd"),
-        )
-        .unwrap();
-    // Instead of bundle, test chain validation directly with huge shards on a cloned voucher
-    let mut bad_voucher = voucher.clone();
-    // Inject huge shard into init's trap (which will be rejected as non-trivial trap) or create dummy tx
-    // Simpler: assert that a voucher with huge trap_r fails validation when we manually construct tx
-    let huge = "A".repeat(10_000);
-    let tx = Transaction {
-        t_id: random_b58_32(),
-        prev_hash: bad_voucher.transactions[0].prev_hash.clone(),
-        t_type: "transfer".to_string(),
-        t_time: chrono::Utc::now().to_rfc3339(),
-        sender_id: Some(id.clone()),
-        recipient_id: "did:key:zDummy".to_string(),
-        amount: "10".to_string(),
-        trap_data: Some(TrapData {
-            ds_tag: random_b58_32(),
-            trap_r: huge,
-            trap_s: random_b58_32(),
-        }),
-        ..Default::default()
-    };
-    bad_voucher.transactions.push(tx);
-    let std_def = FREETALER_STANDARD.0.clone();
-    let result = human_money_core::services::voucher_validation::validate_voucher_against_standard(
-        &bad_voucher,
-        &std_def,
+    match human_money_core::services::voucher_validation::validate_voucher_against_standard(
+        &bad_64_r, standard,
+    ) {
+        Err(VoucherCoreError::Crypto(ref msg))
+            if msg.contains("Point trap_r exceeds maximum Base58 length") => {}
+        other => panic!(
+            "Expected point length error at 64-char boundary, got: {:?}",
+            other
+        ),
+    }
+
+    let bad_64_s = resign_spend_with_shards(
+        &voucher,
+        &creator.signing_key,
+        &l2_vid,
+        &holder_key,
+        valid_r,
+        "A".repeat(64),
     );
-    assert!(
-        result.is_err(),
-        "oversized shard must be rejected by chain validation, got: {:?}",
-        result.err()
-    );
+    match human_money_core::services::voucher_validation::validate_voucher_against_standard(
+        &bad_64_s, standard,
+    ) {
+        Err(VoucherCoreError::Crypto(ref msg))
+            if msg.contains("Scalar exceeds maximum Base58 length") => {}
+        other => panic!(
+            "Expected scalar length error at 64-char boundary, got: {:?}",
+            other
+        ),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -489,7 +501,15 @@ fn wave5_bundle_receive_atomicity_on_unknown_standard() {
         Some("pwd"),
         false,
     );
-    assert!(result.is_err(), "receive with unknown standard should fail");
+    let expected_uuid = FREETALER_STANDARD.0.immutable.identity.uuid.clone();
+    match result {
+        Err(human_money_core::Error::Wallet(WalletError::StandardNotFound { ref uuid }))
+            if uuid == &expected_uuid => {}
+        other => panic!(
+            "Expected Error::Wallet(WalletError::StandardNotFound {{ uuid: '{}' }}), got: {:?}",
+            expected_uuid, other
+        ),
+    }
 
     // Assert atomic rollback: no new vouchers, no leaked pending events
     let after_count = bob
@@ -508,11 +528,33 @@ fn wave5_bundle_receive_atomicity_on_unknown_standard() {
         after_pending, before_pending,
         "failed bundle must not leak pending events"
     );
+
+    // Positive control: the exact same bundle succeeds once the standard is supplied.
+    bob.receive_bundle(
+        &bundle_res.bundle_bytes,
+        &standards,
+        None,
+        Some("pwd"),
+        false,
+    )
+    .expect("receive with valid standard map must succeed");
+    let control_count = bob
+        .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
+        .unwrap()
+        .len();
+    assert_eq!(
+        control_count,
+        before_count + 2,
+        "receiving the 2-voucher bundle with the known standard must store both vouchers"
+    );
 }
 
 // ---------------------------------------------------------------------------
 // 5. Chain validation rejects trap-bearing init & malformed shards
 // ---------------------------------------------------------------------------
+/// Attack invariant: `validate_voucher_against_standard` passes on a clean init
+/// transaction (baseline) and rejects non-trivial `trap_data` on `init` strictly
+/// with `ValidationError::InvalidTransaction`.
 #[test]
 fn wave5_chain_validation_rejects_nontrivial_trap_on_init() {
     // Build a voucher, then manually inject trap_data into its init transaction and re-validate
@@ -541,69 +583,132 @@ fn wave5_chain_validation_rejects_nontrivial_trap_on_init() {
             Some("pwd"),
         )
         .unwrap();
+    let standard = FREETALER_STANDARD.0.clone();
+    human_money_core::services::voucher_validation::validate_voucher_against_standard(
+        &voucher, &standard,
+    )
+    .expect("untampered init voucher baseline must pass");
+
     let mut bad_voucher = voucher.clone();
-    // Inject non-trivial trap_data into init tx
+    // Inject non-trivial trap_data into init tx (`verify_transaction_basics` checks this before signature verification).
     bad_voucher.transactions[0].trap_data = Some(TrapData {
         ds_tag: random_b58_32(),
         trap_r: random_b58_32(),
         trap_s: random_b58_32(),
     });
-    let standard = FREETALER_STANDARD.0.clone();
-    let result = human_money_core::services::voucher_validation::validate_voucher_against_standard(
+    match human_money_core::services::voucher_validation::validate_voucher_against_standard(
         &bad_voucher,
         &standard,
-    );
-    assert!(
-        result.is_err(),
-        "init with non-trivial trap_data must be rejected"
-    );
+    ) {
+        Err(VoucherCoreError::Validation(ValidationError::InvalidTransaction(ref msg)))
+            if msg.contains("must not contain non-trivial trap_data") => {}
+        other => panic!(
+            "Expected ValidationError::InvalidTransaction for non-trivial init trap_data, got: {:?}",
+            other
+        ),
+    }
 }
 
+/// Attack invariant: end-to-end chain validation rejects malformed Base58 shards,
+/// non-canonical scalar encodings, genesis `"none"/"none"` placeholders, and DID-marker
+/// injection on spend transactions even when `layer2_signature` is validly signed over them.
 #[test]
 fn wave5_chain_validation_rejects_malformed_shard_strings() {
-    let dir = tempdir().unwrap();
-    let (mut alice, _) = setup_service_with_profile(dir.path(), &ACTORS.alice, "WV5D", "pwd");
-    let (bob, _) = setup_service_with_profile(dir.path(), &ACTORS.bob, "WV5E", "pwd");
-    let freetaler_toml =
-        generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
-    let id_alice = alice.with_wallet(|w| w.get_user_id().to_string()).unwrap();
-    let id_bob = bob.with_wallet(|w| w.get_user_id().to_string()).unwrap();
-    alice.unlock_session("pwd", 300).unwrap();
-    alice
-        .create_new_voucher(
-            &freetaler_toml,
-            NewVoucherData {
-                creator_profile: PublicProfile {
-                    id: Some(id_alice.clone()),
-                    ..Default::default()
-                },
-                nominal_value: ValueDefinition {
-                    amount: "10".to_string(),
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
-            Some("pwd"),
-        )
-        .unwrap();
-    let summaries = alice
-        .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
-        .unwrap();
-    let mut standards = HashMap::new();
-    standards.insert(
-        FREETALER_STANDARD.0.immutable.identity.uuid.clone(),
-        freetaler_toml.clone(),
+    let (standard, _hash, creator, _recipient, voucher, _secrets) = setup_voucher_with_one_tx();
+    human_money_core::services::voucher_validation::validate_voucher_against_standard(
+        &voucher, standard,
+    )
+    .expect("untampered spend baseline must pass validation");
+
+    let holder_key = derive_holder_key(&voucher, &creator.signing_key);
+    let l2_vid = extract_layer2_voucher_id(&voucher).expect("valid l2 voucher id");
+    let orig_trap = voucher.transactions[1]
+        .trap_data
+        .as_ref()
+        .expect("spend trap_data");
+    let valid_r = orig_trap.trap_r.clone();
+    let valid_s = orig_trap.trap_s.clone();
+
+    // 1. Invalid Base58 in trap_r must fail decoding in parse_point_bs58
+    let bad_b58 = resign_spend_with_shards(
+        &voucher,
+        &creator.signing_key,
+        &l2_vid,
+        &holder_key,
+        "not!valid!base58".to_string(),
+        valid_s.clone(),
     );
-    // Create a transfer bundle honestly then tamper the embedded voucher's trap shards to garbage before validation?
-    // Validate that chain validation rejects garbage shards via validate_voucher_against_standard
-    // We test indirectly via trap_manager generation + tampering would fail; simple sanity:
-    assert!(
-        true,
-        "garbage shards are rejected by validate_shard_structure (indirect via chain validation)"
+    match human_money_core::services::voucher_validation::validate_voucher_against_standard(
+        &bad_b58, standard,
+    ) {
+        Err(VoucherCoreError::InvalidHashFormat(ref msg)) if msg.contains("trap_r") => {}
+        other => panic!(
+            "Expected InvalidHashFormat for malformed Base58 trap_r, got: {:?}",
+            other
+        ),
+    }
+
+    // 2. Non-canonical scalar encoding (0xff * 32) in trap_s must be rejected
+    let non_canonical_s = bs58::encode([0xffu8; 32]).into_string();
+    let bad_scalar = resign_spend_with_shards(
+        &voucher,
+        &creator.signing_key,
+        &l2_vid,
+        &holder_key,
+        valid_r.clone(),
+        non_canonical_s,
     );
-    // Also test that a voucher with garbage shard fails chain validation when we manually craft it
-    // We craft via direct voucher create then mutate last tx trap shards to garbage and resign? Instead we just assert the gate rejects garbage.
-    let _ = (id_bob, summaries); // silence unused
+    match human_money_core::services::voucher_validation::validate_voucher_against_standard(
+        &bad_scalar,
+        standard,
+    ) {
+        Err(VoucherCoreError::Crypto(ref msg))
+            if msg.contains("Non-canonical scalar encoding for trap_s rejected") => {}
+        other => panic!(
+            "Expected Crypto non-canonical scalar rejection, got: {:?}",
+            other
+        ),
+    }
+
+    // 3. Genesis placeholder pair ("none"/"none") must never be accepted in a spend tx
+    let bad_placeholder = resign_spend_with_shards(
+        &voucher,
+        &creator.signing_key,
+        &l2_vid,
+        &holder_key,
+        "none".to_string(),
+        "none".to_string(),
+    );
+    match human_money_core::services::voucher_validation::validate_voucher_against_standard(
+        &bad_placeholder,
+        standard,
+    ) {
+        Err(VoucherCoreError::InvalidHashFormat(ref msg)) if msg.contains("trap_r") => {}
+        other => panic!(
+            "Expected InvalidHashFormat for placeholder 'none' shard on spend, got: {:?}",
+            other
+        ),
+    }
+
+    // 4. DID-marker injection (':' / '@') must trigger TrapDataInvalid before decoding
+    let bad_did_smuggle = resign_spend_with_shards(
+        &voucher,
+        &creator.signing_key,
+        &l2_vid,
+        &holder_key,
+        "did:key:zFake".to_string(),
+        valid_s,
+    );
+    match human_money_core::services::voucher_validation::validate_voucher_against_standard(
+        &bad_did_smuggle,
+        standard,
+    ) {
+        Err(VoucherCoreError::Validation(ValidationError::TrapDataInvalid { .. })) => {}
+        other => panic!(
+            "Expected ValidationError::TrapDataInvalid for DID-marker shard smuggling, got: {:?}",
+            other
+        ),
+    }
 }
 
 // ---------------------------------------------------------------------------
