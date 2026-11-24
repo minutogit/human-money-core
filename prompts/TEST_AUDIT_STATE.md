@@ -1,15 +1,11 @@
 # Test Audit State
 
 - **Repository:** `/home/basti/Coding/humoco/human-money-core`
-- **Updated at HEAD:** `beee591`
-- **Total Test Files:** 173 | **Total Test Functions:** 1120
+- **Updated at HEAD:** `a9a5e92`
+- **Total Test Files:** 173 | **Total Test Functions:** 1125
 
 | Test File | Prio | Tests | Scan (C/H/M) | Status | Verified SHA | Proof / Notes |
 |---|---|---:|---|---|---|---|
-| `tests/security_audit_s04_voucher_wallet_utils_loop.rs` | P1 | 8 | 0/3/5 | ⚪ Pending | — | — |
-| `tests/validation/signature_reuse.rs` | P1 | 3 | 0/3/0 | ⚪ Pending | — | — |
-| `tests/core_020_sync_locks.rs` | P1 | 5 | 0/2/2 | ⚪ Pending | — | — |
-| `tests/mutation_hardening_l2_and_reconciliation.rs` | P1 | 8 | 0/2/2 | ⚪ Pending | — | — |
 | `tests/security_audit_module_07_l2_checkout.rs` | P1 | 9 | 0/2/0 | ⚪ Pending | — | — |
 | `tests/security_audit_wave4_traps.rs` | P1 | 3 | 0/2/0 | ⚪ Pending | — | — |
 | `tests/security_audit_wave4_wildcard.rs` | P1 | 7 | 0/2/1 | ⚪ Pending | — | — |
@@ -43,6 +39,7 @@
 | `tests/architecture/reproduce_integrity_bug.rs` | P1 | 0 | 0/0/0 | ⚪ Pending | — | — |
 | `tests/architecture/security_audit_fixes.rs` | P1 | 4 | 0/0/0 | 🟢 Verified | `beee591` | Batch 12: rescued 2 wrong-gate placebos (canonical t_id so decode_bs58_fixed is reached for malformed/short sender_ephemeral_pub), exact InvalidTransaction & SignatureDecodeError checks + baselines, 0/0/0 scan, 6/6 caught (verify_transaction_integrity_and_signature) |
 | `tests/architecture/security_hardening.rs` | P1 | 3 | 0/0/0 | 🟢 Verified | `b7a8505` | mutants 13/20 viable caught (dh.rs), rewrote empty stub, 0 C/H/M |
+| `tests/core_020_sync_locks.rs` | P1 | 6 | 0/0/0 | 🟢 Verified | `a9a5e92` | Batch 13: replaced bare is_err with exact VoucherNotActive(Archived) & SecurityViolation retention checks + positive control, split mandatory/equivocation mega-test & extracted helpers (<140L), 0/0/0 scan, 7/8 caught (first_unconfirmed_hop_index) |
 | `tests/core_021_rotation_claims_and_swap.rs` | P1 | 6 | 0/0/0 | 🟢 Verified | `2a8d99a` | Batch 9: split 3 mega-tests (<160L) & verified g_takeover, replaced all 6 bare is_err & daily_pay checks with exact InsufficientAccessMode/InvalidClaimRecipient/SecurityViolation/AuthenticationFailed/rotation checks, 0/0/0 scan, 3/3 viable caught (build_guarantor_takeover_proposal) |
 | `tests/core_logic/flow_integrity.rs` | P1 | 1 | 0/0/0 | ⚪ Pending | — | — |
 | `tests/core_logic/security/concurrent_access_vulnerability.rs` | P1 | 3 | 0/0/0 | 🟢 Verified | `b7a8505` | mutants 2/6 viable caught (Reload-Before-Write CAS), 0 C/H/M |
@@ -59,6 +56,7 @@
 | `tests/core_logic/security/vulnerabilities.rs` | P1 | 10 | 0/0/0 | 🟢 Verified | `77d2e21` | Batch 3: RAII SignatureBypassGuard, fixed split/remainder/tamper gates + baseline, deterministic fuzzing RNG, 0/0/0 scan, 2/2 caught (verify_voucher_hash) |
 | `tests/e2e_g3_rotation_and_swap.rs` | P1 | 7 | 0/0/0 | 🟢 Verified | `699e701` | Batch 11: replaced fixed sleeps in g3_02/g3_05 with bounded server readiness polling & added HUMOCO_SYNC_SERVER_BIN relocatable binary lookup, exact LÜCKE-03/nomination/inactivity/LockEntry assertions, extracted G3 helpers (<150L), 0/0/0 scan, 4/5 caught (is_server_trusted_for_checkout) |
 | `tests/l2_wallet_safety_tests.rs` | P1 | 4 | 0/0/0 | ⚪ Pending | — | — |
+| `tests/mutation_hardening_l2_and_reconciliation.rs` | P1 | 8 | 0/0/0 | 🟢 Verified | `a9a5e92` | Batch 13: replaced bare is_err with exact SecurityViolation checks + ConflictSeen positive control, dropped dead b1 setup, trimmed 2 mega-tests (<140L), 0/0/0 scan, 5/6 caught (cleanup_terminal_intents) |
 | `tests/mutation_hardening_storage_and_backups.rs` | P1 | 5 | 0/0/0 | 🟢 Verified | `3ff1fb4` | Batch 6: replaced 11 bare is_err with StateConflict checks, replaced silent if-let-Err in Case 2d/3c with exact MissingLocalSeal checks, helper extracted (<160L, no discarded_return), 0/0/0 scan, 21/22 caught (WalletTransaction::validate) |
 | `tests/persistence/integrity.rs` | P1 | 9 | 0/0/0 | 🟢 Verified | `b7a8505` | mutants 10/11 viable caught (LocalIntegrityRecord::verify), 0 C/H/M |
 | `tests/poc_sst_trap_evasion.rs` | P1 | 5 | 0/0/0 | 🟢 Verified | `0eb6866` | Batch 10: replaced 5 bare is_err (exact Crypto mask/ephemeral mismatch, InvalidSignatureId, strict ed25519 SignatureError Display), removed dead _tx_a, 0/0/0 scan, 10/12 caught (extract_sst_identity / verify_sst_witness) |
@@ -79,6 +77,7 @@
 | `tests/security_audit_s01_s06_recheck_loop.rs` | P1 | 30 | 0/0/0 | 🟢 Verified | `d20fd93` | Batch 4: rescued dead s01_r2 genesis check, removed s06_r2 conditional skip, split mega-tests & exact error matches, 0/0/0 scan, 13/14 caught (upstream 7/8, sig 6/6) |
 | `tests/security_audit_s02_crypto_loop.rs` | P1 | 16 | 0/0/0 | 🟢 Verified | `992d107` | Batch 5: added s02_f3 positive baseline, replaced all 21 bare is_err with exact GetPubkeyError/ValidationError/Crypto matches, 0/0/0 scan, 9/10 caught (MnemonicProcessor::to_entropy) |
 | `tests/security_audit_s03_standards_and_validation_loop.rs` | P1 | 15 | 0/0/0 | 🟢 Verified | `66493f0` | Batch 8: replaced all 8 bare is_err with exact KeyOrId/InvalidTransaction/PrivacyModeViolation/InvalidFormat matches, 0/0/0 scan, 1/1 caught (StandardRegistry::from_definitions) |
+| `tests/security_audit_s04_voucher_wallet_utils_loop.rs` | P1 | 12 | 0/0/0 | 🟢 Verified | `a9a5e92` | Batch 13: replaced wildcard Err(_) & bare is_err/discarded bad_err with exact InvalidDuration/InvalidValidityDuration/DuplicateIdentityDetected checks, removed dead b_bob code, split 5 mega-tests (<145L), 0/0/0 scan, 7/7 caught (add_iso8601_duration) |
 | `tests/security_audit_s05_containers_bundles_app_loop.rs` | P1 | 9 | 0/0/0 | 🟢 Verified | `699e701` | Batch 11: replaced 4 bare is_err in s05_f4 with exact Json/Crypto/KeyOrId/JwsError assertions, extracted create_ft_voucher & rev2 helpers to split s05_f5/s05_f7 (<155L), 0/0/0 scan, 11/15 caught (verify_and_import_jws_profile) |
 | `tests/security_audit_s06_storage_archive_lock_loop.rs` | P1 | 6 | 0/0/0 | 🟢 Verified | `0eb6866` | Batch 10: replaced 6 bare is_err (LockFailed, InvalidFormat, IntegrityViolation, AuthenticationFailed) & 5 discarded returns with checked cleanup, renamed _guard_a -> guard_a, 0/0/0 scan, 7/8 caught (read_lock_file) |
 | `tests/security_audit_s07_s13_loop.rs` | P1 | 18 | 0/0/0 | 🟢 Verified | `3ff1fb4` | Batch 6: replaced sleep in a5_conflicting_redeem with RAII MockTimeGuard, added seal+login assertions to s07_f3, baselines for s08_f4/s12_f1, replaced 10 bare is_err & 2 bare is_some, extracted fixture (<160L), 0/0/0 scan, 10/15 caught (HopPlaintextPayload::to_bytes) |
@@ -95,6 +94,7 @@
 | `tests/validation/logic_integrity.rs` | P1 | 14 | 0/0/0 | 🟢 Verified | `992d107` | Batch 5: fixed wrong-gate/placebo date, sender-owner, hash-fallback & P2PKH-isolation tests, RAII bypass guards, baselines & exact ValidationError matches, 0/0/0 scan, 4/5 caught (validate_transaction_types) |
 | `tests/validation/mod.rs` | P1 | 0 | 0/0/0 | ⚪ Pending | — | — |
 | `tests/validation/privacy_modes.rs` | P1 | 3 | 0/0/0 | 🟢 Verified | `699e701` | Batch 11: eliminated all 3 set_signature_bypass(true) calls & unsigned stub hacks via create_custom_standard, Transaction::create & resign_transaction_ext, exact PrivacyModeViolation checks with positive baselines, 0/0/0 scan, 11/14 caught (validate_privacy_mode) |
+| `tests/validation/signature_reuse.rs` | P1 | 3 | 0/0/0 | 🟢 Verified | `a9a5e92` | Batch 13: rescued wrong-gate placebo in test_prevent_signature_reuse_in_init (re-signed creator sig so stolen guarantor g1 InvalidSignatureId is reached), exact DuplicateIdentityDetected checks + baselines, 0/0/0 scan, 3/3 caught (verify_signatures) |
 | `tests/validation/standard_definition.rs` | P1 | 26 | 0/0/0 | 🟢 Verified | `402c578` | Batch 7: added silent-noop .replace guard & Toml unknown-variant check in test_invalid_enum_parsing, replaced 10 bare is_err with exact KeyOrId/ValidationError/InvalidValidityDuration, 0/0/0 scan, 3/3 caught (get_localized_text) |
 | `tests/validation/unit_service.rs` | P1 | 3 | 0/0/0 | ⚪ Pending | — | — |
 | `tests/validation/voucher_naming.rs` | P1 | 2 | 0/0/0 | ⚪ Pending | — | — |
