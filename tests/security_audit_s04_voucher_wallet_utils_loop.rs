@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use chrono::{Datelike, Duration, TimeZone, Utc};
 use ed25519_dalek::{Signer, SigningKey};
 use human_money_core::UserIdentity;
-use human_money_core::error::{ValidationError, VoucherCoreError};
+use human_money_core::error::{ValidationError, VoucherCoreError, WalletError};
 use human_money_core::models::conflict::{ConflictRole, ProofOfDoubleSpend, ProofStoreEntry};
 use human_money_core::models::l2_intent::L2SendIntent;
 use human_money_core::models::layer2_api::{
@@ -229,27 +229,93 @@ fn build_test_committee(
         retain_until_quarter,
     };
     let anchor_id = manifest.rev1_anchor_id().unwrap();
-    let tickets = server_keys
+    let tickets = sign_genesis_tickets(server_keys, anchor_id, retain_until_quarter, 1_760_000_000);
+    (manifest, tickets, anchor_id)
+}
+
+fn sign_genesis_tickets(
+    server_keys: &[SigningKey; 3],
+    anchor_id: [u8; 32],
+    retain_until_quarter: u16,
+    issued_at: u64,
+) -> Vec<GenesisTicket> {
+    server_keys
         .iter()
         .map(|sk| {
             let mut ticket = GenesisTicket {
                 anchor_id,
                 retain_until_quarter,
-                issued_at: 1_760_000_000,
+                issued_at,
                 lock_pub: sk.verifying_key().to_bytes(),
                 sig: [0; 64],
             };
             ticket.sig = sk.sign(&ticket.digest()).to_bytes();
             ticket
         })
-        .collect();
-    (manifest, tickets, anchor_id)
+        .collect()
+}
+
+fn create_ft_voucher(
+    creator: &UserIdentity,
+    amount: &str,
+    validity: &str,
+    anchor: Option<[u8; 32]>,
+) -> Voucher {
+    let (standard, std_hash) = &*FREETALER_STANDARD;
+    Voucher::create(
+        creator,
+        standard,
+        std_hash,
+        NewVoucherData {
+            nominal_value: ValueDefinition {
+                amount: amount.to_string(),
+                ..Default::default()
+            },
+            validity_duration: Some(validity.to_string()),
+            layer2_anchor: anchor,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+}
+
+fn single_voucher_bundle(
+    sender_wallet: &mut human_money_core::Wallet,
+    sender: &UserIdentity,
+    local_id: &str,
+    recipient_id: &str,
+    amount: &str,
+    standards_map: &HashMap<String, human_money_core::models::voucher_standard_definition::VoucherStandardDefinition>,
+) -> Vec<u8> {
+    sender_wallet
+        .execute_multi_transfer_and_bundle(
+            sender,
+            standards_map,
+            MultiTransferRequest {
+                recipient_id: recipient_id.to_string(),
+                sources: vec![SourceTransfer {
+                    local_instance_id: local_id.to_string(),
+                    amount_to_send: amount.to_string(),
+                }],
+                notes: None,
+                sender_profile_name: None,
+                use_privacy_mode: Some(false),
+                wot_sync_json: None,
+                contact_card_json: None,
+            },
+            None,
+        )
+        .unwrap()
+        .bundle_bytes
 }
 
 // ===========================================================================
 // S04-F1: Panic-free ISO 8601 duration parsing, date arithmetic & rounding
 // ===========================================================================
 
+/// Attack invariant: `add_iso8601_duration` and `round_up_date` never panic on UTF-8,
+/// signs, numeric overflows, or MAX_UTC bounds, returning `InvalidDuration` on bad
+/// formats and `InvalidValidityDuration` on arithmetic overflows.
 #[test]
 fn s04_f1_duration_and_rounding_reject_utf8_signs_and_overflows_without_panicking() {
     let dt = Utc.with_ymd_and_hms(2026, 5, 15, 10, 30, 0).unwrap();
@@ -258,8 +324,11 @@ fn s04_f1_duration_and_rounding_reject_utf8_signs_and_overflows_without_panickin
     for bad in ["P1ä", "P€", "P+1Y", "P+10D"] {
         let res = std::panic::catch_unwind(|| add_iso8601_duration(dt, bad));
         assert!(
-            matches!(res, Ok(Err(_))),
-            "S04-F1 FAIL: add_iso8601_duration({bad:?}) must return Ok(Err(_)) without panicking; got {:?}",
+            matches!(
+                res,
+                Ok(Err(VoucherCoreError::Wallet(WalletError::InvalidDuration { .. })))
+            ),
+            "S04-F1 FAIL: add_iso8601_duration({bad:?}) must return WalletError::InvalidDuration; got {:?}",
             res
         );
     }
@@ -274,8 +343,11 @@ fn s04_f1_duration_and_rounding_reject_utf8_signs_and_overflows_without_panickin
     ] {
         let res = std::panic::catch_unwind(|| add_iso8601_duration(dt, huge));
         assert!(
-            matches!(res, Ok(Err(_))),
-            "S04-F1 FAIL: add_iso8601_duration({huge:?}) must return Ok(Err(_)) without panicking; got {:?}",
+            matches!(
+                res,
+                Ok(Err(VoucherCoreError::InvalidValidityDuration(_)))
+            ),
+            "S04-F1 FAIL: add_iso8601_duration({huge:?}) must return InvalidValidityDuration; got {:?}",
             res
         );
     }
@@ -371,17 +443,21 @@ fn s04_f2_issuance_firewall_rejects_malformed_option_eq_and_deletable_at_fails_c
             ..Default::default()
         },
     );
-    assert!(
-        create_res.is_err(),
-        "S04-F2 FAIL: invalid server_history_retention silently produced deletable_at: {:?}",
-        create_res
-            .ok()
-            .and_then(|v| v.transactions[0].deletable_at.clone())
-    );
+    match create_res {
+        Err(VoucherCoreError::Wallet(WalletError::InvalidDuration { ref reason }))
+            if reason.contains("INVALID") => {}
+        other => panic!(
+            "S04-F2 FAIL: expected WalletError::InvalidDuration for 'INVALID' server_history_retention, got: {:?}",
+            other
+        ),
+    }
 }
 
+/// Attack invariant: at `transactions.len() == 128` (`CONSOLIDATION_ZONE_THRESHOLD`),
+/// returning a voucher to the creator automatically selects `t_type == "redeem"` and
+/// passes `ValidationPipeline`.
 #[test]
-fn s04_f2_consolidation_zone_hop_512_and_mock_time_expired_issuance_auto_redeem() {
+fn s04_f2_consolidation_zone_hop_128_auto_selects_redeem() {
     let _guard = MockTimeGuard;
     human_money_core::set_signature_bypass(false);
 
@@ -395,7 +471,6 @@ fn s04_f2_consolidation_zone_hop_512_and_mock_time_expired_issuance_auto_redeem(
     )]))
     .unwrap();
 
-    // --- Part A: Consolidation zone off-by-one at transactions.len() == 128 ---
     let base_time = Utc::now() - Duration::seconds(600);
     set_mock_time(Some(
         base_time.to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
@@ -435,8 +510,6 @@ fn s04_f2_consolidation_zone_hop_512_and_mock_time_expired_issuance_auto_redeem(
         (base_time + Duration::seconds(140)).to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
     ));
 
-    // At len == 128 (next tx index == 128 == CONSOLIDATION_ZONE_THRESHOLD), returning to creator
-    // MUST auto-select "redeem" and pass ValidationPipeline.
     let (redeemed_128, _) = voucher
         .create_transaction(
             standard,
@@ -461,9 +534,24 @@ fn s04_f2_consolidation_zone_hop_512_and_mock_time_expired_issuance_auto_redeem(
     };
     ValidationPipeline::validate_incoming_bundle(&bundle_128, alice, &registry, None, 0, false)
         .expect("hop 128 auto-redeem must pass ValidationPipeline");
+}
 
-    // --- Part B: Mock-time expired issuance consistency ---
-    // P1Y validity from now, then mock time to 15 days before valid_until (< P1M minimum).
+/// Attack invariant: when mock clock is within `< P1M` minimum remaining validity before
+/// `valid_until`, returning to the creator auto-selects `redeem` and passes validation.
+#[test]
+fn s04_f2_mock_time_expired_issuance_auto_selects_redeem() {
+    let _guard = MockTimeGuard;
+    human_money_core::set_signature_bypass(false);
+
+    let (standard, std_hash) = &*FREETALER_STANDARD;
+    let alice = &ACTORS.alice.identity;
+    let bob = &ACTORS.bob.identity;
+    let registry = StandardRegistry::from_definitions(&HashMap::from([(
+        standard.immutable.identity.uuid.clone(),
+        standard.clone(),
+    )]))
+    .unwrap();
+
     let t0 = Utc::now();
     set_mock_time(Some(
         t0.to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
@@ -486,7 +574,7 @@ fn s04_f2_consolidation_zone_hop_512_and_mock_time_expired_issuance_auto_redeem(
     set_mock_time(Some(
         (t0 + Duration::seconds(1)).to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
     ));
-    let (mut v_at_bob, bob_sec) = v_exp
+    let (v_at_bob, bob_sec) = v_exp
         .create_transaction(
             standard,
             &alice.user_id,
@@ -533,11 +621,10 @@ fn s04_f2_consolidation_zone_hop_512_and_mock_time_expired_issuance_auto_redeem(
         "redeem",
         "S04-F2 FAIL: mock-time expired issuance must auto-select 'redeem'"
     );
-    v_at_bob = returned;
     let bundle_exp = TransactionBundle {
         sender_id: bob.user_id.clone(),
         recipient_id: alice.user_id.clone(),
-        vouchers: vec![v_at_bob],
+        vouchers: vec![returned],
         ..Default::default()
     };
     ValidationPipeline::validate_incoming_bundle(&bundle_exp, alice, &registry, None, 0, false)
@@ -549,41 +636,14 @@ fn s04_f2_consolidation_zone_hop_512_and_mock_time_expired_issuance_auto_redeem(
 //         AUDIT-W4-WC-003 Endorsed->Active block, and fatal validation rollback
 // ===========================================================================
 
-#[test]
-fn s04_f3_process_bundle_detached_signature_enforces_size_cap_w4_wc_003_and_fatal_rollback() {
-    human_money_core::set_signature_bypass(false);
-
+fn setup_endorsed_victim_for_s04_f3(
+    dir: &std::path::Path,
+    pw: &str,
+) -> (human_money_core::app_service::AppService, Voucher, String, Vec<u8>) {
     let (standard, std_hash) = &*FREETALER_STANDARD;
-    let standards_toml = freetaler_toml_map();
-    let standards_map =
-        HashMap::from([(standard.immutable.identity.uuid.clone(), standard.clone())]);
-
     let minter = &ACTORS.bob.identity;
-    let victim = &ACTORS.alice.identity;
     let third_signer = &ACTORS.charlie.identity;
-    let pw = "s04-f3-password";
-
-    // 1. Size cap check BEFORE JSON deserialization on process_encrypted_transaction_bundle.
-    let mut wallet_only = setup_in_memory_wallet(victim);
-    let mut oversized = vec![b' '; MAX_CONTAINER_BYTES + 1];
-    oversized[0] = b'{';
-    let size_err = wallet_only
-        .process_encrypted_transaction_bundle(victim, &oversized, None, &standards_map)
-        .expect_err("oversized payload must be rejected");
-    assert!(
-        matches!(
-            &size_err,
-            VoucherCoreError::Validation(ValidationError::InvalidTransaction(msg))
-                if msg.contains("maximum") || msg.contains("size")
-        ),
-        "S04-F3 FAIL: expected explicit size-cap rejection before serde, got {:?}",
-        size_err
-    );
-
-    // 2. AUDIT-W4-WC-003 via AppService::receive_bundle and direct Wallet call:
-    //    Victim endorses minter's voucher (Endorsed). Attacker delivers DetachedSignature via receive_bundle.
-    let dir = tempdir().unwrap();
-    let (mut app_victim, _) = setup_service_with_profile(dir.path(), &ACTORS.alice, "Victim", pw);
+    let (mut app_victim, _) = setup_service_with_profile(dir, &ACTORS.alice, "Victim", pw);
     let victim_did = app_victim
         .with_wallet(|w| w.get_user_id().to_string())
         .unwrap();
@@ -632,7 +692,6 @@ fn s04_f3_process_bundle_detached_signature_enforces_size_cap_w4_wc_003_and_fata
         )
         .unwrap();
 
-    // Build an honestly-signed third-party guarantor DetachedSignature for the same voucher_id.
     let sig_data = DetachedSignature::Signature(VoucherSignature {
         voucher_id: phantom.voucher_id.clone(),
         signer_id: third_signer.user_id.clone(),
@@ -654,17 +713,63 @@ fn s04_f3_process_bundle_detached_signature_enforces_size_cap_w4_wc_003_and_fata
         PayloadType::DetachedSignature,
     )
     .unwrap();
-    let detached_bytes = serde_json::to_vec(&detached_container).unwrap();
+    (
+        app_victim,
+        phantom,
+        victim_did,
+        serde_json::to_vec(&detached_container).unwrap(),
+    )
+}
+
+#[test]
+fn s04_f3_process_bundle_enforces_size_cap_before_serde() {
+    human_money_core::set_signature_bypass(false);
+
+    let (standard, _) = &*FREETALER_STANDARD;
+    let standards_map =
+        HashMap::from([(standard.immutable.identity.uuid.clone(), standard.clone())]);
+    let victim = &ACTORS.alice.identity;
+
+    let mut wallet_only = setup_in_memory_wallet(victim);
+    let mut oversized = vec![b' '; MAX_CONTAINER_BYTES + 1];
+    oversized[0] = b'{';
+    let size_err = wallet_only
+        .process_encrypted_transaction_bundle(victim, &oversized, None, &standards_map)
+        .expect_err("oversized payload must be rejected");
+    assert!(
+        matches!(
+            &size_err,
+            VoucherCoreError::Validation(ValidationError::InvalidTransaction(msg))
+                if msg.contains("maximum") || msg.contains("size")
+        ),
+        "S04-F3 FAIL: expected explicit size-cap rejection before serde, got {:?}",
+        size_err
+    );
+}
+
+/// Attack invariant: detached signature ingress keeps `Endorsed` status intact (no premature
+/// flip to `Active`) and rejects `DuplicateIdentityDetected` with full transactional rollback.
+#[test]
+fn s04_f3_detached_signature_preserves_endorsed_status_and_rolls_back_duplicate_identity() {
+    human_money_core::set_signature_bypass(false);
+
+    let (standard, _) = &*FREETALER_STANDARD;
+    let standards_toml = freetaler_toml_map();
+    let standards_map =
+        HashMap::from([(standard.immutable.identity.uuid.clone(), standard.clone())]);
+    let minter = &ACTORS.bob.identity;
+    let victim = &ACTORS.alice.identity;
+    let pw = "s04-f3-password";
+
+    let dir = tempdir().unwrap();
+    let (mut app_victim, phantom, victim_did, detached_bytes) =
+        setup_endorsed_victim_for_s04_f3(dir.path(), pw);
 
     // Test direct Wallet::process_encrypted_transaction_bundle on cloned wallet first.
     let mut direct_wallet = app_victim.get_wallet_for_test().unwrap().clone();
-    let direct_res = direct_wallet.process_encrypted_transaction_bundle(
-        victim,
-        &detached_bytes,
-        None,
-        &standards_map,
-    );
-    assert!(direct_res.is_ok());
+    direct_wallet
+        .process_encrypted_transaction_bundle(victim, &detached_bytes, None, &standards_map)
+        .expect("honest third-party detached signature must process cleanly");
     let direct_inst = direct_wallet
         .voucher_store
         .vouchers
@@ -697,8 +802,7 @@ fn s04_f3_process_bundle_detached_signature_enforces_size_cap_w4_wc_003_and_fata
         app_inst.status
     );
 
-    // 3. Fatal validation error (DuplicateIdentityDetected: creator signing again as guarantor)
-    //    on receive_bundle must return Err and roll back.
+    // Fatal validation error (creator signing again as guarantor) must fail with DuplicateIdentityDetected and roll back.
     let sig_count_before = app_inst.voucher.signatures.len();
     let mut bad_sig = VoucherSignature {
         voucher_id: phantom.voucher_id.clone(),
@@ -733,7 +837,15 @@ fn s04_f3_process_bundle_detached_signature_enforces_size_cap_w4_wc_003_and_fata
             false,
         )
         .expect_err("fatal invalid role in DetachedSignature must fail closed");
-    let _ = bad_err;
+    match bad_err {
+        VoucherCoreError::Validation(ValidationError::DuplicateIdentityDetected {
+            ref signer_id,
+        }) if signer_id == &minter.user_id => {}
+        other => panic!(
+            "S04-F3 FAIL: expected DuplicateIdentityDetected for '{}', got: {:?}",
+            minter.user_id, other
+        ),
+    }
     let sig_count_after = app_victim
         .with_wallet(|w| {
             w.voucher_store
@@ -884,10 +996,10 @@ fn s04_q2_swap_note_never_auto_archives_active_voucher_and_offline_return_works(
 // ===========================================================================
 
 #[test]
-fn s04_f5_heterogeneous_multi_anchor_bundle_accepted_and_qcs_scoped_by_slot() {
+fn s04_f5_heterogeneous_mixed_bundle_accepted_and_foreign_manifest_rejected() {
     human_money_core::set_signature_bypass(false);
 
-    let (standard, std_hash) = &*FREETALER_STANDARD;
+    let (standard, _) = &*FREETALER_STANDARD;
     let standards_map =
         HashMap::from([(standard.immutable.identity.uuid.clone(), standard.clone())]);
 
@@ -906,51 +1018,22 @@ fn s04_f5_heterogeneous_multi_anchor_bundle_accepted_and_qcs_scoped_by_slot() {
     let retain_q = encode_quarter(2035, 4).unwrap();
     let (manifest_a, tickets_a, anchor_a) = build_test_committee(mig_pub, &srv_keys, retain_q);
 
-    // 1. Mixed anchored + offline bundle from Alice -> Bob MUST be accepted.
     let mut alice_w = setup_in_memory_wallet(alice);
     alice_w
         .profile
         .l2_anchor_manifests
-        .insert(hex::encode(anchor_a), manifest_a.clone());
+        .insert(hex::encode(anchor_a), manifest_a);
     alice_w
         .profile
         .l2_genesis_tickets
-        .insert(hex::encode(anchor_a), tickets_a.clone());
+        .insert(hex::encode(anchor_a), tickets_a);
 
-    let v_anchored = Voucher::create(
-        alice,
-        standard,
-        std_hash,
-        NewVoucherData {
-            nominal_value: ValueDefinition {
-                amount: "50.00".into(),
-                ..Default::default()
-            },
-            validity_duration: Some("P2Y".into()),
-            layer2_anchor: Some(anchor_a),
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    let v_offline = Voucher::create(
-        alice,
-        standard,
-        std_hash,
-        NewVoucherData {
-            nominal_value: ValueDefinition {
-                amount: "50.00".into(),
-                ..Default::default()
-            },
-            validity_duration: Some("P2Y".into()),
-            layer2_anchor: None,
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    let v_anchored = create_ft_voucher(alice, "50.00", "P2Y", Some(anchor_a));
+    let v_offline = create_ft_voucher(alice, "50.00", "P2Y", None);
     let lid_a = format!("a-{}", v_anchored.voucher_id);
     let lid_off = format!("o-{}", v_offline.voucher_id);
-    alice_w.add_voucher_instance(lid_a.clone(), v_anchored.clone(), VoucherStatus::Active);
-    alice_w.add_voucher_instance(lid_off.clone(), v_offline.clone(), VoucherStatus::Active);
+    alice_w.add_voucher_instance(lid_a.clone(), v_anchored, VoucherStatus::Active);
+    alice_w.add_voucher_instance(lid_off.clone(), v_offline, VoucherStatus::Active);
 
     let mixed_res = alice_w
         .execute_multi_transfer_and_bundle(
@@ -984,47 +1067,81 @@ fn s04_f5_heterogeneous_multi_anchor_bundle_accepted_and_qcs_scoped_by_slot() {
         .expect("S04-F5 FAIL: mixed anchored + offline multi-voucher bundle must be accepted");
     assert_eq!(recv_mixed.involved_vouchers.len(), 2);
 
-    // 2. Two same-anchor vouchers: a QC for v1a must NOT leak into v1b's l2_quorum_certificates.
+    // Control: unrelated manifest matching 0 vouchers in bundle must still be rejected.
+    let (mut foreign_manifest, _, _) = build_test_committee([0x77; 32], &srv_keys, retain_q);
+    foreign_manifest.issued_at_ms += 1;
+    let foreign_anchor_hex = hex::encode(foreign_manifest.rev1_anchor_id().unwrap());
+    let mut bundle_bad_m = human_money_core::services::bundle_processor::open_and_verify_bundle(
+        bob,
+        &mixed_res.bundle_bytes,
+    )
+    .unwrap();
+    bundle_bad_m.anchor_manifests.clear();
+    bundle_bad_m
+        .anchor_manifests
+        .insert(foreign_anchor_hex, foreign_manifest);
+    let (bad_m_bytes, _) =
+        human_money_core::services::bundle_processor::create_and_encrypt_bundle_with_sync_locks(
+            alice,
+            bundle_bad_m.vouchers,
+            &bob.user_id,
+            None,
+            vec![],
+            vec![],
+            None,
+            bundle_bad_m.causal_outputs,
+            bundle_bad_m.anchor_manifests,
+            vec![],
+            Default::default(),
+            vec![],
+            None,
+            None,
+        )
+        .unwrap();
+    let mut bob_w3 = setup_in_memory_wallet(bob);
+    let err_foreign = bob_w3
+        .process_encrypted_transaction_bundle(bob, &bad_m_bytes, None, &standards_map)
+        .expect_err("unrelated manifest matching 0 vouchers must fail");
+    assert!(matches!(
+        err_foreign,
+        VoucherCoreError::Validation(ValidationError::SecurityViolation(_))
+    ));
+}
+
+#[test]
+fn s04_f5_same_anchor_qc_scoped_strictly_by_slot() {
+    human_money_core::set_signature_bypass(false);
+
+    let (standard, _) = &*FREETALER_STANDARD;
+    let standards_map =
+        HashMap::from([(standard.immutable.identity.uuid.clone(), standard.clone())]);
+
+    let alice = &ACTORS.alice.identity;
+    let bob = &ACTORS.bob.identity;
+    let srv_keys = [
+        SigningKey::from_bytes(&[11; 32]),
+        SigningKey::from_bytes(&[12; 32]),
+        SigningKey::from_bytes(&[13; 32]),
+    ];
+    let mig_pub = derive_anchor_mig_signing_key(alice, b"s04-f5-nonce")
+        .unwrap()
+        .verifying_key()
+        .to_bytes();
+    let retain_q = encode_quarter(2035, 4).unwrap();
+    let (manifest_a, tickets_a, anchor_a) = build_test_committee(mig_pub, &srv_keys, retain_q);
+
     let mut alice_w2 = setup_in_memory_wallet(alice);
     alice_w2
         .profile
         .l2_anchor_manifests
-        .insert(hex::encode(anchor_a), manifest_a.clone());
+        .insert(hex::encode(anchor_a), manifest_a);
     alice_w2
         .profile
         .l2_genesis_tickets
         .insert(hex::encode(anchor_a), tickets_a);
 
-    let v1a = Voucher::create(
-        alice,
-        standard,
-        std_hash,
-        NewVoucherData {
-            nominal_value: ValueDefinition {
-                amount: "25.00".into(),
-                ..Default::default()
-            },
-            validity_duration: Some("P2Y".into()),
-            layer2_anchor: Some(anchor_a),
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    let v1b = Voucher::create(
-        alice,
-        standard,
-        std_hash,
-        NewVoucherData {
-            nominal_value: ValueDefinition {
-                amount: "25.00".into(),
-                ..Default::default()
-            },
-            validity_duration: Some("P2Y".into()),
-            layer2_anchor: Some(anchor_a),
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    let v1a = create_ft_voucher(alice, "25.00", "P2Y", Some(anchor_a));
+    let v1b = create_ft_voucher(alice, "25.00", "P2Y", Some(anchor_a));
     let v1a_init = v1a.transactions[0].t_id.clone();
     let v1b_init = v1b.transactions[0].t_id.clone();
     let lid_1a = format!("1a-{}", v1a.voucher_id);
@@ -1040,7 +1157,7 @@ fn s04_f5_heterogeneous_multi_anchor_bundle_accepted_and_qcs_scoped_by_slot() {
                 recipient_id: bob.user_id.clone(),
                 sources: vec![
                     SourceTransfer {
-                        local_instance_id: lid_1a.clone(),
+                        local_instance_id: lid_1a,
                         amount_to_send: "25.00".into(),
                     },
                     SourceTransfer {
@@ -1058,16 +1175,16 @@ fn s04_f5_heterogeneous_multi_anchor_bundle_accepted_and_qcs_scoped_by_slot() {
         )
         .unwrap();
 
-    // Build a valid QuorumCertificate strictly for v1a's init slot.
     let mut bundle_obj = human_money_core::services::bundle_processor::open_and_verify_bundle(
         bob,
         &res_same.bundle_bytes,
     )
     .unwrap();
-    let v1a_init_tx = &bundle_obj.vouchers[0].transactions[0];
-    let v1a_slot = derive_slot(&anchor_a, &derive_challenge_tag_bytes(v1a_init_tx).unwrap());
+    let v1a_slot = derive_slot(
+        &anchor_a,
+        &derive_challenge_tag_bytes(&bundle_obj.vouchers[0].transactions[0]).unwrap(),
+    );
     let child_lock = [0x33; 32];
-    let eh = [0x44; 32];
     let receipts: Vec<LockReceipt> = srv_keys[..2]
         .iter()
         .map(|sk| {
@@ -1078,7 +1195,7 @@ fn s04_f5_heterogeneous_multi_anchor_bundle_accepted_and_qcs_scoped_by_slot() {
                 bucket: derive_bucket(&anchor_a, &lock_pub),
                 slot: v1a_slot,
                 child_lock,
-                entry_hash: eh,
+                entry_hash: [0x44; 32],
                 retain_until_quarter: retain_q,
                 write_seq: 1,
                 bucket_head: [0x22; 32],
@@ -1089,14 +1206,11 @@ fn s04_f5_heterogeneous_multi_anchor_bundle_accepted_and_qcs_scoped_by_slot() {
             r
         })
         .collect();
-    let qc_1a = QuorumCertificate {
+    bundle_obj.quorum_certificates = vec![QuorumCertificate {
         slot: v1a_slot,
         child_lock,
         receipts,
-    };
-
-    // Re-seal the bundle with only qc_1a attached.
-    bundle_obj.quorum_certificates = vec![qc_1a];
+    }];
     let re_sealed =
         human_money_core::services::bundle_processor::create_and_encrypt_bundle_with_sync_locks(
             alice,
@@ -1138,64 +1252,19 @@ fn s04_f5_heterogeneous_multi_anchor_bundle_accepted_and_qcs_scoped_by_slot() {
             .is_none_or(|v| v.is_empty()),
         "S04-F5 FAIL: v1a's QC leaked into v1b's l2_quorum_certificates"
     );
-
-    // 3. Control: unrelated manifest matching 0 vouchers in bundle must still be rejected.
-    let (_manifest_c, _, _) = build_test_committee([0x77; 32], &srv_keys, retain_q);
-    let mut foreign_manifest = _manifest_c;
-    // Ensure distinct anchor_id by altering issued_at_ms
-    foreign_manifest.issued_at_ms += 1;
-    let foreign_anchor_hex = hex::encode(foreign_manifest.rev1_anchor_id().unwrap());
-    let mut bundle_bad_m = human_money_core::services::bundle_processor::open_and_verify_bundle(
-        bob,
-        &mixed_res.bundle_bytes,
-    )
-    .unwrap();
-    bundle_bad_m.anchor_manifests.clear();
-    bundle_bad_m
-        .anchor_manifests
-        .insert(foreign_anchor_hex, foreign_manifest);
-    let (bad_m_bytes, _) =
-        human_money_core::services::bundle_processor::create_and_encrypt_bundle_with_sync_locks(
-            alice,
-            bundle_bad_m.vouchers,
-            &bob.user_id,
-            None,
-            vec![],
-            vec![],
-            None,
-            bundle_bad_m.causal_outputs,
-            bundle_bad_m.anchor_manifests,
-            vec![],
-            Default::default(),
-            vec![],
-            None,
-            None,
-        )
-        .unwrap();
-    let mut bob_w3 = setup_in_memory_wallet(bob);
-    let err_foreign = bob_w3
-        .process_encrypted_transaction_bundle(bob, &bad_m_bytes, None, &standards_map)
-        .expect_err("unrelated manifest matching 0 vouchers must fail");
-    assert!(matches!(
-        err_foreign,
-        VoucherCoreError::Validation(ValidationError::SecurityViolation(_))
-    ));
 }
 
 #[test]
 fn s04_q5_multi_anchor_bundle_delivers_all_manifests_tickets_sigs_and_qcs() {
-    use ed25519_dalek::{Signer, SigningKey};
     use human_money_core::services::l2_gateway::{
         derive_anchor_mig_signing_key, derive_challenge_tag_bytes, sign_root_mig_auth,
     };
-    use human_money_core::wallet::types::{MultiTransferRequest, SourceTransfer};
-    use humoco_proto::{derive_slot, encode_quarter};
 
     human_money_core::set_signature_bypass(false);
 
-    let (standard, std_hash) = &*FREETALER_STANDARD;
-    let std_uuid = standard.immutable.identity.uuid.clone();
-    let standards_map = HashMap::from([(std_uuid.clone(), standard.clone())]);
+    let (standard, _) = &*FREETALER_STANDARD;
+    let standards_map =
+        HashMap::from([(standard.immutable.identity.uuid.clone(), standard.clone())]);
 
     let alice = &ACTORS.alice.identity;
     let bob = &ACTORS.bob.identity;
@@ -1214,51 +1283,11 @@ fn s04_q5_multi_anchor_bundle_delivers_all_manifests_tickets_sigs_and_qcs() {
         build_test_committee(mig_sk_b.verifying_key().to_bytes(), &srv_keys, retain_q);
     manifest_b.issued_at_ms += 1000;
     let anchor_b = manifest_b.rev1_anchor_id().unwrap();
-    let tickets_b: Vec<humoco_proto::GenesisTicket> = srv_keys
-        .iter()
-        .map(|sk| {
-            let mut t = humoco_proto::GenesisTicket {
-                anchor_id: anchor_b,
-                retain_until_quarter: retain_q,
-                issued_at: manifest_b.issued_at_ms / 1000,
-                lock_pub: sk.verifying_key().to_bytes(),
-                sig: [0; 64],
-            };
-            t.sig = sk.sign(&t.digest()).to_bytes();
-            t
-        })
-        .collect();
+    let tickets_b =
+        sign_genesis_tickets(&srv_keys, anchor_b, retain_q, manifest_b.issued_at_ms / 1000);
 
-    let v_a = Voucher::create(
-        alice,
-        standard,
-        std_hash,
-        NewVoucherData {
-            nominal_value: ValueDefinition {
-                amount: "20.00".into(),
-                ..Default::default()
-            },
-            validity_duration: Some("P2Y".into()),
-            layer2_anchor: Some(anchor_a),
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    let v_b = Voucher::create(
-        alice,
-        standard,
-        std_hash,
-        NewVoucherData {
-            nominal_value: ValueDefinition {
-                amount: "30.00".into(),
-                ..Default::default()
-            },
-            validity_duration: Some("P2Y".into()),
-            layer2_anchor: Some(anchor_b),
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    let v_a = create_ft_voucher(alice, "20.00", "P2Y", Some(anchor_a));
+    let v_b = create_ft_voucher(alice, "30.00", "P2Y", Some(anchor_b));
 
     let mut alice_w = setup_in_memory_wallet(alice);
     alice_w
@@ -1272,21 +1301,17 @@ fn s04_q5_multi_anchor_bundle_delivers_all_manifests_tickets_sigs_and_qcs() {
     alice_w
         .profile
         .l2_genesis_tickets
-        .insert(hex::encode(anchor_a), tickets_a.clone());
+        .insert(hex::encode(anchor_a), tickets_a);
     alice_w
         .profile
         .l2_genesis_tickets
-        .insert(hex::encode(anchor_b), tickets_b.clone());
+        .insert(hex::encode(anchor_b), tickets_b);
 
     for (v, anchor, sk) in [(&v_a, anchor_a, &mig_sk_a), (&v_b, anchor_b, &mig_sk_b)] {
         let init = &v.transactions[0];
-        let ds = derive_challenge_tag_bytes(init).unwrap();
-        let root_slot = derive_slot(&anchor, &ds);
-        let gen_pub: [u8; 32] = bs58::decode(init.sender_ephemeral_pub.as_deref().unwrap())
-            .into_vec()
-            .unwrap()
-            .try_into()
-            .unwrap();
+        let root_slot = derive_slot(&anchor, &derive_challenge_tag_bytes(init).unwrap());
+        let gen_pub =
+            decode_bs58_fixed::<32>(init.sender_ephemeral_pub.as_deref().unwrap(), "gen").unwrap();
         let sig = sign_root_mig_auth(sk, &anchor, &root_slot, &gen_pub);
         alice_w
             .profile
@@ -1339,42 +1364,17 @@ fn s04_q5_multi_anchor_bundle_delivers_all_manifests_tickets_sigs_and_qcs() {
     bob_w
         .process_encrypted_transaction_bundle(bob, &sent.bundle_bytes, None, &standards_map)
         .unwrap();
-    assert!(
-        bob_w
-            .profile
-            .l2_anchor_manifests
-            .contains_key(&hex::encode(anchor_a))
-    );
-    assert!(
-        bob_w
-            .profile
-            .l2_anchor_manifests
-            .contains_key(&hex::encode(anchor_b))
-    );
-    assert!(
-        bob_w
-            .profile
-            .l2_genesis_tickets
-            .contains_key(&hex::encode(anchor_a))
-    );
-    assert!(
-        bob_w
-            .profile
-            .l2_genesis_tickets
-            .contains_key(&hex::encode(anchor_b))
-    );
-    assert!(
-        bob_w
-            .profile
-            .l2_root_mig_sigs
-            .contains_key(&v_a.transactions[0].t_id)
-    );
-    assert!(
-        bob_w
-            .profile
-            .l2_root_mig_sigs
-            .contains_key(&v_b.transactions[0].t_id)
-    );
+    for (anchor, v) in [(anchor_a, &v_a), (anchor_b, &v_b)] {
+        let a_hex = hex::encode(anchor);
+        assert!(bob_w.profile.l2_anchor_manifests.contains_key(&a_hex));
+        assert!(bob_w.profile.l2_genesis_tickets.contains_key(&a_hex));
+        assert!(
+            bob_w
+                .profile
+                .l2_root_mig_sigs
+                .contains_key(&v.transactions[0].t_id)
+        );
+    }
 }
 
 // ===========================================================================
@@ -1382,13 +1382,11 @@ fn s04_q5_multi_anchor_bundle_delivers_all_manifests_tickets_sigs_and_qcs() {
 // ===========================================================================
 
 #[test]
-fn s04_f6_coin_selection_excludes_unspendable_vouchers_fixes_boomerang_and_overflow() {
+fn s04_f6_coin_selection_overflow_guard_and_unspendable_exclusion() {
     human_money_core::set_signature_bypass(false);
 
-    let (standard, std_hash) = &*FREETALER_STANDARD;
+    let (standard, _) = &*FREETALER_STANDARD;
     let std_uuid = standard.immutable.identity.uuid.clone();
-    let standards_map = HashMap::from([(std_uuid.clone(), standard.clone())]);
-
     let alice = &ACTORS.alice.identity;
     let bob = &ACTORS.bob.identity;
     let charlie = &ACTORS.charlie.identity;
@@ -1408,20 +1406,7 @@ fn s04_f6_coin_selection_excludes_unspendable_vouchers_fixes_boomerang_and_overf
     assert_eq!(bd_max.s_chain, 500);
 
     // 2. Redeem and claim terminal vouchers stored as Active must be excluded.
-    let mut v_redeem = Voucher::create(
-        charlie,
-        standard,
-        std_hash,
-        NewVoucherData {
-            nominal_value: ValueDefinition {
-                amount: "10.00".into(),
-                ..Default::default()
-            },
-            validity_duration: Some("P2Y".into()),
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    let mut v_redeem = create_ft_voucher(charlie, "10.00", "P2Y", None);
     v_redeem.transactions.push(Transaction {
         t_id: "tx-redeem-1".into(),
         t_type: "redeem".into(),
@@ -1431,20 +1416,7 @@ fn s04_f6_coin_selection_excludes_unspendable_vouchers_fixes_boomerang_and_overf
     });
     wallet.add_voucher_instance("v_redeem".into(), v_redeem, VoucherStatus::Active);
 
-    let mut v_claim = Voucher::create(
-        charlie,
-        standard,
-        std_hash,
-        NewVoucherData {
-            nominal_value: ValueDefinition {
-                amount: "10.00".into(),
-                ..Default::default()
-            },
-            validity_duration: Some("P2Y".into()),
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    let mut v_claim = create_ft_voucher(charlie, "10.00", "P2Y", None);
     v_claim.transactions.push(Transaction {
         t_id: "tx-claim-1".into(),
         t_type: "claim".into(),
@@ -1455,42 +1427,28 @@ fn s04_f6_coin_selection_excludes_unspendable_vouchers_fixes_boomerang_and_overf
     wallet.add_voucher_instance("v_claim".into(), v_claim, VoucherStatus::Active);
 
     // 3. Blocking L2SendIntent + its split-change child must be excluded.
-    let v_l2 = Voucher::create(
-        alice,
-        standard,
-        std_hash,
-        NewVoucherData {
-            nominal_value: ValueDefinition {
-                amount: "10.00".into(),
-                ..Default::default()
-            },
-            validity_duration: Some("P2Y".into()),
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    let v_l2 = create_ft_voucher(alice, "10.00", "P2Y", None);
     wallet.add_voucher_instance("v_l2_blocked".into(), v_l2.clone(), VoucherStatus::Active);
     wallet.add_voucher_instance("v_l2_change".into(), v_l2, VoucherStatus::Active);
-    let dummy_manifest = AnchorManifest {
-        revision: 1,
-        threshold: 1,
-        servers: vec![],
-        successors: vec![],
-        authority: AnchorAuthority {
-            creator_mig_pub: [1; 32],
-            guarantor_mig_pubs: vec![],
-        },
-        migration_chain: vec![],
-        issued_at_ms: 0,
-        retain_until_quarter: 0,
-    };
     wallet.profile.l2_send_intents.insert(
         "v_l2_blocked".into(),
         L2SendIntent {
             local_instance_id: "v_l2_blocked".into(),
             anchor_id: [1; 32],
             entries: vec![],
-            manifest: dummy_manifest,
+            manifest: AnchorManifest {
+                revision: 1,
+                threshold: 1,
+                servers: vec![],
+                successors: vec![],
+                authority: AnchorAuthority {
+                    creator_mig_pub: [1; 32],
+                    guarantor_mig_pubs: vec![],
+                },
+                migration_chain: vec![],
+                issued_at_ms: 0,
+                retain_until_quarter: 0,
+            },
             genesis_tickets: vec![],
             transaction_bytes: vec![],
             created_at_ms: 0,
@@ -1501,21 +1459,8 @@ fn s04_f6_coin_selection_excludes_unspendable_vouchers_fixes_boomerang_and_overf
         },
     );
 
-    // 4. Unresolved Victim double-spend proof must exclude v_victim_conflict.
-    let mut v_victim = Voucher::create(
-        alice,
-        standard,
-        std_hash,
-        NewVoucherData {
-            nominal_value: ValueDefinition {
-                amount: "10.00".into(),
-                ..Default::default()
-            },
-            validity_duration: Some("P2Y".into()),
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    // 4. Unresolved Victim double-spend proof must exclude v_victim.
+    let mut v_victim = create_ft_voucher(alice, "10.00", "P2Y", None);
     v_victim.transactions[0].t_id = "victim-conflicting-tx".into();
     wallet.add_voucher_instance("v_victim".into(), v_victim, VoucherStatus::Active);
     wallet.proof_store.proofs.insert(
@@ -1547,63 +1492,20 @@ fn s04_f6_coin_selection_excludes_unspendable_vouchers_fixes_boomerang_and_overf
         },
     );
 
-    // 5. KnownOffender creator must be excluded.
-    let v_offender_creator = Voucher::create(
-        charlie,
-        standard,
-        std_hash,
-        NewVoucherData {
-            nominal_value: ValueDefinition {
-                amount: "10.00".into(),
-                ..Default::default()
-            },
-            validity_duration: Some("P2Y".into()),
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    // 5. KnownOffender creator & 6. Future-locked / malformed valid_until must be excluded.
     wallet.add_voucher_instance(
         "v_offender_creator".into(),
-        v_offender_creator,
+        create_ft_voucher(charlie, "10.00", "P2Y", None),
         VoucherStatus::Active,
     );
-
-    // 6. Future-locked last_tx.t_time and non-empty malformed valid_until must be excluded.
-    let mut v_future = Voucher::create(
-        alice,
-        standard,
-        std_hash,
-        NewVoucherData {
-            nominal_value: ValueDefinition {
-                amount: "10.00".into(),
-                ..Default::default()
-            },
-            validity_duration: Some("P2Y".into()),
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    let mut v_future = create_ft_voucher(alice, "10.00", "P2Y", None);
     v_future.transactions[0].t_time = (Utc::now() + Duration::days(30)).to_rfc3339();
     wallet.add_voucher_instance("v_future".into(), v_future, VoucherStatus::Active);
 
-    let mut v_bad_vu = Voucher::create(
-        alice,
-        standard,
-        std_hash,
-        NewVoucherData {
-            nominal_value: ValueDefinition {
-                amount: "10.00".into(),
-                ..Default::default()
-            },
-            validity_duration: Some("P2Y".into()),
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    let mut v_bad_vu = create_ft_voucher(alice, "10.00", "P2Y", None);
     v_bad_vu.valid_until = "not-a-valid-date".into();
     wallet.add_voucher_instance("v_bad_vu".into(), v_bad_vu, VoucherStatus::Active);
 
-    // Ensure NONE of the 7 unspendable vouchers are ranked.
     let ranked_none = rank_vouchers_with_context(
         &wallet,
         Some(alice),
@@ -1621,119 +1523,43 @@ fn s04_f6_coin_selection_excludes_unspendable_vouchers_fixes_boomerang_and_overf
             .map(|r| &r.local_instance_id)
             .collect::<Vec<_>>()
     );
+}
 
-    // 7. Real Flexible voucher transferred from Bob -> Alice (has privacy_guard = Some(...) AND
-    //    signed sender_id = Some(bob.user_id)) MUST trigger Boomerang (+10_000) when paying Bob.
-    let mut bob_w = setup_in_memory_wallet(bob);
-    let v_bob = Voucher::create(
-        bob,
-        standard,
-        std_hash,
-        NewVoucherData {
-            nominal_value: ValueDefinition {
-                amount: "10.00".into(),
-                ..Default::default()
-            },
-            validity_duration: Some("P2Y".into()),
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    bob_w.add_voucher_instance("v_bob".into(), v_bob, VoucherStatus::Active);
-    let b_bob = bob_w
-        .execute_multi_transfer_and_bundle(
-            bob,
-            &standards_map,
-            MultiTransferRequest {
-                recipient_id: alice.user_id.clone(),
-                sources: vec![SourceTransfer {
-                    local_instance_id: "v_bob".into(),
-                    amount_to_send: "10.00".into(),
-                }],
-                notes: None,
-                sender_profile_name: None,
-                use_privacy_mode: Some(false),
-                wot_sync_json: None,
-                contact_card_json: None,
-            },
-            None,
-        )
-        .unwrap();
-    // Wait: let's also add one intermediate hop from Bob -> Alice after Charlie -> Bob so it's
-    // non-creator Boomerang (creator == Charlie, sender == Bob) — note Charlie is KnownOffender in `wallet`,
-    // so use a fresh wallet for Alice!
-    let mut alice_clean = setup_in_memory_wallet(alice);
-    let mut bob_clean = setup_in_memory_wallet(bob);
-    // Let's have Alice create -> send to Bob? No, non-creator Boomerang: dave (or setup_voucher_with_one_tx)
-    // Setup: test with Bob's transfer to Alice where creator_profile is Bob? No, in `is_creator_return` creator is Bob too.
-    // To specifically test the non-creator Boomerang loop (`else` branch at line 392), mint with guarantor1 -> send to Bob -> send to Alice!
+#[test]
+fn s04_f6_coin_selection_non_creator_flexible_boomerang() {
+    human_money_core::set_signature_bypass(false);
+
+    let (standard, _) = &*FREETALER_STANDARD;
+    let std_uuid = standard.immutable.identity.uuid.clone();
+    let standards_map = HashMap::from([(std_uuid.clone(), standard.clone())]);
+
+    let alice = &ACTORS.alice.identity;
+    let bob = &ACTORS.bob.identity;
     let dave = &ACTORS.guarantor1.identity;
+
     let mut dave_w = setup_in_memory_wallet(dave);
-    let v_dave = Voucher::create(
-        dave,
-        standard,
-        std_hash,
-        NewVoucherData {
-            nominal_value: ValueDefinition {
-                amount: "10.00".into(),
-                ..Default::default()
-            },
-            validity_duration: Some("P2Y".into()),
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    let v_dave = create_ft_voucher(dave, "10.00", "P2Y", None);
     dave_w.add_voucher_instance("v_dave".into(), v_dave, VoucherStatus::Active);
-    let b_dave_bob = dave_w
-        .execute_multi_transfer_and_bundle(
-            dave,
-            &standards_map,
-            MultiTransferRequest {
-                recipient_id: bob.user_id.clone(),
-                sources: vec![SourceTransfer {
-                    local_instance_id: "v_dave".into(),
-                    amount_to_send: "10.00".into(),
-                }],
-                notes: None,
-                sender_profile_name: None,
-                use_privacy_mode: Some(false),
-                wot_sync_json: None,
-                contact_card_json: None,
-            },
-            None,
-        )
-        .unwrap();
+    let b_dave_bob =
+        single_voucher_bundle(&mut dave_w, dave, "v_dave", &bob.user_id, "10.00", &standards_map);
+
+    let mut bob_clean = setup_in_memory_wallet(bob);
     let recv_bob = bob_clean
-        .process_encrypted_transaction_bundle(bob, &b_dave_bob.bundle_bytes, None, &standards_map)
+        .process_encrypted_transaction_bundle(bob, &b_dave_bob, None, &standards_map)
         .unwrap();
-    let b_bob_alice = bob_clean
-        .execute_multi_transfer_and_bundle(
-            bob,
-            &standards_map,
-            MultiTransferRequest {
-                recipient_id: alice.user_id.clone(),
-                sources: vec![SourceTransfer {
-                    local_instance_id: recv_bob.involved_vouchers[0].clone(),
-                    amount_to_send: "10.00".into(),
-                }],
-                notes: None,
-                sender_profile_name: None,
-                use_privacy_mode: Some(false),
-                wot_sync_json: None,
-                contact_card_json: None,
-            },
-            None,
-        )
-        .unwrap();
+    let b_bob_alice = single_voucher_bundle(
+        &mut bob_clean,
+        bob,
+        &recv_bob.involved_vouchers[0],
+        &alice.user_id,
+        "10.00",
+        &standards_map,
+    );
+
+    let mut alice_clean = setup_in_memory_wallet(alice);
     alice_clean
-        .process_encrypted_transaction_bundle(
-            alice,
-            &b_bob_alice.bundle_bytes,
-            None,
-            &standards_map,
-        )
+        .process_encrypted_transaction_bundle(alice, &b_bob_alice, None, &standards_map)
         .unwrap();
-    let _ = b_bob;
 
     let ranked_boom = rank_vouchers_with_context(
         &alice_clean,

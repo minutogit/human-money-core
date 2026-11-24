@@ -11,6 +11,7 @@ use std::path::Path;
 use ed25519_dalek::{Signer, SigningKey};
 use human_money_core::app_service::AppService;
 use human_money_core::app_service::checkout::CheckoutChallengeContext;
+use human_money_core::error::{ValidationError, VoucherCoreError};
 use human_money_core::models::l2_intent::{IntentTerminalResolution, L2SendIntent};
 use human_money_core::models::layer2_api::{
     AnchorManifest, GenesisTicket, LockPubKey, LockReceipt, LockReceiptKind, ObservedSlotState,
@@ -36,7 +37,6 @@ struct TestPoSFixture {
     standards: HashMap<String, String>,
     manifest: AnchorManifest,
     anchor_id: [u8; 32],
-    creator_mig_sk: SigningKey,
     keys: [SigningKey; 3],
     now: u64,
 }
@@ -233,10 +233,48 @@ fn setup_pos_fixture(dir: &Path) -> TestPoSFixture {
         standards,
         manifest,
         anchor_id,
-        creator_mig_sk,
         keys,
         now: 1_760_000_000_000,
     }
+}
+
+fn create_anchored_voucher_in_app(
+    app: &mut AppService,
+    pw: &str,
+    standard_str: &str,
+    anchor_id: [u8; 32],
+    amount: &str,
+) -> (human_money_core::models::voucher::Voucher, String) {
+    let owner_id = app.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let v = app
+        .create_new_voucher(
+            standard_str,
+            NewVoucherData {
+                creator_profile: PublicProfile {
+                    id: Some(owner_id),
+                    ..Default::default()
+                },
+                nominal_value: ValueDefinition {
+                    amount: amount.into(),
+                    ..Default::default()
+                },
+                layer2_anchor: Some(anchor_id),
+                ..Default::default()
+            },
+            Some(pw),
+        )
+        .unwrap();
+    let local_id = app
+        .with_wallet(|w| {
+            w.voucher_store
+                .vouchers
+                .iter()
+                .find(|(_, inst)| inst.voucher.voucher_id == v.voucher_id)
+                .map(|(k, _)| k.clone())
+                .unwrap()
+        })
+        .unwrap();
+    (v, local_id)
 }
 
 #[test]
@@ -255,67 +293,11 @@ fn test_build_voucher_status_query_and_reconcile_state_by_deed_voucher_id_and_mu
     let standard_str =
         test_utils::generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
     let standard_def = FREETALER_STANDARD.0.clone();
-    let alice_id = alice_app
-        .with_wallet(|w| w.get_user_id().to_string())
-        .unwrap();
 
-    let v1 = alice_app
-        .create_new_voucher(
-            &standard_str,
-            NewVoucherData {
-                creator_profile: PublicProfile {
-                    id: Some(alice_id.clone()),
-                    ..Default::default()
-                },
-                nominal_value: ValueDefinition {
-                    amount: "50".into(),
-                    ..Default::default()
-                },
-                layer2_anchor: Some(fix.anchor_id),
-                ..Default::default()
-            },
-            Some(pw),
-        )
-        .unwrap();
-
-    let v2 = alice_app
-        .create_new_voucher(
-            &standard_str,
-            NewVoucherData {
-                creator_profile: PublicProfile {
-                    id: Some(alice_id),
-                    ..Default::default()
-                },
-                nominal_value: ValueDefinition {
-                    amount: "75".into(),
-                    ..Default::default()
-                },
-                layer2_anchor: Some(fix.anchor_id),
-                ..Default::default()
-            },
-            Some(pw),
-        )
-        .unwrap();
-
-    let (v1_local_id, v2_local_id) = alice_app
-        .with_wallet(|w| {
-            let id1 = w
-                .voucher_store
-                .vouchers
-                .iter()
-                .find(|(_, inst)| inst.voucher.voucher_id == v1.voucher_id)
-                .map(|(k, _)| k.clone())
-                .unwrap();
-            let id2 = w
-                .voucher_store
-                .vouchers
-                .iter()
-                .find(|(_, inst)| inst.voucher.voucher_id == v2.voucher_id)
-                .map(|(k, _)| k.clone())
-                .unwrap();
-            (id1, id2)
-        })
-        .unwrap();
+    let (_v1, v1_local_id) =
+        create_anchored_voucher_in_app(&mut alice_app, pw, &standard_str, fix.anchor_id, "50");
+    let (v2, v2_local_id) =
+        create_anchored_voucher_in_app(&mut alice_app, pw, &standard_str, fix.anchor_id, "75");
 
     // 1 & 2: Read targets work via both local_instance_id and deed voucher_id, distinct per voucher
     {
@@ -351,21 +333,11 @@ fn test_build_voucher_status_query_and_reconcile_state_by_deed_voucher_id_and_mu
             .unwrap();
         assert!(matches!(res, VoucherReconciliationResult::UnspentSafe));
         assert_eq!(
-            wallet
-                .voucher_store
-                .vouchers
-                .get(&v1_local_id)
-                .unwrap()
-                .status,
+            wallet.voucher_store.vouchers.get(&v1_local_id).unwrap().status,
             VoucherStatus::Active
         );
         assert_eq!(
-            wallet
-                .voucher_store
-                .vouchers
-                .get(&v2_local_id)
-                .unwrap()
-                .status,
+            wallet.voucher_store.vouchers.get(&v2_local_id).unwrap().status,
             VoucherStatus::Active
         );
     }
@@ -410,21 +382,11 @@ fn test_build_voucher_status_query_and_reconcile_state_by_deed_voucher_id_and_mu
             VoucherReconciliationResult::AlreadySpent { .. }
         ));
         assert_eq!(
-            wallet
-                .voucher_store
-                .vouchers
-                .get(&v2_local_id)
-                .unwrap()
-                .status,
+            wallet.voucher_store.vouchers.get(&v2_local_id).unwrap().status,
             VoucherStatus::Archived
         );
         assert_eq!(
-            wallet
-                .voucher_store
-                .vouchers
-                .get(&v1_local_id)
-                .unwrap()
-                .status,
+            wallet.voucher_store.vouchers.get(&v1_local_id).unwrap().status,
             VoucherStatus::Active
         );
     }
@@ -440,20 +402,23 @@ fn test_complete_checkout_purchase_oversized_bundle_boundary() {
         .iter()
         .map(|k| k.verifying_key().to_bytes())
         .collect();
-    let err = pos
-        .receiver
-        .complete_checkout_purchase(
-            "purchase-oversized",
-            &oversized,
-            &[],
-            &trusted,
-            &[],
-            &pos.standards,
-            pos.now,
-            Some(pos.receiver_pw),
-        )
-        .unwrap_err();
-    assert!(err.to_string().contains("purchase bundle too large"));
+    match pos.receiver.complete_checkout_purchase(
+        "purchase-oversized",
+        &oversized,
+        &[],
+        &trusted,
+        &[],
+        &pos.standards,
+        pos.now,
+        Some(pos.receiver_pw),
+    ) {
+        Err(VoucherCoreError::Validation(ValidationError::SecurityViolation(ref msg)))
+            if msg.contains("purchase bundle too large") => {}
+        other => panic!(
+            "Expected SecurityViolation('purchase bundle too large'), got: {:?}",
+            other
+        ),
+    }
 }
 
 #[test]
@@ -479,165 +444,39 @@ fn test_complete_checkout_purchase_authority_mismatch_network_or_committee() {
         .iter()
         .map(|k| k.verifying_key().to_bytes())
         .collect();
-    let err = pos
-        .receiver
-        .complete_checkout_purchase(
-            "purchase-mismatch",
-            &pos.bundle_bytes,
-            &bad_receipts,
-            &trusted,
-            &[],
-            &pos.standards,
-            pos.now + 100,
-            Some(pos.receiver_pw),
-        )
-        .unwrap_err();
-    assert!(err.to_string().contains("Quorum"));
+    match pos.receiver.complete_checkout_purchase(
+        "purchase-mismatch",
+        &pos.bundle_bytes,
+        &bad_receipts,
+        &trusted,
+        &[],
+        &pos.standards,
+        pos.now + 100,
+        Some(pos.receiver_pw),
+    ) {
+        Err(VoucherCoreError::Validation(ValidationError::SecurityViolation(ref msg)))
+            if msg.contains("Quorum") => {}
+        other => panic!("Expected SecurityViolation quorum mismatch, got: {:?}", other),
+    }
 }
 
+/// Attack invariant: `complete_checkout_purchase` fails closed with `SecurityViolation`
+/// on `ConflictSeen` receipts (leaving checkout incomplete), whereas honest `FirstWrite`
+/// receipts on the same challenge complete cleanly (positive baseline).
 #[test]
 fn test_complete_checkout_purchase_fails_closed_on_conflicts_or_warnings() {
     let dir = tempfile::TempDir::new().unwrap();
-    let mut pos = setup_pos_fixture(dir.path());
+    let pos = setup_pos_fixture(dir.path());
     let (mut other_receiver, _) = test_utils::setup_service_with_profile(
         &dir.path().join("other_recv"),
         &ACTORS.bob,
         "Receiver2",
         pos.receiver_pw,
     );
-    let bob_id = pos
-        .receiver
-        .with_wallet(|w| w.get_user_id().to_string())
-        .unwrap();
-    let charlie_id = ACTORS.charlie.identity.user_id.clone();
 
-    let standard_str =
-        test_utils::generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
-    let double_v = pos
-        .sender
-        .create_new_voucher(
-            &standard_str,
-            NewVoucherData {
-                creator_profile: PublicProfile {
-                    id: Some(
-                        pos.sender
-                            .with_wallet(|w| w.get_user_id().to_string())
-                            .unwrap(),
-                    ),
-                    ..Default::default()
-                },
-                nominal_value: ValueDefinition {
-                    amount: "50".into(),
-                    ..Default::default()
-                },
-                layer2_anchor: Some(pos.anchor_id),
-                ..Default::default()
-            },
-            Some(pos.sender_pw),
-        )
-        .unwrap();
-    let d_init = &double_v.transactions[0];
-    let d_slot = derive_slot(
-        &pos.anchor_id,
-        &human_money_core::services::crypto::decode_bs58_fixed::<32>(&d_init.t_id, "d_id").unwrap(),
-    );
-    let d_gp = human_money_core::services::crypto::decode_bs58_fixed::<32>(
-        d_init.sender_ephemeral_pub.as_deref().unwrap(),
-        "d_gp",
-    )
-    .unwrap();
-    let d_rms = sign_root_mig_auth(&pos.creator_mig_sk, &pos.anchor_id, &d_slot, &d_gp);
-    pos.sender
-        .register_l2_root_mig_sig(&d_init.t_id, d_rms, Some(pos.sender_pw))
-        .unwrap();
-
-    let ds_local = pos
-        .sender
-        .with_wallet(|w| {
-            w.voucher_store
-                .vouchers
-                .iter()
-                .find(|(_, i)| i.voucher.voucher_id == double_v.voucher_id)
-                .map(|(k, _)| k.clone())
-                .unwrap()
-        })
-        .unwrap();
-
-    // First legitimate transfer to Charlie so sender uses the input once
-    let mut cloned_sender = pos.sender.get_wallet_for_test().unwrap().clone();
-    let b1 = pos
-        .sender
-        .create_transfer_bundle_with_l2_intents(
-            MultiTransferRequest {
-                recipient_id: charlie_id.clone(),
-                sources: vec![SourceTransfer {
-                    local_instance_id: ds_local.clone(),
-                    amount_to_send: "25".into(),
-                }],
-                notes: None,
-                sender_profile_name: None,
-                use_privacy_mode: Some(false),
-                wot_sync_json: None,
-                contact_card_json: None,
-            },
-            &pos.standards,
-            None,
-            Some(pos.sender_pw),
-            0,
-        )
-        .unwrap()
-        .bundle_bytes;
-
-    // Double spend via cloned_sender to Bob!
-    let (s_pk, s_sk) = human_money_core::services::crypto::derive_ed25519_keypair(
-        &ACTORS.alice.mnemonic,
-        ACTORS.alice.passphrase,
-        human_money_core::services::mnemonic::MnemonicLanguage::English,
-    )
-    .unwrap();
-    let cloned_identity = human_money_core::UserIdentity {
-        signing_key: s_sk,
-        public_key: s_pk,
-        user_id: pos
-            .sender
-            .with_wallet(|w| w.get_user_id().to_string())
-            .unwrap(),
-        mnemonic_entropy: None,
-        mnemonic_language: None,
-        has_bip39_passphrase: false,
-    };
-    let mut defs = HashMap::new();
-    defs.insert(
-        FREETALER_STANDARD.0.immutable.identity.uuid.clone(),
-        FREETALER_STANDARD.0.clone(),
-    );
-    let b2 = cloned_sender
-        .execute_multi_transfer_and_bundle(
-            &cloned_identity,
-            &defs,
-            MultiTransferRequest {
-                recipient_id: bob_id.clone(),
-                sources: vec![SourceTransfer {
-                    local_instance_id: ds_local,
-                    amount_to_send: "25".into(),
-                }],
-                notes: None,
-                sender_profile_name: None,
-                use_privacy_mode: Some(false),
-                wot_sync_json: None,
-                contact_card_json: None,
-            },
-            None,
-        )
-        .unwrap()
-        .bundle_bytes;
-
-    // Import b1 into a Charlie wallet and b2 into other_receiver -> then try importing same double-spend into other_receiver -> fails closed!
-    let _ = b1;
     let ctx = other_receiver
-        .begin_checkout_purchase("p-ds", &b2, pos.now, Some(pos.receiver_pw))
+        .begin_checkout_purchase("p-ds", &pos.bundle_bytes, pos.now, Some(pos.receiver_pw))
         .unwrap();
-    // ConflictSeen receipt causes immediate Red quarantine rejection without L1 import!
     let mut conf_receipts = pos.receipts_for_context(&ctx, &[&pos.keys[1]]);
     let lp = pos.keys[2].verifying_key().to_bytes();
     let mut cr = LockReceipt {
@@ -660,20 +499,47 @@ fn test_complete_checkout_purchase_fails_closed_on_conflicts_or_warnings() {
         .iter()
         .map(|k| k.verifying_key().to_bytes())
         .collect();
-    let res = other_receiver.complete_checkout_purchase(
+    match other_receiver.complete_checkout_purchase(
         "p-ds",
-        &b2,
+        &pos.bundle_bytes,
         &conf_receipts,
         &trusted,
         &[],
         &pos.standards,
         pos.now + 100,
         Some(pos.receiver_pw),
-    );
-    assert!(res.is_err());
+    ) {
+        Err(VoucherCoreError::Validation(ValidationError::SecurityViolation(ref msg)))
+            if msg.contains("ConflictSeen") => {}
+        other => panic!(
+            "Expected SecurityViolation for ConflictSeen receipt, got: {:?}",
+            other
+        ),
+    }
     assert!(
         !other_receiver
-            .is_checkout_purchase_completed("p-ds", &b2)
+            .is_checkout_purchase_completed("p-ds", &pos.bundle_bytes)
+            .unwrap()
+    );
+
+    // Positive control: identical purchase challenge completes once honest FirstWrite receipts arrive.
+    let honest_receipts = pos.receipts_for_context(&ctx, &[&pos.keys[1], &pos.keys[2]]);
+    let completion = other_receiver
+        .complete_checkout_purchase(
+            "p-ds",
+            &pos.bundle_bytes,
+            &honest_receipts,
+            &trusted,
+            &[],
+            &pos.standards,
+            pos.now + 110,
+            Some(pos.receiver_pw),
+        )
+        .expect("honest FirstWrite receipts must complete checkout");
+    assert!(completion.newly_committed);
+    assert!(
+        other_receiver
+            .is_checkout_purchase_completed("p-ds", &pos.bundle_bytes)
             .unwrap()
     );
 }
@@ -701,7 +567,7 @@ fn test_complete_intent_reconciliation_invalid_proof_before_root_valid_until_rol
         recipient_nonce: [0xAA; 32],
         sig: [0xFF; 64],
     };
-    let res = pos.sender.record_intent_server_receipts(
+    match pos.sender.record_intent_server_receipts(
         &local_id,
         &[0xAA; 32],
         &[bad_receipt],
@@ -709,8 +575,14 @@ fn test_complete_intent_reconciliation_invalid_proof_before_root_valid_until_rol
         0,
         pos.now + 30_000,
         Some(pos.sender_pw),
-    );
-    assert!(res.is_err());
+    ) {
+        Err(VoucherCoreError::Validation(ValidationError::SecurityViolation(ref msg)))
+            if msg.contains("receipt failed strict Sync Lock verification") => {}
+        other => panic!(
+            "Expected SecurityViolation('receipt failed strict Sync Lock verification'), got: {:?}",
+            other
+        ),
+    }
     assert!(
         pos.sender
             .pending_l2_send_intent(&local_id)

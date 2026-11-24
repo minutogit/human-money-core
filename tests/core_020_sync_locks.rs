@@ -4,6 +4,7 @@ use std::path::Path;
 use ed25519_dalek::{Signer, SigningKey};
 use human_money_core::MnemonicLanguage;
 use human_money_core::app_service::AppService;
+use human_money_core::error::{ValidationError, VoucherCoreError};
 use human_money_core::models::backup::{
     BackupProtection, BackupRestoreCredentials, RestoreOutcome,
 };
@@ -17,7 +18,7 @@ use human_money_core::models::profile::PublicProfile;
 use human_money_core::models::voucher::{NewVoucherData, ValueDefinition, Voucher};
 use human_money_core::services::crypto::decode_bs58_fixed;
 use human_money_core::services::l2_gateway::{
-    derive_anchor_mig_signing_key, evaluate_bundle_checkout, first_unconfirmed_hop_index,
+    evaluate_bundle_checkout, first_unconfirmed_hop_index,
 };
 use human_money_core::services::utils::current_unix_timestamp_ms;
 use human_money_core::test_utils::{self, ACTORS, FREETALER_STANDARD};
@@ -254,6 +255,65 @@ fn restore_stale_device(
     (svc, outcome)
 }
 
+fn transfer_with_intents(
+    svc: &mut AppService,
+    pw: &str,
+    local_id: &str,
+    recipient_id: &str,
+    amount: &str,
+    standards: &HashMap<String, String>,
+) -> Vec<u8> {
+    svc.create_transfer_bundle_with_l2_intents(
+        MultiTransferRequest {
+            recipient_id: recipient_id.to_string(),
+            sources: vec![SourceTransfer {
+                local_instance_id: local_id.to_string(),
+                amount_to_send: amount.to_string(),
+            }],
+            notes: None,
+            sender_profile_name: None,
+            use_privacy_mode: Some(false),
+            wot_sync_json: None,
+            contact_card_json: None,
+        },
+        standards,
+        None,
+        Some(pw),
+        0,
+    )
+    .unwrap()
+    .bundle_bytes
+}
+
+fn transfer_single(
+    svc: &mut AppService,
+    pw: &str,
+    local_id: &str,
+    recipient_id: &str,
+    amount: &str,
+    standards: &HashMap<String, String>,
+) -> Vec<u8> {
+    svc.create_transfer_bundle(
+        MultiTransferRequest {
+            recipient_id: recipient_id.to_string(),
+            sources: vec![SourceTransfer {
+                local_instance_id: local_id.to_string(),
+                amount_to_send: amount.to_string(),
+            }],
+            notes: None,
+            sender_profile_name: None,
+            use_privacy_mode: Some(false),
+            wot_sync_json: None,
+            contact_card_json: None,
+        },
+        standards,
+        None,
+        Some(pw),
+    )
+    .unwrap()
+    .bundle_bytes
+}
+
 #[test]
 fn test_lucke04d_two_device_stale_backup_reconciliation_and_sst_v4_detection() {
     human_money_core::set_signature_bypass(false);
@@ -275,7 +335,7 @@ fn test_lucke04d_two_device_stale_backup_reconciliation_and_sst_v4_detection() {
     let bob_did = bob.with_wallet(|w| w.get_user_id().to_string()).unwrap();
 
     let retain_q = encode_quarter(2035, 4).unwrap();
-    let (voucher, local_id_a, manifest, _anchor_id, _) =
+    let (_voucher, local_id_a, manifest, _anchor_id, _) =
         create_anchored_voucher_for_alice(&mut dev_a, pw_a, retain_q, "80.00");
 
     // Step 1: Device A exports an encrypted differential backup while voucher is still unspent.
@@ -285,26 +345,14 @@ fn test_lucke04d_two_device_stale_backup_reconciliation_and_sst_v4_detection() {
 
     // Step 2: Device A spends the full voucher to Charlie, creating the depth-1 successor LockEntry.
     let standards = freetaler_map();
-    dev_a
-        .create_transfer_bundle_with_l2_intents(
-            MultiTransferRequest {
-                recipient_id: ACTORS.charlie.identity.user_id.clone(),
-                sources: vec![SourceTransfer {
-                    local_instance_id: local_id_a.clone(),
-                    amount_to_send: "80.00".into(),
-                }],
-                notes: None,
-                sender_profile_name: None,
-                use_privacy_mode: Some(false),
-                wot_sync_json: None,
-                contact_card_json: None,
-            },
-            &standards,
-            None,
-            Some(pw_a),
-            0,
-        )
-        .unwrap();
+    transfer_with_intents(
+        &mut dev_a,
+        pw_a,
+        &local_id_a,
+        &ACTORS.charlie.identity.user_id,
+        "80.00",
+        &standards,
+    );
 
     let intent_a = dev_a.pending_l2_send_intent(&local_id_a).unwrap();
     let charlie_spend_entry = intent_a.entries.last().unwrap().clone();
@@ -366,33 +414,19 @@ fn test_lucke04d_two_device_stale_backup_reconciliation_and_sst_v4_detection() {
         Some(pw_b),
         0,
     );
-    assert!(respend_err.is_err());
+    match respend_err {
+        Err(VoucherCoreError::VoucherNotActive(VoucherStatus::Archived)) => {}
+        other => panic!(
+            "Expected VoucherCoreError::VoucherNotActive(Archived) on archived voucher respend, got: {:?}",
+            other
+        ),
+    }
 
     // Step 4 (Sub-case ii): An un-reconciled Device B2 restores the SAME stale backup and forces an
     // offline spend to Bob -> ConflictSeen at Bob deterministically exposes Alice's DID via SST V4!
     let (mut dev_b2, _) =
         restore_stale_device(dir.path(), "dev_b2", &stale_backup, pw_b2, "device-b2-id");
-    let bundle_bob = dev_b2
-        .create_transfer_bundle_with_l2_intents(
-            MultiTransferRequest {
-                recipient_id: bob_did,
-                sources: vec![SourceTransfer {
-                    local_instance_id: local_id_a,
-                    amount_to_send: "80.00".into(),
-                }],
-                notes: None,
-                sender_profile_name: None,
-                use_privacy_mode: Some(false),
-                wot_sync_json: None,
-                contact_card_json: None,
-            },
-            &standards,
-            None,
-            Some(pw_b2),
-            0,
-        )
-        .unwrap()
-        .bundle_bytes;
+    let bundle_bob = transfer_with_intents(&mut dev_b2, pw_b2, &local_id_a, &bob_did, "80.00", &standards);
 
     let now_ms = current_unix_timestamp_ms();
     let _ctx = bob
@@ -409,7 +443,6 @@ fn test_lucke04d_two_device_stale_backup_reconciliation_and_sst_v4_detection() {
         bob.check_reputation(&alice_did).unwrap(),
         TrustStatus::KnownOffender(_)
     ));
-    let _ = voucher;
 }
 
 #[test]
@@ -442,39 +475,12 @@ fn test_leap_lock_0_to_k_and_m_to_k_with_bundle_sidecars() {
 
     let standards = freetaler_map();
     // Hop 1: Alice -> Bob offline (no QCs yet).
-    let bundle_ab = alice
-        .create_transfer_bundle_with_l2_intents(
-            MultiTransferRequest {
-                recipient_id: bob_did,
-                sources: vec![SourceTransfer {
-                    local_instance_id: local_a.clone(),
-                    amount_to_send: "100.00".into(),
-                }],
-                notes: None,
-                sender_profile_name: None,
-                use_privacy_mode: Some(false),
-                wot_sync_json: None,
-                contact_card_json: None,
-            },
-            &standards,
-            None,
-            Some(pw_a),
-            0,
-        )
-        .unwrap()
-        .bundle_bytes;
+    let bundle_ab = transfer_with_intents(&mut alice, pw_a, &local_a, &bob_did, "100.00", &standards);
 
-    // Checkout request at Bob (if checked right now) covers 0..=1 (both depth 0 and depth 1).
+    // Checkout request at Bob covers 0..=1 (both depth 0 and depth 1).
     let now_ms = current_unix_timestamp_ms();
     let (_, reqs_0_to_1) = bob
-        .prepare_checkout_requests(
-            "pos-bob-0to1",
-            &bundle_ab,
-            0,
-            now_ms,
-            &HashMap::new(),
-            Some(pw_b),
-        )
+        .prepare_checkout_requests("pos-bob-0to1", &bundle_ab, 0, now_ms, &HashMap::new(), Some(pw_b))
         .unwrap();
     assert_eq!(
         reqs_0_to_1[0].1.entries.len(),
@@ -498,53 +504,16 @@ fn test_leap_lock_0_to_k_and_m_to_k_with_bundle_sidecars() {
     // Now Alice confirms hops 0 & 1 (`m = 2`) and passes QCs via Bob's store before Bob forwards to Charlie.
     let intent_a = alice.pending_l2_send_intent(&local_a).unwrap();
     assert_eq!(intent_a.entries.len(), 2);
-    let qc0 = make_qc_for_entry(
-        &intent_a.entries[0],
-        &anchor_id,
-        retain_q,
-        &[&server_keys[1], &server_keys[2]],
-    );
-    let qc1 = make_qc_for_entry(
-        &intent_a.entries[1],
-        &anchor_id,
-        retain_q,
-        &[&server_keys[1], &server_keys[2]],
-    );
+    let qc0 = make_qc_for_entry(&intent_a.entries[0], &anchor_id, retain_q, &[&server_keys[1], &server_keys[2]]);
+    let qc1 = make_qc_for_entry(&intent_a.entries[1], &anchor_id, retain_q, &[&server_keys[1], &server_keys[2]]);
     bob.record_l2_quorum_certificates(&init_t_id, vec![qc0.clone(), qc1.clone()], Some(pw_b))
         .unwrap();
 
-    // Hop 2: Bob forwards offline to Charlie (`create_transfer_bundle` carries manifest + QCs!).
-    let bundle_bc = bob
-        .create_transfer_bundle(
-            MultiTransferRequest {
-                recipient_id: charlie_did,
-                sources: vec![SourceTransfer {
-                    local_instance_id: local_b,
-                    amount_to_send: "100.00".into(),
-                }],
-                notes: None,
-                sender_profile_name: None,
-                use_privacy_mode: Some(false),
-                wot_sync_json: None,
-                contact_card_json: None,
-            },
-            &standards,
-            None,
-            Some(pw_b),
-        )
-        .unwrap()
-        .bundle_bytes;
+    // Hop 2: Bob forwards offline to Charlie (`create_transfer_bundle` carries manifest + QCs).
+    let bundle_bc = transfer_single(&mut bob, pw_b, &local_b, &charlie_did, "100.00", &standards);
 
-    // Charlie's checkout sees 2 verified QCs carried inside `TransactionBundle`, so Leap-Lock sends ONLY depth 2 (`m = 2`)!
     let (_, reqs_m_to_k) = charlie
-        .prepare_checkout_requests(
-            "pos-charlie-mtok",
-            &bundle_bc,
-            0,
-            now_ms + 10,
-            &HashMap::new(),
-            Some(pw_c),
-        )
+        .prepare_checkout_requests("pos-charlie-mtok", &bundle_bc, 0, now_ms + 10, &HashMap::new(), Some(pw_c))
         .unwrap();
     assert_eq!(reqs_m_to_k.len(), 3);
     let first_entries: Vec<LockEntry> = reqs_m_to_k[0]
@@ -599,35 +568,17 @@ fn test_retention_covers_blocks_short_manifest_or_short_receipt() {
     let (_v_short, local_short, _, _, _) =
         create_anchored_voucher_for_alice(&mut alice, pw_a, short_q, "40.00");
     let standards = freetaler_map();
-    let bundle_short = alice
-        .create_transfer_bundle(
-            MultiTransferRequest {
-                recipient_id: bob_did.clone(),
-                sources: vec![SourceTransfer {
-                    local_instance_id: local_short,
-                    amount_to_send: "40.00".into(),
-                }],
-                notes: None,
-                sender_profile_name: None,
-                use_privacy_mode: Some(false),
-                wot_sync_json: None,
-                contact_card_json: None,
-            },
-            &standards,
-            None,
-            Some(pw_a),
-        )
-        .unwrap()
-        .bundle_bytes;
+    let bundle_short = transfer_single(&mut alice, pw_a, &local_short, &bob_did, "40.00", &standards);
 
     let now_ms = current_unix_timestamp_ms();
-    let err_manifest = bob
-        .begin_checkout_purchase("short-manifest", &bundle_short, now_ms, Some(pw_b))
-        .unwrap_err();
-    assert!(
-        err_manifest.to_string().contains("retain_until_quarter"),
-        "manifest with short retention must fail closed: {err_manifest}"
-    );
+    match bob.begin_checkout_purchase("short-manifest", &bundle_short, now_ms, Some(pw_b)) {
+        Err(VoucherCoreError::Validation(ValidationError::SecurityViolation(ref msg)))
+            if msg.contains("manifest retain_until_quarter does not cover init.deletable_at") => {}
+        other => panic!(
+            "Expected SecurityViolation for manifest with short retain_until_quarter, got: {:?}",
+            other
+        ),
+    }
 
     // Valid long manifest + valid voucher, but server returns a receipt with a shorter retain_until_quarter!
     let valid_q = encode_quarter(2035, 4).unwrap();
@@ -639,26 +590,7 @@ fn test_retention_covers_blocks_short_manifest_or_short_receipt() {
     .unwrap();
     assert!(quarter_of_timestamp_ms(del_ms).unwrap() <= valid_q);
 
-    let bundle_valid = alice
-        .create_transfer_bundle(
-            MultiTransferRequest {
-                recipient_id: bob_did,
-                sources: vec![SourceTransfer {
-                    local_instance_id: local_valid,
-                    amount_to_send: "40.00".into(),
-                }],
-                notes: None,
-                sender_profile_name: None,
-                use_privacy_mode: Some(false),
-                wot_sync_json: None,
-                contact_card_json: None,
-            },
-            &standards,
-            None,
-            Some(pw_a),
-        )
-        .unwrap()
-        .bundle_bytes;
+    let bundle_valid = transfer_single(&mut alice, pw_a, &local_valid, &bob_did, "40.00", &standards);
 
     let ctx = bob
         .begin_checkout_purchase("short-receipt", &bundle_valid, now_ms, Some(pw_b))
@@ -685,20 +617,49 @@ fn test_retention_covers_blocks_short_manifest_or_short_receipt() {
         .iter()
         .map(|k| k.verifying_key().to_bytes())
         .collect();
-    assert!(
-        bob.complete_checkout_purchase(
+    match bob.complete_checkout_purchase(
+        "short-receipt",
+        &bundle_valid,
+        &bad_receipts,
+        &trusted,
+        &[],
+        &standards,
+        now_ms + 50,
+        Some(pw_b),
+    ) {
+        Err(VoucherCoreError::Validation(ValidationError::SecurityViolation(ref msg)))
+            if msg.contains("retention violation") => {}
+        other => panic!(
+            "Expected SecurityViolation for receipt claiming short retain_until_quarter, got: {:?}",
+            other
+        ),
+    }
+
+    // Positive control: identical receipts with valid_q on both servers complete cleanly.
+    let good_receipts = vec![
+        sign_lock_receipt(
+            &server_keys[1],
+            LockReceiptKind::FirstWrite,
+            &ctx.anchor_id,
+            (ctx.target_slot, ctx.target_child_lock, [0x33; 32]),
+            valid_q,
+            ctx.recipient_nonce,
+        ),
+        bad_receipts[1].clone(),
+    ];
+    let completion = bob
+        .complete_checkout_purchase(
             "short-receipt",
             &bundle_valid,
-            &bad_receipts,
+            &good_receipts,
             &trusted,
             &[],
             &standards,
-            now_ms + 50,
+            now_ms + 60,
             Some(pw_b),
         )
-        .is_err(),
-        "receipt claiming short retain_until_quarter must be rejected"
-    );
+        .expect("identical receipts covering init.deletable_at must succeed");
+    assert!(completion.newly_committed);
 }
 
 #[test]
@@ -786,7 +747,7 @@ fn test_lucke03_creator_nominated_server_isolation_and_self_redemption() {
 }
 
 #[test]
-fn test_mandatory_1_to_n_completion_and_equivocation_proof() {
+fn test_mandatory_1_to_n_completion_requires_all_committee_servers() {
     human_money_core::set_signature_bypass(false);
     let dir = TempDir::new().unwrap();
     let pw_a = "pw-int-a";
@@ -794,30 +755,18 @@ fn test_mandatory_1_to_n_completion_and_equivocation_proof() {
         test_utils::setup_service_with_profile(&dir.path().join("a"), &ACTORS.alice, "Alice", pw_a);
 
     let retain_q = encode_quarter(2035, 4).unwrap();
-    let (_, local_a, manifest, anchor_id, server_keys) =
+    let (_, local_a, _manifest, anchor_id, server_keys) =
         create_anchored_voucher_for_alice(&mut alice, pw_a, retain_q, "60.00");
     let standards = freetaler_map();
 
-    alice
-        .create_transfer_bundle_with_l2_intents(
-            MultiTransferRequest {
-                recipient_id: ACTORS.bob.identity.user_id.clone(),
-                sources: vec![SourceTransfer {
-                    local_instance_id: local_a.clone(),
-                    amount_to_send: "60.00".into(),
-                }],
-                notes: None,
-                sender_profile_name: None,
-                use_privacy_mode: Some(false),
-                wot_sync_json: None,
-                contact_card_json: None,
-            },
-            &standards,
-            None,
-            Some(pw_a),
-            0,
-        )
-        .unwrap();
+    transfer_with_intents(
+        &mut alice,
+        pw_a,
+        &local_a,
+        &ACTORS.bob.identity.user_id,
+        "60.00",
+        &standards,
+    );
 
     let intent = alice.pending_l2_send_intent(&local_a).unwrap();
     let target = intent.entries.last().unwrap().clone();
@@ -825,28 +774,13 @@ fn test_mandatory_1_to_n_completion_and_equivocation_proof() {
     let now_ms = current_unix_timestamp_ms();
     let nonce1 = [0x11; 32];
 
-    // Feed receipts from Q = 2 of N = 3 servers: must stay non-terminal (Confirmed requires 1..=N).
     let reqs_all = alice
         .build_intent_committee_requests(&local_a, &nonce1, &HashMap::new(), true)
         .unwrap();
     assert_eq!(reqs_all.len(), 3);
 
-    let r0 = sign_lock_receipt(
-        &server_keys[0],
-        LockReceiptKind::FirstWrite,
-        &anchor_id,
-        (target.slot, target.child_lock, eh),
-        retain_q,
-        nonce1,
-    );
-    let r1 = sign_lock_receipt(
-        &server_keys[1],
-        LockReceiptKind::FirstWrite,
-        &anchor_id,
-        (target.slot, target.child_lock, eh),
-        retain_q,
-        nonce1,
-    );
+    let r0 = sign_lock_receipt(&server_keys[0], LockReceiptKind::FirstWrite, &anchor_id, (target.slot, target.child_lock, eh), retain_q, nonce1);
+    let r1 = sign_lock_receipt(&server_keys[1], LockReceiptKind::FirstWrite, &anchor_id, (target.slot, target.child_lock, eh), retain_q, nonce1);
     let (res_partial, eq_partial) = alice
         .record_intent_server_receipts(&local_a, &nonce1, &[r0, r1], None, 0, now_ms, Some(pw_a))
         .unwrap();
@@ -857,7 +791,6 @@ fn test_mandatory_1_to_n_completion_and_equivocation_proof() {
     assert!(eq_partial.is_none());
     assert_eq!(alice.unresolved_l2_send_intents().unwrap().len(), 1);
 
-    // Only server 2 remains for missing retry!
     let nonce2 = [0x22; 32];
     let reqs_missing = alice
         .build_intent_committee_requests(&local_a, &nonce2, &HashMap::new(), true)
@@ -868,14 +801,7 @@ fn test_mandatory_1_to_n_completion_and_equivocation_proof() {
         server_keys[2].verifying_key().to_bytes()
     );
 
-    let r2 = sign_lock_receipt(
-        &server_keys[2],
-        LockReceiptKind::FirstWrite,
-        &anchor_id,
-        (target.slot, target.child_lock, eh),
-        retain_q,
-        nonce2,
-    );
+    let r2 = sign_lock_receipt(&server_keys[2], LockReceiptKind::FirstWrite, &anchor_id, (target.slot, target.child_lock, eh), retain_q, nonce2);
     let (res_full, eq_full) = alice
         .record_intent_server_receipts(&local_a, &nonce2, &[r2], None, 0, now_ms + 50, Some(pw_a))
         .unwrap();
@@ -885,30 +811,31 @@ fn test_mandatory_1_to_n_completion_and_equivocation_proof() {
     ));
     assert!(eq_full.is_none());
     assert!(alice.unresolved_l2_send_intents().unwrap().is_empty());
+}
 
-    // Equivocation test on a fresh voucher intent: server 0 signs conflicting `child_lock` -> EquivocationProof!
-    let (_, local_eq, _, _, _) =
+#[test]
+fn test_conflicting_server_receipts_emit_verifiable_equivocation_proof() {
+    human_money_core::set_signature_bypass(false);
+    let dir = TempDir::new().unwrap();
+    let pw_a = "pw-eq-a";
+    let (mut alice, _) =
+        test_utils::setup_service_with_profile(&dir.path().join("a"), &ACTORS.alice, "Alice", pw_a);
+
+    let retain_q = encode_quarter(2035, 4).unwrap();
+    let (_, local_eq, _manifest, anchor_id, server_keys) =
         create_anchored_voucher_for_alice(&mut alice, pw_a, retain_q, "30.00");
-    alice
-        .create_transfer_bundle_with_l2_intents(
-            MultiTransferRequest {
-                recipient_id: ACTORS.bob.identity.user_id.clone(),
-                sources: vec![SourceTransfer {
-                    local_instance_id: local_eq.clone(),
-                    amount_to_send: "30.00".into(),
-                }],
-                notes: None,
-                sender_profile_name: None,
-                use_privacy_mode: Some(false),
-                wot_sync_json: None,
-                contact_card_json: None,
-            },
-            &standards,
-            None,
-            Some(pw_a),
-            0,
-        )
-        .unwrap();
+    let standards = freetaler_map();
+
+    transfer_with_intents(
+        &mut alice,
+        pw_a,
+        &local_eq,
+        &ACTORS.bob.identity.user_id,
+        "30.00",
+        &standards,
+    );
+
+    let now_ms = current_unix_timestamp_ms();
     let eq_intent = alice.pending_l2_send_intent(&local_eq).unwrap();
     let eq_target = eq_intent.entries.last().unwrap();
     let nonce_eq = [0x33; 32];
@@ -952,5 +879,4 @@ fn test_mandatory_1_to_n_completion_and_equivocation_proof() {
         proof.verify().unwrap(),
         server_keys[0].verifying_key().to_bytes()
     );
-    let _ = (&manifest, derive_anchor_mig_signing_key);
 }

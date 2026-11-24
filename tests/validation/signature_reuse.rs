@@ -1,15 +1,20 @@
-use human_money_core::services::crypto::get_hash;
+use chrono::Duration;
+use human_money_core::error::{ValidationError, VoucherCoreError};
+use human_money_core::services::crypto::{derive_ephemeral_key_pair, get_hash, sign_ed25519};
+use human_money_core::services::l2_gateway::TRAP_NONE_PLACEHOLDER;
 use human_money_core::services::utils::to_canonical_json;
 use human_money_core::services::voucher_validation::validate_voucher_against_standard;
 use human_money_core::set_signature_bypass;
 use human_money_core::test_utils::{
     ACTORS, MINUTO_STANDARD as BASE_STANDARD, create_guarantor_signature,
-    create_minuto_voucher_data,
+    create_minuto_voucher_data, resign_transaction_ext,
 };
 
+/// Attack invariant: `verify_signatures` accepts an untampered multi-guarantor voucher
+/// (baseline) and rejects guarantor signatures copied onto a modified `init` transaction
+/// (`InvalidSignatureId`) even when the creator validly re-signs the `creator` signature.
 #[test]
 fn test_prevent_signature_reuse_in_init() {
-    // Disable signature bypass to actually verify the "real" signatures we generate
     set_signature_bypass(false);
 
     let (standard, standard_hash) = (BASE_STANDARD.0.clone(), BASE_STANDARD.1.clone());
@@ -47,114 +52,63 @@ fn test_prevent_signature_reuse_in_init() {
         "2",
     ));
 
-    // Validate voucher1 - this must succeed
-    validate_voucher_against_standard(&voucher1, &standard).unwrap();
+    validate_voucher_against_standard(&voucher1, &standard)
+        .expect("honest voucher1 baseline must pass");
 
-    // The attacker modifies the init transaction to create a separate parallel copy
-    // of the voucher on Layer 2 (e.g. by changing the initial t_time slightly, changing the transaction hash)
+    // Attacker creates a modified copy with shifted init timestamp, validly re-signing both
+    // the init transaction and the creator signature, while keeping stolen guarantor signatures
+    // from voucher1.
     let mut voucher2 = voucher1.clone();
     let mut bad_tx = voucher2.transactions[0].clone();
-    bad_tx.t_time = human_money_core::services::utils::get_current_timestamp();
-    bad_tx.t_id = "".to_string();
+    let shifted_dt = chrono::DateTime::parse_from_rfc3339(&bad_tx.t_time).unwrap()
+        + Duration::seconds(1);
+    bad_tx.t_time = shifted_dt.to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
 
-    let mut tx_for_hash = bad_tx.clone();
-    tx_for_hash.layer2_signature = None;
-    tx_for_hash.sender_identity_signature = None;
-    bad_tx.t_id = get_hash(to_canonical_json(&tx_for_hash).unwrap());
-
-    // Recalculate Sender Identity Signature
-    let t_id_raw = bs58::decode(&bad_tx.t_id).into_vec().unwrap();
-    let identity_sig_bytes =
-        human_money_core::services::crypto::sign_ed25519(&identity.signing_key, &t_id_raw);
-    bad_tx.sender_identity_signature =
-        Some(bs58::encode(identity_sig_bytes.to_bytes()).into_string());
-
-    // Recalculate Layer 2 Signature
     let nonce_bytes = bs58::decode(&voucher2.voucher_nonce).into_vec().unwrap();
     let creator_prefix = identity.user_id.split(':').next().unwrap();
-    let (genesis_secret, genesis_pub) =
-        human_money_core::services::crypto::derive_ephemeral_key_pair(
-            &identity.signing_key,
-            &nonce_bytes,
-            "genesis",
-            Some(creator_prefix),
-        )
-        .unwrap();
-
-    let sender_pub_raw = genesis_pub.to_bytes().to_vec();
-
-    // V2 protocol: bind trap data (trap_r/trap_s) and encrypted timestamp,
-    // mirroring exactly what the production signer/verifier reconstructs.
-    let challenge_ds_tag = if bad_tx.t_type == "init" {
-        bad_tx.t_id.clone()
-    } else {
-        bad_tx
-            .trap_data
-            .as_ref()
-            .map(|td| td.ds_tag.clone())
-            .unwrap_or_else(|| bad_tx.t_id.clone())
-    };
-    let (trap_r_str, trap_s_str) = match &bad_tx.trap_data {
-        Some(td) => (td.trap_r.as_str(), td.trap_s.as_str()),
-        None => ("none", "none"),
-    };
-    let encrypted_timestamp =
-        human_money_core::services::conflict_manager::encrypt_transaction_timestamp(&bad_tx)
-            .unwrap_or(0);
-    let created_at_ms =
-        human_money_core::services::utils::parse_timestamp_ms(&bad_tx.t_time).unwrap_or(0);
-
-    let to_32_bytes = |vec: Vec<u8>| -> [u8; 32] { vec.try_into().unwrap() };
-
-    let payload_hash = human_money_core::services::l2_gateway::calculate_l2_payload_hash_raw(
-        // V3 Protocol (audit_02_11): init/genesis locks sign the canonical
-        // "none" placeholder for the voucher container id.
-        human_money_core::services::l2_gateway::TRAP_NONE_PLACEHOLDER,
-        &challenge_ds_tag,
-        &to_32_bytes(t_id_raw),
-        &to_32_bytes(sender_pub_raw),
-        trap_r_str,
-        trap_s_str,
-        encrypted_timestamp,
-        created_at_ms,
-        bad_tx.deletable_at.as_deref(),
-        // SECURITY (HMSEC-SA04-08): bind the canonical privacy-guard
-        // commitment ("" when no guard is present).
-        &human_money_core::services::l2_gateway::privacy_guard_commitment(
-            bad_tx.privacy_guard.as_deref(),
-        ),
+    let (genesis_secret, _) = derive_ephemeral_key_pair(
+        &identity.signing_key,
+        &nonce_bytes,
+        "genesis",
+        Some(creator_prefix),
+    )
+    .unwrap();
+    bad_tx = resign_transaction_ext(
+        bad_tx,
+        &identity.signing_key,
+        TRAP_NONE_PLACEHOLDER,
+        Some(&genesis_secret),
     );
-    let l2_sig_bytes =
-        human_money_core::services::crypto::sign_ed25519(&genesis_secret, &payload_hash);
-    bad_tx.layer2_signature = Some(bs58::encode(l2_sig_bytes.to_bytes()).into_string());
-
-    // Replace the init tx in voucher2
     voucher2.transactions[0] = bad_tx;
 
-    // Ensure they really have different init transactions
+    let new_init_tx_hash = get_hash(to_canonical_json(&voucher2.transactions[0]).unwrap());
+    let creator_sig = &mut voucher2.signatures[0];
+    assert_eq!(creator_sig.role, "creator");
+    creator_sig.signature_id = creator_sig.calculate_signature_id(&new_init_tx_hash).unwrap();
+    let re_sig = sign_ed25519(&identity.signing_key, creator_sig.signature_id.as_bytes());
+    creator_sig.signature = bs58::encode(re_sig.to_bytes()).into_string();
+
     assert_ne!(voucher1.transactions[0].t_id, voucher2.transactions[0].t_id);
 
-    let result = validate_voucher_against_standard(&voucher2, &standard);
-
-    if let Err(e) = &result {
-        println!(
-            "Validation error for Voucher 2 (expected success if vulnerable): {:?}",
-            e
-        );
+    let stolen_g1_sig_id = voucher1.signatures[1].signature_id.clone();
+    match validate_voucher_against_standard(&voucher2, &standard) {
+        Err(VoucherCoreError::Validation(ValidationError::InvalidSignatureId(ref sig_id)))
+            if sig_id == &stolen_g1_sig_id => {}
+        other => panic!(
+            "Expected ValidationError::InvalidSignatureId for stolen guarantor signature g1 ('{}'), got: {:?}",
+            stolen_g1_sig_id, other
+        ),
     }
-
-    assert!(
-        result.is_err(),
-        "VULNERABILITY: Voucher 2 with stolen guarantor signatures from Voucher 1 was accepted!"
-    );
 }
 
+/// Attack invariant: `verify_signatures` accepts distinct keys (baseline) and rejects a
+/// guarantor sharing the creator's public key under a different prefix with `DuplicateIdentityDetected`.
 #[test]
 fn test_reject_same_key_different_prefix() {
     set_signature_bypass(false);
     let (standard, standard_hash) = (BASE_STANDARD.0.clone(), BASE_STANDARD.1.clone());
 
-    let identity = &ACTORS.issuer; // Creator
+    let identity = &ACTORS.issuer;
     let creator = human_money_core::models::profile::PublicProfile {
         id: Some(identity.user_id.clone()),
         ..Default::default()
@@ -170,6 +124,7 @@ fn test_reject_same_key_different_prefix() {
     .unwrap();
 
     let g1 = &ACTORS.guarantor1;
+    let g2 = &ACTORS.guarantor2;
     voucher.signatures.push(create_guarantor_signature(
         &voucher,
         g1,
@@ -177,10 +132,17 @@ fn test_reject_same_key_different_prefix() {
         "guarantor",
         "1",
     ));
+    voucher.signatures.push(create_guarantor_signature(
+        &voucher,
+        g2,
+        "G2",
+        "guarantor",
+        "2",
+    ));
+    validate_voucher_against_standard(&voucher, &standard)
+        .expect("distinct creator/guarantor keys baseline must pass");
 
-    // Create a fake guarantor 2 that uses the CREATOR'S key but a different
-    // (canonical) prefix. The alias is grammatically valid per validate_user_id,
-    // so rejection MUST come from raw-pubkey deduplication, not grammar checks.
+    voucher.signatures.pop();
     let mut fake_g2 = identity.clone();
     fake_g2.identity.user_id = human_money_core::services::crypto::create_user_id(
         &fake_g2.identity.public_key,
@@ -196,22 +158,20 @@ fn test_reject_same_key_different_prefix() {
         "2",
     ));
 
-    let result = validate_voucher_against_standard(&voucher, &standard);
-    assert!(
-        result.is_err(),
-        "Voucher accepted despite creator's key being reused for guarantor role!"
-    );
-
-    if let Err(human_money_core::error::VoucherCoreError::Validation(
-        human_money_core::error::ValidationError::DuplicateIdentityDetected { .. },
-    )) = result
-    {
-        // Expected
-    } else {
-        panic!("Expected DuplicateIdentityDetected error, got {:?}", result);
+    match validate_voucher_against_standard(&voucher, &standard) {
+        Err(VoucherCoreError::Validation(ValidationError::DuplicateIdentityDetected {
+            ref signer_id,
+        })) if signer_id == &fake_g2.identity.user_id => {}
+        other => panic!(
+            "Expected ValidationError::DuplicateIdentityDetected for '{}', got {:?}",
+            fake_g2.identity.user_id, other
+        ),
     }
 }
 
+/// Attack invariant: `verify_signatures` accepts distinct guarantor keys (baseline) and
+/// rejects a second guarantor reusing the first guarantor's public key under a different
+/// prefix with `DuplicateIdentityDetected`.
 #[test]
 fn test_reject_two_guarantors_same_key() {
     set_signature_bypass(false);
@@ -232,8 +192,8 @@ fn test_reject_two_guarantors_same_key() {
     )
     .unwrap();
 
-    // Use guarantor1
     let g1 = &ACTORS.guarantor1;
+    let g2 = &ACTORS.guarantor2;
     voucher.signatures.push(create_guarantor_signature(
         &voucher,
         g1,
@@ -241,10 +201,17 @@ fn test_reject_two_guarantors_same_key() {
         "guarantor",
         "1",
     ));
+    voucher.signatures.push(create_guarantor_signature(
+        &voucher,
+        g2,
+        "G2",
+        "guarantor",
+        "2",
+    ));
+    validate_voucher_against_standard(&voucher, &standard)
+        .expect("distinct guarantor keys baseline must pass");
 
-    // Use guarantor1's key again but a different (canonical) prefix. The alias
-    // is grammatically valid per validate_user_id, so rejection MUST come from
-    // raw-pubkey deduplication, not grammar checks.
+    voucher.signatures.pop();
     let mut fake_g2 = g1.clone();
     fake_g2.identity.user_id = human_money_core::services::crypto::create_user_id(
         &fake_g2.identity.public_key,
@@ -260,18 +227,13 @@ fn test_reject_two_guarantors_same_key() {
         "2",
     ));
 
-    let result = validate_voucher_against_standard(&voucher, &standard);
-    assert!(
-        result.is_err(),
-        "Voucher accepted despite identical guarantor keys!"
-    );
-
-    if let Err(human_money_core::error::VoucherCoreError::Validation(
-        human_money_core::error::ValidationError::DuplicateIdentityDetected { .. },
-    )) = result
-    {
-        // Expected
-    } else {
-        panic!("Expected DuplicateIdentityDetected error, got {:?}", result);
+    match validate_voucher_against_standard(&voucher, &standard) {
+        Err(VoucherCoreError::Validation(ValidationError::DuplicateIdentityDetected {
+            ref signer_id,
+        })) if signer_id == &fake_g2.identity.user_id => {}
+        other => panic!(
+            "Expected ValidationError::DuplicateIdentityDetected for '{}', got {:?}",
+            fake_g2.identity.user_id, other
+        ),
     }
 }
