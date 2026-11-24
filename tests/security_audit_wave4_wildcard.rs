@@ -20,6 +20,7 @@ use std::collections::HashMap;
 
 use human_money_core::NewVoucherData;
 use human_money_core::app_service::{AppService, ProfileInfo};
+use human_money_core::error::{StorageError, ValidationError, VoucherCoreError};
 use human_money_core::models::profile::PublicProfile;
 use human_money_core::models::secure_container::{
     ContainerConfig, PayloadType, PrivacyMode, SecureContainer,
@@ -614,19 +615,25 @@ fn w4_wc_003_garbage_ttime_voucher_must_never_become_active_regression_guard() {
         stage1_store_phantom_as_endorsed(Some(PHANTOM_T_TIME));
 
     let attach = stage2_attach_attacker_signature_raw(&mut service, &victim_did, &phantom);
-    assert!(
-        attach.is_err(),
-        "attach with RFC3339-invalid t_time must report the fatal validation \
-         error, got Ok({:?})",
-        attach.ok()
-    );
+    match attach {
+        Err(VoucherCoreError::Validation(ValidationError::InvalidTimeOrder {
+            ref entity,
+            ref time1,
+            ref time2,
+            ..
+        })) if entity == "Initial Transaction"
+            && time1 == PHANTOM_T_TIME
+            && time2 == "unparseable RFC 3339 timestamp" => {}
+        other => panic!(
+            "Expected ValidationError::InvalidTimeOrder for garbage t_time '{}', got: {:?}",
+            PHANTOM_T_TIME, other
+        ),
+    }
 
     let inst = find_instance_by_voucher_id(&service, &phantom.voucher_id);
     assert!(
-        !matches!(inst.status, VoucherStatus::Active),
-        "REGRESSION: RFC3339-invalid t_time reached Active status ({:?}); the \
-         attach-path t_time parse gate (conflict_manager::\
-         encrypt_transaction_timestamp) has been weakened.",
+        matches!(inst.status, VoucherStatus::Endorsed { .. }),
+        "REGRESSION: RFC3339-invalid t_time escaped Endorsed status ({:?})",
         inst.status
     );
 }
@@ -635,7 +642,16 @@ fn w4_wc_003_garbage_ttime_voucher_must_never_become_active_regression_guard() {
 fn w4_wc_003_spending_garbage_ttime_voucher_must_fail_gracefully_regression_guard() {
     let (mut service, _profile, _dir, phantom, victim_did) =
         stage1_store_phantom_as_endorsed(Some(PHANTOM_T_TIME));
-    let _ = stage2_attach_attacker_signature_raw(&mut service, &victim_did, &phantom);
+    let attach_err = stage2_attach_attacker_signature_raw(&mut service, &victim_did, &phantom);
+    match attach_err {
+        Err(VoucherCoreError::Validation(ValidationError::InvalidTimeOrder {
+            ref time1, ..
+        })) if time1 == PHANTOM_T_TIME => {}
+        other => panic!(
+            "Expected InvalidTimeOrder when attaching signature to '{}', got: {:?}",
+            PHANTOM_T_TIME, other
+        ),
+    }
 
     // Attempt to spend the (non-Active) phantom: must return a GRACEFUL Err,
     // never a panic (the historic unwrap site transaction_handler.rs:~803 must
@@ -668,11 +684,13 @@ fn w4_wc_003_spending_garbage_ttime_voucher_must_fail_gracefully_regression_guar
     );
 
     let outcome = service.create_transfer_bundle(request, &standards_toml, None, Some(PASSWORD));
-    assert!(
-        outcome.is_err(),
-        "REGRESSION: spending a voucher with RFC3339-invalid t_time did not \
-         return gracefully; the future-lock unwrap became reachable again."
-    );
+    match outcome {
+        Err(VoucherCoreError::VoucherNotActive(VoucherStatus::Endorsed { .. })) => {}
+        other => panic!(
+            "REGRESSION: expected VoucherNotActive(Endorsed) when spending unactivated garbage-t_time voucher, got: {:?}",
+            other
+        ),
+    }
 }
 
 // =============================================================================
@@ -755,10 +773,17 @@ fn w4_wc_004_swallowed_seal_failure_in_persisting_commands_must_keep_integrity_c
     // --- FAULT INJECTION: block ONLY the seal write path via test-utils hook ---
     human_money_core::storage::file_storage::inject_write_fault_once("seal.enc");
 
-    // Persisting command OUTSIDE the transactional discipline.
+    // Persisting command OUTSIDE the transactional discipline -> now routed transactionally,
+    // so injected seal I/O failure MUST surface as StorageError::Io and roll back atomically.
     let outcome =
         service.save_encrypted_data("wave4_audit_settings", b"top-secret", Some(PASSWORD));
-    let reported_ok = outcome.is_ok();
+    match outcome {
+        Err(VoucherCoreError::Storage(StorageError::Io(_))) => {}
+        other => panic!(
+            "AUDIT-W4-WC-004: expected StorageError::Io when seal write fails, got: {:?}",
+            other
+        ),
+    }
 
     // Fresh login WITH cleanup-on-login (the degraded path under attack).
     service.logout();
@@ -771,8 +796,8 @@ fn w4_wc_004_swallowed_seal_failure_in_persisting_commands_must_keep_integrity_c
         )
         .expect("login must remain possible (data files untouched)");
 
-    // SECURE INVARIANT (disjunctive commit contract):
-    // Ok => data file, seal AND integrity record mutually consistent.
+    // SECURE INVARIANT: data file, seal AND integrity record remain mutually consistent,
+    // and the failed save left no orphaned encrypted blob.
     let report = service
         .check_integrity(Some(PASSWORD))
         .expect("post-fault check");
@@ -780,11 +805,15 @@ fn w4_wc_004_swallowed_seal_failure_in_persisting_commands_must_keep_integrity_c
         matches!(
             report,
             human_money_core::models::storage_integrity::IntegrityReport::Valid
-        ) || !reported_ok,
-        "AUDIT-W4-WC-004 VIOLATION: persisting command returned Ok while the \
-         seal/integrity phase failed silently — integrity record no longer \
-         covers the new file ({:?}). Every subsequent cleanup_on_login will be \
-         disabled and check_integrity reports tampering where none exists.",
+        ),
+        "AUDIT-W4-WC-004 VIOLATION: integrity degraded after failed save_encrypted_data: {:?}",
         report
     );
+    match service.load_encrypted_data("wave4_audit_settings", Some(PASSWORD)) {
+        Err(VoucherCoreError::Storage(StorageError::NotFound)) => {}
+        other => panic!(
+            "AUDIT-W4-WC-004: rolled-back block must return StorageError::NotFound, got: {:?}",
+            other
+        ),
+    }
 }

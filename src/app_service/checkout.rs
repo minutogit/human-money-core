@@ -1033,20 +1033,20 @@ mod tests {
                 r
             })
             .collect();
-        let yellow_err = fix
-            .receiver
-            .complete_checkout_purchase(
-                "purchase-0",
-                &bundle,
-                &s0_and_s1,
-                &all_trusted,
-                &[],
-                &fix.standards,
-                now_ms + 100,
-                Some(fix.receiver_pw),
-            )
-            .unwrap_err();
-        assert!(yellow_err.to_string().contains("trusted server"));
+        match fix.receiver.complete_checkout_purchase(
+            "purchase-0",
+            &bundle,
+            &s0_and_s1,
+            &all_trusted,
+            &[],
+            &fix.standards,
+            now_ms + 100,
+            Some(fix.receiver_pw),
+        ) {
+            Err(Error::Validation(crate::error::ValidationError::SecurityViolation(ref msg)))
+                if msg.contains("trusted server") => {}
+            other => panic!("Expected SecurityViolation trusted server check, got: {:?}", other),
+        }
 
         // s1 + s2 (both Guarantor-nominated) -> Green, atomically commits & lifts Z01!
         let valid_receipts = sign_receipts(&fix, &ctx);
@@ -1104,10 +1104,12 @@ mod tests {
         assert_ne!(ctx1.recipient_nonce, ctx2.recipient_nonce);
     }
 
-    #[test]
-    fn conflict_seen_competing_entry_extracts_sst_v4_offender() {
-        let mut fix = checkout_fixture();
-        // Create anchored voucher and create TWO conflicting offline bundles from the SAME input!
+    /// Shared test fixture helper: mints an anchored voucher under `fix.sender`,
+    /// creates a forked offline transfer to Charlie (`competing_entry`) and an
+    /// L2-intended transfer bundle to `fix.receiver` (`bundle_bob`) spending the same root.
+    fn create_forked_bundle_and_competing_entry(
+        fix: &mut CheckoutFixture,
+    ) -> (Vec<u8>, crate::models::layer2_api::LockEntry) {
         let toml = fix.standards.values().next().unwrap().clone();
         let voucher = fix
             .sender
@@ -1159,7 +1161,7 @@ mod tests {
             })
             .unwrap()
             .unwrap();
-        // Directly fork an offline Voucher clone to Charlie vs Bob (simulating double-spend).
+
         let (_, sender_sk) = crate::services::crypto::derive_ed25519_keypair(
             &ACTORS.alice.mnemonic,
             ACTORS.alice.passphrase,
@@ -1207,6 +1209,13 @@ mod tests {
             )
             .unwrap()
             .bundle_bytes;
+        (bundle_bob, competing_entry)
+    }
+
+    #[test]
+    fn conflict_seen_competing_entry_extracts_sst_v4_offender() {
+        let mut fix = checkout_fixture();
+        let (bundle_bob, competing_entry) = create_forked_bundle_and_competing_entry(&mut fix);
 
         let recorded = fix
             .receiver
@@ -1234,11 +1243,19 @@ mod tests {
                 .begin_checkout_purchase(&format!("p-{i}"), &bundle, now_ms, Some(fix.receiver_pw))
                 .unwrap();
         }
-        let err = fix
-            .receiver
-            .begin_checkout_purchase("p-overflow", &bundle, now_ms, Some(fix.receiver_pw))
-            .unwrap_err();
-        assert!(err.to_string().contains("purchase capacity exhausted"));
+        match fix.receiver.begin_checkout_purchase(
+            "p-overflow",
+            &bundle,
+            now_ms,
+            Some(fix.receiver_pw),
+        ) {
+            Err(Error::Validation(crate::error::ValidationError::SecurityViolation(ref msg)))
+                if msg.contains("purchase capacity exhausted") => {}
+            other => panic!(
+                "Expected SecurityViolation('purchase capacity exhausted'), got: {:?}",
+                other
+            ),
+        }
         // After expiry window, pruning recovers capacity cleanly.
         fix.receiver
             .begin_checkout_purchase(
@@ -1254,105 +1271,7 @@ mod tests {
     #[test]
     fn test_k2_upstream_conflict_quarantines_active_voucher_and_blocks_spend_and_claim() {
         let mut fix = checkout_fixture();
-        let toml = fix.standards.values().next().unwrap().clone();
-        let voucher = fix
-            .sender
-            .create_new_voucher(
-                &toml,
-                NewVoucherData {
-                    creator_profile: PublicProfile {
-                        id: Some(fix.sender_id.clone()),
-                        ..Default::default()
-                    },
-                    nominal_value: ValueDefinition {
-                        amount: "50.00".into(),
-                        ..Default::default()
-                    },
-                    validity_duration: Some("P2Y".into()),
-                    layer2_anchor: Some(fix.anchor_id),
-                    ..Default::default()
-                },
-                Some(fix.sender_pw),
-            )
-            .unwrap();
-        let init = &voucher.transactions[0];
-        let ds_tag =
-            crate::services::crypto::decode_bs58_fixed::<32>(&init.t_id, "init.t_id").unwrap();
-        let root_slot = derive_slot(&fix.anchor_id, &ds_tag);
-        let gen_pub = crate::services::crypto::decode_bs58_fixed::<32>(
-            init.sender_ephemeral_pub.as_deref().unwrap(),
-            "gen_pub",
-        )
-        .unwrap();
-        let root_mig_sig = l2_gateway::sign_root_mig_auth(
-            &fix.creator_mig_sk,
-            &fix.anchor_id,
-            &root_slot,
-            &gen_pub,
-        );
-        fix.sender
-            .register_l2_root_mig_sig(&init.t_id, root_mig_sig, Some(fix.sender_pw))
-            .unwrap();
-
-        let local_id = fix
-            .sender
-            .with_wallet(|w| {
-                w.voucher_store
-                    .vouchers
-                    .iter()
-                    .find(|(_, v)| v.voucher.voucher_id == voucher.voucher_id)
-                    .map(|(id, _)| id.clone())
-            })
-            .unwrap()
-            .unwrap();
-
-        let (_, sender_sk) = crate::services::crypto::derive_ed25519_keypair(
-            &ACTORS.alice.mnemonic,
-            ACTORS.alice.passphrase,
-            crate::services::mnemonic::MnemonicLanguage::English,
-        )
-        .unwrap();
-        let holder_key = crate::test_utils::derive_holder_key(&voucher, &sender_sk);
-        let (v_charlie, _) = voucher
-            .create_transaction(
-                &fix.standard,
-                &fix.sender_id,
-                &sender_sk,
-                &holder_key,
-                &ACTORS.charlie.identity.user_id,
-                "50.00",
-                None,
-            )
-            .unwrap();
-        let c_proof =
-            crate::services::l2_causality::create_output_proof(&v_charlie, &holder_key).unwrap();
-        let mut c_outputs = std::collections::BTreeMap::new();
-        c_outputs.insert(v_charlie.transactions.last().unwrap().t_id.clone(), c_proof);
-        let competing_entry =
-            l2_gateway::build_hop_lock_entry(&v_charlie, 1, &c_outputs, None, 0).unwrap();
-
-        let bundle_bob = fix
-            .sender
-            .create_transfer_bundle_with_l2_intents(
-                crate::wallet::types::MultiTransferRequest {
-                    recipient_id: fix.receiver_id.clone(),
-                    sources: vec![crate::wallet::types::SourceTransfer {
-                        local_instance_id: local_id,
-                        amount_to_send: "50.00".into(),
-                    }],
-                    notes: None,
-                    sender_profile_name: None,
-                    use_privacy_mode: Some(false),
-                    wot_sync_json: None,
-                    contact_card_json: None,
-                },
-                &fix.standards,
-                None,
-                Some(fix.sender_pw),
-                0,
-            )
-            .unwrap()
-            .bundle_bytes;
+        let (bundle_bob, competing_entry) = create_forked_bundle_and_competing_entry(&mut fix);
 
         // Receiver first receives bundle as Active (like PoST before L2 check), then records upstream conflict.
         let recv = fix
@@ -1418,7 +1337,12 @@ mod tests {
                 Some(fix.receiver_pw),
             )
             .unwrap_err();
-        assert!(matches!(spend_err, crate::Error::VoucherNotActive(_)));
+        assert!(matches!(
+            spend_err,
+            crate::Error::VoucherNotActive(
+                crate::wallet::instance::VoucherStatus::Quarantined { .. }
+            )
+        ));
 
         // Defense-in-depth gate: even if status were forced Active, Victim proof blocks spend.
         let gate_err = fix
@@ -1461,104 +1385,7 @@ mod tests {
     #[test]
     fn test_k2_k3_receive_bundle_with_companions_atomic_quarantine_and_rollback() {
         let mut fix = checkout_fixture();
-        let toml = fix.standards.values().next().unwrap().clone();
-        let voucher = fix
-            .sender
-            .create_new_voucher(
-                &toml,
-                NewVoucherData {
-                    creator_profile: PublicProfile {
-                        id: Some(fix.sender_id.clone()),
-                        ..Default::default()
-                    },
-                    nominal_value: ValueDefinition {
-                        amount: "50.00".into(),
-                        ..Default::default()
-                    },
-                    validity_duration: Some("P2Y".into()),
-                    layer2_anchor: Some(fix.anchor_id),
-                    ..Default::default()
-                },
-                Some(fix.sender_pw),
-            )
-            .unwrap();
-        let init = &voucher.transactions[0];
-        let ds_tag =
-            crate::services::crypto::decode_bs58_fixed::<32>(&init.t_id, "init.t_id").unwrap();
-        let root_slot = derive_slot(&fix.anchor_id, &ds_tag);
-        let gen_pub = crate::services::crypto::decode_bs58_fixed::<32>(
-            init.sender_ephemeral_pub.as_deref().unwrap(),
-            "gen_pub",
-        )
-        .unwrap();
-        let root_mig_sig = l2_gateway::sign_root_mig_auth(
-            &fix.creator_mig_sk,
-            &fix.anchor_id,
-            &root_slot,
-            &gen_pub,
-        );
-        fix.sender
-            .register_l2_root_mig_sig(&init.t_id, root_mig_sig, Some(fix.sender_pw))
-            .unwrap();
-        let local_id = fix
-            .sender
-            .with_wallet(|w| {
-                w.voucher_store
-                    .vouchers
-                    .iter()
-                    .find(|(_, v)| v.voucher.voucher_id == voucher.voucher_id)
-                    .map(|(id, _)| id.clone())
-                    .unwrap()
-            })
-            .unwrap();
-
-        let (_, sender_sk) = crate::services::crypto::derive_ed25519_keypair(
-            &ACTORS.alice.mnemonic,
-            ACTORS.alice.passphrase,
-            crate::services::mnemonic::MnemonicLanguage::English,
-        )
-        .unwrap();
-        let holder_key = crate::test_utils::derive_holder_key(&voucher, &sender_sk);
-        let (v_charlie, _) = voucher
-            .create_transaction(
-                &fix.standard,
-                &fix.sender_id,
-                &sender_sk,
-                &holder_key,
-                &ACTORS.charlie.identity.user_id,
-                "50.00",
-                None,
-            )
-            .unwrap();
-        let c_proof =
-            crate::services::l2_causality::create_output_proof(&v_charlie, &holder_key).unwrap();
-        let mut c_outputs = std::collections::BTreeMap::new();
-        c_outputs.insert(v_charlie.transactions.last().unwrap().t_id.clone(), c_proof);
-        let competing_entry =
-            l2_gateway::build_hop_lock_entry(&v_charlie, 1, &c_outputs, None, 0).unwrap();
-
-        let bundle_bob = fix
-            .sender
-            .create_transfer_bundle_with_l2_intents(
-                crate::wallet::types::MultiTransferRequest {
-                    recipient_id: fix.receiver_id.clone(),
-                    sources: vec![crate::wallet::types::SourceTransfer {
-                        local_instance_id: local_id,
-                        amount_to_send: "50.00".into(),
-                    }],
-                    notes: None,
-                    sender_profile_name: None,
-                    use_privacy_mode: Some(false),
-                    wot_sync_json: None,
-                    contact_card_json: None,
-                },
-                &fix.standards,
-                None,
-                Some(fix.sender_pw),
-                0,
-            )
-            .unwrap()
-            .bundle_bytes;
+        let (bundle_bob, competing_entry) = create_forked_bundle_and_competing_entry(&mut fix);
 
         // 1. Companion failure must roll back the wallet receive completely.
         let rollback_err = fix
@@ -1577,7 +1404,10 @@ mod tests {
                 },
             )
             .unwrap_err();
-        assert!(matches!(rollback_err, Error::Storage(_)));
+        assert!(matches!(
+            rollback_err,
+            Error::Storage(crate::StorageError::InvalidDataBlockName { ref name }) if name == "fail"
+        ));
         assert!(
             fix.receiver
                 .with_wallet(|w| w.voucher_store.vouchers.is_empty())
@@ -1619,11 +1449,11 @@ mod tests {
                 .with_wallet(|w| w.voucher_store.vouchers.is_empty())
                 .unwrap()
         );
-        assert!(
+        assert!(matches!(
             fix.receiver
-                .load_encrypted_data("recv_hist", Some(fix.receiver_pw))
-                .is_err()
-        );
+                .load_encrypted_data("recv_hist", Some(fix.receiver_pw)),
+            Err(Error::Storage(crate::StorageError::NotFound))
+        ));
 
         // 2. Receive with competing L2 evidence commits Quarantined + Proof + Companion atomically (never Active).
         let competing = [(competing_entry, 0)];

@@ -6,6 +6,7 @@ use std::path::Path;
 use ed25519_dalek::{Signer, SigningKey};
 use human_money_core::app_service::AppService;
 use human_money_core::app_service::checkout::CheckoutChallengeContext;
+use human_money_core::error::{ValidationError, VoucherCoreError};
 use human_money_core::models::backup::{BackupProtection, BackupRestoreCredentials};
 use human_money_core::models::l2_intent::IntentTerminalResolution;
 use human_money_core::models::layer2_api::{
@@ -301,37 +302,43 @@ fn audit_07_01_backup_restore_queries_outgoing_ds_tag_not_incoming_or_genesis_ta
     outputs.insert(spent.transactions.last().unwrap().t_id.clone(), proof);
     let successor = build_hop_lock_entry(&spent, 1, &outputs, None, 0).unwrap();
 
-    // Forged signature MUST be rejected
+    // Forged signature MUST be rejected with SecurityViolation (AEAD auth failure)
     let mut forged = successor.clone();
     forged.encrypted_payload[30] ^= 0x01;
-    assert!(
-        wallet
-            .reconcile_voucher_state(
-                identity,
-                &lid,
-                ObservedSlotState::Entry(&forged),
-                Some(&pos.manifest),
-                0
-            )
-            .is_err()
-    );
+    match wallet.reconcile_voucher_state(
+        identity,
+        &lid,
+        ObservedSlotState::Entry(&forged),
+        Some(&pos.manifest),
+        0,
+    ) {
+        Err(VoucherCoreError::Validation(ValidationError::SecurityViolation(ref msg)))
+            if msg.contains("hop AEAD decryption or authentication failed") => {}
+        other => panic!(
+            "Expected SecurityViolation for tampered LockEntry payload, got: {:?}",
+            other
+        ),
+    }
 
-    // Same current init t_id MUST be rejected
+    // Same current init t_id MUST be rejected with SecurityViolation
     let mut same_tid = successor.clone();
     same_tid.child_lock =
         human_money_core::services::crypto::decode_bs58_fixed::<32>(&v.transactions[0].t_id, "id")
             .unwrap();
-    assert!(
-        wallet
-            .reconcile_voucher_state(
-                identity,
-                &lid,
-                ObservedSlotState::Entry(&same_tid),
-                Some(&pos.manifest),
-                0
-            )
-            .is_err()
-    );
+    match wallet.reconcile_voucher_state(
+        identity,
+        &lid,
+        ObservedSlotState::Entry(&same_tid),
+        Some(&pos.manifest),
+        0,
+    ) {
+        Err(VoucherCoreError::Validation(ValidationError::SecurityViolation(ref msg)))
+            if msg.contains("successor lock cannot match current transaction id") => {}
+        other => panic!(
+            "Expected SecurityViolation for same current init t_id, got: {:?}",
+            other
+        ),
+    }
 
     // Valid successor marks Archived
     let res = wallet
@@ -387,20 +394,22 @@ fn audit_07_02_complete_checkout_fails_closed_when_l1_import_quarantines_double_
         )
         .unwrap();
     let receipts2 = pos.sign_receipts(&ctx2, &[1, 2]);
-    let err = pos
-        .receiver
-        .complete_checkout_purchase(
-            "p-02-dup",
-            &pos.bundle_bytes,
-            &receipts2,
-            &trusted,
-            &[],
-            &pos.standards,
-            pos.now + 70,
-            Some(pos.receiver_pw),
-        )
-        .unwrap_err();
-    assert!(!err.to_string().is_empty());
+    match pos.receiver.complete_checkout_purchase(
+        "p-02-dup",
+        &pos.bundle_bytes,
+        &receipts2,
+        &trusted,
+        &[],
+        &pos.standards,
+        pos.now + 70,
+        Some(pos.receiver_pw),
+    ) {
+        Err(VoucherCoreError::BundleAlreadyProcessed { .. }) => {}
+        other => panic!(
+            "Expected VoucherCoreError::BundleAlreadyProcessed on duplicate checkout replay, got: {:?}",
+            other
+        ),
+    }
 }
 
 #[test]
@@ -493,7 +502,7 @@ fn audit_07_05_restored_backup_invalidates_inflight_checkout_challenges() {
 
     let restore_dir = tempfile::tempdir().unwrap();
     let mut restored = AppService::new(restore_dir.path()).unwrap();
-    let outcome = restored
+    let _outcome = restored
         .restore_backup(
             &backup.encrypted_manifest_bytes,
             &backup.put_blobs,
@@ -502,21 +511,24 @@ fn audit_07_05_restored_backup_invalidates_inflight_checkout_challenges() {
             "restored-pos".into(),
         )
         .unwrap();
-    let _ = outcome;
     let trusted = pos.trusted_all();
-    let err = restored
-        .complete_checkout_purchase(
-            "p-05",
-            &pos.bundle_bytes,
-            &receipts,
-            &trusted,
-            &[],
-            &pos.standards,
-            pos.now + 100,
-            Some(pos.receiver_pw),
-        )
-        .unwrap_err();
-    assert!(err.to_string().contains("purchase challenge missing"));
+    match restored.complete_checkout_purchase(
+        "p-05",
+        &pos.bundle_bytes,
+        &receipts,
+        &trusted,
+        &[],
+        &pos.standards,
+        pos.now + 100,
+        Some(pos.receiver_pw),
+    ) {
+        Err(VoucherCoreError::Validation(ValidationError::SecurityViolation(ref msg)))
+            if msg.contains("purchase challenge missing") => {}
+        other => panic!(
+            "Expected SecurityViolation('purchase challenge missing') after backup restore, got: {:?}",
+            other
+        ),
+    }
 }
 
 #[test]

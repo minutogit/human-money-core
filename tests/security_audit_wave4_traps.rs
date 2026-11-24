@@ -109,6 +109,7 @@
 
 use ed25519_dalek::SigningKey;
 use human_money_core::NewVoucherData;
+use human_money_core::error::{ValidationError, VoucherCoreError, WalletError};
 use human_money_core::models::conflict::{ProofOfDoubleSpend, TransactionFingerprint, TrustStatus};
 use human_money_core::models::profile::PublicProfile;
 use human_money_core::models::voucher::{TrapData, ValueDefinition};
@@ -215,23 +216,24 @@ fn wh4_01_201_import_rejects_unverified_ephemeral_offender_claims() {
     let import_result = wallet.import_proof(forged);
     let reputation = wallet.check_reputation(&offender_claim);
 
-    // SECURE INVARIANT (Soll-Verhalten): either the import is rejected, or —
-    // at minimum — the record persists WITHOUT any offender linkage intact so
-    // no reputational weight can attach to the claimed key.
+    // SECURE INVARIANT (Soll-Verhalten): the forged proof MUST be rejected at
+    // Security Gate 3c (`MissingLayer2Signature`), leaving reputation `Clean`
+    // and zero persisted conflicts.
+    match import_result {
+        Err(VoucherCoreError::Wallet(WalletError::MissingLayer2Signature)) => {}
+        other => panic!(
+            "AUDIT-W4-TRAP-201: expected WalletError::MissingLayer2Signature for fabricated `ephemeral:` claim, got: {:?}",
+            other
+        ),
+    }
     assert!(
-        import_result.is_err() || !matches!(reputation, TrustStatus::KnownOffender(_)),
-        "AUDIT-W4-TRAP-201: fabricated `ephemeral:` soft-proof claim without \
-         ANY cryptographic evidence gained persistent offender linkage \
-         (import_result={:?}, reputation={:?}, persisted_conflicts={}). \
-         Non-did:key attribution claims must be evidence-verified (or stripped) \
-         at the import boundary.",
-        import_result.is_ok(),
-        match &reputation {
-            TrustStatus::KnownOffender(id) => format!("KnownOffender({})", id),
-            TrustStatus::Clean => "Clean".to_string(),
-            TrustStatus::Resolved { .. } => "Resolved".to_string(),
-        },
-        wallet.list_conflicts().len(),
+        matches!(reputation, TrustStatus::Clean),
+        "expected TrustStatus::Clean after rejected import, got: {:?}",
+        reputation
+    );
+    assert!(
+        wallet.list_conflicts().is_empty(),
+        "rejected import must leave zero persisted conflicts"
     );
 }
 
@@ -263,6 +265,8 @@ fn wh4_01_202_trap_bearing_init_must_not_classify_as_spend_claim() {
         &ACTORS.alice.identity.signing_key,
     )
     .expect("voucher creation");
+    validate_voucher_against_standard(&voucher, standard_def)
+        .expect("untampered init voucher baseline must pass");
 
     // Re-derive the genesis lock key exactly like creation.rs does, so the
     // mutated init transaction stays cryptographically consistent.
@@ -309,30 +313,22 @@ fn wh4_01_202_trap_bearing_init_must_not_classify_as_spend_claim() {
     );
     voucher.transactions[0] = resigned;
 
-    // Actual pipeline behavior on the crafted voucher.
-    let validation_result = validate_voucher_against_standard(&voucher, standard_def);
+    // Defense-in-depth invariant: BOTH chain validation rejects trap-bearing
+    // init transactions AND fingerprint derivation forces init classification.
+    match validate_voucher_against_standard(&voucher, standard_def) {
+        Err(VoucherCoreError::Validation(ValidationError::InvalidTransaction(ref msg)))
+            if msg.contains("must not contain non-trivial trap_data") => {}
+        other => panic!(
+            "AUDIT-W4-TRAP-202: expected InvalidTransaction rejecting non-trivial init trap_data, got: {:?}",
+            other
+        ),
+    }
     let fingerprint = create_fingerprint_for_transaction(&voucher.transactions[0], &voucher)
         .expect("fingerprint creation for init tx");
-    let spend_typed = !is_init_fingerprint(&fingerprint);
-    // Masquerade quality probe: does this fingerprint carry a verifiable V3
-    // authorship signature under its own claimed tag? (Diagnostic only;
-    // reported in the failure message.)
-    let ingress_authentic =
-        human_money_core::services::conflict_manager::verify_fingerprint_signature(&fingerprint);
-
-    // SECURE INVARIANT (Soll-Verhalten): a trap-bearing INIT transaction must
-    // EITHER be rejected by chain validation OR produce an init-classified
-    // (no-trap) fingerprint that cannot enter gossip/detection.
     assert!(
-        validation_result.is_err() || !spend_typed,
-        "AUDIT-W4-TRAP-202: trap-bearing INIT transaction passed L1 validation \
-         ({:?}) and produced a SPEND-TYPED fingerprint (is_init={}, \
-         attacker_chosen_ds_tag='{}', ingress_authentic_probe={}) — an \
-         authenticated spend-claim masquerade minted by any voucher author.",
-        validation_result.is_ok(),
-        !spend_typed,
-        fingerprint.ds_tag,
-        ingress_authentic,
+        is_init_fingerprint(&fingerprint),
+        "AUDIT-W4-TRAP-202: init transaction fingerprint must always classify as init (got ds_tag='{}')",
+        fingerprint.ds_tag
     );
 }
 
@@ -406,21 +402,14 @@ fn wh4_01_203_foreign_ingress_admission_must_be_capacity_bounded() {
         .map(Vec::len)
         .unwrap_or(0);
 
-    // SECURE INVARIANT (Soll-Verhalten): bounded adversarial ingestion. A
-    // hard per-bucket/global admission cap must exist between the signature
-    // gate and the store. STATE-based proof: on unpatched code
-    // accepted == bucket_len == 2000 — the uncapped bucket IS the finding
-    // (each stored member later costs O(n) pairwise SST extraction work).
-    assert!(
-        accepted <= PROPOSED_INBOUND_BUCKET_CAP && bucket_len <= PROPOSED_INBOUND_BUCKET_CAP,
-        "AUDIT-W4-TRAP-203: unbounded foreign fingerprint ingress admitted {} \
-         entries into bucket '{}' (bucket_len={}) — no admission cap exists \
-         (proposed bound {}, symmetric to outbound MAX_FINGERPRINTS_TO_SEND). \
-         This enables quadratic SST extraction work and unbounded \
-         authenticated junk storage.",
-        accepted,
-        ds_tag,
-        bucket_len,
-        PROPOSED_INBOUND_BUCKET_CAP,
+    assert_eq!(
+        accepted, PROPOSED_INBOUND_BUCKET_CAP,
+        "AUDIT-W4-TRAP-203: expected exact capped admission of {} entries, got {} (bucket_len={})",
+        PROPOSED_INBOUND_BUCKET_CAP, accepted, bucket_len
+    );
+    assert_eq!(
+        bucket_len, PROPOSED_INBOUND_BUCKET_CAP,
+        "AUDIT-W4-TRAP-203: bucket '{}' length mismatch after capped admission",
+        ds_tag
     );
 }
