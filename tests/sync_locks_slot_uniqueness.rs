@@ -161,6 +161,53 @@ fn wallet_for_actor(wallets: &mut [Wallet; 4], actor_idx: usize) -> &mut Wallet 
     &mut wallets[actor_idx % 4]
 }
 
+fn execute_hop_between_wallets(
+    wallets: &mut [Wallet; 4],
+    from_idx: usize,
+    to_idx: usize,
+    local_id: &str,
+    amount_cents: u64,
+    use_privacy: bool,
+    ctx: &mut TransferCtx<'_>,
+) -> (TransactionBundle, String) {
+    let sender_id = &actor_by_index(from_idx).identity;
+    let recip_id = &actor_by_index(to_idx).identity;
+    ctx.clock.advance(10);
+    let bundle_bytes = {
+        let sender_w = wallet_for_actor(wallets, from_idx);
+        sender_w
+            .execute_multi_transfer_and_bundle(
+                sender_id,
+                ctx.standards,
+                MultiTransferRequest {
+                    recipient_id: recip_id.user_id.clone(),
+                    sources: vec![SourceTransfer {
+                        local_instance_id: local_id.to_string(),
+                        amount_to_send: format_cents(amount_cents),
+                    }],
+                    notes: None,
+                    sender_profile_name: None,
+                    use_privacy_mode: Some(use_privacy),
+                    wot_sync_json: None,
+                    contact_card_json: None,
+                },
+                None,
+            )
+            .expect("hop transfer must succeed")
+            .bundle_bytes
+    };
+    let bundle = bundle_processor::open_and_verify_bundle(recip_id, &bundle_bytes)
+        .expect("recipient must open and verify bundle");
+    let recip_w = wallet_for_actor(wallets, to_idx);
+    recip_w
+        .process_encrypted_transaction_bundle(recip_id, &bundle_bytes, None, ctx.standards)
+        .expect("recipient must process bundle");
+    let next_local_id =
+        Wallet::calculate_local_instance_id(&bundle.vouchers[0], &recip_id.user_id)
+            .expect("local instance id of received voucher");
+    (bundle, next_local_id)
+}
+
 fn verify_bundle_hop_reconstruction(
     bundle: &TransactionBundle,
     voucher: &Voucher,
@@ -299,6 +346,11 @@ proptest! {
             remaining_cents,
         );
 
+        let mut ctx = TransferCtx {
+            standards: &standards,
+            clock: &mut clock,
+        };
+
         // Optional 0..=2 honest preliminary hops so we test both genesis-output spends
         // and deeper transfer/split-output spends.
         for (step_offset, send_cents, use_priv) in pre_hops {
@@ -308,47 +360,18 @@ proptest! {
             } else {
                 remaining_cents
             };
-            let sender_id = &actor_by_index(current_holder_idx).identity;
-            let recip_id = &actor_by_index(next_holder_idx).identity;
-
-            // Split wallet borrow cleanly by moving recipient temporarily or cloning?
-            // We borrow sequentially through split_at_mut or re-use execute helper via index.
-            clock.advance(10);
-            let bundle_bytes = {
-                let sender_w = wallet_for_actor(&mut wallets, current_holder_idx);
-                sender_w
-                    .execute_multi_transfer_and_bundle(
-                        sender_id,
-                        &standards,
-                        MultiTransferRequest {
-                            recipient_id: recip_id.user_id.clone(),
-                            sources: vec![SourceTransfer {
-                                local_instance_id: current_local_id.clone(),
-                                amount_to_send: format_cents(spend_cents),
-                            }],
-                            notes: None,
-                            sender_profile_name: None,
-                            use_privacy_mode: Some(use_priv),
-                            wot_sync_json: None,
-                            contact_card_json: None,
-                        },
-                        None,
-                    )
-                    .expect("preliminary hop transfer must succeed")
-                    .bundle_bytes
-            };
-            let bundle = bundle_processor::open_and_verify_bundle(recip_id, &bundle_bytes)
-                .expect("preliminary hop bundle verify must succeed");
-            let recip_w = wallet_for_actor(&mut wallets, next_holder_idx);
-            recip_w
-                .process_encrypted_transaction_bundle(recip_id, &bundle_bytes, None, &standards)
-                .expect("preliminary hop receive must succeed");
-
+            let (_, next_local_id) = execute_hop_between_wallets(
+                &mut wallets,
+                current_holder_idx,
+                next_holder_idx,
+                &current_local_id,
+                spend_cents,
+                use_priv,
+                &mut ctx,
+            );
             remaining_cents = spend_cents;
             current_holder_idx = next_holder_idx;
-            current_local_id =
-                Wallet::calculate_local_instance_id(&bundle.vouchers[0], &recip_id.user_id)
-                    .expect("local instance id of received voucher");
+            current_local_id = next_local_id;
         }
 
         let spender_identity = &actor_by_index(current_holder_idx).identity;
@@ -370,10 +393,6 @@ proptest! {
         let amount1 = if split_first { remaining_cents / 2 } else { remaining_cents };
         let amount2 = if split_second { remaining_cents / 3 } else { remaining_cents };
 
-        let mut ctx = TransferCtx {
-            standards: &standards,
-            clock: &mut clock,
-        };
         let (_, bundle1, voucher1) = transfer_and_deliver(
             (&mut spender_w1, spender_identity),
             (&mut victim1_w, victim1_identity),
@@ -607,6 +626,10 @@ proptest! {
             balance_cents,
         );
 
+        let mut ctx = TransferCtx {
+            standards: &standards,
+            clock: &mut clock,
+        };
         let mut recorded_hops: Vec<(String, String)> = Vec::new();
         let mut last_bundle: Option<TransactionBundle> = None;
         let mut last_voucher: Option<Voucher> = None;
@@ -619,40 +642,15 @@ proptest! {
                 balance_cents
             };
 
-            let sender_id = &actor_by_index(holder_idx).identity;
-            let recip_id = &actor_by_index(next_idx).identity;
-
-            clock.advance(10);
-            let bundle_bytes = {
-                let sender_w = wallet_for_actor(&mut wallets, holder_idx);
-                sender_w
-                    .execute_multi_transfer_and_bundle(
-                        sender_id,
-                        &standards,
-                        MultiTransferRequest {
-                            recipient_id: recip_id.user_id.clone(),
-                            sources: vec![SourceTransfer {
-                                local_instance_id: local_id.clone(),
-                                amount_to_send: format_cents(send_cents),
-                            }],
-                            notes: None,
-                            sender_profile_name: None,
-                            use_privacy_mode: Some(use_priv),
-                            wot_sync_json: None,
-                            contact_card_json: None,
-                        },
-                        None,
-                    )
-                    .expect("hop transfer must succeed")
-                    .bundle_bytes
-            };
-
-            let bundle = bundle_processor::open_and_verify_bundle(recip_id, &bundle_bytes)
-                .expect("recipient must open bundle");
-            let recip_w = wallet_for_actor(&mut wallets, next_idx);
-            recip_w
-                .process_encrypted_transaction_bundle(recip_id, &bundle_bytes, None, &standards)
-                .expect("recipient must ingest bundle");
+            let (bundle, next_local_id) = execute_hop_between_wallets(
+                &mut wallets,
+                holder_idx,
+                next_idx,
+                &local_id,
+                send_cents,
+                use_priv,
+                &mut ctx,
+            );
 
             let tx = bundle.vouchers[0].transactions.last().unwrap();
             recorded_hops.push((
@@ -662,8 +660,7 @@ proptest! {
 
             balance_cents = send_cents;
             holder_idx = next_idx;
-            local_id = Wallet::calculate_local_instance_id(&bundle.vouchers[0], &recip_id.user_id)
-                .expect("local instance id of received voucher");
+            local_id = next_local_id;
             last_voucher = Some(bundle.vouchers[0].clone());
             last_bundle = Some(bundle);
         }
@@ -671,34 +668,15 @@ proptest! {
         // Also cover explicit terminal `"redeem"` back to creator (Alice).
         if end_with_redeem {
             if holder_idx == 0 {
-                clock.advance(10);
-                let sender_id = &ACTORS.alice.identity;
-                let recip_id = &ACTORS.bob.identity;
-                let bundle_bytes = wallets[0]
-                    .execute_multi_transfer_and_bundle(
-                        sender_id,
-                        &standards,
-                        MultiTransferRequest {
-                            recipient_id: recip_id.user_id.clone(),
-                            sources: vec![SourceTransfer {
-                                local_instance_id: local_id.clone(),
-                                amount_to_send: format_cents(balance_cents),
-                            }],
-                            notes: None,
-                            sender_profile_name: None,
-                            use_privacy_mode: Some(false),
-                            wot_sync_json: None,
-                            contact_card_json: None,
-                        },
-                        None,
-                    )
-                    .expect("pre-redeem transfer to bob must succeed")
-                    .bundle_bytes;
-                let bundle = bundle_processor::open_and_verify_bundle(recip_id, &bundle_bytes)
-                    .expect("bob must open pre-redeem bundle");
-                wallets[1]
-                    .process_encrypted_transaction_bundle(recip_id, &bundle_bytes, None, &standards)
-                    .expect("bob must process pre-redeem bundle");
+                let (bundle, _) = execute_hop_between_wallets(
+                    &mut wallets,
+                    0,
+                    1,
+                    &local_id,
+                    balance_cents,
+                    false,
+                    &mut ctx,
+                );
                 let tx = bundle.vouchers[0].transactions.last().unwrap();
                 recorded_hops.push((
                     tx.trap_data.as_ref().unwrap().ds_tag.clone(),
@@ -709,7 +687,7 @@ proptest! {
                 last_bundle = Some(bundle);
             }
 
-            clock.advance(10);
+            ctx.clock.advance(10);
             let holder = &actor_by_index(holder_idx).identity;
             let creator = &ACTORS.alice.identity;
             let current_voucher = last_voucher.take().unwrap();

@@ -95,7 +95,6 @@ fn test_fingerprint_valid_until_is_rounded_to_end_of_month() {
     // Use the Minuto standard, but set valid_until manually
     let (std, _std_hash) = &*MINUTO_STANDARD;
     let creator = &ACTORS.alice.identity;
-    let _recipient_id = ACTORS.bob.user_id.clone();
 
     let standard_hash = get_hash(to_canonical_json(&std.immutable).unwrap().as_bytes());
 
@@ -333,16 +332,14 @@ fn test_double_spend_detection_merges_all_three_sources() {
     // Conflict must arise from merge of own.history + foreign_fingerprints
     // local_history has the tag -> verifiable
     // (empty local_history entry suffices: contains_key is true)
-    assert!(
-        result.verifiable_conflicts.contains_key(tag)
-            || result.unverifiable_warnings.contains_key(tag),
-        "Cross-source conflict must be detected"
-    );
     let all = result
         .verifiable_conflicts
         .get(tag)
-        .or_else(|| result.unverifiable_warnings.get(tag))
-        .unwrap();
+        .expect("Cross-source conflict with local_history entry must be verifiable");
+    assert!(
+        result.unverifiable_warnings.is_empty(),
+        "Verifiable cross-source conflict must not be downgraded to unverifiable_warnings"
+    );
     let unique: std::collections::HashSet<_> = all.iter().map(|fp| &fp.t_id).collect();
     assert_eq!(unique.len(), 2, "Must contain both conflicting t_ids");
 }
@@ -357,15 +354,6 @@ fn test_double_spend_detection_merges_all_three_sources() {
 #[test]
 fn test_proof_id_is_deterministic_and_derived_from_input() {
     let reporter = &ACTORS.reporter.identity;
-    let _alice_id = format!(
-        "{}{}",
-        ACTORS.alice.user_id,
-        if ACTORS.alice.user_id.contains("@did:key:z") {
-            ""
-        } else {
-            "@did:key:z6MkAliceTestOnly"
-        }
-    );
 
     // We need a valid did-key structure (offender_id)
     // Use alice.user_id which has the correct format
@@ -424,24 +412,49 @@ fn test_proof_id_is_deterministic_and_derived_from_input() {
 #[test]
 fn test_proof_creation_fallback_for_anonymous_offender_id() {
     let reporter = &ACTORS.reporter.identity;
-    let result = create_proof_of_double_spend(
+    let fork_hash = bs58::encode(b"some-hash").into_string();
+    let proof = create_proof_of_double_spend(
         "anonymous".to_string(),
-        bs58::encode(b"some-hash").into_string(),
+        fork_hash.clone(),
         vec![],
         "2030-12-31T23:59:59.999999Z".to_string(),
         reporter,
         false,
-    );
-    assert!(
-        result.is_ok(),
-        "Anonymous offender_id must succeed with fallback"
-    );
-    let proof = result.unwrap();
+    )
+    .expect("Anonymous offender_id must succeed with fallback");
     assert!(
         !proof.proof_id.is_empty(),
         "Proof ID must not be empty even for anonymous offender"
     );
     assert_eq!(proof.offender_id, "anonymous");
+
+    let proof_again = create_proof_of_double_spend(
+        "anonymous".to_string(),
+        fork_hash,
+        vec![],
+        "2030-12-31T23:59:59.999999Z".to_string(),
+        reporter,
+        false,
+    )
+    .expect("Repeated anonymous fallback must succeed");
+    assert_eq!(
+        proof.proof_id, proof_again.proof_id,
+        "Anonymous fallback proof_id must be deterministic"
+    );
+
+    let proof_other = create_proof_of_double_spend(
+        "anonymous".to_string(),
+        bs58::encode(b"other-hash").into_string(),
+        vec![],
+        "2030-12-31T23:59:59.999999Z".to_string(),
+        reporter,
+        false,
+    )
+    .expect("Different fork_hash fallback must succeed");
+    assert_ne!(
+        proof.proof_id, proof_other.proof_id,
+        "Anonymous fallback proof_id must depend on fork_point_prev_hash"
+    );
 }
 
 // =============================================================================

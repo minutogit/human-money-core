@@ -84,6 +84,10 @@ fn test_retention_metadata_only_divergence_no_conflict() {
         res.verifiable_conflicts.is_empty(),
         "Metadata-only differences (deletable_at, signature replay) must not trigger equivocation conflict"
     );
+    assert!(
+        res.unverifiable_warnings.is_empty(),
+        "Metadata-only differences must not trigger unverifiable warnings"
+    );
 }
 
 #[test]
@@ -305,8 +309,12 @@ fn test_derive_proof_id_invalid_did_format() {
 
     let res = derive_proof_id(invalid_did, &prev_hash);
     assert!(
-        matches!(res, Err(VoucherCoreError::ProofImport(_))),
-        "Invalid Base58 in did:key format must return VoucherCoreError::ProofImport"
+        matches!(
+            res,
+            Err(VoucherCoreError::ProofImport(ref msg)) if msg == "Invalid offender_id did format"
+        ),
+        "Invalid Base58 in did:key format must return exact ProofImport error, got {:?}",
+        res
     );
 }
 
@@ -347,29 +355,41 @@ fn test_verify_input_owner_accepts_valid_and_rejects_corrupted() {
         valid_res.err()
     );
 
-    // 2. Corrupted eph_pub must be rejected with VoucherCoreError::Crypto
+    // 2. Corrupted eph_pub must be rejected with exact Crypto mismatch error
     let mut bad_eph_pub = eph_pub;
     bad_eph_pub[0] ^= 0xFF;
     let corrupted_eph_res = verify_input_owner(&did, &seed_b58, &bad_eph_pub);
     assert!(
-        matches!(corrupted_eph_res, Err(VoucherCoreError::Crypto(_))),
-        "Mismatched ephemeral point must be rejected with VoucherCoreError::Crypto, got {:?}",
+        matches!(
+            corrupted_eph_res,
+            Err(VoucherCoreError::Crypto(ref msg))
+                if msg == "Spent output is not derived from the declared owner identity"
+        ),
+        "Mismatched ephemeral point must be rejected with exact Crypto error, got {:?}",
         corrupted_eph_res
     );
 
-    // 3. Mismatched seed must be rejected
+    // 3. Mismatched seed must be rejected with exact Crypto mismatch error
     let bad_seed = bs58::encode([100u8; 32]).into_string();
     let bad_seed_res = verify_input_owner(&did, &bad_seed, &eph_pub);
     assert!(
-        matches!(bad_seed_res, Err(VoucherCoreError::Crypto(_))),
-        "Mismatched input seed must be rejected with VoucherCoreError::Crypto, got {:?}",
+        matches!(
+            bad_seed_res,
+            Err(VoucherCoreError::Crypto(ref msg))
+                if msg == "Spent output is not derived from the declared owner identity"
+        ),
+        "Mismatched input seed must be rejected with exact Crypto error, got {:?}",
         bad_seed_res
     );
 
-    // 4. Invalid DID must fail
+    // 4. Invalid DID must fail with KeyOrId(InvalidDidFormat)
     let invalid_did_res = verify_input_owner("did:key:invalid", &seed_b58, &eph_pub);
     assert!(
-        invalid_did_res.is_err(),
-        "Invalid DID format must return an error"
+        matches!(
+            invalid_did_res,
+            Err(VoucherCoreError::KeyOrId(ref msg)) if msg.contains("Invalid user ID format")
+        ),
+        "Invalid DID format must return KeyOrId(InvalidDidFormat), got {:?}",
+        invalid_did_res
     );
 }

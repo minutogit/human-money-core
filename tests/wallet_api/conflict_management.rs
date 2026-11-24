@@ -8,12 +8,27 @@ use bs58;
 use chrono::{Duration, Utc};
 use human_money_core::MnemonicLanguage;
 use human_money_core::app_service::AppService;
-use human_money_core::models::conflict::ProofOfDoubleSpend;
+use human_money_core::error::{VoucherCoreError, WalletError};
+use human_money_core::models::conflict::{
+    ConflictRole, ProofOfDoubleSpend, ProofStoreEntry, TrustStatus,
+};
 use human_money_core::services::crypto;
 use human_money_core::test_utils::ACTORS;
 use human_money_core::test_utils::setup_in_memory_wallet;
 use human_money_core::{Transaction, Voucher, VoucherInstance, VoucherStatus, Wallet};
 use tempfile::tempdir;
+
+fn insert_witness_proof(wallet: &mut Wallet, proof: ProofOfDoubleSpend) {
+    wallet.proof_store.proofs.insert(
+        proof.proof_id.clone(),
+        ProofStoreEntry {
+            proof,
+            local_override: false,
+            local_note: None,
+            conflict_role: ConflictRole::Witness,
+        },
+    );
+}
 
 fn create_mock_proof(offender_id: &str) -> ProofOfDoubleSpend {
     let reporter = &ACTORS.victim;
@@ -183,18 +198,15 @@ fn test_endorsement_replay_onto_foreign_proof_is_rejected() {
     let mut replayed = endorsement;
     replayed.proof_id = proof_b.proof_id.clone();
 
-    let result = wallet.add_resolution_endorsement(replayed);
-    assert!(
-        result.is_err(),
-        "SECURITY VIOLATION: a validly signed endorsement for proof A was \
-         attached to foreign proof B (cross-proof replay)"
-    );
-    assert!(
-        result
-            .unwrap_err()
-            .to_string()
-            .contains("does not match canonical hash of endorsement fields")
-    );
+    match wallet.add_resolution_endorsement(replayed) {
+        Err(VoucherCoreError::Wallet(WalletError::InvariantViolation { ref message }))
+            if message
+                == "Cannot add endorsement: endorsement_id does not match canonical hash of endorsement fields" => {}
+        other => panic!(
+            "SECURITY VIOLATION: expected InvariantViolation on cross-proof endorsement replay, got: {:?}",
+            other
+        ),
+    }
 
     // Proof B remains UNRESOLVED: no resolutions recorded, reputation of its
     // offender stays KnownOffender.
@@ -206,9 +218,9 @@ fn test_endorsement_replay_onto_foreign_proof_is_rejected() {
     assert!(
         matches!(
             wallet.check_reputation(&proof_b.offender_id),
-            human_money_core::models::conflict::TrustStatus::KnownOffender(_)
+            TrustStatus::KnownOffender(ref id) if id == &proof_b.proof_id
         ),
-        "offender of proof B must remain KnownOffender after the rejected replay"
+        "offender of proof B must remain KnownOffender with exact proof_id after the rejected replay"
     );
 }
 
@@ -384,16 +396,7 @@ fn test_get_proof_id_for_voucher_all_heuristics() {
         proof.proof_id = "proof_case_1".to_string();
         proof.conflicting_transactions[0].t_id = "tx_match_1".to_string();
 
-        use human_money_core::models::conflict::{ConflictRole, ProofStoreEntry};
-        wallet.proof_store.proofs.insert(
-            proof.proof_id.clone(),
-            ProofStoreEntry {
-                proof: proof.clone(),
-                local_override: false,
-                local_note: None,
-                conflict_role: ConflictRole::Witness,
-            },
-        );
+        insert_witness_proof(&mut wallet, proof);
 
         assert_eq!(
             wallet.get_proof_id_for_voucher(local_id),
@@ -418,16 +421,7 @@ fn test_get_proof_id_for_voucher_all_heuristics() {
             ..Default::default()
         });
 
-        use human_money_core::models::conflict::{ConflictRole, ProofStoreEntry};
-        wallet.proof_store.proofs.insert(
-            proof.proof_id.clone(),
-            ProofStoreEntry {
-                proof: proof.clone(),
-                local_override: false,
-                local_note: None,
-                conflict_role: ConflictRole::Witness,
-            },
-        );
+        insert_witness_proof(&mut wallet, proof);
 
         assert_eq!(
             wallet.get_proof_id_for_voucher(local_id),
@@ -445,16 +439,7 @@ fn test_get_proof_id_for_voucher_all_heuristics() {
         proof.proof_id = "proof_case_3".to_string();
         proof.fork_point_prev_hash = "fork_hash_3".to_string();
 
-        use human_money_core::models::conflict::{ConflictRole, ProofStoreEntry};
-        wallet.proof_store.proofs.insert(
-            proof.proof_id.clone(),
-            ProofStoreEntry {
-                proof: proof.clone(),
-                local_override: false,
-                local_note: None,
-                conflict_role: ConflictRole::Witness,
-            },
-        );
+        insert_witness_proof(&mut wallet, proof);
 
         assert_eq!(
             wallet.get_proof_id_for_voucher(local_id),
@@ -471,16 +456,7 @@ fn test_get_proof_id_for_voucher_all_heuristics() {
         let mut proof = create_mock_proof("offender4");
         proof.proof_id = "proof_case_4".to_string();
 
-        use human_money_core::models::conflict::{ConflictRole, ProofStoreEntry};
-        wallet.proof_store.proofs.insert(
-            proof.proof_id.clone(),
-            ProofStoreEntry {
-                proof: proof.clone(),
-                local_override: false,
-                local_note: None,
-                conflict_role: ConflictRole::Witness,
-            },
-        );
+        insert_witness_proof(&mut wallet, proof);
 
         assert_eq!(
             wallet.get_proof_id_for_voucher(local_id),
@@ -498,16 +474,7 @@ fn test_get_proof_id_for_voucher_all_heuristics() {
         proof.proof_id = "proof_case_5".to_string();
         proof.conflicting_transactions[0].recipient_id = "victim5".to_string();
 
-        use human_money_core::models::conflict::{ConflictRole, ProofStoreEntry};
-        wallet.proof_store.proofs.insert(
-            proof.proof_id.clone(),
-            ProofStoreEntry {
-                proof: proof.clone(),
-                local_override: false,
-                local_note: None,
-                conflict_role: ConflictRole::Witness,
-            },
-        );
+        insert_witness_proof(&mut wallet, proof);
 
         assert_eq!(wallet.get_proof_id_for_voucher(local_id), None);
     }
