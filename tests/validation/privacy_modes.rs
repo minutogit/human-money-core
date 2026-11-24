@@ -1,235 +1,200 @@
-use human_money_core::services::crypto::get_hash;
-use human_money_core::services::utils::get_current_timestamp;
+use human_money_core::error::{ValidationError, VoucherCoreError};
+use human_money_core::models::profile::PublicProfile;
+use human_money_core::models::voucher::{
+    ANONYMOUS_ID, NewVoucherData, Transaction, ValueDefinition, Voucher,
+};
+use human_money_core::models::voucher_standard_definition::{
+    PrivacyMode, VoucherStandardDefinition,
+};
+use human_money_core::services::crypto::EphemeralKey;
+use human_money_core::services::l2_gateway::extract_layer2_voucher_id;
 use human_money_core::services::voucher_validation::validate_voucher_against_standard;
-use human_money_core::test_utils::setup_voucher_with_one_tx;
-use human_money_core::{Transaction, to_canonical_json};
+use human_money_core::test_utils::{
+    ACTORS, FREETALER_STANDARD, create_custom_standard, derive_holder_key, resign_transaction_ext,
+};
+
+fn create_signed_voucher_for_mode(
+    mode: PrivacyMode,
+) -> (VoucherStandardDefinition, Voucher, EphemeralKey) {
+    let (standard, standard_hash) = create_custom_standard(&FREETALER_STANDARD.0, |s| {
+        s.immutable.features.privacy_mode = mode;
+    });
+    let alice = &ACTORS.alice;
+    let base = Voucher::create_with_key(
+        NewVoucherData {
+            creator_profile: PublicProfile {
+                id: Some(alice.user_id.clone()),
+                ..Default::default()
+            },
+            nominal_value: ValueDefinition {
+                amount: "100.00".to_string(),
+                ..Default::default()
+            },
+            validity_duration: Some("P4Y".to_string()),
+            ..Default::default()
+        },
+        &standard,
+        &standard_hash,
+        &alice.identity.signing_key,
+    )
+    .expect("base voucher creation failed");
+    let holder = derive_holder_key(&base, &alice.identity.signing_key);
+    (standard, base, holder)
+}
 
 #[test]
 fn test_public_mode_enforcement() {
-    let (standard_ref, _hash, _creator, recipient, mut voucher, _secrets) =
-        setup_voucher_with_one_tx();
-    let mut standard = standard_ref.clone();
+    let (standard, base, holder) = create_signed_voucher_for_mode(PrivacyMode::Public);
+    let alice = &ACTORS.alice;
 
-    standard.immutable.features.privacy_mode =
-        human_money_core::models::voucher_standard_definition::PrivacyMode::Public;
-    // Set matching validity in standard to satisfy validation checks
-    standard
-        .immutable
-        .issuance
-        .issuance_minimum_validity_duration = "P3Y".to_string();
-    // Re-hash standard
-    let mut std_no_sig = standard.clone();
-    std_no_sig.signature = None;
-    let new_hash = get_hash(to_canonical_json(&std_no_sig.immutable).unwrap());
-    voucher.voucher_standard.standard_definition_hash = new_hash.clone();
+    let voucher = Transaction::create(
+        &base,
+        &standard,
+        &alice.user_id,
+        &alice.identity.signing_key,
+        holder.clone(),
+        &ACTORS.bob.user_id,
+        "100.00",
+        Some(false),
+    )
+    .expect("valid public transfer must succeed")
+    .0;
 
-    voucher.voucher_standard = human_money_core::models::voucher::VoucherStandard {
-        name: standard.immutable.identity.name.clone(),
-        uuid: standard.immutable.identity.uuid.clone(),
-        standard_definition_hash: new_hash,
-    };
+    validate_voucher_against_standard(&voucher, &standard)
+        .expect("Public mode must accept valid signed transfer with sender_id");
 
-    // Recalculate Voucher ID
-    let mut voucher_header = voucher.clone();
-    voucher_header.voucher_id = "".to_string();
-    voucher_header.transactions = vec![];
-    voucher_header.signatures = vec![];
-    let new_voucher_id = get_hash(to_canonical_json(&voucher_header).unwrap());
-    voucher.voucher_id = new_voucher_id.clone();
+    let l2_vid = extract_layer2_voucher_id(&voucher).expect("extract layer2_voucher_id");
+    let mut missing_sender = voucher;
+    let mut tx = missing_sender.transactions.pop().unwrap();
+    tx.sender_id = None;
+    tx.sender_identity_signature = None;
+    missing_sender.transactions.push(resign_transaction_ext(
+        tx,
+        &alice.identity.signing_key,
+        &l2_vid,
+        Some(&holder),
+    ));
 
-    // Truncate
-    voucher.transactions.truncate(1);
-
-    // Mod Init for Linking
-    let secret = bs58::encode([42u8; 32]).into_string();
-    let secret_hash = get_hash(bs58::decode(&secret).into_vec().unwrap());
-    voucher.transactions[0].receiver_ephemeral_pub_hash = Some(secret_hash);
-
-    // Fix Genesis Transaction
-    let genesis_prev_hash = {
-        let v_id_bytes = bs58::decode(&new_voucher_id).into_vec().unwrap();
-        let v_nonce_bytes = bs58::decode(&voucher.voucher_nonce).into_vec().unwrap();
-        human_money_core::services::crypto::get_hash_from_slices(&[&v_id_bytes, &v_nonce_bytes])
-    };
-    voucher.transactions[0].prev_hash = genesis_prev_hash;
-    let genesis_hash = get_hash(to_canonical_json(&voucher.transactions[0]).unwrap());
-    let amount = voucher.transactions[0].amount.clone();
-
-    // Add Transfer Transaction
-    let tx_1 = Transaction {
-        t_id: "stub_public".to_string(),
-        prev_hash: genesis_hash,
-        t_time: get_current_timestamp(),
-        t_type: "transfer".to_string(),
-        amount,
-        sender_id: None, // Fail case first
-        recipient_id: recipient.user_id.clone(),
-        sender_ephemeral_pub: Some(secret.to_string()), // Needed for balance check
-        ..Default::default()
-    };
-    voucher.transactions.push(tx_1);
-
-    human_money_core::set_signature_bypass(true);
-    let result = validate_voucher_against_standard(&voucher, &standard);
-    assert!(result.is_err(), "Public mode must reject missing sender_id");
-
-    // Fix it
-    let last_idx = voucher.transactions.len() - 1;
-    voucher.transactions[last_idx].sender_id = Some(voucher.transactions[0].recipient_id.clone());
-
-    let result_ok = validate_voucher_against_standard(&voucher, &standard);
-    if let Err(e) = &result_ok {
-        panic!("Validation failed: {:?}", e);
-    }
+    let res = validate_voucher_against_standard(&missing_sender, &standard);
     assert!(
-        result_ok.is_ok(),
-        "Validation should pass with sender_id present"
+        matches!(
+            res,
+            Err(VoucherCoreError::Validation(
+                ValidationError::PrivacyModeViolation { ref reason, .. }
+            )) if reason.contains("Missing sender_id in 'public' mode")
+        ),
+        "Public mode must reject missing sender_id with PrivacyModeViolation, got: {res:?}"
     );
-    human_money_core::set_signature_bypass(false);
 }
 
 #[test]
 fn test_private_mode_enforcement() {
-    let (standard_ref, _hash, _creator, _recipient, mut voucher, _secrets) =
-        setup_voucher_with_one_tx();
-    let mut standard = standard_ref.clone();
+    let (standard, base, holder) = create_signed_voucher_for_mode(PrivacyMode::Stealth);
+    let alice = &ACTORS.alice;
 
-    standard.immutable.features.privacy_mode =
-        human_money_core::models::voucher_standard_definition::PrivacyMode::Stealth;
+    let voucher = Transaction::create(
+        &base,
+        &standard,
+        &alice.user_id,
+        &alice.identity.signing_key,
+        holder.clone(),
+        &ACTORS.bob.user_id,
+        "100.00",
+        Some(true),
+    )
+    .expect("valid stealth transfer must succeed")
+    .0;
 
-    let mut std_no_sig = standard.clone();
-    std_no_sig.signature = None;
-    let new_hash = get_hash(to_canonical_json(&std_no_sig.immutable).unwrap());
-    voucher.voucher_standard.standard_definition_hash = new_hash;
+    validate_voucher_against_standard(&voucher, &standard)
+        .expect("Stealth mode must accept valid anonymous transfer");
 
-    // Recalculate Voucher ID for Private
-    let mut voucher_header = voucher.clone();
-    voucher_header.voucher_id = "".to_string();
-    voucher_header.transactions = vec![];
-    voucher_header.signatures = vec![];
-    let new_voucher_id = get_hash(to_canonical_json(&voucher_header).unwrap());
-    voucher.voucher_id = new_voucher_id.clone();
+    let l2_vid = extract_layer2_voucher_id(&voucher).expect("extract layer2_voucher_id");
+    let mut leaked_sender = voucher;
+    let mut tx = leaked_sender.transactions.pop().unwrap();
+    tx.sender_id = Some(alice.user_id.clone());
+    leaked_sender.transactions.push(resign_transaction_ext(
+        tx,
+        &alice.identity.signing_key,
+        &l2_vid,
+        Some(&holder),
+    ));
 
-    // Truncate to Init Only
-    voucher.transactions.truncate(1);
-
-    // Modify Init to allow Private Spending (Set ephemeral hash we know)
-    let secret_key = bs58::encode([43u8; 32]).into_string();
-    let secret_key_hash = get_hash(bs58::decode(&secret_key).into_vec().unwrap());
-
-    // We KEEP recipient_id as Creator (Public) to pass Init rules.
-    voucher.transactions[0].receiver_ephemeral_pub_hash = Some(secret_key_hash.clone());
-
-    let genesis_prev_hash = {
-        let v_id_bytes = bs58::decode(&new_voucher_id).into_vec().unwrap();
-        let v_nonce_bytes = bs58::decode(&voucher.voucher_nonce).into_vec().unwrap();
-        human_money_core::services::crypto::get_hash_from_slices(&[&v_id_bytes, &v_nonce_bytes])
-    };
-    voucher.transactions[0].prev_hash = genesis_prev_hash;
-
-    let genesis_hash = get_hash(to_canonical_json(&voucher.transactions[0]).unwrap());
-    let amount = voucher.transactions[0].amount.clone();
-
-    // Add Private Transfer Transaction
-    let mut tx_1 = Transaction {
-        t_id: "stub_private".to_string(),
-        prev_hash: genesis_hash,
-        t_time: get_current_timestamp(),
-        t_type: "transfer".to_string(),
-        amount,          // Must match exactly
-        sender_id: None, // Correct for Private
-        recipient_id: human_money_core::models::voucher::ANONYMOUS_ID.to_string(), // Correct for Private
-        sender_ephemeral_pub: Some(secret_key.to_string()), // Reveals key -> Links to Init
-        ..Default::default()
-    };
-
-    // We intentionally violate rule first: Add sender_id
-    tx_1.sender_id = Some("did:key:fail".to_string());
-    voucher.transactions.push(tx_1);
-
-    human_money_core::set_signature_bypass(true);
-    let result = validate_voucher_against_standard(&voucher, &standard);
-
+    let res = validate_voucher_against_standard(&leaked_sender, &standard);
     assert!(
-        result.is_err(),
-        "Private mode must reject cleartext sender_id"
+        matches!(
+            res,
+            Err(VoucherCoreError::Validation(
+                ValidationError::PrivacyModeViolation { ref reason, .. }
+            )) if reason.contains("Explicit sender_id in 'stealth' mode")
+        ),
+        "Stealth mode must reject cleartext sender_id with PrivacyModeViolation, got: {res:?}"
     );
-
-    // Fix it
-    let last_idx = voucher.transactions.len() - 1;
-    voucher.transactions[last_idx].sender_id = None;
-
-    let result_ok = validate_voucher_against_standard(&voucher, &standard);
-    if let Err(e) = &result_ok {
-        panic!("Validation failed: {:?}", e);
-    }
-    assert!(
-        result_ok.is_ok(),
-        "Private mode should accept anonymous sender"
-    );
-
-    human_money_core::set_signature_bypass(false);
 }
 
 #[test]
 fn test_flexible_mode_hybrid_behavior() {
-    let (standard_ref, _hash, _creator, _recipient, mut voucher, _secrets) =
-        setup_voucher_with_one_tx();
-    let mut standard = standard_ref.clone();
+    let (standard, base, holder) = create_signed_voucher_for_mode(PrivacyMode::Flexible);
+    let alice = &ACTORS.alice;
 
-    standard.immutable.features.privacy_mode =
-        human_money_core::models::voucher_standard_definition::PrivacyMode::Flexible;
-    let mut std_no_sig = standard.clone();
-    std_no_sig.signature = None;
-    let new_hash = get_hash(to_canonical_json(&std_no_sig.immutable).unwrap());
-    voucher.voucher_standard.standard_definition_hash = new_hash;
+    // Hybrid case 1: Public sender + anonymous recipient (explicit privacy_mode = false)
+    let v_pub = Transaction::create(
+        &base,
+        &standard,
+        &alice.user_id,
+        &alice.identity.signing_key,
+        holder.clone(),
+        &ACTORS.bob.user_id,
+        "100.00",
+        Some(false),
+    )
+    .expect("flexible public-sender transfer must succeed")
+    .0;
+    assert_eq!(
+        v_pub.transactions[1].sender_id.as_deref(),
+        Some(alice.user_id.as_str())
+    );
+    assert_eq!(v_pub.transactions[1].recipient_id, ANONYMOUS_ID);
+    validate_voucher_against_standard(&v_pub, &standard)
+        .expect("Flexible mode must accept public sender with anonymous recipient");
 
-    // Recalculate Voucher ID for Flexible
-    let mut voucher_header = voucher.clone();
-    voucher_header.voucher_id = "".to_string();
-    voucher_header.transactions = vec![];
-    voucher_header.signatures = vec![];
-    let new_voucher_id = get_hash(to_canonical_json(&voucher_header).unwrap());
-    voucher.voucher_id = new_voucher_id.clone();
+    // Hybrid case 2: Anonymous sender + anonymous recipient (explicit privacy_mode = true)
+    let v_anon = Transaction::create(
+        &base,
+        &standard,
+        &alice.user_id,
+        &alice.identity.signing_key,
+        holder.clone(),
+        &ACTORS.bob.user_id,
+        "100.00",
+        Some(true),
+    )
+    .expect("flexible anonymous transfer must succeed")
+    .0;
+    assert_eq!(v_anon.transactions[1].sender_id, None);
+    assert_eq!(v_anon.transactions[1].recipient_id, ANONYMOUS_ID);
+    validate_voucher_against_standard(&v_anon, &standard)
+        .expect("Flexible mode must accept anonymous sender with anonymous recipient");
 
-    // Truncate
-    voucher.transactions.truncate(1);
+    // Negative check: Flexible mode rejects cleartext recipient_id with PrivacyModeViolation
+    let l2_vid = extract_layer2_voucher_id(&v_pub).expect("extract layer2_voucher_id");
+    let mut leaked_recipient = v_pub;
+    let mut tx = leaked_recipient.transactions.pop().unwrap();
+    tx.recipient_id = ACTORS.bob.user_id.clone();
+    leaked_recipient.transactions.push(resign_transaction_ext(
+        tx,
+        &alice.identity.signing_key,
+        &l2_vid,
+        Some(&holder),
+    ));
 
-    // Mod Init for Linking
-    let secret = bs58::encode([44u8; 32]).into_string();
-    let secret_hash = get_hash(bs58::decode(&secret).into_vec().unwrap());
-    voucher.transactions[0].receiver_ephemeral_pub_hash = Some(secret_hash);
-
-    let genesis_prev_hash = {
-        let v_id_bytes = bs58::decode(&new_voucher_id).into_vec().unwrap();
-        let v_nonce_bytes = bs58::decode(&voucher.voucher_nonce).into_vec().unwrap();
-        human_money_core::services::crypto::get_hash_from_slices(&[&v_id_bytes, &v_nonce_bytes])
-    };
-    voucher.transactions[0].prev_hash = genesis_prev_hash;
-    let genesis_hash = get_hash(to_canonical_json(&voucher.transactions[0]).unwrap());
-    let amount = voucher.transactions[0].amount.clone();
-
-    // Add Transfer Transaction
-    let tx_1 = Transaction {
-        t_id: "stub_flex".to_string(),
-        prev_hash: genesis_hash,
-        t_time: get_current_timestamp(),
-        t_type: "transfer".to_string(),
-        amount,
-        sender_id: Some(voucher.transactions[0].recipient_id.clone()), // Valid Sender (Public)
-        recipient_id: human_money_core::models::voucher::ANONYMOUS_ID.to_string(),
-        sender_ephemeral_pub: Some(secret.to_string()),
-        receiver_ephemeral_pub_hash: Some("some_hash".to_string()),
-        ..Default::default()
-    };
-    voucher.transactions.push(tx_1);
-
-    human_money_core::set_signature_bypass(true);
-    let result = validate_voucher_against_standard(&voucher, &standard);
-    if let Err(e) = &result {
-        panic!("Validation failed: {:?}", e);
-    }
-    assert!(result.is_ok());
-
-    human_money_core::set_signature_bypass(false);
+    let res = validate_voucher_against_standard(&leaked_recipient, &standard);
+    assert!(
+        matches!(
+            res,
+            Err(VoucherCoreError::Validation(
+                ValidationError::PrivacyModeViolation { ref reason, .. }
+            )) if reason.contains("recipient_id") && reason.contains("'flexible' mode")
+        ),
+        "Flexible mode must reject cleartext recipient_id with PrivacyModeViolation, got: {res:?}"
+    );
 }

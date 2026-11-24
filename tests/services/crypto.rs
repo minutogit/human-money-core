@@ -11,6 +11,7 @@ use human_money_core::VoucherCoreError;
 use human_money_core::models::secure_container::{
     ContainerConfig, PayloadType, PrivacyMode, SecureContainer,
 };
+use human_money_core::services::crypto::SymmetricEncryptionError;
 use human_money_core::test_utils::ACTORS;
 
 #[test]
@@ -61,11 +62,10 @@ fn test_multi_recipient_secure_container() {
 
     // Dave attempts to open the container. This MUST fail.
     let david_result = container.open(Some(david_identity), None);
-    assert!(david_result.is_err());
-    assert!(matches!(
-        david_result.unwrap_err(),
-        VoucherCoreError::NotAnIntendedRecipient
-    ));
+    assert!(
+        matches!(david_result, Err(VoucherCoreError::NotAnIntendedRecipient)),
+        "Unauthorized third party Dave must fail with NotAnIntendedRecipient, got: {david_result:?}"
+    );
     println!("SUCCESS: Dave could not open the container, as expected.");
 }
 
@@ -154,22 +154,26 @@ fn test_validate_mnemonic() {
     );
     println!("SUCCESS: Correctly validated a valid mnemonic.");
 
-    // 2. Test with an invalid word
-    let invalid_word_mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon hello";
-    let result = validate_mnemonic_phrase(invalid_word_mnemonic, MnemonicLanguage::English);
+    // 2. Test with a genuinely unknown word ("hello" was a valid BIP-39 word)
+    let invalid_word_mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon notabipword";
+    let err_word = validate_mnemonic_phrase(invalid_word_mnemonic, MnemonicLanguage::English)
+        .expect_err("Validation should have failed for an invalid word.");
     assert!(
-        result.is_err(),
-        "Validation should have failed for an invalid word."
+        err_word.contains("Invalid English mnemonic")
+            && err_word.to_lowercase().contains("unknown word"),
+        "Expected invalid-word error, got: {err_word}"
     );
     println!("SUCCESS: Correctly identified a mnemonic with an invalid word.");
 
     // 3. Test with an invalid checksum
     // "about" was replaced by "abandon", making the checksum invalid.
     let bad_checksum_mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon";
-    let result = validate_mnemonic_phrase(bad_checksum_mnemonic, MnemonicLanguage::English);
+    let err_cs = validate_mnemonic_phrase(bad_checksum_mnemonic, MnemonicLanguage::English)
+        .expect_err("Validation should have failed for a bad checksum.");
     assert!(
-        result.is_err(),
-        "Validation should have failed for a bad checksum."
+        err_cs.contains("Invalid English mnemonic")
+            && err_cs.to_lowercase().contains("checksum"),
+        "Expected checksum error, got: {err_cs}"
     );
     println!("SUCCESS: Correctly identified a mnemonic with a bad checksum.");
 }
@@ -348,6 +352,9 @@ fn test_static_encryption_flow() {
     let mut wrong_key = encryption_key;
     wrong_key[0] ^= 0xff; // Flip one bit in the key.
     let result = decrypt_data(&wrong_key, &encrypted_data);
-    assert!(result.is_err(), "Decryption should fail with a wrong key");
+    assert!(
+        matches!(result, Err(SymmetricEncryptionError::DecryptionFailed)),
+        "Decryption with wrong key must fail with SymmetricEncryptionError::DecryptionFailed, got: {result:?}"
+    );
     println!("SUCCESS: Decryption correctly failed with the wrong key.");
 }

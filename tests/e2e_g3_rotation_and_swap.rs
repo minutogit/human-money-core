@@ -47,9 +47,13 @@ use tempfile::TempDir;
 const POW_BITS: u32 = 8;
 
 fn sync_server_bin() -> PathBuf {
-    let core_manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let humoco_root = core_manifest.parent().expect("humoco workspace root");
-    let bin = humoco_root.join("humoco-sync/rust/target/debug/humoco-sync-server");
+    let bin = std::env::var_os("HUMOCO_SYNC_SERVER_BIN")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            let core_manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+            let humoco_root = core_manifest.parent().expect("humoco workspace root");
+            humoco_root.join("humoco-sync/rust/target/debug/humoco-sync-server")
+        });
     assert!(
         bin.exists(),
         "humoco-sync-server binary missing at {:?}; build with `cargo build --bin humoco-sync-server --offline`",
@@ -400,6 +404,56 @@ creator_inactivity_secs = {creator_inactivity_secs}
         let bytes = resp.bytes().await.map(|b| b.to_vec()).unwrap_or_default();
         (code, bytes)
     }
+
+    async fn wait_until_lock_unblocked(
+        &self,
+        req: &SyncLockBatchRequest,
+        timeout: Duration,
+    ) -> (u16, String) {
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            let (code, body) = self.post_lock_raw(req).await;
+            if code != 409 {
+                return (code, body);
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for pre_freeze to expire on {}",
+                self.base_url
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    async fn wait_until_takeover_allowed(
+        &self,
+        rev1: &AnchorManifest,
+        base_prop: &MigrationProposal,
+        g_sk: &SigningKey,
+        timeout: Duration,
+    ) -> MigrationProposal {
+        let deadline = tokio::time::Instant::now() + timeout;
+        let mut prop = base_prop.clone();
+        loop {
+            prop.proposed_at = unix_now_secs();
+            prop.proposer_sig = Some(g_sk.sign(&prop.core_digest().unwrap()).to_bytes());
+            let (code, val) = propose_on_node(self, &prop, rev1).await;
+            if code == 200 {
+                return prop;
+            }
+            assert_eq!(
+                code, 403,
+                "unexpected propose status during takeover wait on {}: {code} {val}",
+                self.base_url
+            );
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for creator inactivity window on {}",
+                self.base_url
+            );
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+    }
 }
 
 fn freetaler_map() -> HashMap<String, String> {
@@ -633,6 +687,242 @@ async fn execute_live_rotation(
     next_manifest
 }
 
+fn make_rev1_manifest(
+    threshold: u8,
+    servers: Vec<ServerEntry>,
+    creator_mig_sk: &SigningKey,
+    guarantor_mig_pubs: Vec<[u8; 32]>,
+    retain_q: u16,
+) -> (AnchorManifest, [u8; 32]) {
+    let manifest = AnchorManifest {
+        revision: 1,
+        threshold,
+        servers,
+        successors: vec![],
+        authority: AnchorAuthority {
+            creator_mig_pub: creator_mig_sk.verifying_key().to_bytes(),
+            guarantor_mig_pubs,
+        },
+        migration_chain: vec![],
+        issued_at_ms: 1_760_000_000_000,
+        retain_until_quarter: retain_q,
+    };
+    let anchor_id = manifest.rev1_anchor_id().unwrap();
+    (manifest, anchor_id)
+}
+
+async fn register_anchor_template(
+    issuer: &mut AppService,
+    manifest: &AnchorManifest,
+    servers: &[&SyncServerNode],
+    nonce: &[u8],
+    pw: &str,
+) -> [u8; 32] {
+    let anchor_id = manifest.rev1_anchor_id().unwrap();
+    let mut tickets = Vec::with_capacity(servers.len());
+    for srv in servers {
+        tickets.push(srv.acquire_ticket(anchor_id, manifest.retain_until_quarter).await);
+    }
+    issuer
+        .register_l2_anchor_template_with_nonce(manifest.clone(), tickets, Some(nonce), Some(pw))
+        .unwrap();
+    anchor_id
+}
+
+fn issue_anchored_voucher(
+    issuer: &mut AppService,
+    anchor_id: [u8; 32],
+    amount: &str,
+    standards: &HashMap<String, String>,
+    pw: &str,
+) -> String {
+    let issuer_id = issuer.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let voucher = issuer
+        .create_new_voucher(
+            standards.values().next().unwrap(),
+            NewVoucherData {
+                creator_profile: PublicProfile {
+                    id: Some(issuer_id),
+                    ..Default::default()
+                },
+                nominal_value: ValueDefinition {
+                    amount: amount.into(),
+                    ..Default::default()
+                },
+                validity_duration: Some("P2Y".into()),
+                layer2_anchor: Some(anchor_id),
+                ..Default::default()
+            },
+            Some(pw),
+        )
+        .unwrap();
+    voucher.voucher_id
+}
+
+async fn propose_on_node(
+    srv: &SyncServerNode,
+    proposal: &MigrationProposal,
+    manifest: &AnchorManifest,
+) -> (u16, serde_json::Value) {
+    srv.post_freeze(&serde_json::json!({
+        "action": "propose",
+        "proposal": proposal,
+        "current_manifest": manifest,
+    }))
+    .await
+}
+
+fn transfer_and_receive(
+    sender: &mut AppService,
+    recipient: &mut AppService,
+    voucher_id: &str,
+    amount: &str,
+    standards: &HashMap<String, String>,
+    pw: &str,
+) {
+    let recipient_did = recipient
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
+    let local_id = find_local_id(sender, voucher_id);
+    let bundle = make_transfer_bundle(sender, &local_id, &recipient_did, amount, standards, pw);
+    recipient
+        .receive_bundle(&bundle, standards, None, Some(pw), false)
+        .unwrap();
+}
+
+fn attach_guarantor(
+    issuer: &mut AppService,
+    guarantor: &mut AppService,
+    voucher_id: &str,
+    standards: &HashMap<String, String>,
+    pw: &str,
+) {
+    let issuer_id = issuer.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let guarantor_id = guarantor
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
+    let local_id = find_local_id(issuer, voucher_id);
+    let sig_req = issuer
+        .create_signing_request_bundle(
+            &local_id,
+            human_money_core::models::secure_container::ContainerConfig::TargetDid(
+                guarantor_id,
+                human_money_core::models::secure_container::PrivacyMode::TrialDecryption,
+            ),
+            None,
+            Some(pw),
+        )
+        .unwrap();
+    let opened_req = guarantor
+        .open_voucher_signing_request(&sig_req, Some(pw))
+        .unwrap();
+    let detached = guarantor
+        .create_detached_signature_response_bundle(
+            &opened_req.voucher,
+            "guarantor",
+            false,
+            human_money_core::models::secure_container::ContainerConfig::TargetDid(
+                issuer_id,
+                human_money_core::models::secure_container::PrivacyMode::TrialDecryption,
+            ),
+            Some(pw),
+        )
+        .unwrap();
+    issuer
+        .process_and_attach_signature(&detached, standards, None, Some(pw))
+        .unwrap();
+}
+
+async fn rotate_creator_servers(
+    anchor_id: [u8; 32],
+    prev: &AnchorManifest,
+    old_live: &[&SyncServerNode],
+    new_nodes: &[&SyncServerNode],
+    creator_mig_sk: &SigningKey,
+) -> AnchorManifest {
+    let new_servers: Vec<ServerEntry> = new_nodes
+        .iter()
+        .map(|s| s.server_entry(NominatedBy::Creator))
+        .collect();
+    let proposal = build_creator_rotation_proposal(
+        anchor_id,
+        prev,
+        prev.threshold,
+        new_servers,
+        vec![],
+        unix_now_secs(),
+        creator_mig_sk,
+    )
+    .unwrap();
+    let mut map = HashMap::new();
+    for srv in old_live.iter().chain(new_nodes.iter()) {
+        map.insert(srv.lock_pub, *srv);
+    }
+    execute_live_rotation(anchor_id, prev, &proposal, old_live, &map, &[]).await
+}
+
+async fn confirm_checkout_and_collect_qcs(
+    merchant: &mut AppService,
+    pos_id: &str,
+    bundle: &[u8],
+    trusted_keys: &[LockPubKey],
+    standards: &HashMap<String, String>,
+    now_ms: u64,
+    threshold: u8,
+    pw: &str,
+) -> (Vec<(ServerEntry, SyncLockBatchRequest)>, Vec<QuorumCertificate>) {
+    let client = reqwest::Client::new();
+    let (ctx, reqs) = merchant
+        .prepare_checkout_requests(pos_id, bundle, POW_BITS, now_ms, &HashMap::new(), Some(pw))
+        .unwrap();
+    let (receipts, _) = post_checkout_to_servers(&client, &reqs).await;
+    let target_receipts: Vec<LockReceipt> = receipts
+        .iter()
+        .filter(|r| r.slot == ctx.target_slot)
+        .cloned()
+        .collect();
+
+    // LÜCKE-03 check: passing &[] for independently_pinned_creator_keys must reject unpinned Creator servers
+    let unpinned_err = merchant.complete_checkout_purchase(
+        pos_id,
+        bundle,
+        &target_receipts,
+        trusted_keys,
+        &[],
+        standards,
+        now_ms + 50,
+        Some(pw),
+    );
+    assert!(
+        matches!(
+            unpinned_err,
+            Err(human_money_core::Error::Validation(
+                human_money_core::error::ValidationError::SecurityViolation(ref msg)
+            )) if msg.contains("trusted server requirement")
+        ),
+        "LÜCKE-03: unpinned Creator servers must be rejected by Green-Rule, got: {unpinned_err:?}"
+    );
+
+    let completion = merchant
+        .complete_checkout_purchase(
+            pos_id,
+            bundle,
+            &target_receipts,
+            trusted_keys,
+            trusted_keys,
+            standards,
+            now_ms + 50,
+            Some(pw),
+        )
+        .unwrap();
+    assert!(matches!(
+        completion.verdict.outcome,
+        L2ProcessingOutcome::Confirmed { .. }
+    ));
+    let qcs = build_qcs_from_receipts(&receipts, threshold);
+    (reqs, qcs)
+}
+
 #[tokio::test]
 async fn g3_01_server_outage_triggers_rotation_without_qc_lock_loss_and_epoch_fences_removed_server()
  {
@@ -656,7 +946,6 @@ async fn g3_01_server_outage_triggers_rotation_without_qc_lock_loss_and_epoch_fe
         "Charlie",
         pw,
     );
-    let bob_did = bob.with_wallet(|w| w.get_user_id().to_string()).unwrap();
     let charlie_did = charlie
         .with_wallet(|w| w.get_user_id().to_string())
         .unwrap();
@@ -666,60 +955,23 @@ async fn g3_01_server_outage_triggers_rotation_without_qc_lock_loss_and_epoch_fe
     let creator_mig_sk = actor_mig_sk(&ACTORS.alice, nonce);
     let g_sk = SigningKey::from_bytes(&[91u8; 32]);
 
-    let rev1 = AnchorManifest {
-        revision: 1,
-        threshold: 4,
-        servers: vec![
+    let (rev1, anchor_id) = make_rev1_manifest(
+        4,
+        vec![
             s1.server_entry(NominatedBy::Creator),
             s2.server_entry(NominatedBy::Creator),
             s3.server_entry(NominatedBy::Creator),
             s4.server_entry(NominatedBy::Guarantor(0)),
             s5.server_entry(NominatedBy::Creator),
         ],
-        successors: vec![],
-        authority: AnchorAuthority {
-            creator_mig_pub: creator_mig_sk.verifying_key().to_bytes(),
-            guarantor_mig_pubs: vec![g_sk.verifying_key().to_bytes()],
-        },
-        migration_chain: vec![],
-        issued_at_ms: 1_760_000_000_000,
-        retain_until_quarter: retain_q,
-    };
-    let anchor_id = rev1.rev1_anchor_id().unwrap();
-    let mut tickets = Vec::new();
-    for srv in [&s1, &s2, &s3, &s4, &s5] {
-        tickets.push(srv.acquire_ticket(anchor_id, retain_q).await);
-    }
-    alice
-        .register_l2_anchor_template_with_nonce(rev1.clone(), tickets, Some(nonce), Some(pw))
-        .unwrap();
-
-    let alice_id = alice.with_wallet(|w| w.get_user_id().to_string()).unwrap();
-    let voucher = alice
-        .create_new_voucher(
-            standards.values().next().unwrap(),
-            NewVoucherData {
-                creator_profile: PublicProfile {
-                    id: Some(alice_id),
-                    ..Default::default()
-                },
-                nominal_value: ValueDefinition {
-                    amount: "100.00".into(),
-                    ..Default::default()
-                },
-                validity_duration: Some("P2Y".into()),
-                layer2_anchor: Some(anchor_id),
-                ..Default::default()
-            },
-            Some(pw),
-        )
-        .unwrap();
-    let local_a = find_local_id(&mut alice, &voucher.voucher_id);
-    let b_ab = make_transfer_bundle(&mut alice, &local_a, &bob_did, "100.00", &standards, pw);
-    bob.receive_bundle(&b_ab, &standards, None, Some(pw), false)
-        .unwrap();
-    let local_b = find_local_id(&mut bob, &voucher.voucher_id);
-
+        &creator_mig_sk,
+        vec![g_sk.verifying_key().to_bytes()],
+        retain_q,
+    );
+    register_anchor_template(&mut alice, &rev1, &[&s1, &s2, &s3, &s4, &s5], nonce, pw).await;
+    let voucher_id = issue_anchored_voucher(&mut alice, anchor_id, "100.00", &standards, pw);
+    transfer_and_receive(&mut alice, &mut bob, &voucher_id, "100.00", &standards, pw);
+    let local_b = find_local_id(&mut bob, &voucher_id);
     let bob_pre_spend = bob
         .create_differential_backup(None, BackupProtection::MnemonicOnly, Some(pw))
         .unwrap();
@@ -727,59 +979,21 @@ async fn g3_01_server_outage_triggers_rotation_without_qc_lock_loss_and_epoch_fe
     // Spend 1: Bob -> Charlie commits QC on Rev 1 (hops 0..=1)
     let b_bc = make_transfer_bundle(&mut bob, &local_b, &charlie_did, "100.00", &standards, pw);
     let now_ms = current_unix_timestamp_ms();
-    let (ctx, reqs) = charlie
-        .prepare_checkout_requests(
-            "pos-g3-01",
-            &b_bc,
-            POW_BITS,
-            now_ms,
-            &HashMap::new(),
-            Some(pw),
-        )
-        .unwrap();
-    let client = reqwest::Client::new();
-    let (receipts, _) = post_checkout_to_servers(&client, &reqs).await;
-    let target_receipts: Vec<LockReceipt> = receipts
-        .iter()
-        .filter(|r| r.slot == ctx.target_slot)
-        .cloned()
-        .collect();
     let trusted_keys: Vec<LockPubKey> = [&s1, &s2, &s3, &s4, &s5]
         .iter()
         .map(|s| s.lock_pub)
         .collect();
-    // LÜCKE-03 check: passing &[] for independently_pinned_creator_keys must reject unpinned Creator servers
-    assert!(
-        charlie
-            .complete_checkout_purchase(
-                "pos-g3-01",
-                &b_bc,
-                &target_receipts,
-                &trusted_keys,
-                &[],
-                &standards,
-                now_ms + 50,
-                Some(pw),
-            )
-            .is_err()
-    );
-    let completion = charlie
-        .complete_checkout_purchase(
-            "pos-g3-01",
-            &b_bc,
-            &target_receipts,
-            &trusted_keys,
-            &trusted_keys,
-            &standards,
-            now_ms + 50,
-            Some(pw),
-        )
-        .unwrap();
-    assert!(matches!(
-        completion.verdict.outcome,
-        L2ProcessingOutcome::Confirmed { .. }
-    ));
-    let qcs = build_qcs_from_receipts(&receipts, rev1.threshold);
+    let (reqs, qcs) = confirm_checkout_and_collect_qcs(
+        &mut charlie,
+        "pos-g3-01",
+        &b_bc,
+        &trusted_keys,
+        &standards,
+        now_ms,
+        rev1.threshold,
+        pw,
+    )
+    .await;
     assert_eq!(qcs.len(), 3, "must collect QCs for hops 0, 1, and 2");
 
     // Kill s5 (permanent server failure) and rotate Rev 1 -> Rev 2 replacing s5 with s6
@@ -800,11 +1014,10 @@ async fn g3_01_server_outage_triggers_rotation_without_qc_lock_loss_and_epoch_fe
         &creator_mig_sk,
     )
     .unwrap();
-
-    let mut map = HashMap::new();
-    for srv in [&s1, &s2, &s3, &s4, &s6] {
-        map.insert(srv.lock_pub, srv);
-    }
+    let map: HashMap<_, _> = [&s1, &s2, &s3, &s4, &s6]
+        .into_iter()
+        .map(|s| (s.lock_pub, s))
+        .collect();
     let rev2 = execute_live_rotation(
         anchor_id,
         &rev1,
@@ -839,47 +1052,122 @@ async fn g3_01_server_outage_triggers_rotation_without_qc_lock_loss_and_epoch_fe
         &standards,
         pw,
     );
+    assert_double_spend_conflict_on_new_server(&mut david, &s6, &b_bd, now_ms + 100, pw).await;
+
+    // Proof 2: Restart rotated-out s5, notify it of Finalize(Rev 2), and confirm s5 returns 409 epoch_frozen + Rev 2!
+    s5.start().await;
+    assert_retired_server_fenced(&mut s5, anchor_id, &rev2, &reqs).await;
+}
+
+async fn assert_double_spend_conflict_on_new_server(
+    david: &mut AppService,
+    target_server: &SyncServerNode,
+    bundle: &[u8],
+    now_ms: u64,
+    pw: &str,
+) {
     let (_ds_ctx, ds_reqs) = david
         .prepare_checkout_requests(
             "pos-g3-01-ds",
-            &b_bd,
+            bundle,
             POW_BITS,
-            now_ms + 100,
+            now_ms,
             &HashMap::new(),
             Some(pw),
         )
         .unwrap();
-    let ds_s6_req = ds_reqs
+    let ds_req = ds_reqs
         .iter()
-        .find(|(srv, _)| srv.lock_pub == s6.lock_pub)
-        .expect("Rev 2 requests must target s6");
-    let (ds_code, ds_body) = s6.post_lock_raw(&ds_s6_req.1).await;
+        .find(|(srv, _)| srv.lock_pub == target_server.lock_pub)
+        .expect("Rev 2 requests must target new server");
+    let (ds_code, ds_body) = target_server.post_lock_raw(&ds_req.1).await;
     assert_eq!(ds_code, 200);
     let ds_resp: SyncLockBatchResponse = serde_json::from_str(&ds_body).unwrap();
     let c = ds_resp
         .conflict
-        .expect("s6 on Rev 2 MUST reject conflicting spend via imported QC lock");
+        .expect("rotated-in server MUST reject conflicting spend via imported QC lock");
     assert_eq!(c.receipt.kind, LockReceiptKind::ConflictSeen);
-    assert_eq!(c.receipt.lock_pub, s6.lock_pub);
-    let _ = LockEntry::from_wire_hex(&c.competing_entry).expect("valid competing LockEntry");
+    assert_eq!(c.receipt.lock_pub, target_server.lock_pub);
+    let competing =
+        LockEntry::from_wire_hex(&c.competing_entry).expect("valid competing LockEntry");
+    assert_eq!(
+        competing.slot, c.receipt.slot,
+        "competing LockEntry slot must match conflict receipt slot"
+    );
+}
 
-    // Proof 2: Restart rotated-out s5, notify it of Finalize(Rev 2), and confirm s5 returns 409 epoch_frozen + Rev 2!
-    s5.start().await;
-    let (fin_code, _) = s5.post_finalize(&anchor_id, &rev2).await;
+async fn assert_retired_server_fenced(
+    retired: &mut SyncServerNode,
+    anchor_id: [u8; 32],
+    rev2: &AnchorManifest,
+    rev1_reqs: &[(ServerEntry, SyncLockBatchRequest)],
+) {
+    let (fin_code, _) = retired.post_finalize(&anchor_id, rev2).await;
     assert_eq!(fin_code, 200);
-    let s5_req = reqs
+    let req = rev1_reqs
         .iter()
-        .find(|(srv, _)| srv.lock_pub == s5.lock_pub)
-        .expect("Rev 1 requests must include s5");
-    let (frozen_code, frozen_body) = s5.post_lock_raw(&s5_req.1).await;
+        .find(|(srv, _)| srv.lock_pub == retired.lock_pub)
+        .expect("Rev 1 requests must include retired server");
+    let (frozen_code, frozen_body) = retired.post_lock_raw(&req.1).await;
     assert_eq!(
         frozen_code, 409,
-        "retired s5 must reject writes with 409 epoch_frozen"
+        "retired server must reject writes with 409 epoch_frozen"
     );
     let frozen_json: serde_json::Value = serde_json::from_str(&frozen_body).unwrap();
     assert_eq!(frozen_json["error"], "epoch_frozen");
     assert_eq!(frozen_json["latest_manifest"]["revision"], 2);
-    let _ = david_did;
+}
+
+async fn assert_pre_freeze_ttl_window(
+    srv: &SyncServerNode,
+    anchor_id: [u8; 32],
+    rev1: &AnchorManifest,
+    creator_mig_sk: &SigningKey,
+    req: &SyncLockBatchRequest,
+) {
+    let (cold_pf_code, _) = srv
+        .post_freeze(&serde_json::json!({
+            "action": "pre_freeze",
+            "anchor_id": hex::encode(anchor_id),
+            "current_manifest": rev1,
+        }))
+        .await;
+    assert_eq!(
+        cold_pf_code, 404,
+        "cold uninitialized bucket must reject unauthenticated pre_freeze"
+    );
+
+    let hb = build_creator_heartbeat(anchor_id, unix_now_secs(), creator_mig_sk).unwrap();
+    let (hb_code, _) = srv
+        .post_freeze(&serde_json::json!({
+            "action": "heartbeat",
+            "heartbeat": hb,
+            "current_manifest": rev1,
+        }))
+        .await;
+    assert_eq!(hb_code, 200);
+
+    let (pf_code, _) = srv
+        .post_freeze(&serde_json::json!({
+            "action": "pre_freeze",
+            "anchor_id": hex::encode(anchor_id),
+            "current_manifest": rev1,
+        }))
+        .await;
+    assert_eq!(pf_code, 200);
+    let (blocked_code, _) = srv.post_lock_raw(req).await;
+    assert_eq!(
+        blocked_code, 409,
+        "active pre_freeze must block writes temporarily"
+    );
+
+    let (unblocked_code, unblocked_body) = srv
+        .wait_until_lock_unblocked(req, Duration::from_secs(10))
+        .await;
+    assert_eq!(
+        unblocked_code, 200,
+        "expired pre_freeze must resume writes: {unblocked_body}"
+    );
 }
 
 #[tokio::test]
@@ -903,118 +1191,51 @@ async fn g3_02_rotation_crash_and_resume_in_every_phase_plus_pre_freeze_ttl_expi
     let nonce = b"g3-02-crash";
     let creator_mig_sk = actor_mig_sk(&ACTORS.alice, nonce);
 
-    let rev1 = AnchorManifest {
-        revision: 1,
-        threshold: 2,
-        servers: vec![
+    let (rev1, anchor_id) = make_rev1_manifest(
+        2,
+        vec![
             s1.server_entry(NominatedBy::Creator),
             s2.server_entry(NominatedBy::Creator),
             s3.server_entry(NominatedBy::Creator),
         ],
-        successors: vec![],
-        authority: AnchorAuthority {
-            creator_mig_pub: creator_mig_sk.verifying_key().to_bytes(),
-            guarantor_mig_pubs: vec![],
-        },
-        migration_chain: vec![],
-        issued_at_ms: 1_760_000_000_000,
-        retain_until_quarter: retain_q,
-    };
-    let anchor_id = rev1.rev1_anchor_id().unwrap();
-    let tickets = vec![
-        s1.acquire_ticket(anchor_id, retain_q).await,
-        s2.acquire_ticket(anchor_id, retain_q).await,
-        s3.acquire_ticket(anchor_id, retain_q).await,
-    ];
-    alice
-        .register_l2_anchor_template_with_nonce(rev1.clone(), tickets, Some(nonce), Some(pw))
-        .unwrap();
-    let alice_id = alice.with_wallet(|w| w.get_user_id().to_string()).unwrap();
-    let voucher = alice
-        .create_new_voucher(
-            standards.values().next().unwrap(),
-            NewVoucherData {
-                creator_profile: PublicProfile {
-                    id: Some(alice_id),
-                    ..Default::default()
-                },
-                nominal_value: ValueDefinition {
-                    amount: "50.00".into(),
-                    ..Default::default()
-                },
-                validity_duration: Some("P2Y".into()),
-                layer2_anchor: Some(anchor_id),
-                ..Default::default()
-            },
-            Some(pw),
-        )
-        .unwrap();
-    let local_a = find_local_id(&mut alice, &voucher.voucher_id);
+        &creator_mig_sk,
+        vec![],
+        retain_q,
+    );
+    register_anchor_template(&mut alice, &rev1, &[&s1, &s2, &s3], nonce, pw).await;
+    let voucher_id = issue_anchored_voucher(&mut alice, anchor_id, "50.00", &standards, pw);
+    let local_a = find_local_id(&mut alice, &voucher_id);
     let b_ab = make_transfer_bundle(&mut alice, &local_a, &bob_did, "50.00", &standards, pw);
-    let now_ms = current_unix_timestamp_ms();
     let (_ctx, reqs) = bob
         .prepare_checkout_requests(
             "pos-g3-02",
             &b_ab,
             POW_BITS,
-            now_ms,
+            current_unix_timestamp_ms(),
             &HashMap::new(),
             Some(pw),
         )
         .unwrap();
 
-    // Part A: Cold uninitialized bucket rejects unauthenticated pre_freeze with 404 (SYNC-S02-05);
-    // once initialized via signed CreatorHeartbeat, pre_freeze blocks POST ?lock temporarily and expires after 2s TTL.
-    let (cold_pf_code, _) = s1
-        .post_freeze(&serde_json::json!({
-            "action": "pre_freeze",
-            "anchor_id": hex::encode(anchor_id),
-            "current_manifest": rev1,
-        }))
-        .await;
-    assert_eq!(
-        cold_pf_code, 404,
-        "cold uninitialized bucket must reject unauthenticated pre_freeze"
-    );
-
-    let hb = build_creator_heartbeat(anchor_id, unix_now_secs(), &creator_mig_sk).unwrap();
-    let (hb_code, _) = s1
-        .post_freeze(&serde_json::json!({
-            "action": "heartbeat",
-            "heartbeat": hb,
-            "current_manifest": rev1,
-        }))
-        .await;
-    assert_eq!(hb_code, 200);
-
-    let (pf_code, _) = s1
-        .post_freeze(&serde_json::json!({
-            "action": "pre_freeze",
-            "anchor_id": hex::encode(anchor_id),
-            "current_manifest": rev1,
-        }))
-        .await;
-    assert_eq!(pf_code, 200);
-    let (blocked_code, _) = s1.post_lock_raw(&reqs[0].1).await;
-    assert_eq!(
-        blocked_code, 409,
-        "active pre_freeze must block writes temporarily"
-    );
-
-    tokio::time::sleep(Duration::from_millis(2_600)).await;
-    let (unblocked_code, unblocked_body) = s1.post_lock_raw(&reqs[0].1).await;
-    assert_eq!(
-        unblocked_code, 200,
-        "expired pre_freeze must resume writes: {unblocked_body}"
-    );
-    // Also commit on s2 so Q_old=2 has the lock
-    let (s2_code, _) = s2.post_lock_raw(&reqs[1].1).await;
-    assert_eq!(s2_code, 200);
+    // Part A: Cold pre_freeze rejection -> Heartbeat -> active pre_freeze (409) -> TTL expiry unblock
+    assert_pre_freeze_ttl_window(&s1, anchor_id, &rev1, &creator_mig_sk, &reqs[0].1).await;
+    assert_eq!(s2.post_lock_raw(&reqs[1].1).await.0, 200);
 
     // Part B: Crash & idempotent resume across Phase 1 (propose), Phase 2 (import), Phase 3 (finalize)
+    assert_crash_resilient_rotation(&s1, &s2, &s4, anchor_id, &rev1, &creator_mig_sk).await;
+}
+
+async fn assert_crash_resilient_rotation(
+    s1: &SyncServerNode,
+    s2: &SyncServerNode,
+    s4: &SyncServerNode,
+    anchor_id: [u8; 32],
+    rev1: &AnchorManifest,
+    creator_mig_sk: &SigningKey,
+) {
     let proposal = build_creator_rotation_proposal(
         anchor_id,
-        &rev1,
+        rev1,
         2,
         vec![
             s1.server_entry(NominatedBy::Creator),
@@ -1023,26 +1244,12 @@ async fn g3_02_rotation_crash_and_resume_in_every_phase_plus_pre_freeze_ttl_expi
         ],
         vec![],
         unix_now_secs(),
-        &creator_mig_sk,
+        creator_mig_sk,
     )
     .unwrap();
 
-    // Crash after propose on s1 -> re-submitting identical proposal succeeds idempotently; conflicting proposal fails 409!
-    let (p1_code, _) = s1
-        .post_freeze(&serde_json::json!({
-            "action": "propose",
-            "proposal": proposal,
-            "current_manifest": rev1,
-        }))
-        .await;
-    assert_eq!(p1_code, 200);
-    let (p1_retry_code, _) = s1
-        .post_freeze(&serde_json::json!({
-            "action": "propose",
-            "proposal": proposal,
-            "current_manifest": rev1,
-        }))
-        .await;
+    assert_eq!(propose_on_node(s1, &proposal, rev1).await.0, 200);
+    let (p1_retry_code, p1_retry_val) = propose_on_node(s1, &proposal, rev1).await;
     assert_eq!(
         p1_retry_code, 200,
         "idempotent propose retry after crash must succeed"
@@ -1050,7 +1257,7 @@ async fn g3_02_rotation_crash_and_resume_in_every_phase_plus_pre_freeze_ttl_expi
 
     let alt_prop = build_creator_rotation_proposal(
         anchor_id,
-        &rev1,
+        rev1,
         2,
         vec![
             s1.server_entry(NominatedBy::Creator),
@@ -1058,47 +1265,27 @@ async fn g3_02_rotation_crash_and_resume_in_every_phase_plus_pre_freeze_ttl_expi
         ],
         vec![],
         unix_now_secs(),
-        &creator_mig_sk,
+        creator_mig_sk,
     )
     .unwrap();
-    let (conflict_prop_code, _) = s1
-        .post_freeze(&serde_json::json!({
-            "action": "propose",
-            "proposal": alt_prop,
-            "current_manifest": rev1,
-        }))
-        .await;
     assert_eq!(
-        conflict_prop_code, 409,
+        propose_on_node(s1, &alt_prop, rev1).await.0,
+        409,
         "voted_proposal[rev] must reject conflicting second proposal"
     );
 
-    // Finish Phase 1 (propose on s2) -> collect >= Q_old SnapshotExports
-    let (p2_code, p2_val) = s2
-        .post_freeze(&serde_json::json!({
-            "action": "propose",
-            "proposal": proposal,
-            "current_manifest": rev1,
-        }))
-        .await;
+    let (p2_code, p2_val) = propose_on_node(s2, &proposal, rev1).await;
     assert_eq!(p2_code, 200);
-    let (_, p1_retry_val) = s1
-        .post_freeze(&serde_json::json!({
-            "action": "propose",
-            "proposal": proposal,
-            "current_manifest": rev1,
-        }))
-        .await;
     let exports = vec![
         serde_json::from_value::<SnapshotExport>(p1_retry_val["snapshot_export"].clone()).unwrap(),
         serde_json::from_value::<SnapshotExport>(p2_val["snapshot_export"].clone()).unwrap(),
     ];
 
-    // Phase 2: Import on s1, s2, s4, then simulate crash & retry ?lock_import on s4!
+    // Phase 2: Import on s1, s2, s4 + retry on s4
     let mut import_acks: Vec<ImportAck> = Vec::new();
-    for srv in [&s1, &s2, &s4] {
+    for srv in [s1, s2, s4] {
         let (imp_code, imp_val) = srv
-            .post_import(&anchor_id, &rev1, &proposal, &exports, &[])
+            .post_import(&anchor_id, rev1, &proposal, &exports, &[])
             .await;
         assert_eq!(imp_code, 200);
         let ack: ImportAck = serde_json::from_value(imp_val["import_ack"].clone()).unwrap();
@@ -1106,7 +1293,7 @@ async fn g3_02_rotation_crash_and_resume_in_every_phase_plus_pre_freeze_ttl_expi
         import_acks.push(ack);
     }
     let (imp_retry_code, imp_retry_val) = s4
-        .post_import(&anchor_id, &rev1, &proposal, &exports, &[])
+        .post_import(&anchor_id, rev1, &proposal, &exports, &[])
         .await;
     assert_eq!(
         imp_retry_code, 200,
@@ -1116,9 +1303,9 @@ async fn g3_02_rotation_crash_and_resume_in_every_phase_plus_pre_freeze_ttl_expi
     assert!(retry_ack.verify());
     let imported_state_hash = import_acks[0].imported_state_hash;
 
-    // Phase 3a: Sign commit on s1, s2, plus retry ?lock_commit sign_commit on s1
+    // Phase 3a: Sign commit on s1, s2 + retry sign_commit on s1
     let mut commit_sigs: Vec<CommitteeSignature> = Vec::new();
-    for srv in [&s1, &s2] {
+    for srv in [s1, s2] {
         let (cs_code, cs_val) = srv
             .post_commit_sign(&anchor_id, &proposal, &imported_state_hash, &import_acks)
             .await;
@@ -1128,15 +1315,17 @@ async fn g3_02_rotation_crash_and_resume_in_every_phase_plus_pre_freeze_ttl_expi
                 .unwrap(),
         );
     }
-    let (cs_retry_code, _) = s1
-        .post_commit_sign(&anchor_id, &proposal, &imported_state_hash, &import_acks)
-        .await;
-    assert_eq!(cs_retry_code, 200);
+    assert_eq!(
+        s1.post_commit_sign(&anchor_id, &proposal, &imported_state_hash, &import_acks)
+            .await
+            .0,
+        200
+    );
 
     let (rev2, _) = assemble_migrated_manifest(
-        &rev1,
+        rev1,
         &anchor_id,
-        proposal.clone(),
+        proposal,
         imported_state_hash,
         import_acks,
         commit_sigs,
@@ -1144,14 +1333,10 @@ async fn g3_02_rotation_crash_and_resume_in_every_phase_plus_pre_freeze_ttl_expi
     .unwrap();
     assert_eq!(rev2.revision, 2);
 
-    // Phase 3b: Crash mid-Finalize (finalize s1 only, then resume finalize on s2 and s4)
-    let (f1_code, _) = s1.post_finalize(&anchor_id, &rev2).await;
-    assert_eq!(f1_code, 200);
-    let (f2_code, _) = s2.post_finalize(&anchor_id, &rev2).await;
-    assert_eq!(f2_code, 200);
-    let (f4_code, _) = s4.post_finalize(&anchor_id, &rev2).await;
-    assert_eq!(f4_code, 200);
-
+    // Phase 3b: Crash mid-Finalize (s1 first, then s2 and s4)
+    for srv in [s1, s2, s4] {
+        assert_eq!(srv.post_finalize(&anchor_id, &rev2).await.0, 200);
+    }
     let (bin_code, bin_bytes) = s4.get_manifest_bin(&anchor_id).await;
     assert_eq!(bin_code, 200);
     let fetched: AnchorManifest = serde_json::from_slice(&bin_bytes).unwrap();
@@ -1215,7 +1400,10 @@ async fn g3_03_malicious_creator_cannot_replace_guarantor_seat_and_shrink_flags_
             .to_bytes(),
     );
 
-    assert!(verify_nomination_binding(&rev1, &evil_prop).is_err());
+    assert_eq!(
+        verify_nomination_binding(&rev1, &evil_prop),
+        Err("cannot expand creator-nominated seats without all guarantors co-signing")
+    );
     let (evil_code, evil_val) = s1
         .post_freeze(&serde_json::json!({
             "action": "propose",
@@ -1389,26 +1577,32 @@ async fn g3_05_guarantor_emergency_takeover_after_30d_creator_inactivity_and_hea
 
     // Verify client builder enforces full 30-day (2_592_000s) constant
     let t_base = 1_760_000_000u64;
-    assert!(
-        build_guarantor_takeover_proposal(
-            anchor_id,
-            &rev1,
-            2,
-            vec![
-                s1.server_entry(NominatedBy::Creator),
-                s2.server_entry(NominatedBy::Guarantor(0)),
-                s4.server_entry(NominatedBy::Guarantor(0)),
-            ],
-            vec![],
-            t_base + CREATOR_INACTIVITY_TAKEOVER_SECS - 1,
-            0,
-            &g_sk,
-            t_base,
-            t_base + CREATOR_INACTIVITY_TAKEOVER_SECS - 1,
-        )
-        .is_err()
+    let early_prop_res = build_guarantor_takeover_proposal(
+        anchor_id,
+        &rev1,
+        2,
+        vec![
+            s1.server_entry(NominatedBy::Creator),
+            s2.server_entry(NominatedBy::Guarantor(0)),
+            s4.server_entry(NominatedBy::Guarantor(0)),
+        ],
+        vec![],
+        t_base + CREATOR_INACTIVITY_TAKEOVER_SECS - 1,
+        0,
+        &g_sk,
+        t_base,
+        t_base + CREATOR_INACTIVITY_TAKEOVER_SECS - 1,
     );
-    let mut g_prop = build_guarantor_takeover_proposal(
+    assert!(
+        matches!(
+            early_prop_res,
+            Err(human_money_core::Error::Validation(
+                human_money_core::error::ValidationError::SecurityViolation(ref msg)
+            )) if msg.contains("creator 30-day inactivity period has not elapsed")
+        ),
+        "expected inactivity SecurityViolation error, got: {early_prop_res:?}"
+    );
+    let g_prop_template = build_guarantor_takeover_proposal(
         anchor_id,
         &rev1,
         2,
@@ -1425,7 +1619,7 @@ async fn g3_05_guarantor_emergency_takeover_after_30d_creator_inactivity_and_hea
     )
     .unwrap();
 
-    // Wait 1s after heartbeat refresh:CreatorHeartbeat refreshes clock on servers and blocks early takeover!
+    // CreatorHeartbeat refreshes clock on servers and blocks early takeover!
     let hb = build_creator_heartbeat(anchor_id, unix_now_secs(), &creator_sk).unwrap();
     for srv in [&s1, &s2, &s3] {
         let (hb_code, _) = srv
@@ -1438,29 +1632,154 @@ async fn g3_05_guarantor_emergency_takeover_after_30d_creator_inactivity_and_hea
         assert_eq!(hb_code, 200);
     }
 
-    // Immediate takeover proposal (only ~0-1s after heartbeat, < 3s inactivity) MUST be rejected HTTP 403!
-    let (early_code, _) = s1
-        .post_freeze(&serde_json::json!({
-            "action": "propose",
-            "proposal": g_prop,
-            "current_manifest": rev1,
-        }))
-        .await;
+    // Immediate takeover proposal (< 3s inactivity) MUST be rejected HTTP 403!
+    let (early_code, _) = propose_on_node(&s1, &g_prop_template, &rev1).await;
     assert_eq!(
         early_code, 403,
         "takeover before inactivity window must be 403"
     );
 
-    // Once creator stays silent beyond the configured inactivity window (3.4s > 3s), guarantor takeover succeeds!
-    tokio::time::sleep(Duration::from_millis(3_400)).await;
-    g_prop.proposed_at = unix_now_secs();
-    g_prop.proposer_sig = Some(g_sk.sign(&g_prop.core_digest().unwrap()).to_bytes());
+    // Poll boundedly until s3 (last heartbeat server) clears the 3s inactivity window, then execute rotation!
+    let g_prop = s3
+        .wait_until_takeover_allowed(&rev1, &g_prop_template, &g_sk, Duration::from_secs(10))
+        .await;
     let mut map = HashMap::new();
     for srv in [&s2, &s4] {
         map.insert(srv.lock_pub, srv);
     }
     let rev2 = execute_live_rotation(anchor_id, &rev1, &g_prop, &[&s1, &s2, &s3], &map, &[]).await;
     assert_eq!(rev2.revision, 2);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn verify_dead_anchor_partial_claim_and_return(
+    alice: &mut AppService,
+    bob_g: &mut AppService,
+    charlie: &mut AppService,
+    david: &mut AppService,
+    dead_anchor: [u8; 32],
+    standards: &HashMap<String, String>,
+    pw: &str,
+) -> (VoucherStatus, Option<[u8; 32]>) {
+    let ft_toml = standards.values().next().unwrap().clone();
+    let bob_id = bob_g.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let clean_vid = issue_anchored_voucher(alice, dead_anchor, "80.00", standards, pw);
+    attach_guarantor(alice, bob_g, &clean_vid, standards, pw);
+
+    transfer_and_receive(alice, charlie, &clean_vid, "80.00", standards, pw);
+
+    // Partial Tx_claim test (30.00 claimed at Bob guarantor -> change stays 50.00!)
+    let claim_c_local = find_local_id(charlie, &clean_vid);
+    let (claim_partial, _) = charlie
+        .create_guarantor_claim_bundle(
+            &claim_c_local,
+            &bob_id,
+            "30.00",
+            &ft_toml,
+            Some(true),
+            Some("Partial G3 claim".into()),
+            human_money_core::L2TransferMode::Offline,
+            Some(pw),
+        )
+        .unwrap();
+    bob_g
+        .receive_bundle(
+            &claim_partial.bundle_bytes,
+            standards,
+            None,
+            Some(pw),
+            false,
+        )
+        .unwrap();
+
+    // Remaining 50.00 Charlie -> David (depth 2), then David returns to creator Alice offline.
+    transfer_and_receive(charlie, david, &clean_vid, "50.00", standards, pw);
+    let alice_id = alice.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let local_d = find_local_id(david, &clean_vid);
+    let b_da = make_transfer_bundle(david, &local_d, &alice_id, "50.00", standards, pw);
+    let recv_back = alice
+        .receive_bundle(&b_da, standards, None, Some(pw), false)
+        .unwrap();
+    assert_eq!(recv_back.involved_vouchers.len(), 1);
+    alice
+        .with_wallet(|w| {
+            let inst = &w.voucher_store.vouchers[&recv_back.involved_vouchers[0]];
+            (inst.status.clone(), inst.voucher.layer2_anchor)
+        })
+        .unwrap()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn verify_dead_anchor_fraud_sst_exposure(
+    root: &Path,
+    alice: &mut AppService,
+    charlie: &mut AppService,
+    david: &mut AppService,
+    eve: &mut AppService,
+    dead_anchor: [u8; 32],
+    standards: &HashMap<String, String>,
+    pw: &str,
+) -> (usize, bool) {
+    let eve_id = eve.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let charlie_id = charlie
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
+    let david_id = david.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+
+    let fraud_vid = issue_anchored_voucher(alice, dead_anchor, "100.00", standards, pw);
+    transfer_and_receive(alice, eve, &fraud_vid, "100.00", standards, pw);
+
+    let eve_pre_spend = eve
+        .create_differential_backup(None, BackupProtection::MnemonicOnly, Some(pw))
+        .unwrap();
+    let eve_f_local = find_local_id(eve, &fraud_vid);
+    let f_ec = make_transfer_bundle(eve, &eve_f_local, &charlie_id, "100.00", standards, pw);
+    let (mut eve_clone, _) = restore_wallet_from_diff(
+        root,
+        "e_clone",
+        &eve_pre_spend,
+        &ACTORS.reporter,
+        pw,
+        "eve-clone-dev",
+    );
+    let f_ed = make_transfer_bundle(
+        &mut eve_clone,
+        &eve_f_local,
+        &david_id,
+        "100.00",
+        standards,
+        pw,
+    );
+    charlie
+        .receive_bundle(&f_ec, standards, None, Some(pw), false)
+        .unwrap();
+    david
+        .receive_bundle(&f_ed, standards, None, Some(pw), false)
+        .unwrap();
+
+    transfer_and_receive(charlie, alice, &fraud_vid, "100.00", standards, pw);
+    transfer_and_receive(david, alice, &fraud_vid, "100.00", standards, pw);
+
+    let conflicts = alice.list_conflicts().unwrap();
+    let eve_pk = human_money_core::services::crypto::get_pubkey_from_user_id(&eve_id)
+        .unwrap()
+        .to_bytes();
+    let exposed_eve = alice
+        .with_wallet(|w| {
+            w.proof_store.proofs.values().any(|entry| {
+                entry
+                    .proof
+                    .suspected_identity
+                    .as_deref()
+                    .or(Some(entry.proof.offender_id.as_str()))
+                    .and_then(|id| {
+                        human_money_core::services::crypto::get_pubkey_from_user_id(id).ok()
+                    })
+                    .is_some_and(|k| k.to_bytes() == eve_pk)
+            })
+        })
+        .unwrap();
+    (conflicts.len(), exposed_eve)
 }
 
 #[tokio::test]
@@ -1484,245 +1803,37 @@ async fn g3_06_offline_dead_anchor_partial_claim_return_and_sst_v4_exposure() {
     let (mut eve, _) =
         test_utils::setup_service_with_profile(&dir.path().join("e"), &ACTORS.reporter, "Eve", pw);
 
-    let alice_id = alice.with_wallet(|w| w.get_user_id().to_string()).unwrap();
-    let bob_id = bob_g.with_wallet(|w| w.get_user_id().to_string()).unwrap();
-    let charlie_id = charlie
-        .with_wallet(|w| w.get_user_id().to_string())
-        .unwrap();
-    let david_id = david.with_wallet(|w| w.get_user_id().to_string()).unwrap();
-    let eve_id = eve.with_wallet(|w| w.get_user_id().to_string()).unwrap();
-
     let standards = freetaler_map();
-    let ft_toml = standards.values().next().unwrap().clone();
     let dead_anchor = [0xD0u8; 32];
 
     // Part A: Partial Tx_claim at guarantor + pragmatic offline L1 return of dead-anchor voucher!
-    let v_clean = alice
-        .create_new_voucher(
-            &ft_toml,
-            NewVoucherData {
-                creator_profile: PublicProfile {
-                    id: Some(alice_id.clone()),
-                    ..Default::default()
-                },
-                nominal_value: ValueDefinition {
-                    amount: "80.00".into(),
-                    ..Default::default()
-                },
-                validity_duration: Some("P2Y".into()),
-                layer2_anchor: Some(dead_anchor),
-                ..Default::default()
-            },
-            Some(pw),
-        )
-        .unwrap();
-    // Attach Bob as guarantor on v_clean
-    let clean_a_local = find_local_id(&mut alice, &v_clean.voucher_id);
-    let sig_req = alice
-        .create_signing_request_bundle(
-            &clean_a_local,
-            human_money_core::models::secure_container::ContainerConfig::TargetDid(
-                bob_id.clone(),
-                human_money_core::models::secure_container::PrivacyMode::TrialDecryption,
-            ),
-            None,
-            Some(pw),
-        )
-        .unwrap();
-    let opened_req = bob_g
-        .open_voucher_signing_request(&sig_req, Some(pw))
-        .unwrap();
-    let detached = bob_g
-        .create_detached_signature_response_bundle(
-            &opened_req.voucher,
-            "guarantor",
-            false,
-            human_money_core::models::secure_container::ContainerConfig::TargetDid(
-                alice_id.clone(),
-                human_money_core::models::secure_container::PrivacyMode::TrialDecryption,
-            ),
-            Some(pw),
-        )
-        .unwrap();
-    alice
-        .process_and_attach_signature(&detached, &standards, None, Some(pw))
-        .unwrap();
-
-    // Transfer v_clean Alice -> Charlie (depth 1) and test partial Tx_claim!
-    let clean_a_local2 = find_local_id(&mut alice, &v_clean.voucher_id);
-    let b_ac = make_transfer_bundle(
+    let (ret_status, ret_anchor) = verify_dead_anchor_partial_claim_and_return(
         &mut alice,
-        &clean_a_local2,
-        &charlie_id,
-        "80.00",
-        &standards,
-        pw,
-    );
-    charlie
-        .receive_bundle(&b_ac, &standards, None, Some(pw), false)
-        .unwrap();
-
-    // Partial Tx_claim test (30.00 claimed at Bob guarantor -> change stays 50.00!)
-    let claim_c_local = find_local_id(&mut charlie, &v_clean.voucher_id);
-    let (claim_partial, _) = charlie
-        .create_guarantor_claim_bundle(
-            &claim_c_local,
-            &bob_id,
-            "30.00",
-            &ft_toml,
-            Some(true),
-            Some("Partial G3 claim".into()),
-            human_money_core::L2TransferMode::Offline,
-            Some(pw),
-        )
-        .unwrap();
-    bob_g
-        .receive_bundle(
-            &claim_partial.bundle_bytes,
-            &standards,
-            None,
-            Some(pw),
-            false,
-        )
-        .unwrap();
-
-    // Remaining 50.00 Charlie -> David (depth 2), then David returns to creator Alice offline
-    // without needing any L2 committee or DeadQuorumSwap protocol.
-    let rem_c = find_local_id(&mut charlie, &v_clean.voucher_id);
-    let b_cd = make_transfer_bundle(&mut charlie, &rem_c, &david_id, "50.00", &standards, pw);
-    david
-        .receive_bundle(&b_cd, &standards, None, Some(pw), false)
-        .unwrap();
-    let local_d = find_local_id(&mut david, &v_clean.voucher_id);
-    let b_da = make_transfer_bundle(&mut david, &local_d, &alice_id, "50.00", &standards, pw);
-    let recv_back = alice
-        .receive_bundle(&b_da, &standards, None, Some(pw), false)
-        .unwrap();
-    assert_eq!(recv_back.involved_vouchers.len(), 1);
-    alice
-        .with_wallet(|w| {
-            let inst = &w.voucher_store.vouchers[&recv_back.involved_vouchers[0]];
-            assert_eq!(inst.status, VoucherStatus::Active);
-            assert_eq!(inst.voucher.layer2_anchor, Some(dead_anchor));
-        })
-        .unwrap();
-
-    // Part B: Double-spending fraud voucher (Eve clones pre-spend state and spends same input to Charlie & David!)
-    // Pragmatic L1 return to Alice triggers standard SST V4 conflict extraction without any swap protocol.
-    let v_fraud = alice
-        .create_new_voucher(
-            &ft_toml,
-            NewVoucherData {
-                creator_profile: PublicProfile {
-                    id: Some(alice_id.clone()),
-                    ..Default::default()
-                },
-                nominal_value: ValueDefinition {
-                    amount: "100.00".into(),
-                    ..Default::default()
-                },
-                validity_duration: Some("P2Y".into()),
-                layer2_anchor: Some(dead_anchor),
-                ..Default::default()
-            },
-            Some(pw),
-        )
-        .unwrap();
-    let fraud_a_local = find_local_id(&mut alice, &v_fraud.voucher_id);
-    let f_ae = make_transfer_bundle(
-        &mut alice,
-        &fraud_a_local,
-        &eve_id,
-        "100.00",
-        &standards,
-        pw,
-    );
-    eve.receive_bundle(&f_ae, &standards, None, Some(pw), false)
-        .unwrap();
-    let eve_pre_spend = eve
-        .create_differential_backup(None, BackupProtection::MnemonicOnly, Some(pw))
-        .unwrap();
-    let eve_f_local = find_local_id(&mut eve, &v_fraud.voucher_id);
-    let f_ec = make_transfer_bundle(
-        &mut eve,
-        &eve_f_local,
-        &charlie_id,
-        "100.00",
-        &standards,
-        pw,
-    );
-    let (mut eve_clone, _) = restore_wallet_from_diff(
-        dir.path(),
-        "e_clone",
-        &eve_pre_spend,
-        &ACTORS.reporter,
-        pw,
-        "eve-clone-dev",
-    );
-    let f_ed = make_transfer_bundle(
-        &mut eve_clone,
-        &eve_f_local,
-        &david_id,
-        "100.00",
-        &standards,
-        pw,
-    );
-    charlie
-        .receive_bundle(&f_ec, &standards, None, Some(pw), false)
-        .unwrap();
-    david
-        .receive_bundle(&f_ed, &standards, None, Some(pw), false)
-        .unwrap();
-
-    let c_fraud_local = find_local_id(&mut charlie, &v_fraud.voucher_id);
-    let d_fraud_local = find_local_id(&mut david, &v_fraud.voucher_id);
-    let f_ca = make_transfer_bundle(
+        &mut bob_g,
         &mut charlie,
-        &c_fraud_local,
-        &alice_id,
-        "100.00",
-        &standards,
-        pw,
-    );
-    let f_da = make_transfer_bundle(
         &mut david,
-        &d_fraud_local,
-        &alice_id,
-        "100.00",
+        dead_anchor,
         &standards,
         pw,
     );
+    assert_eq!(ret_status, VoucherStatus::Active);
+    assert_eq!(ret_anchor, Some(dead_anchor));
 
-    alice
-        .receive_bundle(&f_ca, &standards, None, Some(pw), false)
-        .unwrap();
-    alice
-        .receive_bundle(&f_da, &standards, None, Some(pw), false)
-        .unwrap();
-
-    let conflicts = alice.list_conflicts().unwrap();
+    // Part B: Double-spending fraud voucher -> pragmatic L1 return exposes offender via SST V4!
+    let (conflict_count, exposed_eve) = verify_dead_anchor_fraud_sst_exposure(
+        dir.path(),
+        &mut alice,
+        &mut charlie,
+        &mut david,
+        &mut eve,
+        dead_anchor,
+        &standards,
+        pw,
+    );
     assert!(
-        !conflicts.is_empty(),
+        conflict_count > 0,
         "SST V4 must expose ProofOfDoubleSpend when conflicted dead-anchor branches return to creator"
     );
-    let eve_pk = human_money_core::services::crypto::get_pubkey_from_user_id(&eve_id)
-        .unwrap()
-        .to_bytes();
-    let exposed_eve = alice
-        .with_wallet(|w| {
-            w.proof_store.proofs.values().any(|entry| {
-                entry
-                    .proof
-                    .suspected_identity
-                    .as_deref()
-                    .or(Some(entry.proof.offender_id.as_str()))
-                    .and_then(|id| {
-                        human_money_core::services::crypto::get_pubkey_from_user_id(id).ok()
-                    })
-                    .is_some_and(|k| k.to_bytes() == eve_pk)
-            })
-        })
-        .unwrap();
     assert!(exposed_eve, "SST V4 must identify double-spender Eve");
 }
 
@@ -1747,7 +1858,6 @@ async fn g3_07_long_term_drawer_find_across_three_revisions_rev1_to_rev4_reaches
         "Charlie",
         pw,
     );
-    let bob_did = bob.with_wallet(|w| w.get_user_id().to_string()).unwrap();
     let charlie_did = charlie
         .with_wallet(|w| w.get_user_id().to_string())
         .unwrap();
@@ -1756,141 +1866,45 @@ async fn g3_07_long_term_drawer_find_across_three_revisions_rev1_to_rev4_reaches
     let nonce = b"g3-07-drawer";
     let creator_mig_sk = actor_mig_sk(&ACTORS.alice, nonce);
 
-    // Rev 1: [s1, s2], Q = 2 (no standby successors needed when creator signs)
-    let rev1 = AnchorManifest {
-        revision: 1,
-        threshold: 2,
-        servers: vec![
+    // Rev 1: [s1, s2], Q = 2
+    let (rev1, anchor_id) = make_rev1_manifest(
+        2,
+        vec![
             s1.server_entry(NominatedBy::Creator),
             s2.server_entry(NominatedBy::Creator),
         ],
-        successors: vec![],
-        authority: AnchorAuthority {
-            creator_mig_pub: creator_mig_sk.verifying_key().to_bytes(),
-            guarantor_mig_pubs: vec![],
-        },
-        migration_chain: vec![],
-        issued_at_ms: 1_760_000_000_000,
-        retain_until_quarter: retain_q,
-    };
-    let anchor_id = rev1.rev1_anchor_id().unwrap();
-    let tickets = vec![
-        s1.acquire_ticket(anchor_id, retain_q).await,
-        s2.acquire_ticket(anchor_id, retain_q).await,
-    ];
-    alice
-        .register_l2_anchor_template_with_nonce(rev1.clone(), tickets, Some(nonce), Some(pw))
-        .unwrap();
+        &creator_mig_sk,
+        vec![],
+        retain_q,
+    );
+    register_anchor_template(&mut alice, &rev1, &[&s1, &s2], nonce, pw).await;
 
     // Alice issues voucher & hands it offline to Bob BEFORE any rotation (drawer find!)
-    let alice_id = alice.with_wallet(|w| w.get_user_id().to_string()).unwrap();
-    let voucher = alice
-        .create_new_voucher(
-            standards.values().next().unwrap(),
-            NewVoucherData {
-                creator_profile: PublicProfile {
-                    id: Some(alice_id),
-                    ..Default::default()
-                },
-                nominal_value: ValueDefinition {
-                    amount: "75.00".into(),
-                    ..Default::default()
-                },
-                validity_duration: Some("P2Y".into()),
-                layer2_anchor: Some(anchor_id),
-                ..Default::default()
-            },
-            Some(pw),
-        )
-        .unwrap();
-    let a_local = find_local_id(&mut alice, &voucher.voucher_id);
-    let b_ab = make_transfer_bundle(&mut alice, &a_local, &bob_did, "75.00", &standards, pw);
-    bob.receive_bundle(&b_ab, &standards, None, Some(pw), false)
-        .unwrap();
+    let voucher_id = issue_anchored_voucher(&mut alice, anchor_id, "75.00", &standards, pw);
+    transfer_and_receive(&mut alice, &mut bob, &voucher_id, "75.00", &standards, pw);
 
-    // Rev 1 [s1, s2] -> Rev 2 [s2, s3]
-    let p12 = build_creator_rotation_proposal(
-        anchor_id,
-        &rev1,
-        2,
-        vec![
-            s2.server_entry(NominatedBy::Creator),
-            s3.server_entry(NominatedBy::Creator),
-        ],
-        vec![],
-        unix_now_secs(),
-        &creator_mig_sk,
-    )
-    .unwrap();
-    let rev2 = {
-        let mut map = HashMap::new();
-        for srv in [&s1, &s2, &s3] {
-            map.insert(srv.lock_pub, srv);
-        }
-        execute_live_rotation(anchor_id, &rev1, &p12, &[&s1, &s2], &map, &[]).await
-    };
+    // Rev 1 [s1, s2] -> Rev 2 [s2, s3] -> Rev 3 [s3, s4] -> Rev 4 [s4, s5]
+    let rev2 = rotate_creator_servers(anchor_id, &rev1, &[&s1, &s2], &[&s2, &s3], &creator_mig_sk).await;
     s1.stop();
-
-    // Rev 2 [s2, s3] -> Rev 3 [s3, s4]
-    let p23 = build_creator_rotation_proposal(
-        anchor_id,
-        &rev2,
-        2,
-        vec![
-            s3.server_entry(NominatedBy::Creator),
-            s4.server_entry(NominatedBy::Creator),
-        ],
-        vec![],
-        unix_now_secs(),
-        &creator_mig_sk,
-    )
-    .unwrap();
-    let rev3 = {
-        let mut map = HashMap::new();
-        for srv in [&s2, &s3, &s4] {
-            map.insert(srv.lock_pub, srv);
-        }
-        execute_live_rotation(anchor_id, &rev2, &p23, &[&s2, &s3], &map, &[]).await
-    };
+    let rev3 = rotate_creator_servers(anchor_id, &rev2, &[&s2, &s3], &[&s3, &s4], &creator_mig_sk).await;
     s2.stop();
-
-    // Rev 3 [s3, s4] -> Rev 4 [s4, s5]
-    let p34 = build_creator_rotation_proposal(
-        anchor_id,
-        &rev3,
-        2,
-        vec![
-            s4.server_entry(NominatedBy::Creator),
-            s5.server_entry(NominatedBy::Creator),
-        ],
-        vec![],
-        unix_now_secs(),
-        &creator_mig_sk,
-    )
-    .unwrap();
-    let rev4 = {
-        let mut map = HashMap::new();
-        for srv in [&s3, &s4, &s5] {
-            map.insert(srv.lock_pub, srv);
-        }
-        execute_live_rotation(anchor_id, &rev3, &p34, &[&s3, &s4], &map, &[]).await
-    };
+    let rev4 = rotate_creator_servers(anchor_id, &rev3, &[&s3, &s4], &[&s4, &s5], &creator_mig_sk).await;
     s3.stop();
 
-    // Verify all Rev 1..3 original servers except active s4/s5 are dead, and Rev 4 is served at /anchors/<id>.bin
+    // Verify only s4/s5 remain active and Rev 4 is served at /anchors/<id>.bin
     let (bin_code, bin_bytes) = s4.get_manifest_bin(&anchor_id).await;
     assert_eq!(bin_code, 200);
     let discovered_rev4: AnchorManifest = serde_json::from_slice(&bin_bytes).unwrap();
+    assert_eq!(discovered_rev4, rev4);
     assert_eq!(discovered_rev4.revision, 4);
     assert_eq!(discovered_rev4.migration_chain.len(), 3);
     assert!(discovered_rev4.verify_anchor_id(&anchor_id).is_ok());
-    let _ = rev4;
 
     // Drawer find! Bob spends old Rev 1 voucher to Charlie after upgrading to Rev 4!
-    let local_b = find_local_id(&mut bob, &voucher.voucher_id);
+    let local_b = find_local_id(&mut bob, &voucher_id);
     let b_bc = make_transfer_bundle(&mut bob, &local_b, &charlie_did, "75.00", &standards, pw);
     charlie
-        .update_l2_anchor_manifest(discovered_rev4.clone(), Some(pw))
+        .update_l2_anchor_manifest(discovered_rev4, Some(pw))
         .unwrap();
 
     let now_ms = current_unix_timestamp_ms();
