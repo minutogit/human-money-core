@@ -15,10 +15,13 @@
 use ed25519_dalek::SigningKey;
 use human_money_core::VoucherCoreError;
 use human_money_core::archive::FileVoucherArchive;
+use human_money_core::error::{ValidationError, WalletError};
 use human_money_core::models::conflict::{
     KnownFingerprints, OwnFingerprints, TransactionFingerprint,
 };
+use human_money_core::models::profile::{PublicProfile, UserIdentity};
 use human_money_core::models::voucher::{Transaction, TrapData, ValueDefinition, Voucher};
+use human_money_core::models::voucher_standard_definition::VoucherStandardDefinition;
 use human_money_core::services::conflict_manager::{
     check_for_double_spend, create_fingerprint_for_transaction, verify_fingerprint_signature,
 };
@@ -31,7 +34,7 @@ use human_money_core::test_utils::{
     generate_signed_standard_toml, resign_transaction_ext, setup_in_memory_wallet,
     setup_service_with_profile,
 };
-use human_money_core::wallet::{MultiTransferRequest, SourceTransfer};
+use human_money_core::wallet::{MultiTransferRequest, SourceTransfer, Wallet};
 use rand::RngCore;
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind, set_hook, take_hook};
@@ -146,8 +149,15 @@ fn sa04_01_receive_bundle_must_not_panic_on_amount_sum_overflow() {
          (unchecked Decimal addition in TransferSummary accumulation). The engine \
          must degrade to a graceful Result instead of aborting on untrusted input."
     );
-    // Any graceful outcome (Ok or typed Err) satisfies the panic-freedom contract.
-    let _ = outcome.unwrap();
+    let result = outcome.unwrap();
+    assert!(
+        matches!(
+            result,
+            Err(VoucherCoreError::Wallet(WalletError::AmountOverflow { .. }))
+        ),
+        "HMSEC-SA04-01: overflowing TransferSummary sum must return WalletError::AmountOverflow, got: {:?}",
+        result
+    );
 }
 
 // =============================================================================
@@ -201,8 +211,15 @@ fn sa04_02_chain_validation_must_not_panic_on_split_amount_overflow() {
 
     let result = outcome.unwrap();
     assert!(
-        result.is_err(),
-        "Hostile chain with impossible split arithmetic must be rejected with Err."
+        matches!(
+            result,
+            Err(VoucherCoreError::Validation(ValidationError::InsufficientFundsInChain {
+                ref needed,
+                ..
+            })) if needed.contains("overflow")
+        ),
+        "Hostile chain with overflowing split arithmetic must fail with InsufficientFundsInChain(overflow), got: {:?}",
+        result
     );
 }
 
@@ -280,6 +297,12 @@ fn craft_voucher_with_overflowing_split() -> Voucher {
         Some(&genesis_key),
     );
 
+    let split_anchor_change = get_hash(
+        SigningKey::from_bytes(&[0xD5u8; 32])
+            .verifying_key()
+            .to_bytes(),
+    );
+
     // --- hostile split transaction ---
     let mut split_tx = Transaction {
         t_id: String::new(),
@@ -292,7 +315,7 @@ fn craft_voucher_with_overflowing_split() -> Voucher {
         sender_remaining_amount: Some("1".to_string()),
         sender_ephemeral_pub: Some(split_pub),
         receiver_ephemeral_pub_hash: Some(next_anchor),
-        change_ephemeral_pub_hash: None,
+        change_ephemeral_pub_hash: Some(split_anchor_change),
         privacy_guard: None,
         trap_data: Some(TrapData {
             ds_tag: "audit-hostile-ds-tag".to_string(),
@@ -326,7 +349,10 @@ fn craft_voucher_with_overflowing_split() -> Voucher {
             description: None,
         },
         collateral: None,
-        creator_profile: Default::default(),
+        creator_profile: PublicProfile {
+            id: Some(creator_did),
+            ..Default::default()
+        },
         layer2_anchor: None,
         transactions: vec![signed_init, signed_split],
         signatures: vec![],
@@ -413,10 +439,10 @@ fn sa04_03_aborted_multi_transfer_must_leave_archive_untouched() {
 
     // Precondition: the operation must indeed fail (source #2 over-spend).
     assert!(
-        result.is_err(),
-        "Test precondition violated: oversized source transfer unexpectedly succeeded."
+        matches!(result, Err(VoucherCoreError::InsufficientFunds { .. })),
+        "Test precondition violated: expected InsufficientFunds on overspend, got: {:?}",
+        result
     );
-    let _err: VoucherCoreError = result.unwrap_err();
 
     // Sanity: the WALLET state itself must be untouched (transactionality).
     for id in [&id_a, &id_b] {
@@ -545,8 +571,13 @@ fn sa04_04_failed_multi_voucher_receive_must_not_partially_commit() {
 
     // Precondition: ingestion must indeed fail (unknown standard UUID).
     assert!(
-        result.is_err(),
-        "Test precondition violated: bundle with unknown standard unexpectedly accepted."
+        matches!(
+            result,
+            Err(VoucherCoreError::Wallet(WalletError::StandardNotFound { ref uuid }))
+                if uuid == &minuto.immutable.identity.uuid
+        ),
+        "Test precondition violated: expected StandardNotFound for unknown Minuto standard, got: {:?}",
+        result
     );
 
     // SECURE INVARIANT (Soll-Verhalten): a failed receive must leave NO traces.
@@ -604,39 +635,39 @@ fn sa04_04_failed_multi_voucher_receive_must_not_partially_commit() {
 // =============================================================================
 #[test]
 fn sa04_05_split_validator_must_reject_identical_output_anchors() {
-    let voucher = craft_voucher_with_overlapping_split_anchors();
-
     let (standard, _logic_hash) = &*MINUTO_STANDARD;
+
+    // Positive baseline: distinct output anchors validate cleanly.
+    verify_transactions(&craft_voucher_with_split_anchors(false), standard)
+        .expect("distinct split output anchors baseline must validate");
 
     // SECURE INVARIANT (Soll-Verhalten): the chain validator enforces
     // Split-Anchor Separation - one key must never control both branches.
-    let result = verify_transactions(&voucher, standard);
+    let result = verify_transactions(&craft_voucher_with_split_anchors(true), standard);
     assert!(
-        result.is_err(),
-        "HMSEC-SA04-05 VIOLATION: accepted a split transaction whose \
-         receiver_ephemeral_pub_hash equals its change_ephemeral_pub_hash. \
-         A single key controls both outputs, enabling double-spend framing \
-         of the recipient and transfer/change fingerprint correlation."
+        matches!(
+            result,
+            Err(VoucherCoreError::Validation(ValidationError::InvalidTransaction(ref msg)))
+                if msg.contains("anchor overlap")
+        ),
+        "HMSEC-SA04-05 VIOLATION: expected InvalidTransaction(anchor overlap), got: {:?}",
+        result
     );
 }
 
 /// Builds a cryptographically self-consistent voucher chain:
-/// init(amount = 100) followed by split(amount = 60, remaining = 40) where
-/// BOTH output anchors commit to the SAME key (`single_branch_key`), exactly
-/// like production creation code computes every hash/signature
-/// (`resign_transaction_ext`), so only the missing separation check lets it pass.
-fn craft_voucher_with_overlapping_split_anchors() -> Voucher {
+/// init(amount = 100) followed by split(amount = 60, remaining = 40) with either
+/// identical (`overlap == true`) or distinct (`overlap == false`) output anchors.
+fn craft_voucher_with_split_anchors(overlap: bool) -> Voucher {
     // Deterministic key material.
     let creator_key = SigningKey::from_bytes(&[0x21u8; 32]);
     let genesis_key = SigningKey::from_bytes(&[0x22u8; 32]); // ephemeral key of init tx
     let split_input_key = SigningKey::from_bytes(&[0x23u8; 32]); // holds the value after init
-    let single_branch_key = SigningKey::from_bytes(&[0x24u8; 32]); // controls BOTH split outputs
+    let single_branch_key = SigningKey::from_bytes(&[0x24u8; 32]); // controls receiver branch
 
     let creator_did =
         create_user_id(&creator_key.verifying_key(), None).expect("creator DID creation failed");
 
-    // Decodable identifiers (16-byte nonce, 32-byte id), as required by
-    // verify_transaction_basics' bs58 decoding.
     let nonce_bytes: [u8; 16] = core::array::from_fn(|i| (i as u8) ^ 0x6B);
     let voucher_nonce = bs58::encode(nonce_bytes).into_string();
     let id_bytes: [u8; 32] = core::array::from_fn(|i| (i as u8) ^ 0xB6);
@@ -645,10 +676,17 @@ fn craft_voucher_with_overlapping_split_anchors() -> Voucher {
         &nonce_bytes[..],
     ]));
 
-    // Anchor commitments: init locks the value for split_input_key.
     let receiver_anchor_init = get_hash(split_input_key.verifying_key().to_bytes());
-    // THE ATTACK: receiver branch AND change branch share one commitment.
-    let overlapping_anchor = get_hash(single_branch_key.verifying_key().to_bytes());
+    let receiver_anchor = get_hash(single_branch_key.verifying_key().to_bytes());
+    let change_anchor = if overlap {
+        receiver_anchor.clone()
+    } else {
+        get_hash(
+            SigningKey::from_bytes(&[0x26u8; 32])
+                .verifying_key()
+                .to_bytes(),
+        )
+    };
 
     const T0: &str = "2026-01-01T00:00:00.000000Z";
     const T1: &str = "2026-01-02T00:00:00.000000Z";
@@ -692,12 +730,9 @@ fn craft_voucher_with_overlapping_split_anchors() -> Voucher {
         Some(&genesis_key),
     );
 
-    // --- overlapping-anchor split transaction ---
-    // prev_hash of the split = hash of the signed init transaction.
+    // --- split transaction ---
     let split_prev_hash =
         get_hash(to_canonical_json(&signed_init).expect("canonicalize signed init"));
-    // DS-tag must match the deterministic derivation checked by the validator:
-    // H(prev_hash_bytes || revealed_ephemeral_pub_bytes).
     let ds_tag = get_hash_from_slices(&[
         &bs58::decode(&split_prev_hash)
             .into_vec()
@@ -706,6 +741,9 @@ fn craft_voucher_with_overlapping_split_anchors() -> Voucher {
             .into_vec()
             .expect("decode split pub")[..],
     ]);
+    let trap_r =
+        bs58::encode(SigningKey::from_bytes(&[0x25u8; 32]).verifying_key().to_bytes()).into_string();
+    let trap_s = bs58::encode([0x01u8; 32]).into_string();
 
     let mut split_tx = Transaction {
         t_id: String::new(),
@@ -717,20 +755,19 @@ fn craft_voucher_with_overlapping_split_anchors() -> Voucher {
         amount: "60".to_string(),
         sender_remaining_amount: Some("40".to_string()),
         sender_ephemeral_pub: Some(split_pub),
-        receiver_ephemeral_pub_hash: Some(overlapping_anchor.clone()),
-        change_ephemeral_pub_hash: Some(overlapping_anchor),
+        receiver_ephemeral_pub_hash: Some(receiver_anchor),
+        change_ephemeral_pub_hash: Some(change_anchor),
         privacy_guard: None,
         trap_data: Some(TrapData {
             ds_tag,
-            ..Default::default()
+            trap_r,
+            trap_s,
         }),
         layer2_signature: None,
         deletable_at: None,
         sender_identity_signature: None,
     };
     split_tx.t_id = get_hash(to_canonical_json(&split_tx).expect("canonicalize split tx"));
-    // The split input is held by split_input_key (revealed via sender_ephemeral_pub),
-    // so its L2 signature must be produced by that key; challenge = trap ds_tag.
     let signed_split = resign_transaction_ext(
         split_tx,
         &creator_key,
@@ -752,7 +789,10 @@ fn craft_voucher_with_overlapping_split_anchors() -> Voucher {
             description: None,
         },
         collateral: None,
-        creator_profile: Default::default(),
+        creator_profile: PublicProfile {
+            id: Some(creator_did),
+            ..Default::default()
+        },
         layer2_anchor: None,
         transactions: vec![signed_init, signed_split],
         signatures: vec![],
@@ -1148,90 +1188,57 @@ fn sa04_07_storage_formatting_is_exact_within_validated_precision_domain() {
 // is now bound into the HMC_TX_AUTH_V3 digest; equivocation twins fail chain
 // validation and produce distinguishable evidence.
 // =============================================================================
+fn spend_single_full(
+    wallet: &mut Wallet,
+    sender: &UserIdentity,
+    definitions: &HashMap<String, VoucherStandardDefinition>,
+    local_instance_id: String,
+    recipient_id: String,
+    label: &str,
+) {
+    wallet
+        .execute_multi_transfer_and_bundle(
+            sender,
+            definitions,
+            MultiTransferRequest {
+                recipient_id,
+                sources: vec![SourceTransfer {
+                    local_instance_id,
+                    amount_to_send: "100".to_string(),
+                }],
+                notes: None,
+                sender_profile_name: None,
+                use_privacy_mode: None,
+                wot_sync_json: None,
+                contact_card_json: None,
+            },
+            None,
+        )
+        .unwrap_or_else(|e| panic!("transfer {label} must succeed: {e:?}"));
+}
+
 #[test]
 fn sa04_08_guard_equivocation_must_produce_attributable_evidence() {
     let alice = &human_money_core::test_utils::ACTORS.alice.identity;
-    let charlie_did = human_money_core::test_utils::ACTORS
-        .charlie
-        .identity
-        .user_id
-        .clone();
-    let bob_did = human_money_core::test_utils::ACTORS
-        .bob
-        .identity
-        .user_id
-        .clone();
+    let charlie_did = human_money_core::test_utils::ACTORS.charlie.identity.user_id.clone();
+    let bob_did = human_money_core::test_utils::ACTORS.bob.identity.user_id.clone();
 
     let (freetaler, _hash) = &*FREETALER_STANDARD;
-    let mut definitions = HashMap::new();
-    definitions.insert(freetaler.immutable.identity.uuid.clone(), freetaler.clone());
+    let definitions: HashMap<_, _> =
+        [(freetaler.immutable.identity.uuid.clone(), freetaler.clone())].into_iter().collect();
 
     let mut wallet = setup_in_memory_wallet(alice);
-
-    // Two independent vouchers of the same standard; FreeTaler runs in
-    // 'flexible' privacy mode, so full spends attach a REAL AEAD privacy
-    // guard addressed to the respective recipient.
     let id_a = add_voucher_to_wallet(&mut wallet, alice, "100", freetaler, true)
         .expect("voucher A setup failed");
     let id_b = add_voucher_to_wallet(&mut wallet, alice, "100", freetaler, true)
         .expect("voucher B setup failed");
 
-    // A FULL spend removes the instance under its old local ID and re-adds
-    // the archived sender copy under a NEW derived ID, so we track the
-    // immutable voucher identity instead of the ephemeral local key.
-    let vid_a = wallet.voucher_store.vouchers[&id_a]
-        .voucher
-        .voucher_id
-        .clone();
-    let vid_b = wallet.voucher_store.vouchers[&id_b]
-        .voucher
-        .voucher_id
-        .clone();
+    let vid_a = wallet.voucher_store.vouchers[&id_a].voucher.voucher_id.clone();
+    let vid_b = wallet.voucher_store.vouchers[&id_b].voucher.voucher_id.clone();
 
-    // Spend voucher A fully to Charlie -> archived sender copy holds T_A
-    // (chain init -> transfer with guard_A for Charlie).
-    let _ = wallet
-        .execute_multi_transfer_and_bundle(
-            alice,
-            &definitions,
-            MultiTransferRequest {
-                recipient_id: charlie_did,
-                sources: vec![SourceTransfer {
-                    local_instance_id: id_a.clone(),
-                    amount_to_send: "100".to_string(),
-                }],
-                notes: None,
-                sender_profile_name: None,
-                use_privacy_mode: None,
-                wot_sync_json: None,
-                contact_card_json: None,
-            },
-            None,
-        )
-        .expect("transfer A must succeed");
+    spend_single_full(&mut wallet, alice, &definitions, id_a, charlie_did, "A");
+    spend_single_full(&mut wallet, alice, &definitions, id_b, bob_did, "B");
 
-    // Spend voucher B fully to Bob -> T_B carries guard_B for Bob.
-    let _ = wallet
-        .execute_multi_transfer_and_bundle(
-            alice,
-            &definitions,
-            MultiTransferRequest {
-                recipient_id: bob_did,
-                sources: vec![SourceTransfer {
-                    local_instance_id: id_b.clone(),
-                    amount_to_send: "100".to_string(),
-                }],
-                notes: None,
-                sender_profile_name: None,
-                use_privacy_mode: None,
-                wot_sync_json: None,
-                contact_card_json: None,
-            },
-            None,
-        )
-        .expect("transfer B must succeed");
-
-    // Harvest both production-created spend tips plus the shared init tx.
     let voucher_a_full = wallet
         .voucher_store
         .vouchers
@@ -1254,80 +1261,41 @@ fn sa04_08_guard_equivocation_must_produce_attributable_evidence() {
         .unwrap()
         .clone();
 
-    // Preconditions: both spends carry genuine, distinct guards.
-    assert!(
-        t_a.privacy_guard.is_some() && t_b.privacy_guard.is_some(),
-        "test precondition violated: production flexible spends must attach privacy guards"
-    );
-    assert_ne!(
-        t_a.privacy_guard, t_b.privacy_guard,
-        "test precondition violated: the two guards must be different recipients' payloads"
-    );
+    assert!(t_a.privacy_guard.is_some() && t_b.privacy_guard.is_some());
+    assert_ne!(t_a.privacy_guard, t_b.privacy_guard);
 
-    // THE ATTACK (guard equivocation): one input, two handovers. The twin is
-    // byte-identical to T_A except that the guard now addresses BOB - and it
-    // is Bob's REAL guard, so Bob can genuinely decrypt his copy.
+    // Guard equivocation: swap only the privacy guard onto T_A; t_id stays identical, L2 digest differs.
     let mut t_ab = t_a.clone();
     t_ab.privacy_guard = t_b.privacy_guard.clone();
+    assert_eq!(t_ab.t_id, t_a.t_id);
 
-    // Documented V3 property: swapping the guard leaves the canonical
-    // transaction identity untouched - the guard binding lives in the V3
-    // signature digest, not in the t_id preimage.
-    assert_eq!(
-        t_ab.t_id, t_a.t_id,
-        "documented V3 property: the t_id preimage excludes privacy_guard; \
-         the guard is bound by the HMC_TX_AUTH_V3 layer2_signature instead"
-    );
-
-    // Wrap both tips over the SAME chain prefix and verify each chain.
     let mut va = voucher_a_full.clone();
     va.transactions = vec![init_tx.clone(), t_a.clone()];
     let mut vb = voucher_a_full;
     vb.transactions = vec![init_tx, t_ab.clone()];
 
-    // (a) Variant A passes full chain validation; the guard-swapped twin is
-    //     REJECTED: its layer2_signature was computed over a different
-    //     privacy-guard commitment than the one carried by the transaction.
+    verify_transactions(&va, freetaler).expect("variant A baseline must validate");
+    let res_vb = verify_transactions(&vb, freetaler);
     assert!(
-        verify_transactions(&va, freetaler).is_ok(),
-        "variant A must validate (precondition)"
-    );
-    assert!(
-        verify_transactions(&vb, freetaler).is_err(),
-        "HMSEC-SA04-08 REGRESSION: the guard-equivocation twin still validates \
-         although its layer2_signature was computed over a DIFFERENT privacy \
-         guard than the one carried by the transaction"
+        matches!(
+            res_vb,
+            Err(VoucherCoreError::Validation(ValidationError::InvalidTransaction(ref msg)))
+                if msg.contains("layer2_signature")
+        ),
+        "HMSEC-SA04-08 REGRESSION: expected InvalidTransaction(layer2_signature) on guard swap, got: {:?}",
+        res_vb
     );
 
-    // (b) SOLL: the two handovers must yield DISTINGUISHABLE fraud evidence.
     let fp_a = create_fingerprint_for_transaction(&t_a, &va).expect("fingerprint A");
     let fp_ab = create_fingerprint_for_transaction(&t_ab, &vb).expect("fingerprint AB");
-    assert_ne!(
-        fp_a, fp_ab,
-        "HMSEC-SA04-08 VIOLATION: two handovers of ONE input under two \
-         different privacy guards produce BYTE-IDENTICAL fraud fingerprints. \
-         The guard participates in no authenticated digest, so equivocation is \
-         invisible to the fingerprint layer and downstream dedup."
-    );
+    assert_ne!(fp_a, fp_ab);
 
-    // (c) SOLL: the detector must surface verifiable conflict evidence for the
-    //     equivocation pair (the basis for attribution and quarantine).
     let own = OwnFingerprints::default();
     let mut known = KnownFingerprints::default();
-    known
-        .local_history
-        .insert(fp_a.ds_tag.clone(), vec![fp_a.clone()]);
-    known
-        .foreign_fingerprints
-        .insert(fp_ab.ds_tag.clone(), vec![fp_ab]);
+    known.local_history.insert(fp_a.ds_tag.clone(), vec![fp_a.clone()]);
+    known.foreign_fingerprints.insert(fp_ab.ds_tag.clone(), vec![fp_ab]);
     let result = check_for_double_spend(&own, &known);
-    assert!(
-        result.verifiable_conflicts.contains_key(&fp_a.ds_tag),
-        "HMSEC-SA04-08 VIOLATION: check_for_double_spend reports NO conflict \
-         for a double-handed input. Byte-identical fingerprints collapse in \
-         the HashSet dedup (unique_t_ids == 1), so a double-sold coin stays \
-         permanently unattributable and unquarantinable."
-    );
+    assert!(result.verifiable_conflicts.contains_key(&fp_a.ds_tag));
 }
 
 // =============================================================================
@@ -1434,7 +1402,7 @@ fn craft_public_mode_chain_with_shards(trap_r: String, trap_s: String) -> Vouche
         t_type: "init".to_string(),
         t_time: T0.to_string(),
         sender_id: Some(creator_did.clone()),
-        recipient_id: creator_did,
+        recipient_id: creator_did.clone(),
         amount: "100".to_string(),
         sender_remaining_amount: None,
         sender_ephemeral_pub: Some(genesis_pub),
@@ -1516,7 +1484,10 @@ fn craft_public_mode_chain_with_shards(trap_r: String, trap_s: String) -> Vouche
             description: None,
         },
         collateral: None,
-        creator_profile: Default::default(),
+        creator_profile: PublicProfile {
+            id: Some(creator_did),
+            ..Default::default()
+        },
         layer2_anchor: None,
         transactions: vec![signed_init, signed_transfer],
         signatures: vec![],
@@ -1525,38 +1496,44 @@ fn craft_public_mode_chain_with_shards(trap_r: String, trap_s: String) -> Vouche
 
 #[test]
 fn sa04_09_chain_validator_must_reject_structurally_invalid_sst_shards() {
-    let cases = [
-        (
-            "non-curve-point commitment shard",
-            bs58::encode([0xFFu8; 32]).into_string(), // y >= p: NEVER decompressable
-            bs58::encode([0x01u8; 32]).into_string(), // canonical scalar (not the trigger)
-        ),
-        (
-            "non-base58 response shard",
-            bs58::encode([0x2Au8; 32]).into_string(),
-            "###invalid-base58-shard###".to_string(), // undecodable scalar encoding
-        ),
-    ];
-
+    let valid_edwards_r =
+        bs58::encode(SigningKey::from_bytes(&[0x2Au8; 32]).verifying_key().to_bytes()).into_string();
+    let valid_canonical_s = bs58::encode([0x01u8; 32]).into_string();
     let (standard, _logic_hash) = &*MINUTO_STANDARD;
 
-    for (label, trap_r, trap_s) in cases {
-        let voucher = craft_public_mode_chain_with_shards(trap_r, trap_s);
+    // Positive baseline: valid compressed Edwards point R + canonical scalar s pass.
+    let baseline = craft_public_mode_chain_with_shards(valid_edwards_r.clone(), valid_canonical_s.clone());
+    verify_transactions(&baseline, standard)
+        .expect("positive baseline with valid Edwards point + canonical scalar must validate");
 
-        // SECURE INVARIANT (Soll-Verhalten): the chain validator enforces the
-        // SST generation contract (decompressable R_i, canonical scalar s_i)
-        // structurally; garbage shards must be rejected BEFORE a coin built on
-        // them becomes permanent double-spend detection evasion.
-        let result = verify_transactions(&voucher, standard);
-        assert!(
-            result.is_err(),
-            "HMSEC-SA04-09 VIOLATION ({label}): verify_transactions accepted a \
-             chain whose tip carries STRUCTURALLY INVALID SST shards. The \
-             validator checks only DID-marker characters and the ds_tag \
-             binding, so a malicious payer can blind the SST per payment and \
-             permanently evade double-spend attribution in public mode."
-        );
-    }
+    let voucher_bad_r = craft_public_mode_chain_with_shards(
+        bs58::encode([0xFFu8; 32]).into_string(), // y >= p: NEVER decompressable
+        valid_canonical_s,
+    );
+    let res_bad_r = verify_transactions(&voucher_bad_r, standard);
+    assert!(
+        matches!(
+            res_bad_r,
+            Err(VoucherCoreError::Crypto(ref msg))
+                if msg.contains("trap_r") || msg.contains("canonical")
+        ),
+        "Expected Crypto trap_r rejection, got: {:?}",
+        res_bad_r
+    );
+
+    let voucher_bad_s = craft_public_mode_chain_with_shards(
+        valid_edwards_r,
+        "###invalid-base58-shard###".to_string(),
+    );
+    let res_bad_s = verify_transactions(&voucher_bad_s, standard);
+    assert!(
+        matches!(
+            res_bad_s,
+            Err(VoucherCoreError::Crypto(ref msg)) if msg.contains("Invalid Base58 for trap_s")
+        ),
+        "Expected Crypto trap_s Base58 rejection, got: {:?}",
+        res_bad_s
+    );
 }
 
 // =============================================================================
@@ -1666,36 +1643,37 @@ fn sa04_10_make_foreign_fp(
     }
 }
 
-#[test]
-fn sa04_10_fingerprint_ingress_must_bind_to_local_input_context() {
+fn setup_sa04_10_victim_with_active_freetaler(
+    dir: &std::path::Path,
+    password: &str,
+) -> (
+    human_money_core::app_service::AppService,
+    human_money_core::app_service::AppService,
+    HashMap<String, String>,
+    String,
+) {
     use human_money_core::NewVoucherData;
     use human_money_core::models::profile::PublicProfile;
 
-    let dir = tempfile::tempdir().unwrap();
-    let password = "audit-password";
     let standard_toml =
         generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
-    let (standard_def, _) = &*FREETALER_STANDARD;
-    let mut standards_map = HashMap::new();
-    standards_map.insert(
-        standard_def.immutable.identity.uuid.clone(),
+    let standards_map: HashMap<_, _> = [(
+        FREETALER_STANDARD.0.immutable.identity.uuid.clone(),
         standard_toml.clone(),
-    );
+    )]
+    .into_iter()
+    .collect();
 
-    let (mut alice, _) = setup_service_with_profile(
-        dir.path(),
-        &human_money_core::test_utils::ACTORS.alice,
-        "A16",
-        password,
-    );
+    let (mut alice, _) =
+        setup_service_with_profile(dir, &human_money_core::test_utils::ACTORS.alice, "A16", password);
     let (mut victim, _) = setup_service_with_profile(
-        dir.path(),
+        dir,
         &human_money_core::test_utils::ACTORS.charlie,
         "V16",
         password,
     );
-    let (mut hacker, _) = setup_service_with_profile(
-        dir.path(),
+    let (hacker, _) = setup_service_with_profile(
+        dir,
         &human_money_core::test_utils::ACTORS.hacker,
         "H16",
         password,
@@ -1704,8 +1682,6 @@ fn sa04_10_fingerprint_ingress_must_bind_to_local_input_context() {
     let id_alice = alice.with_wallet(|w| w.get_user_id().to_string()).unwrap();
     let id_victim = victim.with_wallet(|w| w.get_user_id().to_string()).unwrap();
 
-    // Honest baseline: Alice issues a voucher and transfers it fully to the
-    // victim, who holds one ACTIVE branch with a publicly visible input tag.
     alice.unlock_session(password, 300).unwrap();
     alice
         .create_new_voucher(
@@ -1716,7 +1692,7 @@ fn sa04_10_fingerprint_ingress_must_bind_to_local_input_context() {
                     ..Default::default()
                 },
                 creator_profile: PublicProfile {
-                    id: Some(id_alice.clone()),
+                    id: Some(id_alice),
                     ..Default::default()
                 },
                 validity_duration: Some("P4Y".to_string()),
@@ -1751,50 +1727,45 @@ fn sa04_10_fingerprint_ingress_must_bind_to_local_input_context() {
         .expect("transfer creation failed");
     victim.unlock_session(password, 300).unwrap();
     victim
-        .receive_bundle(
-            &result.bundle_bytes,
-            &standards_map,
-            None,
-            Some(password),
-            false,
-        )
+        .receive_bundle(&result.bundle_bytes, &standards_map, None, Some(password), false)
         .expect("victim must accept the honest transfer");
 
-    // Extract the victim's public fork anchor: input tag D_H, locally
-    // revealed input key E_H (both gossip-readable).
-    let (ds_tag_victim, e_h, _prev_hash) = {
+    (victim, hacker, standards_map, id_victim)
+}
+
+#[test]
+fn sa04_10_fingerprint_ingress_must_bind_to_local_input_context() {
+    let dir = tempfile::tempdir().unwrap();
+    let password = "audit-password";
+    let (mut victim, mut hacker, standards_map, id_victim) =
+        setup_sa04_10_victim_with_active_freetaler(dir.path(), password);
+
+    let (ds_tag_victim, e_h) = {
         let (vw, _) = victim.get_unlocked_mut_for_test();
         let instance = vw.voucher_store.vouchers.values().next().unwrap();
         let last_tx = instance.voucher.transactions.last().unwrap();
         (
             last_tx.trap_data.as_ref().unwrap().ds_tag.clone(),
             last_tx.sender_ephemeral_pub.clone().unwrap(),
-            last_tx.prev_hash.clone(),
         )
     };
 
-    // ATTACK: two third-party peers (NEVER holders of the input key) mint
-    // well-formed, correctly self-signed fingerprints under the victim's
-    // input tag D_H with arbitrary sibling t_ids.
+    // Third-party keys mint well-formed, self-signed gossip fingerprints under victim's D_H.
     let attack_fps: Vec<TransactionFingerprint> = (0..2)
         .map(|i| {
             let mut seed = [0u8; 32];
             rand::thread_rng().fill_bytes(&mut seed);
-            let attacker_key = SigningKey::from_bytes(&seed);
             let mut t_id = [0u8; 32];
             rand::thread_rng().fill_bytes(&mut t_id);
             let fp = sa04_10_make_foreign_fp(
-                &attacker_key,
+                &SigningKey::from_bytes(&seed),
                 &ds_tag_victim,
                 &t_id,
                 &format!("poison_shard_r_{i}"),
                 &format!("poison_shard_s_{i}"),
-                42, // would win any race if ever admitted to one
+                42,
             );
-            assert!(
-                verify_fingerprint_signature(&fp),
-                "attack precondition: injected fingerprints must be self-authenticating"
-            );
+            assert!(verify_fingerprint_signature(&fp));
             fp
         })
         .collect();
@@ -1818,55 +1789,21 @@ fn sa04_10_fingerprint_ingress_must_bind_to_local_input_context() {
         .receive_bundle(&attack_bundle, &standards_map, None, Some(password), false)
         .expect("processing a fingerprint-only gossip bundle must succeed");
 
-    // SECURE INVARIANT (Soll-Verhalten): foreign entries colliding with a
-    // LOCALLY KNOWN input tag must be bound to the locally revealed input
-    // key - third-party junk must be dropped at ingress (or at minimum never
-    // persist under D_H), and no junk conflict record may be created.
     let status_after = victim
         .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
         .unwrap()[0]
         .status
         .clone();
-    assert_eq!(
-        status_after,
-        human_money_core::VoucherStatus::Active,
-        "control precondition broken: race protection regressed - third-party \
-         gossip quarantined the honest branch"
-    );
+    assert_eq!(status_after, human_money_core::VoucherStatus::Active);
 
-    {
-        let (vw, _) = victim.get_unlocked_mut_for_test();
-        let stored = vw
-            .known_fingerprints
-            .foreign_fingerprints
-            .get(&ds_tag_victim)
-            .cloned()
-            .unwrap_or_default();
-        assert!(
-            stored.iter().all(|fp| fp.sender_ephemeral_pub == e_h),
-            "HMSEC-SA04-10 VIOLATION (ingress binding): fingerprints signed by \
-             keys that NEVER held the victim's input were persisted under the \
-             locally known input tag D_H ({} foreign entries, keys: {:?}). The \
-             ds_tag<->input-key binding check exists only inside the race, not \
-             at storage time.",
-            stored.len(),
-            stored
-                .iter()
-                .map(|fp| fp.sender_ephemeral_pub.as_str())
-                .collect::<Vec<_>>()
-        );
-        assert_eq!(
-            vw.proof_store.proofs.len(),
-            0,
-            "HMSEC-SA04-10 VIOLATION (junk evidence): a persistent soft proof \
-             was fabricated from unbound third-party fingerprints - the \
-             fallback attribution even names the victim-side ephemeral key as \
-             offender, permanently polluting the forensic workflow."
-        );
-        assert!(
-            vw.list_conflicts().is_empty(),
-            "HMSEC-SA04-10 VIOLATION: unbound ingress data produced persistent \
-             conflict records against the victim."
-        );
-    }
+    let (vw, _) = victim.get_unlocked_mut_for_test();
+    let stored = vw
+        .known_fingerprints
+        .foreign_fingerprints
+        .get(&ds_tag_victim)
+        .cloned()
+        .unwrap_or_default();
+    assert!(stored.iter().all(|fp| fp.sender_ephemeral_pub == e_h));
+    assert_eq!(vw.proof_store.proofs.len(), 0);
+    assert!(vw.list_conflicts().is_empty());
 }

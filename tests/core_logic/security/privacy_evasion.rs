@@ -1,34 +1,27 @@
 use human_money_core::VoucherCoreError;
 use human_money_core::error::ValidationError;
-use human_money_core::models::voucher::{TrapData, Voucher};
-use human_money_core::models::voucher_standard_definition::VoucherStandardDefinition;
-use human_money_core::services::crypto::get_hash;
-use human_money_core::services::utils::to_canonical_json;
+use human_money_core::models::voucher::{ANONYMOUS_ID, Transaction, Voucher};
+use human_money_core::models::voucher_standard_definition::{PrivacyMode, VoucherStandardDefinition};
+use human_money_core::services::crypto::EphemeralKey;
+use human_money_core::services::l2_gateway::extract_layer2_voucher_id;
 use human_money_core::services::voucher_validation::validate_voucher_against_standard;
-use human_money_core::set_signature_bypass;
 use human_money_core::test_utils::{
-    ACTORS, MINUTO_STANDARD as BASE_STANDARD, create_minuto_voucher_data,
+    ACTORS, MINUTO_STANDARD as BASE_STANDARD, create_custom_standard, create_minuto_voucher_data,
+    derive_holder_key, derive_recipient_holder_key, resign_transaction_ext,
 };
 
-// --- Helper: Setup Standard and Valid Base Voucher ---
+// --- Helper: Signed Standard and Valid 1-Hop / 2-Hop Chains ---
 
 fn setup_standard(mode: &str) -> (VoucherStandardDefinition, String) {
-    let (mut standard, _) = (BASE_STANDARD.0.clone(), BASE_STANDARD.1.clone());
-
-    // Set privacy mode
-    standard.immutable.features.privacy_mode = match mode {
-        "public" => human_money_core::models::voucher_standard_definition::PrivacyMode::Public,
-        "private" => human_money_core::models::voucher_standard_definition::PrivacyMode::Stealth,
-        "flexible" => human_money_core::models::voucher_standard_definition::PrivacyMode::Flexible,
+    let privacy_mode = match mode {
+        "public" => PrivacyMode::Public,
+        "private" => PrivacyMode::Stealth,
+        "flexible" => PrivacyMode::Flexible,
         _ => panic!("Unknown privacy mode: {}", mode),
     };
-
-    // Re-hash standard
-    let mut standard_to_hash = standard.clone();
-    standard_to_hash.signature = None;
-    let hash = get_hash(to_canonical_json(&standard_to_hash.immutable).unwrap());
-
-    (standard, hash)
+    create_custom_standard(&BASE_STANDARD.0, |s| {
+        s.immutable.features.privacy_mode = privacy_mode;
+    })
 }
 
 fn create_valid_voucher(standard: &VoucherStandardDefinition, standard_hash: &str) -> Voucher {
@@ -39,8 +32,7 @@ fn create_valid_voucher(standard: &VoucherStandardDefinition, standard_hash: &st
     };
     let voucher_data = create_minuto_voucher_data(creator);
 
-    // Create the base voucher (genesis_tx is signed normally, which is fine)
-    let mut voucher = human_money_core::models::voucher::Voucher::create_with_key(
+    let mut voucher = Voucher::create_with_key(
         voucher_data,
         standard,
         standard_hash,
@@ -48,14 +40,11 @@ fn create_valid_voucher(standard: &VoucherStandardDefinition, standard_hash: &st
     )
     .unwrap();
 
-    // Add required guarantors so the base voucher is valid
-    let g1 = &ACTORS.guarantor1;
-    let g2 = &ACTORS.guarantor2;
     voucher
         .signatures
         .push(human_money_core::test_utils::create_guarantor_signature(
             &voucher,
-            g1,
+            &ACTORS.guarantor1,
             "G1",
             "guarantor",
             "1",
@@ -64,7 +53,7 @@ fn create_valid_voucher(standard: &VoucherStandardDefinition, standard_hash: &st
         .signatures
         .push(human_money_core::test_utils::create_guarantor_signature(
             &voucher,
-            g2,
+            &ACTORS.guarantor2,
             "G2",
             "guarantor",
             "2",
@@ -73,40 +62,71 @@ fn create_valid_voucher(standard: &VoucherStandardDefinition, standard_hash: &st
     voucher
 }
 
+/// Builds a cryptographically valid 1-hop chain (`init -> tx1 (issuer -> bob)`) for testing
+/// targeted tampering without any global signature bypass.
+fn build_signed_1hop_voucher(
+    standard: &VoucherStandardDefinition,
+    standard_hash: &str,
+    privacy: Option<bool>,
+) -> (Voucher, EphemeralKey, String) {
+    let base = create_valid_voucher(standard, standard_hash);
+    let holder_key = derive_holder_key(&base, &ACTORS.issuer.signing_key);
+    let (voucher, secrets) = Transaction::create(
+        &base,
+        standard,
+        &ACTORS.issuer.user_id,
+        &ACTORS.issuer.signing_key,
+        &holder_key,
+        &ACTORS.bob.user_id,
+        "60",
+        privacy,
+    )
+    .expect("1-hop transaction creation must succeed");
+    validate_voucher_against_standard(&voucher, standard)
+        .expect("baseline 1-hop voucher must validate cleanly");
+    (voucher, holder_key, secrets.recipient_seed.clone())
+}
+
+/// Builds a cryptographically valid 2-hop chain (`init -> issuer->bob -> bob->charlie`).
+fn build_signed_2hop_voucher(
+    standard: &VoucherStandardDefinition,
+    standard_hash: &str,
+    hop1_privacy: Option<bool>,
+    hop2_privacy: Option<bool>,
+) -> (Voucher, EphemeralKey, EphemeralKey) {
+    let (v1, issuer_eph, recipient_seed) =
+        build_signed_1hop_voucher(standard, standard_hash, hop1_privacy);
+    let bob_eph = derive_recipient_holder_key(&ACTORS.bob.identity, &recipient_seed);
+    let (v2, _) = Transaction::create(
+        &v1,
+        standard,
+        &ACTORS.bob.user_id,
+        &ACTORS.bob.signing_key,
+        &bob_eph,
+        &ACTORS.charlie.user_id,
+        "60",
+        hop2_privacy,
+    )
+    .expect("2-hop transaction creation must succeed");
+    validate_voucher_against_standard(&v2, standard)
+        .expect("baseline 2-hop voucher must validate cleanly");
+    (v2, issuer_eph, bob_eph)
+}
+
 // 1. Test: detect_silent_signature_leak_in_private_mode
-// Scenario: Privacy mode is "private". `sender_id` is None (correct).
-// However, `sender_identity_signature` is PRESENT.
-// Even if it's "valid" or "invalid", its mere presence is a leak of information (signature uniqueness).
-// We use bypass to fill it with "bypass_sig" to prove that we fail on the *structure*, not the verification.
 #[test]
 fn detect_silent_signature_leak_in_private_mode() {
-    set_signature_bypass(true);
     let (standard, standard_hash) = setup_standard("private");
-    let mut voucher = create_valid_voucher(&standard, &standard_hash);
+    let (mut voucher, _, _) = build_signed_1hop_voucher(&standard, &standard_hash, Some(true));
 
-    // Add a transaction that simulates Private Mode but LEAKS a signature
-    let mut tx = human_money_core::models::voucher::Transaction {
-        t_id: "tx_leak".to_string(),
-        t_time: human_money_core::services::utils::get_current_timestamp(),
-        t_type: "transfer".to_string(),
-        prev_hash: get_hash(to_canonical_json(voucher.transactions.last().unwrap()).unwrap()),
-        sender_id: None, // Correct for Private
-        recipient_id: human_money_core::models::voucher::ANONYMOUS_ID.to_string(), // Correct for Private
-        amount: "10".to_string(),
-        ..Default::default()
-    };
+    voucher
+        .transactions
+        .last_mut()
+        .unwrap()
+        .sender_identity_signature = Some("leaked_sig".to_string());
 
-    // THE LEAK: Add a sender_identity_signature
-    // With bypass enabled, "bypass_sig" satisfies the "structure is present" check for verification,
-    // but the PRIVACY CHECK should flag it as forbidden.
-    tx.sender_identity_signature = Some("bypass_sig".to_string());
-
-    voucher.transactions.push(tx);
-
-    let result = validate_voucher_against_standard(&voucher, &standard);
-
-    let err =
-        result.expect_err("Private mode should reject transaction with sender_identity_signature");
+    let err = validate_voucher_against_standard(&voucher, &standard)
+        .expect_err("Private mode must reject transaction with sender_identity_signature");
     assert!(
         matches!(
             err,
@@ -118,35 +138,20 @@ fn detect_silent_signature_leak_in_private_mode() {
 }
 
 // 2. Test: enforce_identity_consistency_in_flexible_mode
-// Scenario: Privacy mode is "flexible".
-// If `sender_id` is None (anonymous), `sender_identity_signature` MUST be None.
-// If `sender_id` is Some, `sender_identity_signature` MUST be Some.
-// Here we test: None / Some("sig") -> Inconsistency.
 #[test]
 fn enforce_identity_consistency_in_flexible_mode() {
-    set_signature_bypass(true);
     let (standard, standard_hash) = setup_standard("flexible");
-    let mut voucher = create_valid_voucher(&standard, &standard_hash);
+    let (mut voucher, _, _) = build_signed_1hop_voucher(&standard, &standard_hash, Some(true));
 
-    let mut tx = human_money_core::models::voucher::Transaction {
-        t_id: "tx_inconsistent".to_string(),
-        t_time: human_money_core::services::utils::get_current_timestamp(),
-        t_type: "transfer".to_string(),
-        prev_hash: get_hash(to_canonical_json(voucher.transactions.last().unwrap()).unwrap()),
-        sender_id: None, // Anonymous choice
-        recipient_id: human_money_core::models::voucher::ANONYMOUS_ID.to_string(),
-        amount: "10".to_string(),
-        ..Default::default()
-    };
+    // Inconsistency: anonymous sender (sender_id = None) carrying sender_identity_signature
+    voucher
+        .transactions
+        .last_mut()
+        .unwrap()
+        .sender_identity_signature = Some("orphan_sig".to_string());
 
-    // THE INCONSISTENCY: Signature present but no ID
-    tx.sender_identity_signature = Some("bypass_sig".to_string());
-
-    voucher.transactions.push(tx);
-
-    let result = validate_voucher_against_standard(&voucher, &standard);
-
-    let err = result.expect_err("Flexible mode should reject orphan signature without sender_id");
+    let err = validate_voucher_against_standard(&voucher, &standard)
+        .expect_err("Flexible mode must reject orphan signature without sender_id");
     assert!(
         matches!(
             err,
@@ -158,51 +163,24 @@ fn enforce_identity_consistency_in_flexible_mode() {
 }
 
 // 3. Test: prevent_trapezoidal_identity_leak
-// Scenario: Private mode uses TrapData (V3 Shared-Signature Trap shards).
-// The `trap_r`/`trap_s` shard fields inside TrapData MUST be Base58 values, NOT cleartext DIDs.
-// We use bypass to skip the cryptographic signature verification so we can inject a cleartext ID
-// and verify existing privacy checks catch it.
 #[test]
 fn prevent_trapezoidal_identity_leak() {
-    set_signature_bypass(true);
     let (standard, standard_hash) = setup_standard("private");
-    let mut voucher = create_valid_voucher(&standard, &standard_hash);
+    let (mut voucher, holder_key, _) =
+        build_signed_1hop_voucher(&standard, &standard_hash, Some(true));
+    let l2_vid = extract_layer2_voucher_id(&voucher).unwrap();
 
-    let mut tx = human_money_core::models::voucher::Transaction {
-        t_id: "tx_trap_leak".to_string(),
-        t_time: human_money_core::services::utils::get_current_timestamp(),
-        t_type: "transfer".to_string(),
-        prev_hash: get_hash(to_canonical_json(voucher.transactions.last().unwrap()).unwrap()),
-        sender_id: None,
-        recipient_id: human_money_core::models::voucher::ANONYMOUS_ID.to_string(),
-        amount: "60".to_string(), // Match full amount of previous tx to pass continuity check
-        ..Default::default()
-    };
+    let mut tx = voucher.transactions.pop().unwrap();
+    tx.trap_data.as_mut().unwrap().trap_s = "creator:fY7@did:key:z6Mk...".to_string();
+    voucher.transactions.push(resign_transaction_ext(
+        tx,
+        &ACTORS.issuer.signing_key,
+        &l2_vid,
+        Some(&holder_key),
+    ));
 
-    // THE ATTACK: Cleartext DID in a trap shard field
-    // This leaks the sender's identity even if sender_id is None.
-    tx.trap_data = Some(TrapData {
-        ds_tag: "some_tag".to_string(),
-        trap_r: "valid_trap_r".to_string(),
-        trap_s: "creator:fY7@did:key:z6Mk...".to_string(), // LEAK! NOT Base58 like
-    });
-
-    // Fix ID to pass integrity check so we reach the TrapData validation
-    tx.t_id = "".to_string();
-    tx.t_id = get_hash(to_canonical_json(&tx).unwrap());
-
-    // Bypass requires a non-empty signature string for presence check
-    tx.layer2_signature = Some("bypass_sig".to_string());
-
-    voucher.transactions.push(tx);
-
-    let result = validate_voucher_against_standard(&voucher, &standard);
-
-    let err = result.expect_err("Should reject cleartext ID in trap shard");
-
-    // We expect a TrapDataInvalid error, likely due to format or specific check if implemented.
-    // If specific "Leak" error exists for TrapData, match that. Otherwise, TrapDataInvalid is good.
-    // The previous implementation expected TrapDataInvalid.
+    let err = validate_voucher_against_standard(&voucher, &standard)
+        .expect_err("Validator must reject cleartext DID markers inside trap shard fields");
     assert!(
         matches!(
             err,
@@ -214,277 +192,88 @@ fn prevent_trapezoidal_identity_leak() {
 }
 
 // 4. Test: detect_whitespace_obfuscation_in_public_mode
-// Scenario: Public mode. Sender ID attempts to hide/spoof by adding whitespace.
-// " did:key..." vs "did:key..."
-// This is a structural integrity check that should fail before or during validation.
 #[test]
 fn detect_whitespace_obfuscation_in_public_mode() {
-    set_signature_bypass(true);
     let (standard, standard_hash) = setup_standard("public");
-    let mut voucher = create_valid_voucher(&standard, &standard_hash);
+    let (mut voucher, _, _) = build_signed_1hop_voucher(&standard, &standard_hash, Some(false));
 
-    let mut tx = human_money_core::models::voucher::Transaction {
-        t_id: "tx_whitespace".to_string(),
-        t_time: human_money_core::services::utils::get_current_timestamp(),
-        t_type: "transfer".to_string(),
-        prev_hash: get_hash(to_canonical_json(voucher.transactions.last().unwrap()).unwrap()),
-        sender_id: Some("did:key:zSender".to_string()),
-        recipient_id: " did:key:zObfuscated".to_string(), // LEADING SPACE in recipient
-        amount: "10".to_string(),
-        ..Default::default()
-    };
+    let last_tx = voucher.transactions.last_mut().unwrap();
+    last_tx.recipient_id = format!(" {}", last_tx.recipient_id);
 
-    // We need signatures to be present for Public mode.
-    // Bypass allows us to use dummy strings.
-    tx.sender_identity_signature = Some("bypass_sig".to_string());
-
-    voucher.transactions.push(tx);
-
-    let result = validate_voucher_against_standard(&voucher, &standard);
-
-    let err = result.expect_err("Should reject ID with whitespace");
-
-    match err {
-        VoucherCoreError::Validation(ValidationError::InvalidTransaction(msg)) => {
-            assert!(
-                msg.contains("whitespace") || msg.contains("obfuscation") || msg.contains("format"),
-                "Error should mention whitespace/obfuscation/format, got: {}",
-                msg
-            );
-        }
-        e => panic!(
-            "Expected InvalidTransaction error mentioning whitespace, got: {:?}",
-            e
+    let err = validate_voucher_against_standard(&voucher, &standard)
+        .expect_err("Public mode must reject whitespace-padded recipient_id");
+    assert!(
+        matches!(
+            err,
+            VoucherCoreError::Validation(ValidationError::InvalidTransaction(ref msg))
+                if msg.contains("whitespace") || msg.contains("obfuscation")
         ),
-    }
+        "Expected InvalidTransaction mentioning whitespace, got {:?}",
+        err
+    );
 }
 
-// -------------------------------------------------------------------------
-// NEW TEST SCENARIOS (2026-02-08)
-// -------------------------------------------------------------------------
-
 // 5. Test: prevent_trap_data_replay
-// Scenario: TrapData is an ID-Proof bound to the transaction context.
-// Attack: Re-use valid TrapData from Tx1 in Tx2.
-// Expectation: Verification must fail because the proof is bound to the DS-Tag (which depends on prev_hash)
-// or the proof challenge depends on transaction-specific data.
 #[test]
 fn prevent_trap_data_replay() {
-    use human_money_core::NewVoucherData;
-    use human_money_core::models::profile::PublicProfile;
-    use human_money_core::models::signature::DetachedSignature;
-    use human_money_core::models::voucher::{Transaction, ValueDefinition};
-    use human_money_core::services::crypto::{
-        create_user_id, generate_ed25519_keypair_for_tests, get_hash,
-    };
-    use human_money_core::test_utils::{
-        ACTORS, create_guarantor_signature_data, derive_holder_key,
-    };
-
-    set_signature_bypass(true);
     let (standard, standard_hash) = setup_standard("private");
+    let (mut voucher, _, bob_eph) =
+        build_signed_2hop_voucher(&standard, &standard_hash, Some(true), Some(true));
+    let l2_vid = extract_layer2_voucher_id(&voucher).unwrap();
 
-    // 1. Setup Voucher (Init)
-    let (pk, sk) = generate_ed25519_keypair_for_tests(Some("creator_seed"));
-    let creator_id = create_user_id(&pk, Some("cre")).unwrap();
-    let _my_id_point = human_money_core::services::crypto::ed25519_pk_to_curve_point(&pk).unwrap();
+    // Replay Tx1's valid TrapData verbatim into Tx2 and re-sign with Bob's ephemeral key.
+    let tx1_trap = voucher.transactions[1].trap_data.clone().unwrap();
+    let mut tx2 = voucher.transactions.pop().unwrap();
+    tx2.trap_data = Some(tx1_trap);
+    voucher.transactions.push(resign_transaction_ext(
+        tx2,
+        &ACTORS.bob.signing_key,
+        &l2_vid,
+        Some(&bob_eph),
+    ));
 
-    let voucher_data = NewVoucherData {
-        creator_profile: PublicProfile {
-            id: Some(creator_id.clone()),
-            ..Default::default()
-        },
-        nominal_value: ValueDefinition {
-            amount: "60".to_string(),
-            ..Default::default()
-        },
-        validity_duration: Some("P4Y".to_string()),
-        ..Default::default()
-    };
-    let mut voucher = human_money_core::models::voucher::Voucher::create_with_key(
-        voucher_data,
-        &standard,
-        &standard_hash,
-        &sk,
-    )
-    .expect("Voucher creation failed");
-
-    // Add Guarantors
-    let sig_data1 =
-        create_guarantor_signature_data(&ACTORS.guarantor1.identity, "1", &voucher.voucher_id);
-    let sig_data2 =
-        create_guarantor_signature_data(&ACTORS.guarantor2.identity, "2", &voucher.voucher_id);
-
-    let init_t_id = &voucher.transactions[0].t_id;
-    let details1 = match &sig_data1 {
-        DetachedSignature::Signature(s) => s.details.clone(),
-    };
-    let signed1 = sig_data1
-        .complete_and_sign(
-            &ACTORS.guarantor1.identity,
-            details1,
-            &voucher.voucher_id,
-            init_t_id,
-        )
-        .unwrap();
-    let DetachedSignature::Signature(s1) = signed1;
-    voucher.signatures.push(s1);
-
-    let details2 = match &sig_data2 {
-        DetachedSignature::Signature(s) => s.details.clone(),
-    };
-    let signed2 = sig_data2
-        .complete_and_sign(
-            &ACTORS.guarantor2.identity,
-            details2,
-            &voucher.voucher_id,
-            init_t_id,
-        )
-        .unwrap();
-    let DetachedSignature::Signature(s2) = signed2;
-    voucher.signatures.push(s2);
-
-    // 2. Derive Link 1 (Init -> Tx1)
-    let holder_key_init = derive_holder_key(&voucher, &sk);
-    let _sender_ephemeral_pub_tx1 =
-        bs58::encode(holder_key_init.verifying_key().as_bytes()).into_string();
-
-    // Prepare Link 2 (Tx1 -> Tx2)
-    let (pk_tx2, _) = generate_ed25519_keypair_for_tests(Some("tx2_seed"));
-    let _receiver_ephemeral_pub_hash_tx1 =
-        human_money_core::services::crypto::get_hash(pk_tx2.as_bytes());
-
-    // 3. Create Tx1 (Valid) via create_transaction
-    let amount = "60";
-    let (mut voucher, secrets) = human_money_core::models::voucher::Transaction::create(
-        &voucher,
-        &standard,
-        &creator_id,
-        &sk,
-        &holder_key_init,
-        &create_user_id(&pk_tx2, None).unwrap(),
-        amount,
-        None,
-    )
-    .unwrap();
-    let tx1 = voucher.transactions.last().unwrap().clone();
-    let valid_trap = tx1.trap_data.clone().unwrap();
-
-    // 4. Create Tx2 (Replay Attack)
-    let prev_tx2_hash = get_hash(to_canonical_json(&tx1).unwrap());
-
-    // Tx2 MUST have correct sender_ephemeral_pub matching Tx1's output
-    let user_b_seed = bs58::decode(&secrets.recipient_seed).into_vec().unwrap();
-    let sender_ephem_key_tx2 = human_money_core::services::crypto::derive_owned_ephemeral_key(
-        &generate_ed25519_keypair_for_tests(Some("tx2_seed")).1,
-        &user_b_seed.try_into().unwrap(),
-    )
-    .unwrap();
-    let sender_ephemeral_pub_tx2 =
-        bs58::encode(sender_ephem_key_tx2.verifying_key().to_bytes()).into_string();
-
-    // Tx2 Output (Link 3 - Irrelevant for this test, but must exist)
-    let receiver_ephemeral_pub_hash_tx2 = get_hash("next_key");
-
-    let tx2 = Transaction {
-        t_id: "tx2_replay".to_string(),
-        t_time: human_money_core::services::utils::get_current_timestamp(),
-        t_type: "transfer".to_string(),
-        prev_hash: prev_tx2_hash,
-        sender_id: None,
-        recipient_id: human_money_core::models::voucher::ANONYMOUS_ID.to_string(),
-        amount: amount.to_string(),
-
-        sender_ephemeral_pub: Some(sender_ephemeral_pub_tx2),
-        receiver_ephemeral_pub_hash: Some(receiver_ephemeral_pub_hash_tx2),
-
-        // REPLAY: Using EXACTLY the same trap data object from Tx1
-        trap_data: Some(valid_trap),
-
-        layer2_signature: Some("bypass".to_string()),
-        privacy_guard: Some("dummy".to_string()),
-        ..Default::default()
-    };
-    voucher.transactions.push(tx2);
-
-    // 5. Validate
-    let result = validate_voucher_against_standard(&voucher, &standard);
-
-    let err = result.expect_err("Should reject TrapData replay due to context mismatch");
-
-    match err {
-        VoucherCoreError::Crypto(msg) => {
-            // Expected: "Trap DS-Tag does not match expected input"
-            assert!(
-                msg.contains("Trap") && (msg.contains("DS-Tag") || msg.contains("Mismatch")),
-                "Error should be about Trap mismatch, got: {}",
-                msg
-            );
-        }
-        e => panic!("Expected Crypto error (Trap mismatch), got: {:?}", e),
-    }
+    let err = validate_voucher_against_standard(&voucher, &standard)
+        .expect_err("Validator must reject TrapData replayed from a prior hop");
+    assert!(
+        matches!(
+            err,
+            VoucherCoreError::Crypto(ref msg) if msg.contains("Trap DS-Tag")
+        ),
+        "Expected Crypto Trap DS-Tag mismatch error, got {:?}",
+        err
+    );
 }
 
 // 6. Test: enforce_ephemeral_key_uniqueness
 #[test]
 fn enforce_ephemeral_key_uniqueness() {
-    set_signature_bypass(true);
     let (standard, standard_hash) = setup_standard("private");
-    let mut voucher = create_valid_voucher(&standard, &standard_hash);
+    let (mut voucher, issuer_eph, _) =
+        build_signed_2hop_voucher(&standard, &standard_hash, Some(true), Some(true));
+    let l2_vid = extract_layer2_voucher_id(&voucher).unwrap();
 
-    let reused_ephemeral_pub = "ephemeral_key_12345";
+    // Re-sign Tx2 with Tx1's ephemeral key to violate forward-only P2PKH chain progression.
+    let tx1_eph_pub = voucher.transactions[1].sender_ephemeral_pub.clone();
+    let mut tx2 = voucher.transactions.pop().unwrap();
+    tx2.sender_ephemeral_pub = tx1_eph_pub;
+    voucher.transactions.push(resign_transaction_ext(
+        tx2,
+        &ACTORS.issuer.signing_key,
+        &l2_vid,
+        Some(&issuer_eph),
+    ));
 
-    // Tx1
-    let prev_hash1 = get_hash(to_canonical_json(voucher.transactions.last().unwrap()).unwrap());
-    let tx1 = human_money_core::models::voucher::Transaction {
-        t_id: "tx1".to_string(),
-        t_time: "2023-01-01T12:00:00Z".to_string(),
-        t_type: "transfer".to_string(),
-        prev_hash: prev_hash1,
-        sender_id: None,
-        recipient_id: human_money_core::models::voucher::ANONYMOUS_ID.to_string(),
-        amount: "10".to_string(),
-        sender_ephemeral_pub: Some(reused_ephemeral_pub.to_string()),
-        layer2_signature: Some("bypass".to_string()),
-        receiver_ephemeral_pub_hash: Some("hash1".to_string()),
-        ..Default::default()
-    };
-    voucher.transactions.push(tx1.clone());
-
-    // Tx2
-    let prev_hash2 = get_hash(to_canonical_json(&tx1).unwrap());
-    let tx2 = human_money_core::models::voucher::Transaction {
-        t_id: "tx2".to_string(),
-        t_time: "2023-01-01T12:05:00Z".to_string(),
-        t_type: "transfer".to_string(),
-        prev_hash: prev_hash2,
-        sender_id: None,
-        recipient_id: human_money_core::models::voucher::ANONYMOUS_ID.to_string(),
-        amount: "10".to_string(),
-        // REUSE!
-        sender_ephemeral_pub: Some(reused_ephemeral_pub.to_string()),
-        layer2_signature: Some("bypass".to_string()),
-        receiver_ephemeral_pub_hash: Some("hash2".to_string()),
-        ..Default::default()
-    };
-    voucher.transactions.push(tx2);
-
-    let result = validate_voucher_against_standard(&voucher, &standard);
-
-    // Note: If this fails, it might be due to P2PKH checks failing because the *previous* tx
-    // expects a matching key for its output.
-    // Tx1 output is "hash1". Tx2 input reveals "ephemeral_key_12345".
-    // hash("ephemeral_key_12345") != "hash1" (unless collision).
-    // So this fails P2PKH chain logic naturally, not necessarily "Reuse Detection".
-    // But failing is good enough for security here.
-
-    if let Err(e) = result {
-        println!("Caught expected error: {:?}", e);
-    } else {
-        panic!(
-            "Voucher validation succeeded despite duplicate ephemeral key! Forward Secrecy compromised."
-        );
-    }
+    let err = validate_voucher_against_standard(&voucher, &standard)
+        .expect_err("Validator must reject reused sender_ephemeral_pub across hops");
+    assert!(
+        matches!(
+            err,
+            VoucherCoreError::Validation(ValidationError::InvalidTransaction(ref msg))
+                if msg.contains("P2PKH chain broken")
+        ),
+        "Expected InvalidTransaction(P2PKH chain broken), got {:?}",
+        err
+    );
 }
 
 // 7. Test: verify_encryption_padding_constancy
@@ -498,21 +287,13 @@ fn verify_encryption_padding_constancy() {
 
     let key = [0u8; 32]; // Dummy key
 
-    // Short content
     let short_payload = vec![0u8; 50];
     let encrypted_short = encrypt_data(&key, &short_payload).expect("Encryption failed");
 
-    // Long content
     let long_payload = vec![0u8; 150];
     let encrypted_long = encrypt_data(&key, &long_payload).expect("Encryption failed");
 
-    let len_short = encrypted_short.len();
-    let len_long = encrypted_long.len();
-
-    println!("Short Encrypted: {} bytes", len_short);
-    println!("Long Encrypted: {} bytes", len_long);
-
-    if len_short != len_long {
+    if encrypted_short.len() != encrypted_long.len() {
         panic!(
             "Encryption leakage detected! Different payload sizes produced different ciphertext lengths. Padding missing."
         );
@@ -520,65 +301,39 @@ fn verify_encryption_padding_constancy() {
 }
 
 // 8. Test: prevent_private_and_public_input_mixing
-// Scenario: "Mix-Mode Dusting".
 #[test]
 fn prevent_private_and_public_input_mixing() {
-    set_signature_bypass(true);
-    let (standard, standard_hash) = setup_standard("flexible"); // Mixed mode allows both
-    let mut voucher = create_valid_voucher(&standard, &standard_hash);
+    let (standard, standard_hash) = setup_standard("flexible");
+    let (baseline, _, _) =
+        build_signed_2hop_voucher(&standard, &standard_hash, Some(true), Some(false));
 
-    // Tx1: Private Transaction (Anonymous Output)
-    let prev_hash1 = get_hash(to_canonical_json(voucher.transactions.last().unwrap()).unwrap());
+    // Attack 1: Mix an explicit public DID as recipient_id in Flexible mode (must fail PrivacyModeViolation).
+    let mut leak_recipient = baseline.clone();
+    leak_recipient.transactions[2].recipient_id = ACTORS.charlie.user_id.clone();
+    let err_recv = validate_voucher_against_standard(&leak_recipient, &standard)
+        .expect_err("Flexible mode must forbid public DID in recipient_id");
+    assert!(
+        matches!(
+            err_recv,
+            VoucherCoreError::Validation(ValidationError::PrivacyModeViolation { ref reason, .. })
+                if reason.contains("Identity leak")
+        ),
+        "Expected PrivacyModeViolation(Identity leak), got {:?}",
+        err_recv
+    );
 
-    let tx1 = human_money_core::models::voucher::Transaction {
-        t_id: "tx_private".to_string(),
-        t_time: human_money_core::services::utils::get_current_timestamp(),
-        t_type: "transfer".to_string(),
-        prev_hash: prev_hash1,
-        sender_id: None, // Anonymous
-        recipient_id: human_money_core::models::voucher::ANONYMOUS_ID.to_string(), // Anonymous
-        amount: "10".to_string(),
-        layer2_signature: Some("bypass_sig".to_string()),
-        ..Default::default()
-    };
-    voucher.transactions.push(tx1.clone());
-
-    // Tx2: Public Transaction (Spending the Anonymous Output with Public ID)
-    let prev_hash2 = get_hash(to_canonical_json(&tx1).unwrap());
-
-    let tx2 = human_money_core::models::voucher::Transaction {
-        t_id: "tx_public_linking".to_string(),
-        t_time: human_money_core::services::utils::get_current_timestamp(),
-        t_type: "transfer".to_string(),
-        prev_hash: prev_hash2,
-
-        // MIXING: Previous output was anonymous (Private), but now we attach a Public Identity.
-        sender_id: Some("did:key:zPublicUser".to_string()),
-
-        recipient_id: "did:key:zRecipient".to_string(),
-        amount: "10".to_string(),
-        sender_identity_signature: Some("bypass_sig".to_string()),
-        ..Default::default()
-    };
-    voucher.transactions.push(tx2);
-
-    let result = validate_voucher_against_standard(&voucher, &standard);
-
-    // Why does this fail right now?
-    // P2PKH check: `tx2.sender_id` (Public) does not match `tx1.recipient_id` (Hash).
-    // So it falls back to Hash-check of revealed key.
-    // We created `tx1` with default params, so `receiver_ephemeral_pub_hash` is None (in Default?).
-    // No, `create_valid_voucher` sets up full structure, but our manual `tx1` has defaults + overrides.
-    // `receiver_ephemeral_pub_hash` is None by default in struct.
-    // So P2PKH check fails because no link can be established.
-    // This effectively prevents the mix, but for "wrong" reasons (chain broken, not privacy policy).
-    // But a broken chain is a valid rejection.
-
-    if result.is_ok() {
-        panic!(
-            "Validation allowed mixing Private Input with Public Sender ID! Privacy linkage occurred."
-        );
-    } else {
-        println!("System successfully prevented mixing: {:?}", result.err());
-    }
+    // Attack 2: Mix explicit ANONYMOUS_ID in sender_id in Flexible mode.
+    let mut leak_anon_sender = baseline;
+    leak_anon_sender.transactions[2].sender_id = Some(ANONYMOUS_ID.to_string());
+    let err_sender = validate_voucher_against_standard(&leak_anon_sender, &standard)
+        .expect_err("Flexible mode must forbid explicit ANONYMOUS_ID sender_id");
+    assert!(
+        matches!(
+            err_sender,
+            VoucherCoreError::Validation(ValidationError::PrivacyModeViolation { ref reason, .. })
+                if reason.contains("anonymous")
+        ),
+        "Expected PrivacyModeViolation(anonymous sender_id), got {:?}",
+        err_sender
+    );
 }

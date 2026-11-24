@@ -31,7 +31,9 @@
 
 use curve25519_dalek::scalar::Scalar;
 
+use chrono::{Duration, Utc};
 use human_money_core::NewVoucherData;
+use human_money_core::error::{ValidationError, VoucherCoreError};
 use human_money_core::models::conflict::{ProofOfDoubleSpend, TransactionFingerprint};
 use human_money_core::models::profile::PublicProfile;
 use human_money_core::models::voucher::ValueDefinition;
@@ -102,6 +104,23 @@ fn last_tx(v: &Voucher) -> &Transaction {
     v.transactions.last().unwrap()
 }
 
+/// RAII guard that ensures `set_mock_time(None)` always runs even if a test panics.
+struct MockTimeGuard;
+
+impl Drop for MockTimeGuard {
+    fn drop(&mut self) {
+        human_money_core::utils::set_mock_time(None);
+    }
+}
+
+impl MockTimeGuard {
+    fn run<R>(timestamp: String, f: impl FnOnce() -> R) -> R {
+        let _guard = Self;
+        human_money_core::utils::set_mock_time(Some(timestamp));
+        f()
+    }
+}
+
 // =============================================================================
 // FIX 1 (was CRITICAL): Trap evasion + frame attack in stealth mode
 // =============================================================================
@@ -121,26 +140,31 @@ fn audit_1_stealth_framing_is_rejected_by_proof_verification_gate() {
         s.immutable.features.privacy_mode = PrivacyMode::Stealth;
     });
 
-    let base = fresh_voucher(&standard, &standard_hash);
+    let now = Utc::now();
+    let t_init = (now - Duration::seconds(40)).to_rfc3339();
+    let t0 = (now - Duration::seconds(30)).to_rfc3339();
+    let base = MockTimeGuard::run(t_init, || fresh_voucher(&standard, &standard_hash));
     let holder_key = derive_holder_key(&base, &ACTORS.alice.identity.signing_key);
 
     // Two branches spending the SAME input state (same prev_hash + same
     // revealed ephemeral pubkey => same ds_tag).
-    let mut branch_a = spend_full(&base, &standard, &holder_key, &ACTORS.bob.identity, None);
-    let mut branch_b = spend_full(
-        &base,
-        &standard,
-        &holder_key,
-        &ACTORS.charlie.identity,
-        None,
-    );
+    let mut branch_a = MockTimeGuard::run(t0.clone(), || {
+        spend_full(&base, &standard, &holder_key, &ACTORS.bob.identity, None)
+    });
+    let mut branch_b = MockTimeGuard::run(t0, || {
+        spend_full(
+            &base,
+            &standard,
+            &holder_key,
+            &ACTORS.charlie.identity,
+            None,
+        )
+    });
 
     // --- Attack: replace the trap shards in BOTH branches ------------------
     // The attacker (holder of the voucher, NOT david) fabricates replacement
     // shards under her own key for both forks and re-derives t_id +
     // layer2_signature so chain validation stays green.
-    let framed_point = ed25519_pk_to_curve_point(&ACTORS.david.identity.public_key).unwrap();
-    let fabricator_point = ed25519_pk_to_curve_point(&ACTORS.hacker.identity.public_key).unwrap();
 
     // V3 Protocol (audit_02_11): the re-signed spend must bind the REAL hex
     // layer2_voucher_id of the voucher it belongs to, otherwise chain
@@ -198,15 +222,23 @@ fn audit_1_stealth_framing_is_rejected_by_proof_verification_gate() {
         .unwrap();
     let extracted = extract_sst_identity(&fp_a.ds_tag, &eph_bytes, &fp_a, &fp_b);
     assert!(
-        extracted.is_err(),
-        "traps for another input must fail self-verifying mask reconstruction"
+        matches!(
+            extracted,
+            Err(VoucherCoreError::Crypto(ref msg))
+                if msg.contains("reconstructed signature masks do not match")
+        ),
+        "traps for another input must fail self-verifying mask reconstruction, got: {:?}",
+        extracted
     );
-    assert_ne!(extracted.as_ref().ok(), Some(&framed_point));
-    assert_ne!(extracted.as_ref().ok(), Some(&fabricator_point));
 
     // Positive control: the HONEST traps reconstruct to the true sender
     // identity point (V4 is prefix-free — no prefix parameter exists).
-    let honest_a = spend_full(&base, &standard, &holder_key, &ACTORS.bob.identity, None);
+    let now = Utc::now();
+    let t1 = (now - Duration::seconds(20)).to_rfc3339();
+    let t2 = (now - Duration::seconds(10)).to_rfc3339();
+    let honest_a = MockTimeGuard::run(t1, || {
+        spend_full(&base, &standard, &holder_key, &ACTORS.bob.identity, None)
+    });
     let alice_point = ed25519_pk_to_curve_point(&ACTORS.alice.identity.public_key).unwrap();
     let fp_honest_a = create_fingerprint_for_transaction(last_tx(&honest_a), &honest_a).unwrap();
     let eph_honest: [u8; 32] = bs58::decode(&fp_honest_a.sender_ephemeral_pub)
@@ -215,12 +247,20 @@ fn audit_1_stealth_framing_is_rejected_by_proof_verification_gate() {
         .try_into()
         .unwrap();
     // Single transaction is not enough (duplicate shard must be rejected):
+    let dup_res =
+        extract_sst_identity(&fp_honest_a.ds_tag, &eph_honest, &fp_honest_a, &fp_honest_a);
     assert!(
-        extract_sst_identity(&fp_honest_a.ds_tag, &eph_honest, &fp_honest_a, &fp_honest_a).is_err()
+        matches!(
+            dup_res,
+            Err(VoucherCoreError::Crypto(ref msg)) if msg.contains("identical tau")
+        ),
+        "Single/duplicate shard must fail with identical tau error, got: {:?}",
+        dup_res
     );
 
-    std::thread::sleep(std::time::Duration::from_millis(5));
-    let honest_b = spend_full(&base, &standard, &holder_key, &ACTORS.bob.identity, None);
+    let honest_b = MockTimeGuard::run(t2, || {
+        spend_full(&base, &standard, &holder_key, &ACTORS.bob.identity, None)
+    });
     let fp_honest_b = create_fingerprint_for_transaction(last_tx(&honest_b), &honest_b).unwrap();
     assert_eq!(
         extract_sst_identity(&fp_honest_a.ds_tag, &eph_honest, &fp_honest_a, &fp_honest_b).unwrap(),
@@ -267,14 +307,13 @@ fn audit_2_public_mode_rejects_tampered_trap_shards_control() {
     // The layer2 digest no longer matches the stored shards -> rejected.
     let result = validate_voucher_against_standard(&branch, &standard);
     assert!(
-        result.is_err(),
-        "Validation MUST reject tampered trap shard data"
-    );
-    let err_msg = format!("{}", result.err().unwrap());
-    assert!(
-        err_msg.contains("layer2_signature"),
-        "Expected layer2 digest rejection, got: {}",
-        err_msg
+        matches!(
+            result,
+            Err(VoucherCoreError::Validation(ValidationError::InvalidTransaction(ref msg)))
+                if msg.contains("layer2_signature")
+        ),
+        "Expected layer2_signature rejection for tampered trap shard, got: {:?}",
+        result
     );
 }
 
@@ -294,26 +333,33 @@ fn audit_3_time_shifted_double_spends_are_now_fully_attributable() {
         s.immutable.features.privacy_mode = PrivacyMode::Public;
     });
 
-    let base = fresh_voucher(&standard, &standard_hash);
+    let now = Utc::now();
+    let t0 = (now - Duration::seconds(30)).to_rfc3339();
+    let t1 = (now - Duration::seconds(20)).to_rfc3339();
+    let t2 = (now - Duration::seconds(10)).to_rfc3339();
+    let base = MockTimeGuard::run(t0, || fresh_voucher(&standard, &standard_hash));
     let holder_key = derive_holder_key(&base, &ACTORS.alice.identity.signing_key);
 
-    // Two genuine spends of the same input state, executed milliseconds apart
+    // Two genuine spends of the same input state at distinct deterministic timestamps
     // (=> distinct t_time => distinct t_id => distinct tau => distinct shards).
-    let branch_a = spend_full(
-        &base,
-        &standard,
-        &holder_key,
-        &ACTORS.bob.identity,
-        Some(false),
-    );
-    std::thread::sleep(std::time::Duration::from_millis(5));
-    let branch_b = spend_full(
-        &base,
-        &standard,
-        &holder_key,
-        &ACTORS.bob.identity,
-        Some(false),
-    );
+    let branch_a = MockTimeGuard::run(t1, || {
+        spend_full(
+            &base,
+            &standard,
+            &holder_key,
+            &ACTORS.bob.identity,
+            Some(false),
+        )
+    });
+    let branch_b = MockTimeGuard::run(t2, || {
+        spend_full(
+            &base,
+            &standard,
+            &holder_key,
+            &ACTORS.bob.identity,
+            Some(false),
+        )
+    });
 
     // BOTH branches are fully compliant (incl. trap authentication).
     assert!(validate_voucher_against_standard(&branch_a, &standard).is_ok());
@@ -536,9 +582,14 @@ fn audit_5_forged_proof_import_is_rejected_and_victim_stays_active() {
     };
 
     // FIX: the forged proof is REJECTED, not applied.
+    let res_import = wallet.import_proof(forged_proof);
     assert!(
-        wallet.import_proof(forged_proof).is_err(),
-        "forged proofs must never be accepted"
+        matches!(
+            res_import,
+            Err(VoucherCoreError::ProofImport(ref msg)) if msg.contains("fork point prev_hash")
+        ),
+        "Forged proof must fail with ProofImport(fork point prev_hash), got: {:?}",
+        res_import
     );
 
     // The victim's voucher is untouched and still active.
@@ -564,25 +615,32 @@ fn audit_6_genuine_signed_proof_still_quarantines_the_loser() {
         s.immutable.features.privacy_mode = PrivacyMode::Public;
     });
 
-    let base = fresh_voucher(&standard, &standard_hash);
+    let now = Utc::now();
+    let t0 = (now - Duration::seconds(30)).to_rfc3339();
+    let t1 = (now - Duration::seconds(20)).to_rfc3339();
+    let t2 = (now - Duration::seconds(10)).to_rfc3339();
+    let base = MockTimeGuard::run(t0, || fresh_voucher(&standard, &standard_hash));
     let holder_key = derive_holder_key(&base, &ACTORS.alice.identity.signing_key);
 
     // Real double spend: two compliant forks sharing prev_hash + ephemeral key.
-    let branch_first = spend_full(
-        &base,
-        &standard,
-        &holder_key,
-        &ACTORS.bob.identity,
-        Some(false),
-    );
-    std::thread::sleep(std::time::Duration::from_millis(5));
-    let branch_second = spend_full(
-        &base,
-        &standard,
-        &holder_key,
-        &ACTORS.charlie.identity,
-        Some(false),
-    );
+    let branch_first = MockTimeGuard::run(t1, || {
+        spend_full(
+            &base,
+            &standard,
+            &holder_key,
+            &ACTORS.bob.identity,
+            Some(false),
+        )
+    });
+    let branch_second = MockTimeGuard::run(t2, || {
+        spend_full(
+            &base,
+            &standard,
+            &holder_key,
+            &ACTORS.charlie.identity,
+            Some(false),
+        )
+    });
 
     let fork_prev = last_tx(&branch_first).prev_hash.clone();
     assert_eq!(fork_prev, last_tx(&branch_second).prev_hash);

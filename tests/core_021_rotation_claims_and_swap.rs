@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use ed25519_dalek::{Signer, SigningKey};
 use human_money_core::MnemonicLanguage;
 use human_money_core::app_service::AppService;
-use human_money_core::error::{ValidationError, VoucherCoreError};
+use human_money_core::error::{AppError, ValidationError, VoucherCoreError};
 use human_money_core::models::layer2_api::{
     AnchorManifest, L2ProcessingOutcome, LockPubKey, LockReceipt, LockReceiptKind,
     QuorumCertificate,
@@ -11,6 +11,7 @@ use human_money_core::models::layer2_api::{
 use human_money_core::models::profile::PublicProfile;
 use human_money_core::models::signature::DetachedSignature;
 use human_money_core::models::voucher::{NewVoucherData, ValueDefinition, Voucher};
+use human_money_core::models::voucher_standard_definition::VoucherStandardDefinition;
 use human_money_core::services::crypto::{self, decode_bs58_fixed, derive_stealth_secret_key};
 use human_money_core::services::l2_gateway::{
     build_voucher_lock_batch, derive_anchor_mig_signing_key, derive_challenge_tag_bytes,
@@ -22,19 +23,19 @@ use human_money_core::services::l2_rotation::{
     derive_guarantor_mig_signing_key, evaluate_guarantor_veto_reason, sign_migration_veto,
 };
 use human_money_core::services::voucher_validation::StandardRegistry;
-use human_money_core::set_signature_bypass;
+use human_money_core::storage::StorageError;
 use human_money_core::test_utils::{
     self, ACTORS, FREETALER_STANDARD, MINUTO_STANDARD, create_guarantor_signature_data,
-    create_minuto_voucher_data,
 };
 use human_money_core::utils::current_unix_timestamp_ms;
 use human_money_core::wallet::instance::VoucherStatus;
 use human_money_core::wallet::{MultiTransferRequest, SourceTransfer};
+use human_money_core::{UserIdentity, set_signature_bypass};
 use humoco_proto::{
     AnchorAuthority, CREATOR_INACTIVITY_TAKEOVER_SECS, CommitteeSignature,
-    DEFAULT_LOCK_POW_BASE_BITS, ImportAck, MigrationCert, MigrationProposal, NominatedBy,
-    ProposalInitiator, ServerEntry, compute_bucket_init_head, compute_import_union_state_hash,
-    derive_bucket, derive_slot, encode_quarter, quarter_of_timestamp_ms,
+    DEFAULT_LOCK_POW_BASE_BITS, GenesisTicket, ImportAck, MigrationCert, MigrationProposal,
+    NominatedBy, ProposalInitiator, ServerEntry, compute_bucket_init_head,
+    compute_import_union_state_hash, derive_bucket, derive_slot, encode_quarter,
 };
 use rust_decimal::Decimal;
 use tempfile::{TempDir, tempdir};
@@ -137,11 +138,9 @@ fn sign_lock_receipt(
 
 fn build_anchored_voucher_with_two_guarantors(
     layer2_anchor: [u8; 32],
-    valid_until: &str,
 ) -> (Voucher, crypto::EphemeralKey) {
     let (std_def, std_hash) = &*FREETALER_STANDARD;
     let creator = &ACTORS.alice.identity;
-    let _ = create_minuto_voucher_data;
     let data2 = NewVoucherData {
         creator_profile: PublicProfile {
             id: Some(creator.user_id.clone()),
@@ -176,7 +175,6 @@ fn build_anchored_voucher_with_two_guarantors(
             .unwrap();
         voucher.signatures.push(signed_g);
     }
-    let _ = valid_until;
 
     let nonce_bytes = decode_bs58_fixed::<16>(&voucher.voucher_nonce, "voucher_nonce").unwrap();
     let id_prefix =
@@ -186,14 +184,32 @@ fn build_anchored_voucher_with_two_guarantors(
     (voucher, init_sender_ephem)
 }
 
-#[test]
-fn test_core021_rotation_authority_veto_30d_takeover_and_3rev_chain() {
-    set_signature_bypass(false);
+struct RotationFixture {
+    c_mig_sk: SigningKey,
+    g_mig_sk: SigningKey,
+    sk1: SigningKey,
+    s1: ServerEntry,
+    sk2: SigningKey,
+    s2: ServerEntry,
+    sk3: SigningKey,
+    s3: ServerEntry,
+    sk4: SigningKey,
+    s4_g_succ: ServerEntry,
+    sk5: SigningKey,
+    s5_c: ServerEntry,
+    sk6: SigningKey,
+    s6_c: ServerEntry,
+    retain_q: u16,
+    t0: u64,
+    rev1: AnchorManifest,
+    anchor_id: [u8; 32],
+}
 
-    let creator_id = &ACTORS.alice.identity;
-    let g_id = &ACTORS.guarantor1.identity;
-    let c_mig_sk = derive_anchor_mig_signing_key(creator_id, b"core021-anchor").unwrap();
-    let g_mig_sk = derive_guarantor_mig_signing_key(g_id, b"core021-anchor").unwrap();
+fn build_rotation_fixture() -> RotationFixture {
+    let c_mig_sk =
+        derive_anchor_mig_signing_key(&ACTORS.alice.identity, b"core021-anchor").unwrap();
+    let g_mig_sk =
+        derive_guarantor_mig_signing_key(&ACTORS.guarantor1.identity, b"core021-anchor").unwrap();
     assert_ne!(c_mig_sk.to_bytes(), g_mig_sk.to_bytes());
 
     let (sk1, s1) = make_server(11, NominatedBy::Creator);
@@ -202,11 +218,9 @@ fn test_core021_rotation_authority_veto_30d_takeover_and_3rev_chain() {
     let (sk4, s4_g_succ) = make_server(14, NominatedBy::Guarantor(0));
     let (sk5, s5_c) = make_server(15, NominatedBy::Creator);
     let (sk6, s6_c) = make_server(16, NominatedBy::Creator);
-    let (_sk7, s7_g) = make_server(17, NominatedBy::Guarantor(0));
 
     let retain_q = encode_quarter(2034, 4).unwrap();
     let t0 = 1_760_000_000u64;
-
     let rev1 = AnchorManifest {
         revision: 1,
         threshold: 2,
@@ -221,148 +235,198 @@ fn test_core021_rotation_authority_veto_30d_takeover_and_3rev_chain() {
         retain_until_quarter: retain_q,
     };
     let anchor_id = rev1.rev1_anchor_id().unwrap();
-
-    // 1. Negative: malicious Creator replaces Guarantor(0) slot S3 with Creator server S6 without cosig
-    let mut bad_prop = MigrationProposal {
+    RotationFixture {
+        c_mig_sk,
+        g_mig_sk,
+        sk1,
+        s1,
+        sk2,
+        s2,
+        sk3,
+        s3,
+        sk4,
+        s4_g_succ,
+        sk5,
+        s5_c,
+        sk6,
+        s6_c,
+        retain_q,
+        t0,
+        rev1,
         anchor_id,
+    }
+}
+
+fn build_3rev_chain(f: &RotationFixture) -> (AnchorManifest, AnchorManifest, AnchorManifest) {
+    let prop_1_2 = build_holder_standby_proposal(
+        f.anchor_id,
+        &f.rev1,
+        &[f.s3.lock_pub],
+        f.t0 + 1_000,
+    )
+    .unwrap();
+    assert!(evaluate_guarantor_veto_reason(&f.rev1, &prop_1_2, 0).is_none());
+    let rev2 = simulate_phase2_and_3(
+        &f.anchor_id,
+        &f.rev1,
+        &[&f.sk1, &f.sk2],
+        &[&f.sk1, &f.sk2, &f.sk4],
+        prop_1_2,
+        f.t0 + 260_000,
+    );
+
+    let prop_2_3 = build_creator_rotation_proposal(
+        f.anchor_id,
+        &rev2,
+        2,
+        vec![f.s1.clone(), f.s5_c.clone(), f.s4_g_succ.clone()],
+        Vec::new(),
+        f.t0 + 300_000,
+        &f.c_mig_sk,
+    )
+    .unwrap();
+    let rev3 = simulate_phase2_and_3(
+        &f.anchor_id,
+        &rev2,
+        &[&f.sk1, &f.sk2],
+        &[&f.sk1, &f.sk5, &f.sk4],
+        prop_2_3,
+        f.t0 + 560_000,
+    );
+
+    let prop_3_4 = build_creator_rotation_proposal(
+        f.anchor_id,
+        &rev3,
+        2,
+        vec![f.s1.clone(), f.s6_c.clone(), f.s4_g_succ.clone()],
+        Vec::new(),
+        f.t0 + 600_000,
+        &f.c_mig_sk,
+    )
+    .unwrap();
+    let rev4 = simulate_phase2_and_3(
+        &f.anchor_id,
+        &rev3,
+        &[&f.sk1, &f.sk5],
+        &[&f.sk1, &f.sk6, &f.sk4],
+        prop_3_4,
+        f.t0 + 860_000,
+    );
+    (rev2, rev3, rev4)
+}
+
+#[test]
+fn test_core021_rotation_authority_veto_and_30d_takeover() {
+    set_signature_bypass(false);
+    let f = build_rotation_fixture();
+
+    // 1. Negative: malicious Creator replaces Guarantor(0) slot S3 with Creator server S6 without cosig.
+    let mut bad_prop = MigrationProposal {
+        anchor_id: f.anchor_id,
         from_rev: 1,
         to_rev: 2,
         new_threshold: 2,
-        new_servers: vec![s1.clone(), s2.clone(), s6_c.clone()],
-        new_successors: vec![s4_g_succ.clone()],
-        retain_until_quarter: retain_q,
-        proposed_at: t0 + 100,
+        new_servers: vec![f.s1.clone(), f.s2.clone(), f.s6_c.clone()],
+        new_successors: vec![f.s4_g_succ.clone()],
+        retain_until_quarter: f.retain_q,
+        proposed_at: f.t0 + 100,
         initiator: ProposalInitiator::Creator,
         proposer_sig: None,
         guarantor_cosigs: Vec::new(),
     };
-    bad_prop.proposer_sig = Some(c_mig_sk.sign(&bad_prop.core_digest().unwrap()).to_bytes());
-    assert!(bad_prop.verify_against_manifest(&anchor_id, &rev1).is_err());
-    assert!(evaluate_guarantor_veto_reason(&rev1, &bad_prop, 0).is_some());
+    bad_prop.proposer_sig = Some(f.c_mig_sk.sign(&bad_prop.core_digest().unwrap()).to_bytes());
+    assert_eq!(
+        bad_prop.verify_against_manifest(&f.anchor_id, &f.rev1),
+        Err("cannot shrink nominator seat while unused standby successors remain")
+    );
+    assert!(evaluate_guarantor_veto_reason(&f.rev1, &bad_prop, 0).is_some());
 
-    // Guarantor signs valid veto cancelling Creator proposal
     let veto = sign_migration_veto(
-        &g_mig_sk,
-        anchor_id,
+        &f.g_mig_sk,
+        f.anchor_id,
         1,
         bad_prop.core_digest().unwrap(),
-        t0 + 200,
+        f.t0 + 200,
     )
     .unwrap();
-    veto.verify(&rev1.authority, &ProposalInitiator::Creator)
+    veto.verify(&f.rev1.authority, &ProposalInitiator::Creator)
         .unwrap();
 
-    // Creator co-signed with Guarantor(0) changing Guarantor(0) server S3 -> S7 succeeds & passes veto check!
+    // Co-signed Creator rotation keeping Guarantor(0) seats passes veto check.
     let mut cosigned_prop = build_creator_rotation_proposal(
-        anchor_id,
-        &rev1,
+        f.anchor_id,
+        &f.rev1,
         2,
-        vec![s1.clone(), s2.clone(), s3.clone()],
-        vec![s4_g_succ.clone()],
-        t0 + 250,
-        &c_mig_sk,
+        vec![f.s1.clone(), f.s2.clone(), f.s3.clone()],
+        vec![f.s4_g_succ.clone()],
+        f.t0 + 250,
+        &f.c_mig_sk,
     )
     .unwrap();
-    cosign_proposal_as_guarantor(&mut cosigned_prop, &rev1, 0, &g_mig_sk).unwrap();
-    assert!(evaluate_guarantor_veto_reason(&rev1, &cosigned_prop, 0).is_none());
-    let _ = s7_g;
+    cosign_proposal_as_guarantor(&mut cosigned_prop, &f.rev1, 0, &f.g_mig_sk).unwrap();
+    assert!(evaluate_guarantor_veto_reason(&f.rev1, &cosigned_prop, 0).is_none());
 
     // 2. Heartbeat & 30-day inactivity takeover enforcement
-    let hb = build_creator_heartbeat(anchor_id, t0 + 500, &c_mig_sk).unwrap();
-    assert!(hb.verify(&rev1.authority.creator_mig_pub));
+    let hb = build_creator_heartbeat(f.anchor_id, f.t0 + 500, &f.c_mig_sk).unwrap();
+    assert!(hb.verify(&f.rev1.authority.creator_mig_pub));
 
-    assert!(
-        build_guarantor_takeover_proposal(
-            anchor_id,
-            &rev1,
-            2,
-            vec![s1.clone(), s2.clone(), s4_g_succ.clone()],
-            Vec::new(),
-            t0 + 500 + CREATOR_INACTIVITY_TAKEOVER_SECS - 1,
-            0,
-            &g_mig_sk,
-            t0 + 500,
-            t0 + 500 + CREATOR_INACTIVITY_TAKEOVER_SECS - 1,
-        )
-        .is_err()
-    );
-    let _g_takeover = build_guarantor_takeover_proposal(
-        anchor_id,
-        &rev1,
+    let early_takeover = build_guarantor_takeover_proposal(
+        f.anchor_id,
+        &f.rev1,
         2,
-        vec![s1.clone(), s2.clone(), s4_g_succ.clone()],
+        vec![f.s1.clone(), f.s2.clone(), f.s4_g_succ.clone()],
         Vec::new(),
-        t0 + 500 + CREATOR_INACTIVITY_TAKEOVER_SECS,
+        f.t0 + 500 + CREATOR_INACTIVITY_TAKEOVER_SECS - 1,
         0,
-        &g_mig_sk,
-        t0 + 500,
-        t0 + 500 + CREATOR_INACTIVITY_TAKEOVER_SECS,
-    )
-    .unwrap();
-
-    // 3. Build 3-revision chain ("Schubladen-Fund über 3 Revisionen": Rev 1 -> Rev 2 -> Rev 3 -> Rev 4)
-    // Rev 1 -> Rev 2: HolderStandby promotes S4 (Guarantor(0)) in place of failed S3
-    let prop_1_2 =
-        build_holder_standby_proposal(anchor_id, &rev1, &[s3.lock_pub], t0 + 1_000).unwrap();
-    assert!(evaluate_guarantor_veto_reason(&rev1, &prop_1_2, 0).is_none());
-    let rev2 = simulate_phase2_and_3(
-        &anchor_id,
-        &rev1,
-        &[&sk1, &sk2],
-        &[&sk1, &sk2, &sk4],
-        prop_1_2,
-        t0 + 260_000,
+        &f.g_mig_sk,
+        f.t0 + 500,
+        f.t0 + 500 + CREATOR_INACTIVITY_TAKEOVER_SECS - 1,
     );
-
-    // Rev 2 -> Rev 3: Creator replaces S2 with S5 (both NominatedBy::Creator)
-    let prop_2_3 = build_creator_rotation_proposal(
-        anchor_id,
-        &rev2,
+    assert!(
+        matches!(
+            early_takeover,
+            Err(VoucherCoreError::Validation(ValidationError::SecurityViolation(ref msg)))
+                if msg.contains("30-day inactivity period has not elapsed")
+        ),
+        "Expected 30-day inactivity rejection, got: {:?}",
+        early_takeover
+    );
+    let g_takeover = build_guarantor_takeover_proposal(
+        f.anchor_id,
+        &f.rev1,
         2,
-        vec![s1.clone(), s5_c.clone(), s4_g_succ.clone()],
+        vec![f.s1.clone(), f.s2.clone(), f.s4_g_succ.clone()],
         Vec::new(),
-        t0 + 300_000,
-        &c_mig_sk,
+        f.t0 + 500 + CREATOR_INACTIVITY_TAKEOVER_SECS,
+        0,
+        &f.g_mig_sk,
+        f.t0 + 500,
+        f.t0 + 500 + CREATOR_INACTIVITY_TAKEOVER_SECS,
     )
     .unwrap();
-    let rev3 = simulate_phase2_and_3(
-        &anchor_id,
-        &rev2,
-        &[&sk1, &sk2],
-        &[&sk1, &sk5, &sk4],
-        prop_2_3,
-        t0 + 560_000,
+    g_takeover
+        .verify_against_manifest(&f.anchor_id, &f.rev1)
+        .expect("valid 30-day takeover proposal must verify against rev1");
+    assert_eq!(
+        g_takeover.initiator,
+        ProposalInitiator::Guarantor { guarantor_index: 0 }
     );
+}
 
-    // Rev 3 -> Rev 4: Creator replaces S5 with S6 (both NominatedBy::Creator)
-    let prop_3_4 = build_creator_rotation_proposal(
-        anchor_id,
-        &rev3,
-        2,
-        vec![s1.clone(), s6_c.clone(), s4_g_succ.clone()],
-        Vec::new(),
-        t0 + 600_000,
-        &c_mig_sk,
-    )
-    .unwrap();
-    let rev4 = simulate_phase2_and_3(
-        &anchor_id,
-        &rev3,
-        &[&sk1, &sk5],
-        &[&sk1, &sk6, &sk4],
-        prop_3_4,
-        t0 + 860_000,
-    );
+#[test]
+fn test_core021_3rev_chain_drawer_voucher_and_monotonic_manifest() {
+    set_signature_bypass(false);
+    let f = build_rotation_fixture();
+    let (rev2, _rev3, rev4) = build_3rev_chain(&f);
 
     assert_eq!(rev4.revision, 4);
-    assert_eq!(rev4.effective_anchor_id().unwrap(), anchor_id);
-    let report = rev4.verify_anchor_id(&anchor_id).unwrap();
-    assert_eq!(report.historical_committees.len(), 4);
+    assert_eq!(rev4.effective_anchor_id().unwrap(), f.anchor_id);
+    assert_eq!(rev4.verify_anchor_id(&f.anchor_id).unwrap().historical_committees.len(), 4);
 
-    // Create a Drawer ("Schubladen-Fund") voucher anchored on `anchor_id`, create a Rev-1 QuorumCertificate
-    // on `init`, and verify `first_unconfirmed_hop_index` + `evaluate_bundle_checkout` accept it under Rev 4!
+    // Drawer ("Schubladen-Fund") voucher anchored on f.anchor_id with a Rev-1 QC on init.
     let (std_def, std_hash) = &*FREETALER_STANDARD;
-    let mut data = NewVoucherData {
+    let creator_id = &ACTORS.alice.identity;
+    let data = NewVoucherData {
         creator_profile: PublicProfile {
             id: Some(creator_id.user_id.clone()),
             ..Default::default()
@@ -376,21 +440,14 @@ fn test_core021_rotation_authority_veto_30d_takeover_and_3rev_chain() {
         validity_duration: Some("P1Y".into()),
         non_redeemable_test_voucher: false,
         collateral: None,
-        layer2_anchor: Some(anchor_id),
+        layer2_anchor: Some(f.anchor_id),
     };
-    let voucher =
-        Voucher::create_with_key(data.clone(), std_def, std_hash, &creator_id.signing_key).unwrap();
-    let _ = &mut data;
+    let voucher = Voucher::create_with_key(data, std_def, std_hash, &creator_id.signing_key).unwrap();
     let init_tx = &voucher.transactions[0];
-    let ds0 = derive_challenge_tag_bytes(init_tx).unwrap();
-    let slot0 = derive_slot(&anchor_id, &ds0);
+    let slot0 = derive_slot(&f.anchor_id, &derive_challenge_tag_bytes(init_tx).unwrap());
     let child0 = decode_bs58_fixed::<32>(&init_tx.t_id, "init.t_id").unwrap();
-    let root_mig_sig = sign_root_mig_auth(
-        &c_mig_sk,
-        &anchor_id,
-        &slot0,
-        &decode_bs58_fixed::<32>(init_tx.sender_ephemeral_pub.as_deref().unwrap(), "pub").unwrap(),
-    );
+    let gen_pub = decode_bs58_fixed::<32>(init_tx.sender_ephemeral_pub.as_deref().unwrap(), "pub").unwrap();
+    let root_mig_sig = sign_root_mig_auth(&f.c_mig_sk, &f.anchor_id, &slot0, &gen_pub);
     let (genesis_sk, _) = crypto::derive_ephemeral_key_pair(
         &creator_id.signing_key,
         &decode_bs58_fixed::<16>(&voucher.voucher_nonce, "voucher_nonce").unwrap(),
@@ -403,44 +460,37 @@ fn test_core021_rotation_authority_veto_30d_takeover_and_3rev_chain() {
         crypto::EphemeralKey::Standard(genesis_sk),
     )
     .unwrap();
-    let mut outputs = std::collections::BTreeMap::new();
-    outputs.insert(init_tx.t_id.clone(), init_proof);
-    let entries = build_voucher_lock_batch(
+    let outputs = [(init_tx.t_id.clone(), init_proof)].into_iter().collect();
+    let eh0 = build_voucher_lock_batch(
         &voucher,
         0,
         &outputs,
         Some(root_mig_sig),
         DEFAULT_LOCK_POW_BASE_BITS,
     )
-    .unwrap();
-    let eh0 = entries[0].entry_hash().unwrap();
+    .unwrap()[0]
+        .entry_hash()
+        .unwrap();
 
-    // QC signed by [sk2, sk3] from REV 1 (both retired in Rev 4!)
+    // Historical Rev-1 QC ([sk2, sk3]) remains verifiable under Rev-4 manifest.
     let qc_rev1 = QuorumCertificate {
         slot: slot0,
         child_lock: child0,
         receipts: vec![
-            sign_lock_receipt(&sk2, &anchor_id, retain_q, slot0, child0, eh0, [0xA1; 32]),
-            sign_lock_receipt(&sk3, &anchor_id, retain_q, slot0, child0, eh0, [0xA1; 32]),
+            sign_lock_receipt(&f.sk2, &f.anchor_id, f.retain_q, slot0, child0, eh0, [0xA1; 32]),
+            sign_lock_receipt(&f.sk3, &f.anchor_id, f.retain_q, slot0, child0, eh0, [0xA1; 32]),
         ],
     };
-    assert_eq!(
-        first_unconfirmed_hop_index(&voucher, &rev4, std::slice::from_ref(&qc_rev1)).unwrap(),
-        1,
-        "historical Rev 1 QC must remain verifiable under Rev 4 manifest"
-    );
+    assert_eq!(first_unconfirmed_hop_index(&voucher, &rev4, &[qc_rev1]).unwrap(), 1);
 
-    // Current checkout on Rev 4 committee [sk1, sk4, sk6] (init hop with Rev 4 trusted key sk4 & sk6)
+    // Current checkout on Rev-4 committee [sk1, sk4, sk6]
     let nonce_now = [0xBB; 32];
     let rcpts_rev4 = vec![
-        sign_lock_receipt(&sk1, &anchor_id, retain_q, slot0, child0, eh0, nonce_now),
-        sign_lock_receipt(&sk4, &anchor_id, retain_q, slot0, child0, eh0, nonce_now),
-        sign_lock_receipt(&sk6, &anchor_id, retain_q, slot0, child0, eh0, nonce_now),
+        sign_lock_receipt(&f.sk1, &f.anchor_id, f.retain_q, slot0, child0, eh0, nonce_now),
+        sign_lock_receipt(&f.sk4, &f.anchor_id, f.retain_q, slot0, child0, eh0, nonce_now),
+        sign_lock_receipt(&f.sk6, &f.anchor_id, f.retain_q, slot0, child0, eh0, nonce_now),
     ];
-    let trusted_merchant = vec![
-        sk4.verifying_key().to_bytes(),
-        sk6.verifying_key().to_bytes(),
-    ];
+    let trusted = vec![f.sk4.verifying_key().to_bytes(), f.sk6.verifying_key().to_bytes()];
     let outcome = evaluate_bundle_checkout(
         &voucher,
         &rev4,
@@ -449,12 +499,12 @@ fn test_core021_rotation_authority_veto_30d_takeover_and_3rev_chain() {
         &nonce_now,
         &rcpts_rev4,
         creator_id.user_id.as_str(),
-        &trusted_merchant,
+        &trusted,
         &[],
     );
     assert!(matches!(outcome, L2ProcessingOutcome::Confirmed { .. }));
 
-    // Monotonic update in AppService: Rev 1 -> Rev 4 succeeds; downgrade Rev 4 -> Rev 2 fails
+    // Monotonic update in AppService: Rev 1 -> Rev 4 succeeds; downgrade Rev 4 -> Rev 2 fails.
     let tmp = TempDir::new().unwrap();
     let mut app = AppService::new(tmp.path()).unwrap();
     app.create_profile(
@@ -468,51 +518,26 @@ fn test_core021_rotation_authority_veto_30d_takeover_and_3rev_chain() {
         true,
     )
     .unwrap();
-    app.update_l2_anchor_manifest(rev1, Some("pw")).unwrap();
+    app.update_l2_anchor_manifest(f.rev1, Some("pw")).unwrap();
     app.update_l2_anchor_manifest(rev4, Some("pw")).unwrap();
-    assert!(app.update_l2_anchor_manifest(rev2, Some("pw")).is_err());
-
-    let _ = (encode_quarter, quarter_of_timestamp_ms, veto);
+    let downgrade_res = app.update_l2_anchor_manifest(rev2, Some("pw"));
+    assert!(
+        matches!(
+            downgrade_res,
+            Err(VoucherCoreError::Validation(ValidationError::SecurityViolation(ref msg)))
+                if msg.contains("Cannot downgrade AnchorManifest")
+        ),
+        "Expected AnchorManifest downgrade rejection, got: {:?}",
+        downgrade_res
+    );
 }
 
-#[test]
-fn test_core021_tx_claim_partial_split_and_validator_guards() {
-    set_signature_bypass(false);
-
+fn setup_bob_app_with_anchored_voucher(
+    anchor_id: [u8; 32],
+    std_map: &HashMap<String, String>,
+) -> (TempDir, AppService, String) {
     let (std_def, _) = &*FREETALER_STANDARD;
-    let ft_toml =
-        test_utils::generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
-    let mut std_map = HashMap::new();
-    std_map.insert(std_def.immutable.identity.uuid.clone(), ft_toml.clone());
-
     let creator = &ACTORS.alice.identity;
-    let g1 = &ACTORS.guarantor1.identity;
-    let g2 = &ACTORS.guarantor2.identity;
-    let bob = &ACTORS.bob.identity;
-    let charlie = &ACTORS.charlie.identity;
-
-    let anchor_id = [0x55; 32];
-    let (v_init, init_ephem_sk) = build_anchored_voucher_with_two_guarantors(anchor_id, "");
-
-    assert!(v_init.is_guarantor_user_id(&g1.user_id));
-    assert!(v_init.is_guarantor_user_id(&g2.user_id));
-    assert!(!v_init.is_guarantor_user_id(&charlie.user_id));
-    assert!(!v_init.is_guarantor_user_id(&creator.user_id));
-
-    // Transfer full 100.00 voucher from Alice to Bob (low-level claim test)
-    let (v_at_bob, bob_secrets) = v_init
-        .create_transfer_transaction(
-            std_def,
-            &creator.user_id,
-            &creator.signing_key,
-            init_ephem_sk,
-            &bob.user_id,
-            "100.00",
-            Some(true),
-        )
-        .unwrap();
-
-    // Transfer separate identical voucher to `app_bob` (SLIP-0010 profile key)
     let tmp_bob = TempDir::new().unwrap();
     let mut app_bob = AppService::new(tmp_bob.path()).unwrap();
     app_bob
@@ -527,10 +552,8 @@ fn test_core021_tx_claim_partial_split_and_validator_guards() {
             true,
         )
         .unwrap();
-    let app_bob_uid = app_bob
-        .with_wallet(|w| w.get_user_id().to_string())
-        .unwrap();
-    let (v_init_app, init_app_sk) = build_anchored_voucher_with_two_guarantors(anchor_id, "");
+    let app_bob_uid = app_bob.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let (v_init_app, init_app_sk) = build_anchored_voucher_with_two_guarantors(anchor_id);
     let (v_for_app_bob, _) = v_init_app
         .create_transfer_transaction(
             std_def,
@@ -555,11 +578,66 @@ fn test_core021_tx_claim_partial_split_and_validator_guards() {
         )
         .unwrap();
     let bob_recv = app_bob
-        .receive_bundle(&bundle_to_bob, &std_map, None, Some("pw"), false)
+        .receive_bundle(&bundle_to_bob, std_map, None, Some("pw"), false)
         .unwrap();
-    let bob_local_id = bob_recv.involved_vouchers[0].clone();
+    (tmp_bob, app_bob, bob_recv.involved_vouchers[0].clone())
+}
 
-    // 1. Negative: direct create_claim_transaction / AppService claim to non-guarantor Charlie MUST fail
+fn assert_guarantor_claim_received(
+    guarantor: &UserIdentity,
+    bundle_bytes: &[u8],
+    std_defs: &HashMap<String, VoucherStandardDefinition>,
+    expected_amount: &str,
+) {
+    let mut wallet_g = test_utils::setup_in_memory_wallet(guarantor);
+    let res = wallet_g
+        .process_encrypted_transaction_bundle(guarantor, bundle_bytes, None, std_defs)
+        .expect("guarantor receives claim bundle");
+    let inst = &wallet_g.voucher_store.vouchers[&res.involved_vouchers[0]].voucher;
+    assert_eq!(inst.transactions.last().unwrap().t_type, "claim");
+    assert_eq!(inst.transactions.last().unwrap().amount, expected_amount);
+    assert_eq!(inst.spendable_balance(Some(&guarantor.user_id), None), Decimal::ZERO);
+}
+
+#[test]
+fn test_core021_tx_claim_partial_split_and_validator_guards() {
+    set_signature_bypass(false);
+
+    let (std_def, _) = &*FREETALER_STANDARD;
+    let ft_toml =
+        test_utils::generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+    let std_map: HashMap<String, String> =
+        [(std_def.immutable.identity.uuid.clone(), ft_toml.clone())].into_iter().collect();
+
+    let (creator, g1, g2, bob, charlie) = (
+        &ACTORS.alice.identity,
+        &ACTORS.guarantor1.identity,
+        &ACTORS.guarantor2.identity,
+        &ACTORS.bob.identity,
+        &ACTORS.charlie.identity,
+    );
+    let anchor_id = [0x55; 32];
+    let (v_init, init_ephem_sk) = build_anchored_voucher_with_two_guarantors(anchor_id);
+    assert!(v_init.is_guarantor_user_id(&g1.user_id));
+    assert!(v_init.is_guarantor_user_id(&g2.user_id));
+    assert!(!v_init.is_guarantor_user_id(&charlie.user_id));
+    assert!(!v_init.is_guarantor_user_id(&creator.user_id));
+
+    let (v_at_bob, bob_secrets) = v_init
+        .create_transfer_transaction(
+            std_def,
+            &creator.user_id,
+            &creator.signing_key,
+            init_ephem_sk,
+            &bob.user_id,
+            "100.00",
+            Some(true),
+        )
+        .unwrap();
+    let (_tmp_bob, mut app_bob, bob_local_id) =
+        setup_bob_app_with_anchored_voucher(anchor_id, &std_map);
+
+    // 1. Negative: direct create_claim_transaction / AppService claim to non-guarantor Charlie MUST fail.
     let bob_seed_arr = decode_bs58_fixed::<32>(&bob_secrets.recipient_seed, "seed").unwrap();
     let (bx, bp, bvk) = derive_stealth_secret_key(&bob.signing_key, &bob_seed_arr).unwrap();
     let bob_ephem = crypto::EphemeralKey::Stealth {
@@ -578,26 +656,27 @@ fn test_core021_tx_claim_partial_split_and_validator_guards() {
             "100.00",
             Some(true),
         ),
-        Err(VoucherCoreError::Validation(
-            ValidationError::InvalidClaimRecipient { .. }
-        ))
+        Err(VoucherCoreError::Validation(ValidationError::InvalidClaimRecipient { .. }))
     ));
+    let claim_non_guarantor = app_bob.create_guarantor_claim_bundle(
+        &bob_local_id,
+        &charlie.user_id,
+        "100.00",
+        &ft_toml,
+        Some(true),
+        None,
+        human_money_core::L2TransferMode::Offline,
+        Some("pw"),
+    );
     assert!(
-        app_bob
-            .create_guarantor_claim_bundle(
-                &bob_local_id,
-                &charlie.user_id,
-                "100.00",
-                &ft_toml,
-                Some(true),
-                None,
-                human_money_core::L2TransferMode::Offline,
-                Some("pw"),
-            )
-            .is_err()
+        matches!(
+            claim_non_guarantor,
+            Err(VoucherCoreError::Validation(ValidationError::InvalidClaimRecipient { .. }))
+        ),
+        "Expected InvalidClaimRecipient from create_guarantor_claim_bundle, got: {:?}",
+        claim_non_guarantor
     );
 
-    // Verify chain validator rejects a claim transaction targeting a non-guarantor
     let mut tmp_v = v_at_bob
         .create_claim_transaction(
             std_def,
@@ -613,12 +692,10 @@ fn test_core021_tx_claim_partial_split_and_validator_guards() {
     tmp_v.transactions.last_mut().unwrap().recipient_id = charlie.user_id.clone();
     assert!(matches!(
         human_money_core::services::voucher_validation::verify_transactions(&tmp_v, std_def),
-        Err(VoucherCoreError::Validation(
-            ValidationError::InvalidClaimRecipient { .. }
-        ))
+        Err(VoucherCoreError::Validation(ValidationError::InvalidClaimRecipient { .. }))
     ));
 
-    // 2. Partial split claims across TWO guarantors (60.00 -> G1, remaining 40.00 -> G2)
+    // 2. Partial split claims across TWO guarantors (60.00 -> G1, remaining 40.00 -> G2).
     let (claim1, _) = app_bob
         .create_guarantor_claim_bundle(
             &bob_local_id,
@@ -631,14 +708,12 @@ fn test_core021_tx_claim_partial_split_and_validator_guards() {
             Some("pw"),
         )
         .expect("partial claim to guarantor 1 must succeed");
-
-    let active_after_claim1 = app_bob
+    let bal1 = app_bob
         .with_wallet_and_identity(|w, id| w.get_total_balance_by_currency(Some(id)))
         .unwrap();
-    assert_eq!(active_after_claim1.len(), 1);
-    assert_eq!(active_after_claim1[0].total_amount, "40.00");
+    assert_eq!(bal1.len(), 1);
+    assert_eq!(bal1[0].total_amount, "40.00");
 
-    // Locate the new Active 40.00 change instance ID and claim the remaining 40.00 to G2!
     let change_id = app_bob
         .with_wallet(|w| {
             w.voucher_store
@@ -649,7 +724,6 @@ fn test_core021_tx_claim_partial_split_and_validator_guards() {
                 .unwrap()
         })
         .unwrap();
-
     let (claim2, _) = app_bob
         .create_guarantor_claim_bundle(
             &change_id,
@@ -662,66 +736,78 @@ fn test_core021_tx_claim_partial_split_and_validator_guards() {
             Some("pw"),
         )
         .expect("partial claim to guarantor 2 must succeed");
-
-    let active_after_claim2 = app_bob
-        .with_wallet_and_identity(|w, id| w.get_total_balance_by_currency(Some(id)))
-        .unwrap();
-    assert!(active_after_claim2.is_empty());
-
-    // G1 and G2 ingest their respective claimed vouchers cleanly via `Wallet::process_encrypted_transaction_bundle`
-    let registry = StandardRegistry::from_toml_map(&std_map).unwrap();
-    let mut std_defs = HashMap::new();
-    std_defs.insert(
-        std_def.immutable.identity.uuid.clone(),
-        registry
-            .get(&std_def.immutable.identity.uuid)
-            .unwrap()
-            .clone(),
-    );
-
-    let mut wallet_g1 = test_utils::setup_in_memory_wallet(g1);
-    let g1_res = wallet_g1
-        .process_encrypted_transaction_bundle(g1, &claim1.bundle_bytes, None, &std_defs)
-        .expect("guarantor 1 receives 60.00 claim bundle");
-    let g1_inst = &wallet_g1.voucher_store.vouchers[&g1_res.involved_vouchers[0]].voucher;
-    assert_eq!(g1_inst.transactions.last().unwrap().t_type, "claim");
-    assert_eq!(g1_inst.transactions.last().unwrap().amount, "60.00");
-    assert_eq!(
-        g1_inst.spendable_balance(Some(&g1.user_id), None),
-        Decimal::ZERO
-    );
-
-    let mut wallet_g2 = test_utils::setup_in_memory_wallet(g2);
-    let g2_res = wallet_g2
-        .process_encrypted_transaction_bundle(g2, &claim2.bundle_bytes, None, &std_defs)
-        .expect("guarantor 2 receives 40.00 claim bundle");
-    let g2_inst = &wallet_g2.voucher_store.vouchers[&g2_res.involved_vouchers[0]].voucher;
-    assert_eq!(g2_inst.transactions.last().unwrap().t_type, "claim");
-    assert_eq!(g2_inst.transactions.last().unwrap().amount, "40.00");
-    assert_eq!(
-        g2_inst.spendable_balance(Some(&g2.user_id), None),
-        Decimal::ZERO
-    );
-
-    // Ensure MINUTO_STANDARD also validates claim type cleanly
-    let (minuto_std, _) = &*MINUTO_STANDARD;
     assert!(
-        minuto_std
-            .immutable
-            .features
-            .allowed_t_types
-            .contains(&"claim".to_string())
+        app_bob
+            .with_wallet_and_identity(|w, id| w.get_total_balance_by_currency(Some(id)))
+            .unwrap()
+            .is_empty()
     );
+
+    let registry = StandardRegistry::from_toml_map(&std_map).unwrap();
+    let std_defs: HashMap<String, VoucherStandardDefinition> = [(
+        std_def.immutable.identity.uuid.clone(),
+        registry.get(&std_def.immutable.identity.uuid).unwrap().clone(),
+    )]
+    .into_iter()
+    .collect();
+    assert_guarantor_claim_received(g1, &claim1.bundle_bytes, &std_defs, "60.00");
+    assert_guarantor_claim_received(g2, &claim2.bundle_bytes, &std_defs, "40.00");
+    assert!(MINUTO_STANDARD.0.immutable.features.allowed_t_types.contains(&"claim".to_string()));
+}
+
+fn make_genesis_ticket(
+    sk: &SigningKey,
+    anchor_id: [u8; 32],
+    retain_until_quarter: u16,
+    issued_at: u64,
+) -> GenesisTicket {
+    let mut t = GenesisTicket {
+        anchor_id,
+        retain_until_quarter,
+        issued_at,
+        lock_pub: sk.verifying_key().to_bytes(),
+        sig: [0; 64],
+    };
+    t.sig = sk.sign(&t.digest()).to_bytes();
+    t
+}
+
+fn extract_checkout_target_child_and_hash(
+    app_merchant: &AppService,
+    bundle_bytes: &[u8],
+) -> ([u8; 32], [u8; 32]) {
+    let opened = app_merchant
+        .with_wallet_and_identity(|_, id| {
+            human_money_core::services::bundle_processor::open_and_verify_bundle(id, bundle_bytes)
+        })
+        .unwrap()
+        .unwrap();
+    let target_child = decode_bs58_fixed::<32>(
+        &opened.vouchers[0].transactions.last().unwrap().t_id,
+        "child",
+    )
+    .unwrap();
+    let all_entries: std::collections::BTreeMap<_, _> = opened.vouchers[0]
+        .transactions
+        .iter()
+        .map(|tx| (tx.t_id.clone(), opened.causal_outputs[&tx.t_id].clone()))
+        .collect();
+    let init_mig_sig = opened.vouchers[0]
+        .transactions
+        .first()
+        .and_then(|i| opened.root_mig_sig_for(&i.t_id));
+    let eh = build_voucher_lock_batch(&opened.vouchers[0], 0, &all_entries, init_mig_sig, 0)
+        .unwrap()
+        .last()
+        .unwrap()
+        .entry_hash()
+        .unwrap();
+    (target_child, eh)
 }
 
 #[test]
 fn checkout_upgrades_incomplete_purchase_manifest_and_completes_on_rev2() {
-    use human_money_core::models::layer2_api::L2ProcessingOutcome;
-    use human_money_core::services::bundle_processor;
-    use humoco_proto::{LockReceipt, LockReceiptKind};
-
-    let tmp_creator = tempdir().unwrap();
-    let tmp_merchant = tempdir().unwrap();
+    let (tmp_creator, tmp_merchant) = (tempdir().unwrap(), tempdir().unwrap());
     let (mut app_creator, _) =
         test_utils::setup_service_with_profile(tmp_creator.path(), &ACTORS.alice, "Creator", "pw");
     let (mut app_merchant, _) =
@@ -733,43 +819,19 @@ fn checkout_upgrades_incomplete_purchase_manifest_and_completes_on_rev2() {
         env!("CARGO_MANIFEST_DIR")
     ))
     .unwrap();
-    let mut standards = HashMap::new();
-    standards.insert(standard.immutable.identity.uuid.clone(), toml.clone());
+    let standards: HashMap<String, String> =
+        [(standard.immutable.identity.uuid.clone(), toml.clone())].into_iter().collect();
 
-    let sk1 = SigningKey::from_bytes(&[1u8; 32]);
-    let sk2 = SigningKey::from_bytes(&[2u8; 32]);
-    let sk3 = SigningKey::from_bytes(&[3u8; 32]);
-    let s1 = ServerEntry {
-        write_url: "https://s1.example/sync.php".into(),
-        read_url: "https://s1.example/d".into(),
-        admin_pub: sk1.verifying_key().to_bytes(),
-        lock_pub: sk1.verifying_key().to_bytes(),
-        nominated_by: NominatedBy::Creator,
-    };
-    let s2 = ServerEntry {
-        write_url: "https://s2.example/sync.php".into(),
-        read_url: "https://s2.example/d".into(),
-        admin_pub: sk2.verifying_key().to_bytes(),
-        lock_pub: sk2.verifying_key().to_bytes(),
-        nominated_by: NominatedBy::Guarantor(0),
-    };
-    let s3 = ServerEntry {
-        write_url: "https://s3.example/sync.php".into(),
-        read_url: "https://s3.example/d".into(),
-        admin_pub: sk3.verifying_key().to_bytes(),
-        lock_pub: sk3.verifying_key().to_bytes(),
-        nominated_by: NominatedBy::Creator,
-    };
-
+    let (sk1, s1) = make_server(1, NominatedBy::Creator);
+    let (sk2, s2) = make_server(2, NominatedBy::Guarantor(0));
+    let (sk3, s3) = make_server(3, NominatedBy::Creator);
     let anchor_nonce = [41u8; 32];
     let c_mig_sk = app_creator
         .with_wallet_and_identity(|_, id| derive_anchor_mig_signing_key(id, &anchor_nonce))
         .unwrap()
         .unwrap();
-    let g_mig_sk = SigningKey::from_bytes(&[42u8; 32]);
     let retain_q = encode_quarter(2035, 4).unwrap();
 
-    // Committee Rev 1 = [S1(Creator), S2(Guarantor)], threshold 2, standby S3(Creator)
     let rev1 = AnchorManifest {
         revision: 1,
         threshold: 2,
@@ -777,40 +839,20 @@ fn checkout_upgrades_incomplete_purchase_manifest_and_completes_on_rev2() {
         successors: vec![s3.clone()],
         authority: AnchorAuthority {
             creator_mig_pub: c_mig_sk.verifying_key().to_bytes(),
-            guarantor_mig_pubs: vec![g_mig_sk.verifying_key().to_bytes()],
+            guarantor_mig_pubs: vec![SigningKey::from_bytes(&[42u8; 32]).verifying_key().to_bytes()],
         },
         migration_chain: vec![],
         issued_at_ms: 1_760_000_000_000,
         retain_until_quarter: retain_q,
     };
     let anchor_id = rev1.rev1_anchor_id().unwrap();
-    let t1 = {
-        let mut t = humoco_proto::GenesisTicket {
-            anchor_id,
-            retain_until_quarter: retain_q,
-            issued_at: 1_760_000_000,
-            lock_pub: sk1.verifying_key().to_bytes(),
-            sig: [0; 64],
-        };
-        t.sig = sk1.sign(&t.digest()).to_bytes();
-        t
-    };
-    let t2 = {
-        let mut t = humoco_proto::GenesisTicket {
-            anchor_id,
-            retain_until_quarter: retain_q,
-            issued_at: 1_760_000_000,
-            lock_pub: sk2.verifying_key().to_bytes(),
-            sig: [0; 64],
-        };
-        t.sig = sk2.sign(&t.digest()).to_bytes();
-        t
-    };
-
     app_creator
         .register_l2_anchor_template_with_nonce(
             rev1.clone(),
-            vec![t1, t2],
+            vec![
+                make_genesis_ticket(&sk1, anchor_id, retain_q, 1_760_000_000),
+                make_genesis_ticket(&sk2, anchor_id, retain_q, 1_760_000_000),
+            ],
             Some(&anchor_nonce),
             Some("pw"),
         )
@@ -836,15 +878,10 @@ fn checkout_upgrades_incomplete_purchase_manifest_and_completes_on_rev2() {
         )
         .unwrap();
     let init = &v.transactions[0];
-    let root_slot = derive_slot(
-        &anchor_id,
-        &decode_bs58_fixed::<32>(&init.t_id, "init.t_id").unwrap(),
-    );
-    let gen_pub =
-        decode_bs58_fixed::<32>(init.sender_ephemeral_pub.as_deref().unwrap(), "gp").unwrap();
-    let rms = sign_root_mig_auth(&c_mig_sk, &anchor_id, &root_slot, &gen_pub);
+    let root_slot = derive_slot(&anchor_id, &decode_bs58_fixed::<32>(&init.t_id, "init.t_id").unwrap());
+    let gen_pub = decode_bs58_fixed::<32>(init.sender_ephemeral_pub.as_deref().unwrap(), "gp").unwrap();
     app_creator
-        .register_l2_root_mig_sig(&init.t_id, rms, Some("pw"))
+        .register_l2_root_mig_sig(&init.t_id, sign_root_mig_auth(&c_mig_sk, &anchor_id, &root_slot, &gen_pub), Some("pw"))
         .unwrap();
 
     let creator_local_id = app_creator
@@ -854,9 +891,7 @@ fn checkout_upgrades_incomplete_purchase_manifest_and_completes_on_rev2() {
     let created = app_creator
         .create_transfer_bundle_with_l2_intents(
             MultiTransferRequest {
-                recipient_id: app_merchant
-                    .with_wallet(|w| w.get_user_id().to_string())
-                    .unwrap(),
+                recipient_id: app_merchant.with_wallet(|w| w.get_user_id().to_string()).unwrap(),
                 sources: vec![SourceTransfer {
                     local_instance_id: creator_local_id,
                     amount_to_send: "50.00".into(),
@@ -874,93 +909,32 @@ fn checkout_upgrades_incomplete_purchase_manifest_and_completes_on_rev2() {
         )
         .unwrap();
 
-    // Rotate committee Rev 1 -> Rev 2 = [S3(Creator), S2(Guarantor)]
-    let prop =
-        build_holder_standby_proposal(anchor_id, &rev1, &[s1.lock_pub], 1_760_000_100).unwrap();
-    let rev2 = simulate_phase2_and_3(
-        &anchor_id,
-        &rev1,
-        &[&sk1, &sk2],
-        &[&sk3, &sk2],
-        prop,
-        1_760_260_000,
-    );
+    // Rotate committee Rev 1 -> Rev 2 = [S3(Creator), S2(Guarantor)].
+    let prop = build_holder_standby_proposal(anchor_id, &rev1, &[s1.lock_pub], 1_760_000_100).unwrap();
+    let rev2 = simulate_phase2_and_3(&anchor_id, &rev1, &[&sk1, &sk2], &[&sk3, &sk2], prop, 1_760_260_000);
 
-    // 1. Merchant starts checkout with stale Rev-1 bundle sidecar
+    // Merchant starts checkout on Rev 1, upgrades manifest to Rev 2, and completes with [S3, S2] receipts.
     let now_ms = current_unix_timestamp_ms();
     let (ctx1, reqs1) = app_merchant
-        .prepare_checkout_requests(
-            "purchase-upgrade",
-            &created.bundle_bytes,
-            0,
-            now_ms,
-            &HashMap::new(),
-            Some("pw"),
-        )
+        .prepare_checkout_requests("purchase-upgrade", &created.bundle_bytes, 0, now_ms, &HashMap::new(), Some("pw"))
         .unwrap();
     assert_eq!(ctx1.manifest.revision, 1);
     assert_eq!(reqs1[0].0.lock_pub, s1.lock_pub);
 
-    // 2. Merchant receives 409 EpochFrozen / Discovery -> updates manifest monotonically to Rev 2
-    app_merchant
-        .update_l2_anchor_manifest(rev2.clone(), Some("pw"))
-        .unwrap();
-
-    // 3. Re-calling prepare_checkout_requests produces Rev 2 committee requests ([S3, S2])
+    app_merchant.update_l2_anchor_manifest(rev2, Some("pw")).unwrap();
     let (ctx2, reqs2) = app_merchant
-        .prepare_checkout_requests(
-            "purchase-upgrade",
-            &created.bundle_bytes,
-            0,
-            now_ms + 1,
-            &HashMap::new(),
-            Some("pw"),
-        )
+        .prepare_checkout_requests("purchase-upgrade", &created.bundle_bytes, 0, now_ms + 1, &HashMap::new(), Some("pw"))
         .unwrap();
     assert_eq!(ctx2.manifest.revision, 2);
-    assert_eq!(reqs2[0].0.lock_pub, s3.lock_pub);
-    assert_eq!(reqs2[1].0.lock_pub, s2.lock_pub);
+    assert_eq!((reqs2[0].0.lock_pub, reqs2[1].0.lock_pub), (s3.lock_pub, s2.lock_pub));
 
-    // 4. Complete checkout with signed receipts from S3 and S2 (where merchant pins S3 + S2)!
-    let opened = app_merchant
-        .with_wallet_and_identity(|_, id| {
-            bundle_processor::open_and_verify_bundle(id, &created.bundle_bytes)
-        })
-        .unwrap()
-        .unwrap();
-    let target_last = opened.vouchers[0].transactions.last().unwrap();
-    let target_child = decode_bs58_fixed::<32>(&target_last.t_id, "child").unwrap();
-    let mut all_entries = std::collections::BTreeMap::new();
-    for tx in &opened.vouchers[0].transactions {
-        all_entries.insert(tx.t_id.clone(), opened.causal_outputs[&tx.t_id].clone());
-    }
-    let init_mig_sig = opened.vouchers[0]
-        .transactions
-        .first()
-        .and_then(|init| opened.root_mig_sig_for(&init.t_id));
-    let batch =
-        build_voucher_lock_batch(&opened.vouchers[0], 0, &all_entries, init_mig_sig, 0).unwrap();
-    let eh = batch.last().unwrap().entry_hash().unwrap();
+    let (target_child, eh) =
+        extract_checkout_target_child_and_hash(&app_merchant, &created.bundle_bytes);
 
-    let sign_rcpt = |sk: &SigningKey| {
-        let lp = sk.verifying_key().to_bytes();
-        let mut r = LockReceipt {
-            kind: LockReceiptKind::FirstWrite,
-            lock_pub: lp,
-            bucket: humoco_proto::derive_bucket(&anchor_id, &lp),
-            slot: ctx2.target_slot,
-            child_lock: target_child,
-            entry_hash: eh,
-            retain_until_quarter: retain_q,
-            write_seq: 1,
-            bucket_head: [0x99; 32],
-            recipient_nonce: ctx2.recipient_nonce,
-            sig: [0; 64],
-        };
-        r.sig = sk.sign(&r.digest()).to_bytes();
-        r
-    };
-    let receipts = vec![sign_rcpt(&sk3), sign_rcpt(&sk2)];
+    let receipts = vec![
+        sign_lock_receipt(&sk3, &anchor_id, retain_q, ctx2.target_slot, target_child, eh, ctx2.recipient_nonce),
+        sign_lock_receipt(&sk2, &anchor_id, retain_q, ctx2.target_slot, target_child, eh, ctx2.recipient_nonce),
+    ];
     let completion = app_merchant
         .complete_checkout_purchase(
             "purchase-upgrade",
@@ -973,16 +947,13 @@ fn checkout_upgrades_incomplete_purchase_manifest_and_completes_on_rev2() {
             Some("pw"),
         )
         .unwrap();
-    assert!(matches!(
-        completion.verdict.outcome,
-        L2ProcessingOutcome::Confirmed { .. }
-    ));
+    assert!(matches!(completion.verdict.outcome, L2ProcessingOutcome::Confirmed { .. }));
     assert!(completion.verdict.can_release_goods_automatically);
 }
 
 #[test]
 fn require_access_mode_supports_timeout_zero_pin_and_master_override() {
-    use human_money_core::{AccessMode, MnemonicLanguage, SecondaryScope};
+    use human_money_core::{AccessMode, SecondaryScope};
 
     let tmp = tempdir().unwrap();
     let mut svc = AppService::new(tmp.path()).unwrap();
@@ -1015,9 +986,15 @@ fn require_access_mode_supports_timeout_zero_pin_and_master_override() {
             .is_ok()
     );
     // DailyPay PIN does NOT satisfy Full -> InsufficientAccessMode
+    let res_pin_full = svc.require_access_mode(AccessMode::Full, Some("123456"));
     assert!(
-        svc.require_access_mode(AccessMode::Full, Some("123456"))
-            .is_err()
+        matches!(
+            res_pin_full,
+            Err(VoucherCoreError::App(AppError::InsufficientAccessMode { ref required, ref current }))
+                if required == "full" && current == "dailyPay"
+        ),
+        "Expected InsufficientAccessMode(full vs dailyPay), got: {:?}",
+        res_pin_full
     );
     // Master password satisfies Full even from DailyPay session with timeout = 0
     assert!(
@@ -1025,14 +1002,22 @@ fn require_access_mode_supports_timeout_zero_pin_and_master_override() {
             .is_ok()
     );
     // Wrong master password cannot step up to Full
+    let res_wrong_full = svc.require_access_mode(AccessMode::Full, Some("wrong-pin"));
     assert!(
-        svc.require_access_mode(AccessMode::Full, Some("wrong-pin"))
-            .is_err()
+        matches!(
+            res_wrong_full,
+            Err(VoucherCoreError::App(AppError::InsufficientAccessMode { ref required, ref current }))
+                if required == "full" && current == "dailyPay"
+        ),
+        "Expected InsufficientAccessMode(full vs dailyPay) for wrong secret, got: {:?}",
+        res_wrong_full
     );
     // Wrong PIN still fails storage authentication when no session cache exists (timeout = 0)
+    let res_save_wrong = svc.save_encrypted_data("test_k", b"val", Some("wrong-pin"));
     assert!(
-        svc.save_encrypted_data("test_k", b"val", Some("wrong-pin"))
-            .is_err()
+        matches!(res_save_wrong, Err(VoucherCoreError::Storage(StorageError::AuthenticationFailed))),
+        "Expected AuthenticationFailed, got: {:?}",
+        res_save_wrong
     );
 }
 
@@ -1087,7 +1072,7 @@ fn make_real_double_spend_proof(
     let _ = offender_identity;
 
     // Issue identical voucher on off_a, clone state by transferring from Alice into off_a and off_b
-    let (alice_v, alice_sk) = build_anchored_voucher_with_two_guarantors([0x11; 32], "");
+    let (alice_v, alice_sk) = build_anchored_voucher_with_two_guarantors([0x11; 32]);
     let mut w_alice = test_utils::setup_in_memory_wallet(&ACTORS.alice.identity);
     let (v_for_off, _) = alice_v
         .create_transfer_transaction(
@@ -1237,8 +1222,12 @@ fn detached_signature_requires_full_access_and_rejects_known_offender_creator() 
         )
         .unwrap_err();
     assert!(
-        err_daily.to_string().to_lowercase().contains("full"),
-        "expected Full access mode error, got: {err_daily}"
+        matches!(
+            err_daily,
+            VoucherCoreError::App(AppError::InsufficientAccessMode { ref required, ref current })
+                if required == "full" && current == "dailyPay"
+        ),
+        "expected Full access mode error, got: {err_daily:?}"
     );
 
     // 2. Full access succeeds while creator is clean
