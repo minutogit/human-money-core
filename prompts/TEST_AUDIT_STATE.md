@@ -1,13 +1,11 @@
 # Test Audit State
 
 - **Repository:** `/home/basti/Coding/humoco/human-money-core`
-- **Updated at HEAD:** `568074c`
+- **Updated at HEAD:** `cf9b6e2`
 - **Total Test Files:** 173 | **Total Test Functions:** 1125
 
 | Test File | Prio | Tests | Scan (C/H/M) | Status | Verified SHA | Proof / Notes |
 |---|---|---:|---|---|---|---|
-| `tests/core_logic/wot_conformance.rs` | P1 | 2 | 0/1/3 | ⚪ Pending | — | — |
-| `tests/e2e_a9_sync_locks.rs` | P1 | 9 | 0/1/6 | ⚪ Pending | — | — |
 | `src/app_service/backup_ops.rs` | P1 | 9 | 0/0/0 | 🟢 Verified | `8dcd098` | Batch 2: replaced 6 bare is_err (incl. proptest) with exact StorageError matches, 0/0/0 scan, 5/8 viable caught (open_with_key) |
 | `src/app_service/checkout.rs` | P1 | 6 | 0/0/0 | 🟢 Verified | `10ba2dd` | Batch 14: exact SecurityViolation, VoucherNotActive(Quarantined) & StorageError(InvalidDataBlockName/NotFound) checks, extracted shared fork helper, 0/0/0 scan, mutants: 2/6 caught (4 unviable) in app_service::checkout::replay_checkout_purchase |
 | `src/app_service/conflicts.rs` | P1 | 3 | 0/0/0 | ⚪ Pending | — | — |
@@ -45,8 +43,10 @@
 | `tests/core_logic/security/state_and_collaboration.rs` | P1 | 3 | 0/0/0 | ⚪ Pending | — | — |
 | `tests/core_logic/security/trap_verification.rs` | P1 | 6 | 0/0/0 | 🟢 Verified | `beee591` | Batch 12: eliminated set_signature_bypass via resign_transaction_ext so ds_tag mismatch hits chain check cleanly, exact Crypto assertions + baselines, 0/0/0 scan, 3/3 caught (compute_tau / verify_sst_witness / generate_sst_trap) |
 | `tests/core_logic/security/vulnerabilities.rs` | P1 | 10 | 0/0/0 | 🟢 Verified | `77d2e21` | Batch 3: RAII SignatureBypassGuard, fixed split/remainder/tamper gates + baseline, deterministic fuzzing RNG, 0/0/0 scan, 2/2 caught (verify_voucher_hash) |
+| `tests/core_logic/wot_conformance.rs` | P1 | 2 | 0/0/2 | 🟢 Verified | `cf9b6e2` | Batch 17: decomposed 200L phase-1 mega-test into 4 helpers + seed len assert, replaced bare is_err in delegation vectors; 0/0/2 scan (2 external ../wot-spec #[ignore] kept), compile-checked only (not mutant-tested without WOT_SPEC_DIR) |
+| `tests/e2e_a9_sync_locks.rs` | P1 | 9 | 0/0/0 | 🟢 Verified | `cf9b6e2` | Batch 17: exact SecurityViolation assertions, blocking EquivocatingServer shutdown (no sleep/discards), HUMOCO_SYNC_SERVER_BIN override & helpers eliminating 3 mega-tests, 0/0/0 scan, mutants: 1/2 caught (1 unviable) in l2_gateway::detect_equivocation |
 | `tests/e2e_g3_rotation_and_swap.rs` | P1 | 7 | 0/0/0 | 🟢 Verified | `699e701` | Batch 11: replaced fixed sleeps in g3_02/g3_05 with bounded server readiness polling & added HUMOCO_SYNC_SERVER_BIN relocatable binary lookup, exact LÜCKE-03/nomination/inactivity/LockEntry assertions, extracted G3 helpers (<150L), 0/0/0 scan, 4/5 caught (is_server_trusted_for_checkout) |
-| `tests/l2_wallet_safety_tests.rs` | P1 | 4 | 0/0/0 | ⚪ Pending | — | — |
+| `tests/l2_wallet_safety_tests.rs` | P1 | 4 | 0/0/0 | 🟢 Verified | `cf9b6e2` | Batch 17: exact Confirmed QC fields, AlreadySpent successor_t_id match & Bob Active voucher count check, 0/0/0 scan, mutants: 2/2 caught in l2_gateway::is_l2_success_http_status |
 | `tests/mutation_hardening_l2_and_reconciliation.rs` | P1 | 8 | 0/0/0 | 🟢 Verified | `a9a5e92` | Batch 13: replaced bare is_err with exact SecurityViolation checks + ConflictSeen positive control, dropped dead b1 setup, trimmed 2 mega-tests (<140L), 0/0/0 scan, 5/6 caught (cleanup_terminal_intents) |
 | `tests/mutation_hardening_storage_and_backups.rs` | P1 | 5 | 0/0/0 | 🟢 Verified | `3ff1fb4` | Batch 6: replaced 11 bare is_err with StateConflict checks, replaced silent if-let-Err in Case 2d/3c with exact MissingLocalSeal checks, helper extracted (<160L, no discarded_return), 0/0/0 scan, 21/22 caught (WalletTransaction::validate) |
 | `tests/mutation_hardening_traps_and_conflicts.rs` | P1 | 15 | 0/0/0 | 🟢 Verified | `568074c` | Batch 16: exact ProofImport/Crypto/KeyOrId checks + unverifiable_warnings assertion, 0/0/0 scan, mutants: 2/2 caught in trap_manager::verify_input_owner |
@@ -80,7 +80,7 @@
 | `tests/security_audit_wave4_crypto.rs` | P1 | 2 | 0/0/0 | 🟢 Verified | `f567125` | Batch 15: exact Crypto(\"Password cannot be empty\") and NotAnIntendedRecipient assertions (no bare is_err/string check), 0/0/0 scan, mutants: 4/5 caught in models::secure_container |
 | `tests/security_audit_wave4_integrity.rs` | P1 | 3 | 0/0/0 | 🟢 Verified | `f567125` | Batch 15: exact BusinessRuleViolated & InvalidTimeOrder field checks, strict forensics conjunction (NotFound + exact incomplete vec) + extracted helper & positive control, 0/0/0 scan, mutants: 4/5 caught in voucher_validation::chain |
 | `tests/security_audit_wave4_privacy.rs` | P1 | 1 | 0/0/0 | 🟢 Verified | `f567125` | Batch 15: removed set_signature_bypass(true) via signed create_custom_standard + exact sanitized notes assertion, 0/0/0 scan, mutants: 8/8 caught in wallet::transactions |
-| `tests/security_audit_wave4_storage.rs` | P1 | 4 | 0/0/0 | ⚪ Pending | — | — |
+| `tests/security_audit_wave4_storage.rs` | P1 | 4 | 0/0/0 | 🟢 Verified | `cf9b6e2` | Batch 17: exact StorageError::IntegrityViolation messages (removed legacy Ok(()) fallback in STO-602) & strict StorageError::EmptyPassword assertions, 0/0/0 scan, mutants: 5/5 caught in file_archive::sync_manifest |
 | `tests/security_audit_wave4_traps.rs` | P1 | 3 | 0/0/0 | 🟢 Verified | `10ba2dd` | Batch 14: strict MissingLayer2Signature, TrustStatus::Clean, init-fingerprint baseline + conjunction & exact bucket cap equality, 0/0/0 scan, mutants: 6/6 caught in conflict_manager::import_foreign_fingerprints* |
 | `tests/security_audit_wave4_wildcard.rs` | P1 | 7 | 0/0/0 | 🟢 Verified | `10ba2dd` | Batch 14: strict InvalidTimeOrder, VoucherNotActive(Endorsed), StorageError(Io/NotFound) & IntegrityReport::Valid asserts + explicit signature error check, 0/0/0 scan, mutants: 1/6 caught in transactions::ingress::classify_detached_signature_status |
 | `tests/security_audit_wildcard.rs` | P1 | 24 | 0/0/0 | 🟢 Verified | `77d2e21` | Batch 3: rewrote W38/W41/W42 placebos, fixed W01/W37/R2-08 wrong-gate payloads & W39 branch, 0/0/0 scan, 9/12 viable caught (ingress 4/6, folder 2/2, balance 3/4 viable) |
