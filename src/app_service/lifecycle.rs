@@ -1319,6 +1319,31 @@ mod tests {
     use std::fs::OpenOptions;
     use tempfile::tempdir;
 
+    fn backdate_session(app: &mut AppService, by: Duration) {
+        match &mut app.state {
+            AppState::Unlocked {
+                session_cache: Some(cache),
+                ..
+            } => {
+                cache.last_activity = cache
+                    .last_activity
+                    .checked_sub(by)
+                    .expect("monotonic clock uptime sufficient to backdate session");
+            }
+            _ => panic!("expected active unlocked session cache"),
+        }
+    }
+
+    fn current_session_activity(app: &AppService) -> Instant {
+        match &app.state {
+            AppState::Unlocked {
+                session_cache: Some(cache),
+                ..
+            } => cache.last_activity,
+            _ => panic!("expected active unlocked session cache"),
+        }
+    }
+
     #[test]
     fn test_k2_and_h2_delete_profile_locks_and_resets_active_session() {
         let dir = tempdir().unwrap();
@@ -1355,5 +1380,61 @@ mod tests {
         assert!(app.list_profiles().unwrap().is_empty());
         assert!(!app.is_wallet_unlocked());
         assert!(!app.is_active_profile(&profile.folder_name));
+    }
+
+    #[test]
+    fn test_refresh_session_activity_advances_sliding_window() {
+        let dir = tempdir().unwrap();
+        let (mut app, _) =
+            setup_service_with_profile(dir.path(), &ACTORS.alice, "RefreshWin", "pw123");
+        app.unlock_session("pw123", 3).unwrap();
+
+        backdate_session(&mut app, Duration::from_secs(2));
+        let backdated_1 = current_session_activity(&app);
+        assert!(app.is_session_active());
+        app.refresh_session_activity()
+            .expect("refresh within 3s window must succeed");
+        assert!(current_session_activity(&app) > backdated_1);
+        assert!(app.is_session_active());
+
+        // Another 2s elapsed (4s total > 3s) still succeeds because window slid forward
+        backdate_session(&mut app, Duration::from_secs(2));
+        assert!(app.is_session_active());
+        assert!(matches!(
+            app.load_encrypted_data("missing_key", None),
+            Err(Error::Storage(crate::storage::StorageError::NotFound))
+        ));
+
+        // Past 3s window: refresh fails with SessionExpired and clears cache
+        backdate_session(&mut app, Duration::from_secs(4));
+        assert!(!app.is_session_active());
+        assert!(matches!(
+            app.refresh_session_activity(),
+            Err(Error::SessionExpired(ref msg)) if msg == "Session expired."
+        ));
+        assert!(matches!(
+            app.load_encrypted_data("missing_key", None),
+            Err(Error::SessionNotActive(_))
+        ));
+    }
+
+    #[test]
+    fn test_session_action_advances_sliding_window() {
+        let dir = tempdir().unwrap();
+        let (mut app, _) =
+            setup_service_with_profile(dir.path(), &ACTORS.alice, "ActionWin", "pw123");
+        app.unlock_session("pw123", 3).unwrap();
+
+        backdate_session(&mut app, Duration::from_secs(2));
+        let backdated_1 = current_session_activity(&app);
+        app.save_encrypted_data("k", b"v", None)
+            .expect("save within 3s window must succeed");
+        assert!(current_session_activity(&app) > backdated_1);
+        assert!(app.is_session_active());
+
+        // Advancing another 2s (4s total) stays valid thanks to save sliding the window
+        backdate_session(&mut app, Duration::from_secs(2));
+        assert!(app.is_session_active());
+        assert_eq!(app.load_encrypted_data("k", None).unwrap(), b"v");
     }
 }

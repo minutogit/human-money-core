@@ -1207,16 +1207,11 @@ impl AppService {
 mod tests {
     use super::*;
     use crate::MnemonicLanguage;
-    use std::path::PathBuf;
 
-    fn setup_test_app(dir_name: &str) -> (AppService, PathBuf) {
-        let temp_dir = std::env::temp_dir().join(dir_name);
-        if temp_dir.exists() {
-            let _ = fs::remove_dir_all(&temp_dir);
-        }
-        let _ = fs::create_dir_all(&temp_dir);
+    fn setup_test_app() -> (AppService, tempfile::TempDir) {
+        let temp_dir = tempfile::tempdir().unwrap();
 
-        let mut app = AppService::new(&temp_dir).unwrap();
+        let mut app = AppService::new(temp_dir.path()).unwrap();
         let mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
         app.create_profile(
             "Test Profile",
@@ -1232,6 +1227,12 @@ mod tests {
         app.unlock_session("password123", 3600).unwrap();
 
         (app, temp_dir)
+    }
+
+    fn signed_sample_toml() -> String {
+        let base: VoucherStandardDefinition = toml::from_str(SAMPLE_TOML).unwrap();
+        let (signed, _) = crate::test_utils::create_custom_standard(&base, |_| {});
+        toml::to_string(&signed).unwrap()
     }
 
     const SAMPLE_TOML: &str = r#"
@@ -1268,14 +1269,12 @@ signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevgg
 
     #[test]
     fn test_export_inspect_import_standard_cleartext() {
-        #[cfg(feature = "test-utils")]
-        crate::set_signature_bypass(true);
-
-        let (app, temp_dir) = setup_test_app("test_standard_cleartext");
-        let target_standards_dir = temp_dir.join("voucher_standards");
+        let signed_toml = signed_sample_toml();
+        let (app, temp_dir) = setup_test_app();
+        let target_standards_dir = temp_dir.path().join("voucher_standards");
 
         let container_bytes = app
-            .export_voucher_standard(SAMPLE_TOML, ContainerConfig::Cleartext, None)
+            .export_voucher_standard(&signed_toml, ContainerConfig::Cleartext, None)
             .expect("Export cleartext standard failed");
         assert!(!container_bytes.is_empty());
 
@@ -1296,23 +1295,18 @@ signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevgg
         assert!(saved_file.exists());
         let content = fs::read_to_string(&saved_file).unwrap();
         assert!(content.contains("test-standard-uuid-12345"));
-
-        #[cfg(feature = "test-utils")]
-        crate::set_signature_bypass(false);
     }
 
     #[test]
     fn test_export_inspect_import_standard_password() {
-        #[cfg(feature = "test-utils")]
-        crate::set_signature_bypass(true);
-
-        let (app, temp_dir) = setup_test_app("test_standard_password");
-        let target_standards_dir = temp_dir.join("voucher_standards");
+        let signed_toml = signed_sample_toml();
+        let (app, temp_dir) = setup_test_app();
+        let target_standards_dir = temp_dir.path().join("voucher_standards");
 
         let password = "SecretStandardPassword123";
         let container_bytes = app
             .export_voucher_standard(
-                SAMPLE_TOML,
+                &signed_toml,
                 ContainerConfig::Password(password.to_string()),
                 None,
             )
@@ -1320,7 +1314,12 @@ signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevgg
 
         let wrong_inspect =
             app.inspect_voucher_standard_container(&container_bytes, Some("WrongPassword"));
-        assert!(wrong_inspect.is_err());
+        assert!(matches!(
+            wrong_inspect,
+            Err(Error::SymmetricEncryption(
+                crate::services::crypto::SymmetricEncryptionError::DecryptionFailed
+            ))
+        ));
 
         let def = app
             .inspect_voucher_standard_container(&container_bytes, Some(password))
@@ -1341,50 +1340,39 @@ signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevgg
             .join("test-standard-uuid-12345")
             .join("standard.toml");
         assert!(saved_file.exists());
-
-        #[cfg(feature = "test-utils")]
-        crate::set_signature_bypass(false);
     }
 
     #[test]
     fn test_inspect_invalid_payload_type() {
-        #[cfg(feature = "test-utils")]
-        crate::set_signature_bypass(true);
-
-        let (app, _) = setup_test_app("test_standard_invalid_payload");
+        let signed_toml = signed_sample_toml();
+        let (app, _temp_dir) = setup_test_app();
         let identity = app.get_identity().unwrap();
 
         let container = SecureContainer::seal(
             identity,
             &ContainerConfig::Cleartext,
-            SAMPLE_TOML.as_bytes(),
+            signed_toml.as_bytes(),
             PayloadType::VoucherForSigning,
         )
         .unwrap();
         let bytes = serde_json::to_vec(&container).unwrap();
 
-        let result = app.inspect_voucher_standard_container(&bytes, None);
-        assert!(result.is_err());
-        let err_str = result.unwrap_err().to_string();
-        assert!(
-            err_str.contains("Invalid payload type"),
-            "Expected error containing 'Invalid payload type', got: {}",
-            err_str
-        );
-
-        #[cfg(feature = "test-utils")]
-        crate::set_signature_bypass(false);
+        let inspect_err = app.inspect_voucher_standard_container(&bytes, None);
+        assert!(matches!(
+            inspect_err,
+            Err(Error::App(
+                crate::error::AppError::InvalidPayloadTypeVoucherStandardDefinition
+            ))
+        ));
     }
 
     #[test]
     fn test_inspect_import_raw_toml() {
-        #[cfg(feature = "test-utils")]
-        crate::set_signature_bypass(true);
+        let signed_toml = signed_sample_toml();
+        let (app, temp_dir) = setup_test_app();
+        let target_standards_dir = temp_dir.path().join("voucher_standards");
 
-        let (app, temp_dir) = setup_test_app("test_standard_raw_toml");
-        let target_standards_dir = temp_dir.join("voucher_standards");
-
-        let raw_toml_bytes = SAMPLE_TOML.as_bytes();
+        let raw_toml_bytes = signed_toml.as_bytes();
 
         let def = app
             .inspect_voucher_standard_container(raw_toml_bytes, None)
@@ -1400,47 +1388,37 @@ signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevgg
             .join("test-standard-uuid-12345")
             .join("standard.toml");
         assert!(saved_file.exists());
-
-        #[cfg(feature = "test-utils")]
-        crate::set_signature_bypass(false);
     }
 
     #[test]
     fn test_delete_standard_success_when_no_vouchers() {
-        #[cfg(feature = "test-utils")]
-        crate::set_signature_bypass(true);
-
-        let (app, temp_dir) = setup_test_app("test_delete_standard_success");
-        let target_standards_dir = temp_dir.join("voucher_standards");
+        let signed_toml = signed_sample_toml();
+        let (app, temp_dir) = setup_test_app();
+        let target_standards_dir = temp_dir.path().join("voucher_standards");
 
         let uuid = app
-            .import_voucher_standard(SAMPLE_TOML.as_bytes(), None, None, &target_standards_dir)
+            .import_voucher_standard(signed_toml.as_bytes(), None, None, &target_standards_dir)
             .expect("Import standard failed");
         let standard_folder = target_standards_dir.join(&uuid);
         assert!(standard_folder.exists());
 
-        let result = app.delete_voucher_standard(&uuid, None, &target_standards_dir);
-        assert!(result.is_ok());
+        app.delete_voucher_standard(&uuid, None, &target_standards_dir)
+            .expect("Delete unused standard must succeed");
         assert!(!standard_folder.exists());
-
-        #[cfg(feature = "test-utils")]
-        crate::set_signature_bypass(false);
     }
 
     #[test]
     fn test_delete_standard_fails_when_vouchers_exist() {
-        #[cfg(feature = "test-utils")]
-        crate::set_signature_bypass(true);
-
-        let (mut app, temp_dir) = setup_test_app("test_delete_standard_vouchers_exist");
-        let target_standards_dir = temp_dir.join("voucher_standards");
+        let signed_toml = signed_sample_toml();
+        let (mut app, temp_dir) = setup_test_app();
+        let target_standards_dir = temp_dir.path().join("voucher_standards");
 
         let uuid = app
-            .import_voucher_standard(SAMPLE_TOML.as_bytes(), None, None, &target_standards_dir)
+            .import_voucher_standard(signed_toml.as_bytes(), None, None, &target_standards_dir)
             .expect("Import standard failed");
         assert!(target_standards_dir.join(&uuid).exists());
 
-        let (def, def_hash) = VoucherStandardDefinition::from_toml(SAMPLE_TOML).unwrap();
+        let (def, def_hash) = VoucherStandardDefinition::from_toml(&signed_toml).unwrap();
         let identity = app.get_identity().unwrap();
         let creator_profile = crate::models::profile::PublicProfile {
             id: Some(identity.user_id.clone()),
@@ -1464,34 +1442,26 @@ signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevgg
             );
         }
 
-        let result = app.delete_voucher_standard(&uuid, None, &target_standards_dir);
-        assert!(result.is_err());
-        let err_str = result.unwrap_err().to_string();
-        assert!(
-            err_str.contains("still in use"),
-            "Expected error containing 'still in use', got: {}",
-            err_str
-        );
+        let delete_err = app.delete_voucher_standard(&uuid, None, &target_standards_dir);
+        assert!(matches!(
+            delete_err,
+            Err(Error::App(crate::error::AppError::StandardInUse { count: 1 }))
+        ));
 
         assert!(target_standards_dir.join(&uuid).exists());
-
-        #[cfg(feature = "test-utils")]
-        crate::set_signature_bypass(false);
     }
 
     #[test]
     fn test_delete_standard_fails_when_folder_name_differs_from_uuid() {
-        #[cfg(feature = "test-utils")]
-        crate::set_signature_bypass(true);
-
-        let (mut app, temp_dir) = setup_test_app("test_delete_standard_folder_mismatch");
-        let target_standards_dir = temp_dir.join("voucher_standards");
+        let signed_toml = signed_sample_toml();
+        let (mut app, temp_dir) = setup_test_app();
+        let target_standards_dir = temp_dir.path().join("voucher_standards");
 
         let custom_folder = target_standards_dir.join("minuto_v1");
         fs::create_dir_all(&custom_folder).unwrap();
-        fs::write(custom_folder.join("standard.toml"), SAMPLE_TOML).unwrap();
+        fs::write(custom_folder.join("standard.toml"), &signed_toml).unwrap();
 
-        let (def, def_hash) = VoucherStandardDefinition::from_toml(SAMPLE_TOML).unwrap();
+        let (def, def_hash) = VoucherStandardDefinition::from_toml(&signed_toml).unwrap();
         let identity = app.get_identity().unwrap();
         let creator_profile = crate::models::profile::PublicProfile {
             id: Some(identity.user_id.clone()),
@@ -1515,60 +1485,47 @@ signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevgg
             );
         }
 
-        let result = app.delete_voucher_standard("minuto_v1", None, &target_standards_dir);
-        assert!(result.is_err());
-        let err_str = result.unwrap_err().to_string();
-        assert!(
-            err_str.contains("still in use"),
-            "Expected error containing 'still in use', got: {}",
-            err_str
-        );
+        let delete_err = app.delete_voucher_standard("minuto_v1", None, &target_standards_dir);
+        assert!(matches!(
+            delete_err,
+            Err(Error::App(crate::error::AppError::StandardInUse { count: 1 }))
+        ));
 
         assert!(custom_folder.exists());
-
-        #[cfg(feature = "test-utils")]
-        crate::set_signature_bypass(false);
     }
 
     #[test]
     fn test_delete_standard_fails_when_wallet_locked() {
-        #[cfg(feature = "test-utils")]
-        crate::set_signature_bypass(true);
-
-        let (mut app, temp_dir) = setup_test_app("test_delete_standard_locked");
-        let target_standards_dir = temp_dir.join("voucher_standards");
+        let signed_toml = signed_sample_toml();
+        let (mut app, temp_dir) = setup_test_app();
+        let target_standards_dir = temp_dir.path().join("voucher_standards");
 
         let uuid = app
-            .import_voucher_standard(SAMPLE_TOML.as_bytes(), None, None, &target_standards_dir)
+            .import_voucher_standard(signed_toml.as_bytes(), None, None, &target_standards_dir)
             .expect("Import standard failed");
 
         app.logout();
 
-        let result = app.delete_voucher_standard(&uuid, None, &target_standards_dir);
-        assert!(matches!(result, Err(Error::WalletLocked)));
-
-        #[cfg(feature = "test-utils")]
-        crate::set_signature_bypass(false);
+        let lock_err = app.delete_voucher_standard(&uuid, None, &target_standards_dir);
+        assert!(matches!(lock_err, Err(Error::WalletLocked)));
     }
 
     #[test]
     fn test_delete_standard_rejects_path_traversal() {
-        let (app, temp_dir) = setup_test_app("test_delete_standard_traversal");
-        let target_standards_dir = temp_dir.join("voucher_standards");
+        let (app, temp_dir) = setup_test_app();
+        let target_standards_dir = temp_dir.path().join("voucher_standards");
 
-        let result = app.delete_voucher_standard("../other_dir", None, &target_standards_dir);
-        let err_str = result.unwrap_err().to_string();
-        assert!(
-            err_str.contains("Invalid standard ID"),
-            "Expected error containing 'Invalid standard ID', got: {}",
-            err_str
-        );
+        let traversal_err = app.delete_voucher_standard("../other_dir", None, &target_standards_dir);
+        assert!(matches!(
+            traversal_err,
+            Err(Error::App(crate::error::AppError::InvalidStandardIdForDeletion))
+        ));
     }
 
     #[test]
     fn test_delete_non_existent_standard() {
-        let (app, temp_dir) = setup_test_app("test_delete_non_existent");
-        let target_standards_dir = temp_dir.join("voucher_standards");
+        let (app, temp_dir) = setup_test_app();
+        let target_standards_dir = temp_dir.path().join("voucher_standards");
 
         let result = app.delete_voucher_standard("non_existent_id", None, &target_standards_dir);
         assert!(result.is_ok());
@@ -1576,13 +1533,9 @@ signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevgg
 
     #[test]
     fn test_seal_open_trust_container_target_did() {
-        let (alice, _alice_dir) = setup_test_app("test_wot_target_did_alice");
-        let dir_bob = std::env::temp_dir().join("test_wot_target_did_bob");
-        if dir_bob.exists() {
-            let _ = fs::remove_dir_all(&dir_bob);
-        }
-        let _ = fs::create_dir_all(&dir_bob);
-        let mut bob = AppService::new(&dir_bob).unwrap();
+        let (alice, _alice_dir) = setup_test_app();
+        let dir_bob = tempfile::tempdir().unwrap();
+        let mut bob = AppService::new(dir_bob.path()).unwrap();
         let bob_mnemonic =
             "legal winner thank year wave sausage worth useful legal winner thank yellow";
         bob.create_profile(
@@ -1622,13 +1575,9 @@ signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevgg
 
     #[test]
     fn test_seal_open_trust_container_password() {
-        let (alice, _alice_dir) = setup_test_app("test_wot_pwd_alice");
-        let dir_bob = std::env::temp_dir().join("test_wot_pwd_bob");
-        if dir_bob.exists() {
-            let _ = fs::remove_dir_all(&dir_bob);
-        }
-        let _ = fs::create_dir_all(&dir_bob);
-        let mut bob = AppService::new(&dir_bob).unwrap();
+        let (alice, _alice_dir) = setup_test_app();
+        let dir_bob = tempfile::tempdir().unwrap();
+        let mut bob = AppService::new(dir_bob.path()).unwrap();
         let bob_mnemonic =
             "legal winner thank year wave sausage worth useful legal winner thank yellow";
         bob.create_profile(
@@ -1655,11 +1604,16 @@ signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevgg
             )
             .expect("Alice seal trust container with password must succeed");
 
-        // Wrong password fails
+        // Wrong password fails with exact DecryptionFailed error
         let wrong_open = bob.open_trust_container(&container_bytes, Some("WrongPassword"), |_| {
             Ok(alice_id.clone())
         });
-        assert!(wrong_open.is_err());
+        assert!(matches!(
+            wrong_open,
+            Err(Error::SymmetricEncryption(
+                crate::services::crypto::SymmetricEncryptionError::DecryptionFailed
+            ))
+        ));
 
         // Correct password succeeds
         let decrypted = bob
@@ -1671,13 +1625,9 @@ signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevgg
 
     #[test]
     fn test_seal_open_trust_container_spoofed_sender_rejected() {
-        let (alice, _alice_dir) = setup_test_app("test_wot_spoof_alice");
-        let dir_bob = std::env::temp_dir().join("test_wot_spoof_bob");
-        if dir_bob.exists() {
-            let _ = fs::remove_dir_all(&dir_bob);
-        }
-        let _ = fs::create_dir_all(&dir_bob);
-        let mut bob = AppService::new(&dir_bob).unwrap();
+        let (alice, _alice_dir) = setup_test_app();
+        let dir_bob = tempfile::tempdir().unwrap();
+        let mut bob = AppService::new(dir_bob.path()).unwrap();
         let bob_mnemonic =
             "legal winner thank year wave sausage worth useful legal winner thank yellow";
         bob.create_profile(
@@ -1707,38 +1657,52 @@ signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevgg
 
         // Bob opens container, but extract_sender_id claims the sender was Bob!
         // Signature verification MUST fail because container was signed by Alice!
-        let result =
+        let open_err =
             bob.open_trust_container(&container_bytes, Some(password), |_| Ok(bob_id.clone()));
-        assert!(
-            result.is_err(),
-            "Spoofed sender DID must fail signature verification"
-        );
-        let err = result.unwrap_err();
-        assert!(
-            matches!(
-                err,
-                Error::Validation(crate::error::ValidationError::InvalidContainerSignature)
-            ),
-            "Expected InvalidContainerSignature, got: {:?}",
-            err
-        );
+        assert!(matches!(open_err, Err(Error::Validation(crate::error::ValidationError::InvalidContainerSignature))), "Expected InvalidContainerSignature, got: {:?}", open_err);
     }
 
     #[test]
     fn test_seal_trust_container_rejects_cleartext() {
-        let (alice, _alice_dir) = setup_test_app("test_wot_cleartext");
-        let result =
+        let (alice, _alice_dir) = setup_test_app();
+        let seal_err =
             alice.seal_trust_container(b"cleartext_data", ContainerConfig::Cleartext, None);
-        assert!(result.is_err());
+        assert!(matches!(seal_err, Err(Error::PlaintextNotAllowedForFinancialPayload)));
+
+        // open_trust_container must also reject wrong payload type and unencrypted containers
+        let identity = alice.get_identity().unwrap();
+        let wrong_payload_container = SecureContainer::seal(
+            identity,
+            &ContainerConfig::Password("pw123".to_string()),
+            b"payload",
+            PayloadType::VoucherForSigning,
+        )
+        .unwrap();
+        let wrong_payload_bytes = serde_json::to_vec(&wrong_payload_container).unwrap();
         assert!(matches!(
-            result.unwrap_err(),
-            Error::PlaintextNotAllowedForFinancialPayload
+            alice.open_trust_container(&wrong_payload_bytes, Some("pw123"), |_| Ok(identity
+                .user_id
+                .to_owned())),
+            Err(Error::InvalidPayloadType)
+        ));
+
+        let cleartext_trust_container = SecureContainer::seal(
+            identity,
+            &ContainerConfig::Cleartext,
+            b"payload",
+            PayloadType::TrustAssertion,
+        )
+        .unwrap();
+        let cleartext_bytes = serde_json::to_vec(&cleartext_trust_container).unwrap();
+        assert!(matches!(
+            alice.open_trust_container(&cleartext_bytes, None, |_| Ok(identity.user_id.to_owned())),
+            Err(Error::PlaintextNotAllowedForFinancialPayload)
         ));
     }
 
     #[test]
     fn test_atomic_save_encrypted_batch_and_companion_rollback() {
-        let (mut app, temp_dir) = setup_test_app("test_atomic_batch_and_rollback");
+        let (mut app, _temp_dir) = setup_test_app();
 
         // 1. Happy path batch commit + load roundtrip
         app.save_encrypted_batch(&[("alpha", b"v1"), ("beta", b"v2")], None)
@@ -1809,22 +1773,24 @@ signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevgg
             Some("AtomicUpdated")
         );
         assert_eq!(app.load_encrypted_data("alpha", None).unwrap(), b"v2");
-
-        let _ = fs::remove_dir_all(&temp_dir);
     }
 
     #[test]
     fn test_save_encrypted_data_rolls_back_on_seal_failure() {
-        let (mut app, temp_dir) = setup_test_app("test_save_encrypted_data_seal_rollback");
+        let (mut app, temp_dir) = setup_test_app();
         app.save_encrypted_data("alpha", b"v1", None).unwrap();
 
         // F1 regression: orphaned legacy `.tmp` directory/file must NEVER block atomic writes.
         let profiles = app.list_profiles().unwrap();
-        let legacy_seal_tmp = temp_dir.join(&profiles[0].folder_name).join("seal.enc.tmp");
+        let legacy_seal_tmp = temp_dir
+            .path()
+            .join(&profiles[0].folder_name)
+            .join("seal.enc.tmp");
         fs::create_dir_all(&legacy_seal_tmp).unwrap();
         app.save_encrypted_data("alpha", b"v1b", None).unwrap();
         assert_eq!(app.load_encrypted_data("alpha", None).unwrap(), b"v1b");
-        let _ = fs::remove_dir(&legacy_seal_tmp);
+        fs::remove_dir(&legacy_seal_tmp)
+            .unwrap_or_else(|e| assert_eq!(e.kind(), std::io::ErrorKind::NotFound));
 
         crate::storage::file_storage::inject_write_fault_once("seal.enc");
 
@@ -1834,7 +1800,5 @@ signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevgg
         assert!(matches!(err, Error::Storage(_)));
 
         assert_eq!(app.load_encrypted_data("alpha", None).unwrap(), b"v1b");
-
-        let _ = fs::remove_dir_all(&temp_dir);
     }
 }

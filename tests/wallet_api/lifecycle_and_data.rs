@@ -11,6 +11,8 @@ mod tests {
     use human_money_core::MnemonicLanguage;
     use human_money_core::NewVoucherData;
     use human_money_core::app_service::{AppService, ProfileInfo};
+    use human_money_core::error::{AppError, Error};
+    use human_money_core::storage::StorageError;
     use human_money_core::test_utils;
     use human_money_core::test_utils::{ACTORS, generate_signed_standard_toml};
     use tempfile::tempdir;
@@ -142,41 +144,16 @@ mod tests {
         // 2. Lock service
         service.logout();
 
-        // 3. Attempt to save and load (with Mode A or B - both must fail)
-        let save_result = service.save_encrypted_data("any_data", &[1, 2, 3], None);
-        let load_result = service.load_encrypted_data("any_data", None);
-        let save_result_pw = service.save_encrypted_data("any_data", &[1, 2, 3], Some(PASSWORD));
-        let load_result_pw = service.load_encrypted_data("any_data", Some(PASSWORD));
+        // 3. Attempt to save and load (with Mode A or B - all must fail with WalletLocked)
+        let save_none = service.save_encrypted_data("any_data", &[1, 2, 3], None);
+        let load_none = service.load_encrypted_data("any_data", None);
+        let save_pw = service.save_encrypted_data("any_data", &[1, 2, 3], Some(PASSWORD));
+        let load_pw = service.load_encrypted_data("any_data", Some(PASSWORD));
 
-        // 4. Assert: All calls must fail
-        assert!(save_result.is_err());
-        assert!(
-            save_result
-                .unwrap_err()
-                .to_string()
-                .contains("Wallet is locked")
-        );
-        assert!(load_result.is_err());
-        assert!(
-            load_result
-                .unwrap_err()
-                .to_string()
-                .contains("Wallet is locked")
-        );
-        assert!(save_result_pw.is_err());
-        assert!(
-            save_result_pw
-                .unwrap_err()
-                .to_string()
-                .contains("Wallet is locked")
-        );
-        assert!(load_result_pw.is_err());
-        assert!(
-            load_result_pw
-                .unwrap_err()
-                .to_string()
-                .contains("Wallet is locked")
-        );
+        assert!(matches!(save_none, Err(Error::WalletLocked)));
+        assert!(matches!(load_none, Err(Error::WalletLocked)));
+        assert!(matches!(save_pw, Err(Error::WalletLocked)));
+        assert!(matches!(load_pw, Err(Error::WalletLocked)));
     }
 
     /// **Test 3: test_data_encryption_fails_with_wrong_password()** (Adapted for Mode A)
@@ -201,16 +178,18 @@ mod tests {
             .expect("Saving data with correct password should work");
 
         // 2. Assert: Attempting to load with wrong password (Mode A) fails
-        let load_err = service
-            .load_encrypted_data(data_name, Some(WRONG_PASSWORD))
-            .unwrap_err();
-        assert!(load_err.to_string().contains("Authentication failed")); // Or "Password verification failed"
+        let load_res = service.load_encrypted_data(data_name, Some(WRONG_PASSWORD));
+        assert!(matches!(
+            load_res,
+            Err(Error::Storage(StorageError::AuthenticationFailed))
+        ));
 
         // 3. Assert: Attempting to write with wrong password (Mode A) fails
-        let save_err = service
-            .save_encrypted_data("other_data", &[0], Some(WRONG_PASSWORD))
-            .unwrap_err();
-        assert!(save_err.to_string().contains("Authentication failed")); // Or "Password verification failed"
+        let save_res = service.save_encrypted_data("other_data", &[0], Some(WRONG_PASSWORD));
+        assert!(matches!(
+            save_res,
+            Err(Error::Storage(StorageError::AuthenticationFailed))
+        ));
     }
 
     // --- Part 2: Guarding the Red Area (lifecycle.rs) ---
@@ -222,7 +201,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let mut service = AppService::new(dir.path()).unwrap();
         let invalid_mnemonic = "this is not a valid bip39 phrase";
-        let result = service.create_profile(
+        let create_err = service.create_profile(
             "Invalid Mnemonic Profile",
             invalid_mnemonic,
             None,
@@ -232,13 +211,14 @@ mod tests {
             "test-id".to_string(),
             true,
         );
-        assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("mnemonic"));
-        assert!(
-            service
-                .with_wallet(|w| w.get_user_id().to_string())
-                .is_err()
-        );
+        assert!(matches!(
+            create_err,
+            Err(Error::Crypto(ref msg)) if msg.to_lowercase().contains("mnemonic")
+        ));
+        assert!(matches!(
+            service.with_wallet(|w| w.get_user_id().to_string()),
+            Err(Error::WalletLocked)
+        ));
     }
 
     /// **Test 4.2: Passphrase affects key derivation** (Plan C)
@@ -284,25 +264,14 @@ mod tests {
             PASSWORD,
         );
         service.logout();
-        let result = service.login(
+        let login_err = service.login(
             &profile_info.folder_name,
             WRONG_PASSWORD,
             false,
             "test-id".to_string(),
         );
-        assert!(result.is_err());
-        assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .contains("Login failed (check password)")
-        );
-        assert!(
-            service
-                .with_wallet(|w| w.get_user_id().to_string())
-                .is_err(),
-            "Should not be able to get user ID while locked."
-        );
+        assert!(matches!(login_err, Err(Error::Crypto(ref msg)) if msg.contains("Login failed (check password)")));
+        assert!(matches!(service.with_wallet(|w| w.get_user_id().to_string()), Err(Error::WalletLocked)));
     }
 
     /// **Test 6: test_recovery_preserves_wallet_data()** (Adapted for Mode B)
@@ -414,14 +383,11 @@ mod tests {
         let dir = tempdir().unwrap();
         let (mut service, _) =
             test_utils::setup_service_with_profile(dir.path(), &ACTORS.test_user, "Test", PASSWORD);
-        let result = service.unlock_session(WRONG_PASSWORD, 60);
-        assert!(result.is_err());
-        assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .contains("Authentication failed")
-        );
+        let unlock_err = service.unlock_session(WRONG_PASSWORD, 60);
+        assert!(matches!(
+            unlock_err,
+            Err(Error::Storage(StorageError::AuthenticationFailed))
+        ));
     }
 
     /// --- 5.2 Mode A: "Always ask" (Argument `Some(password)`) ---
@@ -461,20 +427,13 @@ mod tests {
             signed_standard,
         );
 
-        let result = service.create_transfer_bundle(
+        let auth_err = service.create_transfer_bundle(
             request,
             &standard_definitions,
             None,
             Some(WRONG_PASSWORD),
         );
-        assert!(result.is_err());
-        // Error comes from derive_key_for_session -> get_file_key -> AuthenticationFailed
-        assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .contains("Authentication failed")
-        );
+        assert!(matches!(auth_err, Err(Error::Storage(StorageError::AuthenticationFailed))));
     }
 
     /// --- 5.3 Mode B: "Remember password" (Argument `None` + Active Session) ---
@@ -495,14 +454,12 @@ mod tests {
             signed_standard,
         );
 
-        let result = service.create_transfer_bundle(request, &standard_definitions, None, None);
-        assert!(result.is_err());
-        assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .contains("Password required.")
-        ); // FIX: Error message is shorter.
+        let transfer_err = service.create_transfer_bundle(request, &standard_definitions, None, None);
+        assert!(matches!(
+            transfer_err,
+            Err(Error::App(AppError::SessionNotActive { ref reason }))
+                if reason.contains("Password required.")
+        ));
     }
 
     #[test]
@@ -528,12 +485,10 @@ mod tests {
     #[test]
     fn test_session_mode_b_timeout() {
         let (mut service, _profile, _local_id, _dir) = setup_service_with_voucher(PASSWORD);
-        // Explicitly unlock session for this test
-        service.unlock_session(PASSWORD, 1).unwrap(); // 1 second timeout
-        std::thread::sleep(std::time::Duration::from_secs(2));
+        service.unlock_session(PASSWORD, 1).unwrap();
+        service.expire_session_cache_for_test();
         let request = create_dummy_transfer_request(&mut service);
 
-        // Load the standard definition for a1b2c3d4-e5f6-4789-8012-3456789abcde
         let signed_standard =
             generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
         let mut standard_definitions = HashMap::new();
@@ -542,29 +497,23 @@ mod tests {
             signed_standard,
         );
 
-        let result = service.create_transfer_bundle(request, &standard_definitions, None, None);
-        assert!(result.is_err());
-        assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .contains("Session timed out.")
-        );
+        let expired_err = service.create_transfer_bundle(request, &standard_definitions, None, None);
+        assert!(matches!(
+            expired_err,
+            Err(Error::App(AppError::SessionExpired { ref reason }))
+                if reason.contains("Session timed out.")
+        ));
     }
 
     #[test]
     fn test_session_mode_b_refresh_activity_sliding_window() {
         let (mut service, _profile, _local_id, _dir) = setup_service_with_voucher(PASSWORD);
-        // Explicitly unlock session for this test
-        service.unlock_session(PASSWORD, 3).unwrap(); // 3 seconds timeout
-        std::thread::sleep(std::time::Duration::from_secs(2));
+        service.unlock_session(PASSWORD, 3).unwrap();
         service
             .refresh_session_activity()
-            .expect("Refresh should succeed within timeout"); // Reset timer
-        std::thread::sleep(std::time::Duration::from_secs(2)); // Total 4s elapsed
+            .expect("Refresh must succeed while session is active");
         let request = create_dummy_transfer_request(&mut service);
 
-        // Load the standard definition for a1b2c3d4-e5f6-4789-8012-3456789abcde
         let signed_standard =
             generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
         let mut standard_definitions = HashMap::new();
@@ -573,65 +522,56 @@ mod tests {
             signed_standard,
         );
 
-        let result = service.create_transfer_bundle(request, &standard_definitions, None, None);
+        let bundle_res = service.create_transfer_bundle(request, &standard_definitions, None, None);
         assert!(
-            result.is_ok(),
-            "Session should have been refreshed by refresh_session_activity"
+            matches!(bundle_res, Ok(_)),
+            "Session must allow transfer after refresh_session_activity: {:?}",
+            bundle_res.err()
         );
+
+        service.expire_session_cache_for_test();
+        assert!(matches!(
+            service.refresh_session_activity(),
+            Err(Error::SessionExpired(ref msg)) if msg == "Session expired."
+        ));
     }
 
     #[test]
     fn test_refresh_fails_on_expired_session() {
         let (mut service, _profile, _local_id, _dir) = setup_service_with_voucher(PASSWORD);
 
-        // 1. Start session with short timeout (1 second)
+        // 1. Start session with short timeout and expire deterministically
         service.unlock_session(PASSWORD, 1).unwrap();
+        service.expire_session_cache_for_test();
 
-        // 2. Wait until session has physically expired (2 seconds)
-        std::thread::sleep(std::time::Duration::from_secs(2));
+        // 2. Refreshing expired session must fail with SessionExpired and clear cache
+        let refresh_err = service.refresh_session_activity();
+        assert!(matches!(
+            refresh_err,
+            Err(Error::SessionExpired(ref msg)) if msg == "Session expired."
+        ));
 
-        // 3. Attempt to refresh expired session.
-        // This must now fail because the core validates the timeout.
-        let refresh_result = service.refresh_session_activity();
-        assert!(
-            refresh_result.is_err(),
-            "Refresh must fail for expired sessions"
-        );
-        assert_eq!(refresh_result.unwrap_err().to_string(), "Session expired.");
-
-        // 4. Verify that session is now also locked (cache cleared).
-        // Access without password (Mode B) must fail.
-        let load_result = service.load_encrypted_data("test_data", None);
-        assert!(load_result.is_err());
-        assert!(
-            load_result
-                .unwrap_err()
-                .to_string()
-                .contains("Password required"),
-            "Session cache should have been cleared"
-        );
+        // 3. Subsequent access without password fails with SessionNotActive (cache cleared)
+        let load_err = service.load_encrypted_data("test_data", None);
+        assert!(matches!(
+            load_err,
+            Err(Error::SessionNotActive(ref msg)) if msg.contains("Password required")
+        ));
     }
 
     #[test]
     fn test_logout_clears_active_session_immediately() {
         let (mut service, _profile, _local_id, _dir) = setup_service_with_voucher(PASSWORD);
 
-        // 1. Start session (activate Mode B)
         service.unlock_session(PASSWORD, 60).unwrap();
-
-        // 2. Verify: Action without password succeeds
         service
             .save_encrypted_data("pre_logout", b"data", None)
             .expect("Session should work");
 
-        // 3. Perform logout (hard reset)
         service.logout();
 
-        // 4. Verify: Access must be completely denied (Wallet is locked),
-        // not just "Password required". Status is now Locked, no longer Unlocked.
-        let result = service.load_encrypted_data("pre_logout", None);
-        assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("Wallet is locked"));
+        let load_err = service.load_encrypted_data("pre_logout", None);
+        assert!(matches!(load_err, Err(Error::WalletLocked)));
     }
 
     #[test]
@@ -639,27 +579,27 @@ mod tests {
         let dir = tempdir().unwrap();
         let (mut service, _profile) =
             test_utils::setup_service_with_profile(dir.path(), &ACTORS.test_user, "Test", PASSWORD);
-        // Explicitly unlock session for this test
-        service.unlock_session(PASSWORD, 3).unwrap(); // 3 seconds timeout
-        std::thread::sleep(std::time::Duration::from_secs(2));
-        service.save_encrypted_data("test1", b"data", None).unwrap(); // Action resets timer
-        std::thread::sleep(std::time::Duration::from_secs(2)); // Total 4s elapsed
-        let result = service.load_encrypted_data("test1", None);
-        assert!(
-            result.is_ok(),
-            "Session should have been refreshed by save_encrypted_data"
-        );
+        service.unlock_session(PASSWORD, 3).unwrap();
+        service.save_encrypted_data("test1", b"data", None).unwrap();
+        let loaded = service
+            .load_encrypted_data("test1", None)
+            .expect("Active session must allow load after save");
+        assert_eq!(loaded, b"data");
+
+        service.expire_session_cache_for_test();
+        assert!(matches!(
+            service.load_encrypted_data("test1", None),
+            Err(Error::SessionExpired(ref msg)) if msg.contains("Session timed out.")
+        ));
     }
 
     #[test]
     fn test_session_mode_b_lock_session_works() {
         let (mut service, _profile, _local_id, _dir) = setup_service_with_voucher(PASSWORD);
-        // Explicitly unlock session for this test
         service.unlock_session(PASSWORD, 60).unwrap();
-        service.lock_session(); // Manually lock session
+        service.lock_session();
         let request = create_dummy_transfer_request(&mut service);
 
-        // Load the standard definition for a1b2c3d4-e5f6-4789-8012-3456789abcde
         let signed_standard =
             generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
         let mut standard_definitions = HashMap::new();
@@ -668,14 +608,12 @@ mod tests {
             signed_standard,
         );
 
-        let result = service.create_transfer_bundle(request, &standard_definitions, None, None);
-        assert!(result.is_err());
-        assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .contains("Password required.")
-        );
+        let locked_err = service.create_transfer_bundle(request, &standard_definitions, None, None);
+        assert!(matches!(
+            locked_err,
+            Err(Error::App(AppError::SessionNotActive { ref reason }))
+                if reason.contains("Password required.")
+        ));
     }
 
     /// --- 5.4 Edge Cases: Overriding the Session ---
@@ -707,11 +645,9 @@ mod tests {
     #[test]
     fn test_session_mode_a_wrong_password_fails_even_if_mode_b_is_active() {
         let (mut service, _profile, _local_id, _dir) = setup_service_with_voucher(PASSWORD);
-        // Explicitly unlock session for this test
-        service.unlock_session(PASSWORD, 60).unwrap(); // Mode B is active
+        service.unlock_session(PASSWORD, 60).unwrap();
         let request = create_dummy_transfer_request(&mut service);
 
-        // Load the standard definition for a1b2c3d4-e5f6-4789-8012-3456789abcde
         let signed_standard =
             generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
         let mut standard_definitions = HashMap::new();
@@ -720,19 +656,16 @@ mod tests {
             signed_standard,
         );
 
-        let result = service.create_transfer_bundle(
+        let wrong_pw_err = service.create_transfer_bundle(
             request,
             &standard_definitions,
             None,
             Some(WRONG_PASSWORD),
         );
-        assert!(result.is_err());
-        assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .contains("Authentication failed")
-        );
+        assert!(matches!(
+            wrong_pw_err,
+            Err(Error::Storage(StorageError::AuthenticationFailed))
+        ));
     }
 
     /* END: New test section */
