@@ -23,8 +23,17 @@ use human_money_core::services::utils::to_canonical_json;
 use human_money_core::test_utils::{ACTORS, FREETALER_STANDARD, MINUTO_STANDARD};
 use rust_decimal::Decimal;
 
-fn enable_bypass() {
+#[must_use]
+struct BypassGuard;
+impl Drop for BypassGuard {
+    fn drop(&mut self) {
+        human_money_core::set_signature_bypass(false);
+    }
+}
+
+fn enable_bypass() -> BypassGuard {
     human_money_core::set_signature_bypass(true);
+    BypassGuard
 }
 
 fn base_dt() -> chrono::DateTime<Utc> {
@@ -223,7 +232,8 @@ fn test_all_standards_are_signed_and_contain_redeem() {
 
 #[test]
 fn test_terminal_state_transaction_after_redeem_forbidden() {
-    enable_bypass();
+    #[allow(unused_variables)]
+    let bypass_guard = enable_bypass();
     let (standard, std_hash) = &*FREETALER_STANDARD;
     let mut voucher = build_base_voucher(standard, std_hash, "2031-01-01T00:00:00.000000Z");
 
@@ -338,7 +348,8 @@ fn test_terminal_state_transaction_after_redeem_forbidden() {
 
 #[test]
 fn test_redeem_to_non_creator_fails() {
-    enable_bypass();
+    #[allow(unused_variables)]
+    let bypass_guard = enable_bypass();
     let (standard, std_hash) = &*FREETALER_STANDARD;
     let mut voucher = build_base_voucher(standard, std_hash, "2031-01-01T00:00:00.000000Z");
 
@@ -421,7 +432,8 @@ fn test_redeem_to_non_creator_fails() {
 
 #[test]
 fn test_consolidation_zone_to_creator_requires_redeem() {
-    enable_bypass();
+    #[allow(unused_variables)]
+    let bypass_guard = enable_bypass();
     let (standard, std_hash) = &*FREETALER_STANDARD;
     let mut voucher = build_base_voucher(standard, std_hash, "2031-01-01T00:00:00.000000Z");
 
@@ -554,7 +566,8 @@ fn test_consolidation_zone_to_creator_requires_redeem() {
 
 #[test]
 fn test_expired_issuance_to_creator_requires_redeem() {
-    enable_bypass();
+    #[allow(unused_variables)]
+    let bypass_guard = enable_bypass();
     let (mut standard, _) = (*MINUTO_STANDARD).clone();
     // Minuto standard has issuance_minimum_validity_duration = "P3Y"
     standard
@@ -672,7 +685,8 @@ fn test_expired_issuance_to_creator_requires_redeem() {
 
 #[test]
 fn test_spendable_balance_and_split_before_redeem() {
-    enable_bypass();
+    #[allow(unused_variables)]
+    let bypass_guard = enable_bypass();
     let (standard, std_hash) = &*FREETALER_STANDARD;
     let mut voucher = build_base_voucher(standard, std_hash, "2031-01-01T00:00:00.000000Z");
 

@@ -41,22 +41,21 @@ mod tests {
 
     const PASSWORD: &str = "gossip-test-pw";
 
-    /// Removes an obsolete lock file before login if necessary.
-    fn clear_lock(dir: &std::path::Path, folder: &str) {
-        let lock = dir.join(folder).join(".wallet.lock");
-        if lock.exists() {
-            let _ = std::fs::remove_file(&lock);
-        }
-    }
-
-    /// Creates a service with a profile, logs it out, and returns (Service, ProfileInfo).
+    /// Creates a profile, captures its user_id, logs out cleanly, and returns (Service, ProfileInfo, user_id).
     fn make_user(
         base: &std::path::Path,
         actor: &actors::TestUser,
         name: &str,
         pw: &str,
-    ) -> (AppService, human_money_core::app_service::ProfileInfo) {
-        test_utils::setup_service_with_profile(base, actor, name, pw)
+    ) -> (AppService, human_money_core::app_service::ProfileInfo, String) {
+        let (mut svc, profile) = test_utils::setup_service_with_profile(base, actor, name, pw);
+        let user_id = svc.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+        svc.logout();
+        assert!(
+            !base.join(&profile.folder_name).join(".wallet.lock").exists(),
+            "logout must remove .wallet.lock cleanly"
+        );
+        (svc, profile, user_id)
     }
 
     /// Returns the TOML representation of the FreeTaler standard.
@@ -68,7 +67,7 @@ mod tests {
     fn standards_map() -> HashMap<String, String> {
         let mut m = HashMap::new();
         m.insert(
-            FREETALER_STANDARD.0.immutable.identity.uuid.clone(),
+            FREETALER_STANDARD.0.immutable.identity.uuid.to_owned(),
             freetaler_toml(),
         );
         m
@@ -112,593 +111,98 @@ mod tests {
 
     #[test]
     fn test_gossip_decoupled_double_spend_detection() {
-        // =======================================================================
-        // SETUP: 5 independent wallets
-        // =======================================================================
-        let dir = tempdir().unwrap();
-        let base = dir.path();
+        let td = tempdir().unwrap();
+        let root_dir = td.path();
+        let (mut u0, p0, u0_id) = make_user(root_dir, &ACTORS.alice, "User0-Genesis", PASSWORD);
+        let (mut u1, p1, u1_id) = make_user(root_dir, &ACTORS.bob, "User1-Attacker", PASSWORD);
+        let (mut u2, p2, u2_id) = make_user(root_dir, &ACTORS.charlie, "User2-LegitRecv", PASSWORD);
+        let (mut u3, p3, u3_id) = make_user(root_dir, &ACTORS.david, "User3-ForkRecv", PASSWORD);
+        let actor4 = actors::user_from_mnemonic_fast(&actors::generate_valid_mnemonic(), Some("u4"));
+        let (mut u4, p4, u4_id) = make_user(root_dir, &actor4, "User4-Observer", PASSWORD);
+        let stds = standards_map();
+        // Step 1: User 0 issues Voucher A and sends to User 1
+        u0.login(&p0.folder_name, PASSWORD, false, "test-id".to_string()).unwrap();
+        create_voucher_for_user(&mut u0, &u0_id, PASSWORD);
+        let v_a0 = u0.with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None)).unwrap()[0].local_instance_id.to_owned();
+        let v_a1 = deliver_stealth(&mut u0, &mut u1, &p1.folder_name, &u1_id, &v_a0, &stds);
+        u1.logout();
+        // Snapshot User 1 before Step 2 for rollback double-spend
+        let u1_dir = root_dir.join(&p1.folder_name);
+        let u1_snap = root_dir.join("user1_backup_before_step2");
+        copy_dir_recursive(&u1_dir, &u1_snap);
+        // Step 2: Legitimate spend User 1 -> User 2
+        u1.login(&p1.folder_name, PASSWORD, false, "test-id".to_string()).unwrap();
+        deliver_stealth(&mut u1, &mut u2, &p2.folder_name, &u2_id, &v_a1, &stds);
+        u2.logout();
+        // Step 3: Rollback & Double Spend User 1 -> User 3
+        std::fs::remove_dir_all(&u1_dir).unwrap();
+        copy_dir_recursive(&u1_snap, &u1_dir);
+        u1.login(&p1.folder_name, PASSWORD, false, "test-id".to_string()).unwrap();
+        let v_a_fork = u1.with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None)).unwrap()[0].local_instance_id.to_owned();
+        deliver_stealth(&mut u1, &mut u3, &p3.folder_name, &u3_id, &v_a_fork, &stds);
+        u3.logout();
+        // Step 4 & 5: Unrelated Vouchers B & C carry A's colliding fingerprints via gossip to User 4
+        issue_own_and_deliver(&mut u2, &p2.folder_name, &u2_id, &mut u4, &p4.folder_name, &u4_id, &stds);
+        u4.logout();
+        issue_own_and_deliver(&mut u3, &p3.folder_name, &u3_id, &mut u4, &p4.folder_name, &u4_id, &stds);
+        // Verify fingerprint collision, stored soft proof, and anti-framing attribution
+        let collision_seen = u4.with_wallet(|w| has_gossip_collision(w)).unwrap();
+        let conflict_rows = u4.list_conflicts().unwrap();
+        assert!(collision_seen, "User 4 must observe colliding ds_tag via gossip from Vouchers B & C");
+        assert!(!conflict_rows.is_empty(), "list_conflicts() at User 4 must contain the gossip-detected double spend");
+        let row = &conflict_rows[0];
+        let proof_doc = u4.get_proof_of_double_spend(&row.proof_id).expect("full proof must be retrievable");
+        let hint_did = proof_doc.suspected_identity.expect("suspected_identity must carry the extraction result");
+        let recovered_pk = human_money_core::services::crypto::get_pubkey_from_user_id(&hint_did).expect("Failed to extract pubkey from suspected_identity");
+        let attacker_pk = human_money_core::services::crypto::get_pubkey_from_user_id(&u1_id).expect("Failed to extract pubkey from user1_id");
+        assert_ne!(row.offender_id, "", "offender_id must never be empty");
+        assert_eq!(recovered_pk.as_bytes(), attacker_pk.as_bytes(), "Recovered pubkey in suspected_identity must match User 1");
+        u4.logout();
+    }
 
-        // Create actors (Service + ProfileInfo; currently logged out)
-        let (mut user0, profile0) = make_user(base, &ACTORS.alice, "User0-Genesis", PASSWORD);
-        let (mut user1, profile1) = make_user(base, &ACTORS.bob, "User1-Attacker", PASSWORD);
-        let (mut user2, profile2) = make_user(base, &ACTORS.charlie, "User2-LegitRecv", PASSWORD);
-        let (mut user3, profile3) = make_user(base, &ACTORS.david, "User3-ForkRecv", PASSWORD);
+    fn deliver_stealth(
+        sender: &mut AppService,
+        recipient: &mut AppService,
+        recipient_folder: &str,
+        recipient_id: &str,
+        local_id: &str,
+        standards: &HashMap<String, String>,
+    ) -> String {
+        assert!(!local_id.is_empty(), "Voucher local ID must be non-empty before delivery");
+        let req = MultiTransferRequest { recipient_id: recipient_id.to_owned(), sources: vec![SourceTransfer { local_instance_id: local_id.to_owned(), amount_to_send: "100".to_string() }], notes: None, sender_profile_name: None, use_privacy_mode: Some(true), wot_sync_json: None, contact_card_json: None };
+        let bytes = sender.create_transfer_bundle(req, standards, None, Some(PASSWORD)).unwrap().bundle_bytes;
+        sender.logout();
+        recipient.login(recipient_folder, PASSWORD, false, "test-id".to_string()).unwrap();
+        recipient.receive_bundle(&bytes, standards, None, Some(PASSWORD), false).unwrap().involved_vouchers.into_iter().next().unwrap()
+    }
 
-        // User 4: fresh account, no predefined actor
-        let actor4 =
-            actors::user_from_mnemonic_fast(&actors::generate_valid_mnemonic(), Some("u4"));
-        let (mut user4, profile4) = make_user(base, &actor4, "User4-Observer", PASSWORD);
+    fn issue_own_and_deliver(
+        sender: &mut AppService,
+        sender_folder: &str,
+        sender_id: &str,
+        recipient: &mut AppService,
+        recipient_folder: &str,
+        recipient_id: &str,
+        standards: &HashMap<String, String>,
+    ) {
+        sender.login(sender_folder, PASSWORD, false, "test-id".to_string()).unwrap();
+        create_voucher_for_user(sender, sender_id, PASSWORD);
+        let own_id = sender.with_wallet_and_identity(|w, id| {
+            w.list_vouchers(Some(id), None, None, None).into_iter().find(|s| {
+                let d = w.get_voucher_details(&s.local_instance_id).unwrap();
+                d.voucher.transactions[0].sender_id.as_deref().is_some_and(|sid| sid.contains(sender_id))
+            }).expect("Newly created own voucher not found").local_instance_id
+        }).unwrap();
+        assert!(!own_id.is_empty(), "Newly created own voucher ID must be non-empty");
+        let _ = deliver_stealth(sender, recipient, recipient_folder, recipient_id, &own_id, standards);
+    }
 
-        let standards = standards_map();
-
-        // Login once to save IDs
-        clear_lock(base, &profile0.folder_name);
-        user0
-            .login(
-                &profile0.folder_name,
-                PASSWORD,
-                false,
-                "test-id".to_string(),
-            )
-            .unwrap();
-        let user0_id = user0.with_wallet(|w| w.get_user_id().to_string()).unwrap();
-        user0.logout();
-
-        clear_lock(base, &profile1.folder_name);
-        user1
-            .login(
-                &profile1.folder_name,
-                PASSWORD,
-                false,
-                "test-id".to_string(),
-            )
-            .unwrap();
-        let user1_id = user1.with_wallet(|w| w.get_user_id().to_string()).unwrap();
-        user1.logout();
-
-        clear_lock(base, &profile2.folder_name);
-        user2
-            .login(
-                &profile2.folder_name,
-                PASSWORD,
-                false,
-                "test-id".to_string(),
-            )
-            .unwrap();
-        let user2_id = user2.with_wallet(|w| w.get_user_id().to_string()).unwrap();
-        user2.logout();
-
-        clear_lock(base, &profile3.folder_name);
-        user3
-            .login(
-                &profile3.folder_name,
-                PASSWORD,
-                false,
-                "test-id".to_string(),
-            )
-            .unwrap();
-        let user3_id = user3.with_wallet(|w| w.get_user_id().to_string()).unwrap();
-        user3.logout();
-
-        clear_lock(base, &profile4.folder_name);
-        user4
-            .login(
-                &profile4.folder_name,
-                PASSWORD,
-                false,
-                "test-id".to_string(),
-            )
-            .unwrap();
-        let user4_id = user4.with_wallet(|w| w.get_user_id().to_string()).unwrap();
-        user4.logout();
-
-        // =======================================================================
-        // STEP 1: Genesis — User 0 creates Voucher A, sends to User 1
-        // =======================================================================
-        clear_lock(base, &profile0.folder_name);
-        user0
-            .login(
-                &profile0.folder_name,
-                PASSWORD,
-                false,
-                "test-id".to_string(),
-            )
-            .unwrap();
-
-        create_voucher_for_user(&mut user0, &user0_id, PASSWORD);
-        let voucher_a_local_id = user0
-            .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
-            .unwrap()[0]
-            .local_instance_id
-            .clone();
-
-        println!("[Test] Step 1: user0 → user1 (Voucher A)");
-        let bundle_a0 = user0
-            .create_transfer_bundle(
-                MultiTransferRequest {
-                    recipient_id: user1_id.clone(),
-                    sources: vec![SourceTransfer {
-                        local_instance_id: voucher_a_local_id.clone(),
-                        amount_to_send: "100".to_string(),
-                    }],
-                    notes: None,
-                    sender_profile_name: None,
-                    // FreeTaler is "flexible" — we force stealth mode
-                    use_privacy_mode: Some(true),
-                    wot_sync_json: None,
-                    contact_card_json: None,
-                },
-                &standards,
-                None,
-                Some(PASSWORD),
-            )
-            .unwrap()
-            .bundle_bytes;
-        user0.logout();
-
-        clear_lock(base, &profile1.folder_name);
-        user1
-            .login(
-                &profile1.folder_name,
-                PASSWORD,
-                false,
-                "test-id".to_string(),
-            )
-            .unwrap();
-        user1
-            .receive_bundle(&bundle_a0, &standards, None, Some(PASSWORD), false)
-            .unwrap();
-        let voucher_a_at_user1 = user1
-            .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
-            .unwrap()[0]
-            .local_instance_id
-            .clone();
-        // Important: user1 remains logged in for the backup, but is logged out first.
-        user1.logout();
-
-        // =======================================================================
-        // BACKUP before Step 2 (Rollback Point)
-        // =======================================================================
-        let user1_wallet_path = base.join(&profile1.folder_name);
-        let user1_backup_path = base.join("user1_backup_before_step2");
-        copy_dir_recursive(&user1_wallet_path, &user1_backup_path);
-        println!("[Test] Backup of user1 created (before legitimate transfer)");
-
-        // =======================================================================
-        // STEP 2: Legitimate Transfer — User 1 → User 2
-        // =======================================================================
-        clear_lock(base, &profile1.folder_name);
-        user1
-            .login(
-                &profile1.folder_name,
-                PASSWORD,
-                false,
-                "test-id".to_string(),
-            )
-            .unwrap();
-
-        println!("[Test] Step 2: user1 → user2 (Voucher A, legitimate)");
-        let bundle_a_legit = user1
-            .create_transfer_bundle(
-                MultiTransferRequest {
-                    recipient_id: user2_id.clone(),
-                    sources: vec![SourceTransfer {
-                        local_instance_id: voucher_a_at_user1.clone(),
-                        amount_to_send: "100".to_string(),
-                    }],
-                    notes: None,
-                    sender_profile_name: None,
-                    use_privacy_mode: Some(true),
-                    wot_sync_json: None,
-                    contact_card_json: None,
-                },
-                &standards,
-                None,
-                Some(PASSWORD),
-            )
-            .unwrap()
-            .bundle_bytes;
-        user1.logout();
-
-        clear_lock(base, &profile2.folder_name);
-        user2
-            .login(
-                &profile2.folder_name,
-                PASSWORD,
-                false,
-                "test-id".to_string(),
-            )
-            .unwrap();
-        user2
-            .receive_bundle(&bundle_a_legit, &standards, None, Some(PASSWORD), false)
-            .unwrap();
-        println!("[Test] user2 received Voucher A (legitimate chain)");
-        user2.logout();
-
-        // =======================================================================
-        // STEP 3: Rollback & Double Spend — User 1 → User 3
-        // =======================================================================
-        // Rollback user1 wallet to backup (state before Step 2)
-        std::fs::remove_dir_all(&user1_wallet_path).unwrap();
-        copy_dir_recursive(&user1_backup_path, &user1_wallet_path);
-        println!("[Test] Step 3: Rollback of user1 to state before Step 2");
-
-        clear_lock(base, &profile1.folder_name);
-        user1
-            .login(
-                &profile1.folder_name,
-                PASSWORD,
-                false,
-                "test-id".to_string(),
-            )
-            .unwrap();
-
-        // After rollback: user1 has Voucher A as Active again
-        let voucher_a_after_rollback = user1
-            .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
-            .unwrap()[0]
-            .local_instance_id
-            .clone();
-
-        println!("[Test] Step 3: user1 → user3 (Voucher A, Double Spend!)");
-        let bundle_a_fork = user1
-            .create_transfer_bundle(
-                MultiTransferRequest {
-                    recipient_id: user3_id.clone(),
-                    sources: vec![SourceTransfer {
-                        local_instance_id: voucher_a_after_rollback.clone(),
-                        amount_to_send: "100".to_string(),
-                    }],
-                    notes: None,
-                    sender_profile_name: None,
-                    use_privacy_mode: Some(true),
-                    wot_sync_json: None,
-                    contact_card_json: None,
-                },
-                &standards,
-                None,
-                Some(PASSWORD),
-            )
-            .unwrap()
-            .bundle_bytes;
-        user1.logout();
-
-        clear_lock(base, &profile3.folder_name);
-        user3
-            .login(
-                &profile3.folder_name,
-                PASSWORD,
-                false,
-                "test-id".to_string(),
-            )
-            .unwrap();
-        user3
-            .receive_bundle(&bundle_a_fork, &standards, None, Some(PASSWORD), false)
-            .unwrap();
-        println!("[Test] user3 received the forked Voucher A");
-
-        // Neither user2 nor user3 pass Voucher A along — dormant balance.
-        // user3 remains logged in until after the next bundle reception.
-
-        // =======================================================================
-        // STEP 4: Decoupled Gossip, Node 1
-        //         user2 creates Voucher B, sends to user4
-        //         → Bundle contains fingerprints of the legitimate A-history as gossip
-        // =======================================================================
-        clear_lock(base, &profile2.folder_name);
-        user2
-            .login(
-                &profile2.folder_name,
-                PASSWORD,
-                false,
-                "test-id".to_string(),
-            )
-            .unwrap();
-
-        // user2 creates a completely independent Voucher B
-        create_voucher_for_user(&mut user2, &user2_id, PASSWORD);
-        let summaries = user2
-            .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
-            .unwrap();
-        // The newly created Voucher B is the one where creator == user2_id
-        // We filter for the one not received (status = Active, creator-TX present)
-        let voucher_b_summary = summaries
-            .iter()
-            .find(|s| {
-                let details = user2
-                    .with_wallet(|w| w.get_voucher_details(&s.local_instance_id).unwrap())
-                    .unwrap();
-                details
-                    .voucher
-                    .transactions
-                    .first()
-                    .and_then(|tx| tx.sender_id.as_ref())
-                    .map(|sid| sid.contains(&user2_id))
-                    .unwrap_or(false)
-            })
-            .expect("Voucher B (created by user2) not found");
-        let voucher_b_local_id = voucher_b_summary.local_instance_id.clone();
-
-        println!("[Test] Step 4: user2 → user4 (Voucher B + Gossip about A-legit)");
-        let bundle_b = user2
-            .create_transfer_bundle(
-                MultiTransferRequest {
-                    recipient_id: user4_id.clone(),
-                    sources: vec![SourceTransfer {
-                        local_instance_id: voucher_b_local_id.clone(),
-                        amount_to_send: "100".to_string(),
-                    }],
-                    notes: None,
-                    sender_profile_name: None,
-                    use_privacy_mode: Some(true),
-                    wot_sync_json: None,
-                    contact_card_json: None,
-                },
-                &standards,
-                None,
-                Some(PASSWORD),
-            )
-            .unwrap()
-            .bundle_bytes;
-        user2.logout();
-
-        clear_lock(base, &profile4.folder_name);
-        user4
-            .login(
-                &profile4.folder_name,
-                PASSWORD,
-                false,
-                "test-id".to_string(),
-            )
-            .unwrap();
-        user4
-            .receive_bundle(&bundle_b, &standards, None, Some(PASSWORD), false)
-            .unwrap();
-        println!("[Test] user4 received Voucher B (including gossip of legitimate A-chain)");
-
-        // =======================================================================
-        // STEP 5: Decoupled Gossip, Node 2
-        //         user3 creates Voucher C, sends to user4
-        //         → Bundle contains fingerprints of the forked A-history as gossip
-        // =======================================================================
-        // user3 creates a completely independent Voucher C
-        create_voucher_for_user(&mut user3, &user3_id, PASSWORD);
-        let summaries3 = user3
-            .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
-            .unwrap();
-        let voucher_c_local_id = summaries3
-            .iter()
-            .find(|s| {
-                let details = user3
-                    .with_wallet(|w| w.get_voucher_details(&s.local_instance_id).unwrap())
-                    .unwrap();
-                details
-                    .voucher
-                    .transactions
-                    .first()
-                    .and_then(|tx| tx.sender_id.as_ref())
-                    .map(|sid| sid.contains(&user3_id))
-                    .unwrap_or(false)
-            })
-            .expect("Voucher C (created by user3) not found")
-            .local_instance_id
-            .clone();
-
-        println!("[Test] Step 5: user3 → user4 (Voucher C + Gossip about A-fork)");
-        let bundle_c = user3
-            .create_transfer_bundle(
-                MultiTransferRequest {
-                    recipient_id: user4_id.clone(),
-                    sources: vec![SourceTransfer {
-                        local_instance_id: voucher_c_local_id.clone(),
-                        amount_to_send: "100".to_string(),
-                    }],
-                    notes: None,
-                    sender_profile_name: None,
-                    use_privacy_mode: Some(true),
-                    wot_sync_json: None,
-                    contact_card_json: None,
-                },
-                &standards,
-                None,
-                Some(PASSWORD),
-            )
-            .unwrap()
-            .bundle_bytes;
-        user3.logout();
-
-        user4
-            .receive_bundle(&bundle_c, &standards, None, Some(PASSWORD), false)
-            .unwrap();
-        println!("[Test] user4 received Voucher C (including gossip of forked A-chain)");
-
-        // =======================================================================
-        // ASSERTIONS
-        // =======================================================================
-
-        // --- Assert 1: Fingerprint collision exists in user4's KnownFingerprints ---
-        {
-            let (wallet4, _) = user4.get_unlocked_mut_for_test();
-
-            // We expect at least one ds_tag with two different t_ids known (collision = double spend).
-            let mut found_collision = false;
-            let mut ds_tag_with_collision = String::new();
-
-            let all_sources = [
-                &wallet4.known_fingerprints.local_history,
-                &wallet4.known_fingerprints.foreign_fingerprints,
-            ];
-
-            'outer: for source in &all_sources {
-                for (ds_tag, fps) in *source {
-                    let unique_t_ids: std::collections::HashSet<&String> =
-                        fps.iter().map(|fp| &fp.t_id).collect();
-                    if unique_t_ids.len() >= 2 {
-                        found_collision = true;
-                        ds_tag_with_collision = ds_tag.clone();
-                        break 'outer;
-                    }
-                }
-            }
-
-            // Also check via combined view (different sources)
-            if !found_collision {
-                let mut combined: HashMap<String, std::collections::HashSet<String>> =
-                    HashMap::new();
-                for source in &all_sources {
-                    for (ds_tag, fps) in *source {
-                        let entry = combined.entry(ds_tag.clone()).or_default();
-                        for fp in fps {
-                            entry.insert(fp.t_id.clone());
-                        }
-                    }
-                }
-                for (ds_tag, t_ids) in &combined {
-                    if t_ids.len() >= 2 {
-                        found_collision = true;
-                        ds_tag_with_collision = ds_tag.clone();
-                        break;
-                    }
-                }
-            }
-
-            println!(
-                "[Test] Assert 1: Fingerprint collision found: {} (ds_tag='{}')",
-                found_collision, ds_tag_with_collision
-            );
-
-            // Debug output of known fingerprints
-            println!(
-                "[Test] user4 local_history entries: {}",
-                wallet4.known_fingerprints.local_history.len()
-            );
-            println!(
-                "[Test] user4 foreign_fingerprints entries: {}",
-                wallet4.known_fingerprints.foreign_fingerprints.len()
-            );
-            for (tag, fps) in &wallet4.known_fingerprints.local_history {
-                println!(
-                    "[Test]   local ds_tag='{}' → {} t_ids: {:?}",
-                    &tag[..tag.len().min(16)],
-                    fps.len(),
-                    fps.iter()
-                        .map(|fp| &fp.t_id[..fp.t_id.len().min(12)])
-                        .collect::<Vec<_>>()
-                );
-            }
-            for (tag, fps) in &wallet4.known_fingerprints.foreign_fingerprints {
-                println!(
-                    "[Test]   foreign ds_tag='{}' → {} t_ids: {:?}",
-                    &tag[..tag.len().min(16)],
-                    fps.len(),
-                    fps.iter()
-                        .map(|fp| &fp.t_id[..fp.t_id.len().min(12)])
-                        .collect::<Vec<_>>()
-                );
-            }
-
-            assert!(
-                found_collision,
-                "ERROR Assert 1: user4 received no fingerprint collision. \
-                 Both colliding ds_tags of the double-spend must arrive in known_fingerprints \
-                 of user4 (via gossip in Bundle B and C)."
-            );
+    fn has_gossip_collision(wallet: &human_money_core::wallet::Wallet) -> bool {
+        let all = wallet.known_fingerprints.local_history.iter().chain(wallet.known_fingerprints.foreign_fingerprints.iter());
+        let mut by_tag: HashMap<&str, std::collections::HashSet<&str>> = HashMap::new();
+        for (tag, list) in all {
+            by_tag.entry(tag.as_str()).or_default().extend(list.iter().map(|i| i.t_id.as_str()));
         }
-
-        // --- Assert 2: list_conflicts() shows the double-spend ---
-        //
-        // This verifies that check_for_double_spend() correctly classified the collision as
-        // `verifiable_conflict`, even though user4 never directly owned Voucher A.
-        // The resulting ProofOfDoubleSpend (Gossip Soft Proof) was stored in the proof_store.
-        let conflicts = user4.list_conflicts().unwrap();
-
-        println!(
-            "[Test] Assert 2: list_conflicts() result: {} entries",
-            conflicts.len()
-        );
-        for c in &conflicts {
-            println!(
-                "[Test]   Conflict: proof_id='{}' offender='{}'",
-                &c.proof_id[..c.proof_id.len().min(16)],
-                &c.offender_id[..c.offender_id.len().min(30)]
-            );
-        }
-
-        assert!(
-            !conflicts.is_empty(),
-            "Assert 2 failed: list_conflicts() at User 4 is empty. \
-             The double-spend of User 1 was not correctly extracted from gossip fingerprints \
-             or stored as a conflict."
-        );
-
-        // --- Assert 3: Attribution is anti-framing hardened ---
-        //
-        // SECURITY FIX: The attacker used stealth mode, so gossip fingerprints
-        // are the ONLY data available to this witness wallet. A raw
-        // mathematical extraction from blinded points can be FORGED by a
-        // double-spender (arbitrary slope anchoring to frame any third
-        // party). Therefore a did:key may only become the authoritative
-        // offender_id when BOTH stored Schnorr trap proofs verify - which is
-        // impossible from gossip soft proofs (fingerprints carry no proofs).
-        //
-        // New contract:
-        // - offender_id stays "anonymous" (no unforgeable claim possible), OR
-        //   uses the ephemeral-key linkage if full transactions were verifiable.
-        // - The extraction result is preserved as ADVISORY metadata
-        //   (`suspected_identity`) for manual investigation.
-        {
-            let conflict = &conflicts[0];
-            let offender_in_proof = &conflict.offender_id;
-
-            println!(
-                "[Test] Assert 3: offender_id in proof = '{}'",
-                offender_in_proof
-            );
-            println!("[Test] Assert 3: user1_id (attacker)   = '{}'", user1_id);
-
-            // The authoritative offender_id must NOT be an unverified did:key.
-            assert_ne!(
-                offender_in_proof, "",
-                "Assert 3 failed: offender_id must never be empty."
-            );
-
-            // Fetch the full proof to inspect advisory metadata.
-            let full_proof = user4
-                .get_proof_of_double_spend(&conflict.proof_id)
-                .expect("full proof must be retrievable");
-
-            // Advisory hint: the mathematical extraction still points at the
-            // attacker's identity (root-account DID of User 1).
-            let suspected = full_proof
-                .suspected_identity
-                .expect("suspected_identity must carry the extraction result");
-
-            let recovered_pubkey =
-                human_money_core::services::crypto::get_pubkey_from_user_id(&suspected)
-                    .expect("Failed to extract pubkey from suspected_identity");
-
-            let attacker_pubkey =
-                human_money_core::services::crypto::get_pubkey_from_user_id(&user1_id)
-                    .expect("Failed to extract pubkey from user1_id");
-
-            assert_eq!(
-                recovered_pubkey.as_bytes(),
-                attacker_pubkey.as_bytes(),
-                "Assert 3 failed: The mathematically recovered public key does not match \
-                 the attacker's (User 1) actual public key.\n\
-                 Recovered: {:?}\n\
-                 Expected:  {:?}",
-                recovered_pubkey.as_bytes(),
-                attacker_pubkey.as_bytes(),
-            );
-
-            println!(
-                "[Test] ✅ Assert 3 PASSED: Offender attribution stays conservative ('{}'), \
-                 attacker identity preserved as advisory metadata.",
-                offender_in_proof
-            );
-        }
-
-        user4.logout();
+        by_tag.values().any(|ids| ids.len() >= 2)
     }
 }

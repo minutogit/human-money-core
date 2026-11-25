@@ -6,6 +6,40 @@ mod tests {
     use human_money_core::wallet::types::{MultiTransferRequest, SourceTransfer};
     use std::collections::HashMap;
 
+    fn send_and_receive(
+        sender: &mut human_money_core::wallet::Wallet,
+        sender_id: &human_money_core::models::profile::UserIdentity,
+        recipient: &mut human_money_core::wallet::Wallet,
+        recipient_id: &human_money_core::models::profile::UserIdentity,
+        standards: &HashMap<
+            String,
+            human_money_core::models::voucher_standard_definition::VoucherStandardDefinition,
+        >,
+        local_instance_id: String,
+        amount: &str,
+        sender_name: &str,
+    ) -> String {
+        let request = MultiTransferRequest {
+            recipient_id: recipient_id.user_id.to_owned(),
+            sources: vec![SourceTransfer {
+                local_instance_id,
+                amount_to_send: amount.to_string(),
+            }],
+            notes: None,
+            sender_profile_name: Some(sender_name.to_string()),
+            use_privacy_mode: None,
+            wot_sync_json: None,
+            contact_card_json: None,
+        };
+        let bundle = sender
+            .execute_multi_transfer_and_bundle(sender_id, standards, request, None)
+            .unwrap();
+        let recv = recipient
+            .process_encrypted_transaction_bundle(recipient_id, &bundle.bundle_bytes, None, standards)
+            .unwrap();
+        recv.involved_vouchers.into_iter().next().unwrap()
+    }
+
     #[test]
     fn test_deep_traceability_with_splits_and_transfers() {
         let alice = &ACTORS.alice;
@@ -22,11 +56,11 @@ mod tests {
 
         let mut standards = HashMap::new();
         standards.insert(
-            MINUTO_STANDARD.0.immutable.identity.uuid.clone(),
-            MINUTO_STANDARD.0.clone(),
+            MINUTO_STANDARD.0.immutable.identity.uuid.to_owned(),
+            MINUTO_STANDARD.0.to_owned(),
         );
 
-        // 1. Alice creates voucher (100)
+        // 1. Alice creates voucher (100) and sends 100 to Bob
         let alice_local_id = add_voucher_to_wallet(
             &mut alice_wallet,
             &alice.identity,
@@ -35,110 +69,65 @@ mod tests {
             true,
         )
         .unwrap();
+        let bob_local_id = send_and_receive(
+            &mut alice_wallet,
+            &alice.identity,
+            &mut bob_wallet,
+            &bob.identity,
+            &standards,
+            alice_local_id,
+            "100",
+            "Alice",
+        );
 
-        // 2. Alice sends 100 to Bob
-        let request = MultiTransferRequest {
-            recipient_id: bob.identity.user_id.clone(),
-            sources: vec![SourceTransfer {
-                local_instance_id: alice_local_id,
-                amount_to_send: "100".to_string(),
-            }],
-            notes: None,
-            sender_profile_name: Some("Alice".to_string()),
-            use_privacy_mode: None,
-            wot_sync_json: None,
-            contact_card_json: None,
-        };
-        let bundle = alice_wallet
-            .execute_multi_transfer_and_bundle(&alice.identity, &standards, request, None)
-            .unwrap();
-
-        let bob_receive = bob_wallet
-            .process_encrypted_transaction_bundle(
-                &bob.identity,
-                &bundle.bundle_bytes,
-                None,
-                &standards,
-            )
-            .unwrap();
-        let bob_local_id = bob_receive.involved_vouchers[0].clone();
-
-        // 3. Bob verifies sender -> Alice
+        // 2. Bob verifies sender -> Alice
         let sender = bob_wallet
             .get_voucher_source_sender(&bob_local_id, &bob.identity)
             .unwrap();
-        assert_eq!(sender, Some(alice.identity.user_id.clone()));
+        assert_eq!(sender.as_deref(), Some(alice.identity.user_id.as_str()));
 
-        // 4. Bob sends 40 to Charlie (SPLIT)
-        let request = MultiTransferRequest {
-            recipient_id: charlie.identity.user_id.clone(),
-            sources: vec![SourceTransfer {
-                local_instance_id: bob_local_id.clone(),
-                amount_to_send: "40".to_string(),
-            }],
-            notes: None,
-            use_privacy_mode: None,
-            wot_sync_json: None,
-            contact_card_json: None,
-            sender_profile_name: Some("Bob".to_string()),
-        };
-        let bundle = bob_wallet
-            .execute_multi_transfer_and_bundle(&bob.identity, &standards, request, None)
-            .unwrap();
-
+        // 3. Bob sends 40 to Charlie (SPLIT) and verifies remaining 60 still points to Alice
+        let charlie_local_id = send_and_receive(
+            &mut bob_wallet,
+            &bob.identity,
+            &mut charlie_wallet,
+            &charlie.identity,
+            &standards,
+            bob_local_id,
+            "40",
+            "Bob",
+        );
         let bob_vouchers = bob_wallet.list_vouchers(Some(&bob.identity), None, None, None);
         let bob_new_local_id = bob_vouchers
             .iter()
             .find(|v| v.current_amount == "60")
             .unwrap()
             .local_instance_id
-            .clone();
-
-        // 5. Bob (remaining 60) verifies sender -> Alice
-        let sender = bob_wallet
+            .to_owned();
+        let sender_rem1 = bob_wallet
             .get_voucher_source_sender(&bob_new_local_id, &bob.identity)
             .unwrap();
         assert_eq!(
-            sender,
-            Some(alice.identity.user_id.clone()),
+            sender_rem1.as_deref(),
+            Some(alice.identity.user_id.as_str()),
             "Bob's remaining voucher should still point to Alice as source"
         );
-
-        // 6. Charlie receives 40
-        let charlie_receive = charlie_wallet
-            .process_encrypted_transaction_bundle(
-                &charlie.identity,
-                &bundle.bundle_bytes,
-                None,
-                &standards,
-            )
-            .unwrap();
-        let charlie_local_id = charlie_receive.involved_vouchers[0].clone();
-
-        // 7. Charlie verifies sender -> Bob
-        let sender = charlie_wallet
+        let sender_charlie = charlie_wallet
             .get_voucher_source_sender(&charlie_local_id, &charlie.identity)
             .unwrap();
-        assert_eq!(sender, Some(bob.identity.user_id.clone()));
+        assert_eq!(sender_charlie.as_deref(), Some(bob.identity.user_id.as_str()));
 
-        // 8. Bob sends 20 to David (SPLIT)
-        let request = MultiTransferRequest {
-            recipient_id: david.identity.user_id.clone(),
-            sources: vec![SourceTransfer {
-                local_instance_id: bob_new_local_id.clone(),
-                amount_to_send: "20".to_string(),
-            }],
-            notes: None,
-            sender_profile_name: Some("Bob".to_string()),
-            use_privacy_mode: None,
-            wot_sync_json: None,
-            contact_card_json: None,
-        };
-        let bundle = bob_wallet
-            .execute_multi_transfer_and_bundle(&bob.identity, &standards, request, None)
-            .unwrap();
-
-        // Bob now has 40.
+        // 4. Bob sends 20 to David (SPLIT) and verifies remaining 40 still points to Alice
+        let david_local_id = send_and_receive(
+            &mut bob_wallet,
+            &bob.identity,
+            &mut david_wallet,
+            &david.identity,
+            &standards,
+            bob_new_local_id,
+            "20",
+            "Bob",
+        );
         let bob_vouchers = bob_wallet.list_vouchers(Some(&bob.identity), None, None, None);
         let bob_final_local_id = bob_vouchers
             .iter()
@@ -151,70 +140,37 @@ mod tests {
             })
             .unwrap()
             .local_instance_id
-            .clone();
-
-        // 9. Bob (remaining 40) verifies sender -> Alice
-        let sender = bob_wallet
+            .to_owned();
+        let sender_rem2 = bob_wallet
             .get_voucher_source_sender(&bob_final_local_id, &bob.identity)
             .unwrap();
         assert_eq!(
-            sender,
-            Some(alice.identity.user_id.clone()),
+            sender_rem2.as_deref(),
+            Some(alice.identity.user_id.as_str()),
             "After second split, Bob's voucher should still point to Alice"
         );
-
-        // 10. David receives 20
-        let david_receive = david_wallet
-            .process_encrypted_transaction_bundle(
-                &david.identity,
-                &bundle.bundle_bytes,
-                None,
-                &standards,
-            )
-            .unwrap();
-        let david_local_id = david_receive.involved_vouchers[0].clone();
-
-        // 11. David verifies sender -> Bob
-        let sender = david_wallet
+        let sender_david = david_wallet
             .get_voucher_source_sender(&david_local_id, &david.identity)
             .unwrap();
-        assert_eq!(sender, Some(bob.identity.user_id.clone()));
+        assert_eq!(sender_david.as_deref(), Some(bob.identity.user_id.as_str()));
 
-        // 12. Bob sends remaining 40 to Test User (FULL TRANSFER)
-        let request = MultiTransferRequest {
-            recipient_id: test_user.identity.user_id.clone(),
-            sources: vec![SourceTransfer {
-                local_instance_id: bob_final_local_id.clone(),
-                amount_to_send: "40".to_string(),
-            }],
-            notes: None,
-            sender_profile_name: Some("Bob".to_string()),
-            use_privacy_mode: None,
-            wot_sync_json: None,
-            contact_card_json: None,
-        };
-        let bundle = bob_wallet
-            .execute_multi_transfer_and_bundle(&bob.identity, &standards, request, None)
-            .unwrap();
-
-        // 13. Test User receives 40
-        let test_user_receive = test_user_wallet
-            .process_encrypted_transaction_bundle(
-                &test_user.identity,
-                &bundle.bundle_bytes,
-                None,
-                &standards,
-            )
-            .unwrap();
-        let test_user_local_id = test_user_receive.involved_vouchers[0].clone();
-
-        // 14. Test User verifies sender -> Bob
-        let sender = test_user_wallet
+        // 5. Bob sends remaining 40 to Test User (FULL TRANSFER) and Test User verifies -> Bob
+        let test_user_local_id = send_and_receive(
+            &mut bob_wallet,
+            &bob.identity,
+            &mut test_user_wallet,
+            &test_user.identity,
+            &standards,
+            bob_final_local_id,
+            "40",
+            "Bob",
+        );
+        let sender_test_user = test_user_wallet
             .get_voucher_source_sender(&test_user_local_id, &test_user.identity)
             .unwrap();
         assert_eq!(
-            sender,
-            Some(bob.identity.user_id.clone()),
+            sender_test_user.as_deref(),
+            Some(bob.identity.user_id.as_str()),
             "Test User should see Bob as the source sender"
         );
     }

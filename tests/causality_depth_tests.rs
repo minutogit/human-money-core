@@ -14,8 +14,17 @@ use human_money_core::services::crypto::get_hash;
 use human_money_core::services::utils::to_canonical_json;
 use human_money_core::test_utils::{ACTORS, FREETALER_STANDARD};
 
-fn enable_bypass() {
+#[must_use]
+struct BypassGuard;
+impl Drop for BypassGuard {
+    fn drop(&mut self) {
+        human_money_core::set_signature_bypass(false);
+    }
+}
+
+fn enable_bypass() -> BypassGuard {
     human_money_core::set_signature_bypass(true);
+    BypassGuard
 }
 
 fn base_dt() -> chrono::DateTime<Utc> {
@@ -214,7 +223,8 @@ fn test_constants_and_hop_depth() {
 
 #[test]
 fn test_hop_limit_boundary() {
-    enable_bypass();
+    #[allow(unused_variables)]
+    let bypass_guard = enable_bypass();
     let (std, hash) = get_standard_with_min(None);
     let voucher_ok = build_voucher(256, std.clone(), hash.clone());
     let res_ok = verify(&voucher_ok, &std);
@@ -235,7 +245,8 @@ fn test_hop_limit_boundary() {
 
 #[test]
 fn test_consolidation_split_forbidden() {
-    enable_bypass();
+    #[allow(unused_variables)]
+    let bypass_guard = enable_bypass();
     let (std, hash) = get_standard_with_min(None);
 
     // depth 127 split allowed
@@ -306,7 +317,8 @@ fn test_consolidation_split_forbidden() {
 
 #[test]
 fn test_consolidation_split_allowed_before_threshold_with_transfer() {
-    enable_bypass();
+    #[allow(unused_variables)]
+    let bypass_guard = enable_bypass();
     let (std, hash) = get_standard_with_min(None);
     let voucher = build_voucher(128, std.clone(), hash.clone());
     // last is transfer (default) so should pass
@@ -320,7 +332,8 @@ fn test_consolidation_split_allowed_before_threshold_with_transfer() {
 
 #[test]
 fn test_issuer_recirculation_forbidden() {
-    enable_bypass();
+    #[allow(unused_variables)]
+    let bypass_guard = enable_bypass();
     let (std, hash) = get_standard_with_min(None);
     let creator_id = ACTORS.alice.identity.user_id.clone();
 
@@ -374,7 +387,8 @@ fn test_issuer_recirculation_forbidden() {
 
 #[test]
 fn test_min_transfer_amount() {
-    enable_bypass();
+    #[allow(unused_variables)]
+    let bypass_guard = enable_bypass();
     let (std_min, _) = get_standard_with_min(Some("10.00"));
     let (std_min2, _) = get_standard_with_min(Some("10.00"));
 
@@ -510,7 +524,8 @@ fn test_min_transfer_amount() {
 
 #[test]
 fn test_min_transfer_and_consolidation_combined() {
-    enable_bypass();
+    #[allow(unused_variables)]
+    let bypass_guard = enable_bypass();
     let (std_min, hash_min) = get_standard_with_min(Some("10.00"));
     let mut voucher = build_voucher(128, std_min.clone(), hash_min);
     {
@@ -533,7 +548,8 @@ fn test_min_transfer_and_consolidation_combined() {
 
 #[test]
 fn test_hop_depth_edge() {
-    enable_bypass();
+    #[allow(unused_variables)]
+    let bypass_guard = enable_bypass();
     let (std, hash) = get_standard_with_min(None);
     let voucher = build_voucher(0, std.clone(), hash);
     assert_eq!(voucher.hop_depth(), 0);
