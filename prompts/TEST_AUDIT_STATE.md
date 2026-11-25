@@ -1,28 +1,28 @@
 # Test Audit State
 
 - **Repository:** `/home/basti/Coding/humoco/human-money-core`
-- **Updated at HEAD:** `cf9b6e2`
-- **Total Test Files:** 173 | **Total Test Functions:** 1125
+- **Updated at HEAD:** `f799e12`
+- **Total Test Files:** 173 | **Total Test Functions:** 1126
 
 | Test File | Prio | Tests | Scan (C/H/M) | Status | Verified SHA | Proof / Notes |
 |---|---|---:|---|---|---|---|
 | `src/app_service/backup_ops.rs` | P1 | 9 | 0/0/0 | 🟢 Verified | `8dcd098` | Batch 2: replaced 6 bare is_err (incl. proptest) with exact StorageError matches, 0/0/0 scan, 5/8 viable caught (open_with_key) |
 | `src/app_service/checkout.rs` | P1 | 6 | 0/0/0 | 🟢 Verified | `10ba2dd` | Batch 14: exact SecurityViolation, VoucherNotActive(Quarantined) & StorageError(InvalidDataBlockName/NotFound) checks, extracted shared fork helper, 0/0/0 scan, mutants: 2/6 caught (4 unviable) in app_service::checkout::replay_checkout_purchase |
-| `src/app_service/conflicts.rs` | P1 | 3 | 0/0/0 | ⚪ Pending | — | — |
+| `src/app_service/conflicts.rs` | P1 | 3 | 0/0/0 | 🟢 Verified | `f799e12` | Batch 18: verified Z01 Confirmed/with_durable_purchase_binding & OfflineOnly/Quarantined verdict invariants, 0/0/0 scan (CheckoutReleaseVerdict has only unviable Default mutant) |
 | `src/app_service/l2_intents.rs` | P1 | 4 | 0/0/0 | 🟢 Verified | `f567125` | Batch 15: exact SecurityViolation assertions (pending intent missing & blocked split change) + extracted setup helper, 0/0/0 scan, mutants: 1/3 caught (2 unviable) in app_service::l2_intents |
 | `src/models/seal.rs` | P1 | 11 | 0/0/0 | 🟢 Verified | `b7a8505` | mutants 31/43 viable caught (WalletSeal), 0 C/H/M |
 | `src/models/secure_container.rs` | P1 | 4 | 0/0/0 | 🟢 Verified | `8dcd098` | Batch 2: deleted 0-assertion Drop test, added baseline, 0/0/0 scan, 6/12 viable caught (SecureContainer::seal) |
-| `src/models/storage_integrity.rs` | P1 | 1 | 0/0/0 | ⚪ Pending | — | — |
-| `src/services/crypto/identity.rs` | P1 | 4 | 0/0/0 | ⚪ Pending | — | — |
-| `src/services/crypto/keys.rs` | P1 | 5 | 0/0/0 | ⚪ Pending | — | — |
-| `src/services/crypto/symmetric.rs` | P1 | 1 | 0/0/0 | ⚪ Pending | — | — |
-| `src/services/crypto/utils.rs` | P1 | 6 | 0/0/0 | ⚪ Pending | — | — |
-| `src/services/dynamic_policy_engine.rs` | P1 | 1 | 0/0/0 | ⚪ Pending | — | — |
+| `src/models/storage_integrity.rs` | P1 | 1 | 0/0/0 | 🟢 Verified | `f799e12` | Batch 18: added wrong-signer, tampered-payload InvalidSignature & malformed-Base58 Bs58Decode checks, 0/0/0 scan, 5/5 viable caught (LocalIntegrityRecord::verify) |
+| `src/services/crypto/identity.rs` | P1 | 4 | 0/0/0 | 🟢 Verified | `f799e12` | Batch 18: replaced bare is_ok with exact pubkey equality, narrowed non-canonical error to InvalidMulticodec & added 512/513 MAX_USER_ID_INPUT_BYTES boundary, 0/0/0 scan, 4/4 caught (validate_user_id + get_pubkey_from_user_id) |
+| `src/services/crypto/keys.rs` | P1 | 5 | 0/0/0 | 🟢 Verified | `f799e12` | Batch 18: audited clean (SLIP-0010/BIP-39 vectors & change-key determinism), 0/0/0 scan, 2/2 viable caught (derive_deterministic_change_seed) |
+| `src/services/crypto/symmetric.rs` | P1 | 1 | 0/0/0 | 🟢 Verified | `f799e12` | Batch 18: added wrong-key/AAD/ciphertext/tag/nonce DecryptionFailed & wrong nonce/tag InvalidLength checks, 0/0/0 scan, 5/5 caught (decrypt_data_with_aad) |
+| `src/services/crypto/utils.rs` | P1 | 6 | 0/0/0 | 🟢 Verified | `f799e12` | Batch 18: replaced len-only short_hash check with exact Sha3_256[28..32] & sensitivity check, 0/0/0 scan, 4/4 caught (get_short_hash_from_user_id + decode_bs58_fixed) |
+| `src/services/dynamic_policy_engine.rs` | P1 | 1 | 0/0/0 | 🟢 Verified | `f799e12` | Batch 18: added CompilationError, TypeMismatch & EvaluationError assertions, 0/0/0 scan, 2/2 caught (DynamicPolicyEngine::evaluate_rule) |
 | `src/services/l2_gateway.rs` | P1 | 3 | 0/0/0 | 🟢 Verified | `8dcd098` | Batch 2: exact AEAD SecurityViolation assertions, removed stray bypass reset, 0/0/0 scan, 4/4 viable caught (decrypt_hop_payload) |
 | `src/services/trap_manager.rs` | P1 | 4 | 0/0/0 | 🟢 Verified | `b7a8505` | mutants 18/23 caught (parsers + victim disclosure), 0 C/H/M |
 | `src/services/voucher_validation/identity.rs` | P1 | 3 | 0/0/0 | 🟢 Verified | `8dcd098` | Batch 2: removed redundant is_err, added positive baselines, 0/0/0 scan, 8/15 caught (verify_nominal_value\ |
 | `src/services/voucher_validation/mod.rs` | P1 | 2 | 0/0/0 | 🟢 Verified | `8dcd098` | Batch 2: removed redundant is_err, added positive baselines, 0/0/0 scan, 2/2 caught (verify_anti_spoofing) |
-| `src/services/voucher_validation/signatures.rs` | P1 | 2 | 0/0/0 | ⚪ Pending | — | — |
+| `src/services/voucher_validation/signatures.rs` | P1 | 3 | 0/0/0 | 🟢 Verified | `f799e12` | Batch 18: tightened resolved_rules/fatal_conflicts/gentle_hints + added disallowed-role & partial-resolution scoped hints test, 0/0/0 scan, 4/4 viable caught (evaluate_signature_impact) |
 | `tests/architecture/hardening.rs` | P1 | 4 | 0/0/0 | 🟢 Verified | `b7a8505` | mutants 1/1 caught (check_instance_id_trap), 0 C/H/M |
 | `tests/architecture/reproduce_integrity_bug.rs` | P1 | 0 | 0/0/0 | ⚪ Pending | — | — |
 | `tests/architecture/security_audit_fixes.rs` | P1 | 4 | 0/0/0 | 🟢 Verified | `beee591` | Batch 12: rescued 2 wrong-gate placebos (canonical t_id so decode_bs58_fixed is reached for malformed/short sender_ephemeral_pub), exact InvalidTransaction & SignatureDecodeError checks + baselines, 0/0/0 scan, 6/6 caught (verify_transaction_integrity_and_signature) |
