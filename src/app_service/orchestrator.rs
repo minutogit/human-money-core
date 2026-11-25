@@ -767,7 +767,14 @@ mod tests {
         let err = service
             .save_encrypted_data("h9_test_key", b"value", Some(pw))
             .unwrap_err();
-        assert!(matches!(err, crate::Error::Storage(_)));
+        assert!(
+            matches!(
+                err,
+                crate::Error::Storage(crate::StorageError::InvalidFormat(ref msg))
+                    if !msg.is_empty()
+            ),
+            "expected StorageError::InvalidFormat on corrupt seal, got: {err:?}"
+        );
         // H9 invariant: pre-mutation prepare() failure MUST restore AppState::Unlocked.
         assert!(service.is_wallet_unlocked());
 
