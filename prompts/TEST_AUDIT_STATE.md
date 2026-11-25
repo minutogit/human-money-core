@@ -1,8 +1,8 @@
 # Test Audit State
 
 - **Repository:** `/home/basti/Coding/humoco/human-money-core`
-- **Updated at HEAD:** `07131d7`
-- **Total Test Files:** 173 | **Total Test Functions:** 1126
+- **Updated at HEAD:** `0f46149`
+- **Total Test Files:** 173 | **Total Test Functions:** 1128
 
 | Test File | Prio | Tests | Scan (C/H/M) | Status | Verified SHA | Proof / Notes |
 |---|---|---:|---|---|---|---|
@@ -100,8 +100,6 @@
 | `tests/wallet_api/conflict_detection.rs` | P1 | 18 | 0/0/0 | 🟢 Verified | `568074c` | Batch 16: removed dead code, replaced disjunctive cross-source check with strict verifiable assertion + anonymous proof_id determinism/sensitivity checks, 0/0/0 scan, mutants: 8/8 caught in conflict_manager::{encrypt,decrypt}_transaction_timestamp |
 | `tests/wallet_api/conflict_management.rs` | P1 | 6 | 0/0/0 | 🟢 Verified | `568074c` | Batch 16: exact WalletError::InvariantViolation & KnownOffender(proof_id) assertions + extracted insert_witness_proof helper, 0/0/0 scan, mutants: 6/6 caught in wallet::conflicts::proofs |
 | `tests/wallet_api/signature_workflows.rs` | P1 | 20 | 0/0/0 | 🟢 Verified | `992d107` | Batch 5: removed all 20 set_signature_bypass calls, extracted guarantor helper (<160L), removed dbg!/dead code, added tampered baseline, 0/0/0 scan, 9/9 caught (remove_signature) |
-| `tests/wallet_api/lifecycle_and_data.rs` | P2 | 21 | 0/23/0 | ⚪ Pending | — | — |
-| `src/app_service/storage_ops.rs` | P2 | 16 | 0/15/9 | ⚪ Pending | — | — |
 | `tests/wallet_api/general_workflows.rs` | P2 | 19 | 0/13/0 | ⚪ Pending | — | — |
 | `src/storage/wallet_transaction.rs` | P2 | 10 | 0/10/6 | ⚪ Pending | — | — |
 | `tests/coin_selection_test.rs` | P2 | 10 | 0/9/0 | ⚪ Pending | — | — |
@@ -129,8 +127,9 @@
 | `tests/wallet_api/mixed_mode_vulnerability.rs` | P2 | 1 | 0/1/0 | ⚪ Pending | — | — |
 | `tests/wallet_api/privacy_balance_checks.rs` | P2 | 1 | 0/1/2 | ⚪ Pending | — | — |
 | `tests/wallet_api/wallet_queries.rs` | P2 | 5 | 0/1/0 | ⚪ Pending | — | — |
-| `src/app_service/lifecycle.rs` | P2 | 1 | 0/0/0 | ⚪ Pending | — | — |
+| `src/app_service/lifecycle.rs` | P2 | 3 | 0/0/0 | 🟢 Verified | `0f46149` | Batch 21: added zero-sleep sliding-window tests for refresh_session_activity & action refresh via backdate_session helper, 0/0/0 scan, caught in AppService::unlock_session |
 | `src/app_service/orchestrator.rs` | P2 | 3 | 0/0/0 | ⚪ Pending | — | — |
+| `src/app_service/storage_ops.rs` | P2 | 16 | 0/0/0 | 🟢 Verified | `0f46149` | Batch 21: migrated tempdir & eliminated all 8 set_signature_bypass calls via signed_sample_toml, exact AppError/ValidationError/SymmetricEncryptionError assertions & open_trust_container rejection checks, 0/0/0 scan, 9/9 mutants caught (with lifecycle & lifecycle_and_data) |
 | `src/bin/wallet_cli/context.rs` | P2 | 1 | 0/0/0 | ⚪ Pending | — | — |
 | `src/models/profile.rs` | P2 | 1 | 0/0/0 | ⚪ Pending | — | — |
 | `src/models/wallet_event.rs` | P2 | 1 | 0/0/0 | ⚪ Pending | — | — |
@@ -149,6 +148,7 @@
 | `tests/services/mod.rs` | P2 | 0 | 0/0/0 | ⚪ Pending | — | — |
 | `tests/wallet_api/endorsed_vouchers.rs` | P2 | 3 | 0/0/0 | ⚪ Pending | — | — |
 | `tests/wallet_api/event_sourcing.rs` | P2 | 5 | 0/0/0 | ⚪ Pending | — | — |
+| `tests/wallet_api/lifecycle_and_data.rs` | P2 | 21 | 0/0/0 | 🟢 Verified | `0f46149` | Batch 21: replaced wall-clock sleep with expire_session_cache_for_test & exact AppError/StorageError/Error assertions (SessionExpired/SessionNotActive), 0/0/0 scan, 9/9 mutants caught across lifecycle/storage_ops |
 | `tests/wallet_api/maintenance.rs` | P2 | 1 | 0/0/0 | ⚪ Pending | — | — |
 | `tests/wallet_api/mod.rs` | P2 | 0 | 0/0/0 | ⚪ Pending | — | — |
 | `tests/wallet_api/proof_persistence.rs` | P2 | 1 | 0/0/0 | ⚪ Pending | — | — |
