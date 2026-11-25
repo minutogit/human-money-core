@@ -548,8 +548,19 @@ mod tests {
     #[test]
     fn test_round_up_date_invalid_interval() {
         let dt = Utc.with_ymd_and_hms(2026, 5, 15, 10, 30, 0).unwrap();
-        assert!(round_up_date(dt, "P2Y").is_err());
-        assert!(round_up_date(dt, "invalid").is_err());
+        let err_p2y = round_up_date(dt, "P2Y").expect_err("P2Y must fail as unsupported unit");
+        assert!(matches!(
+            err_p2y,
+            crate::Error::Wallet(crate::error::WalletError::InvariantViolation { ref message })
+                if message.contains("Unsupported rounding unit: P2Y")
+        ));
+        let err_invalid =
+            round_up_date(dt, "invalid").expect_err("invalid unit must fail as unsupported unit");
+        assert!(matches!(
+            err_invalid,
+            crate::Error::Wallet(crate::error::WalletError::InvariantViolation { ref message })
+                if message.contains("Unsupported rounding unit: invalid")
+        ));
     }
 
     #[test]
@@ -569,23 +580,37 @@ mod tests {
         let ms_millis = parse_timestamp_ms(ts_millis).expect("parse millis");
         assert_eq!(ms_millis - ms_sec, 456);
 
-        // Invalid timestamp
-        assert!(parse_timestamp_ms("not-a-timestamp").is_err());
+        // Invalid timestamp must yield InvalidTimestamp
+        let err = parse_timestamp_ms("not-a-timestamp")
+            .expect_err("invalid RFC3339 timestamp must be rejected");
+        assert!(matches!(
+            err,
+            crate::Error::Wallet(crate::error::WalletError::InvalidTimestamp { ref reason })
+                if reason.starts_with("Failed to parse timestamp:")
+        ));
     }
 
     #[test]
     fn test_current_unix_timestamp_ms_and_mocking() {
+        struct MockTimeGuard;
+        impl Drop for MockTimeGuard {
+            fn drop(&mut self) {
+                set_mock_time(None);
+            }
+        }
+
         let real_now = current_unix_timestamp_ms();
         assert!(real_now > 1_700_000_000_000); // Beyond late 2023
 
-        // Mock time
+        // Mock time via RAII guard so panic unwinding always clears the thread-local clock
         set_mock_time(Some("2026-10-18T12:00:00.500Z".to_string()));
+        let mock_guard = MockTimeGuard;
         let mocked_now = current_unix_timestamp_ms();
         let expected = parse_timestamp_ms("2026-10-18T12:00:00.500Z").unwrap();
         assert_eq!(mocked_now, expected);
 
-        // Clear mock
-        set_mock_time(None);
+        // Explicitly drop guard and verify live clock is restored
+        drop(mock_guard);
         let restored_now = current_unix_timestamp_ms();
         assert!(restored_now >= real_now);
     }

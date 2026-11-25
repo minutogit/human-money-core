@@ -215,25 +215,32 @@ use human_money_core::models::voucher::{
 /// halves of the combined check are confirmed to be necessary.
 #[test]
 fn test_iso8601_duration_rejects_each_format_violation_independently() {
-    let now = chrono::Utc::now();
+    let now = DateTime::parse_from_rfc3339("2024-05-15T12:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
 
     // Wrong leading character, but length ≥ 3 – violates the prefix rule only.
-    let result = human_money_core::services::utils::add_iso8601_duration(now, "ABC");
-    assert!(
-        result.is_err(),
-        "Expected Err for 'ABC' (wrong prefix, correct length), but got Ok"
-    );
+    let err_prefix = human_money_core::services::utils::add_iso8601_duration(now, "ABC")
+        .expect_err("Expected Err for 'ABC' (wrong prefix, correct length)");
+    assert!(matches!(
+        err_prefix,
+        VoucherCoreError::Wallet(human_money_core::error::WalletError::InvalidDuration { ref reason })
+            if reason.contains("Invalid ISO 8601 duration format: ABC")
+    ));
 
     // Correct 'P' prefix, but length < 3 – violates the length rule only.
-    let result2 = human_money_core::services::utils::add_iso8601_duration(now, "P");
-    assert!(
-        result2.is_err(),
-        "Expected Err for 'P' (correct prefix, too short), but got Ok"
-    );
+    let err_short = human_money_core::services::utils::add_iso8601_duration(now, "P")
+        .expect_err("Expected Err for 'P' (correct prefix, too short)");
+    assert!(matches!(
+        err_short,
+        VoucherCoreError::Wallet(human_money_core::error::WalletError::InvalidDuration { ref reason })
+            if reason.contains("Invalid ISO 8601 duration format: P")
+    ));
 
-    // Valid format must succeed.
-    let result3 = human_money_core::services::utils::add_iso8601_duration(now, "P1Y");
-    assert!(result3.is_ok(), "Expected Ok for valid 'P1Y', got Err");
+    // Valid format must succeed and add exactly 1 calendar year.
+    let dt_next = human_money_core::services::utils::add_iso8601_duration(now, "P1Y")
+        .expect("Expected Ok for valid 'P1Y'");
+    assert_eq!(dt_next, DateTime::parse_from_rfc3339("2025-05-15T12:00:00Z").unwrap());
 }
 
 /// Verifies that `add_iso8601_duration` correctly handles month additions that cross
@@ -370,54 +377,45 @@ fn test_issuance_firewall_blocks_creator_when_validity_below_minimum() {
         result_allowed.err()
     );
 
-    // --- Case 2: validity P1D (well below minimum P1Y) -- must be blocked ---
-    // Create with a no-minimum standard so that create_voucher itself does not reject it.
-    let (standard_no_min, hash_no_min) =
-        human_money_core::test_utils::create_custom_standard(base_standard, |s| {
-            s.immutable.issuance.issuance_minimum_validity_duration = "P0Y".to_string();
-            s.immutable.issuance.validity_duration_range =
-                vec!["P0D".to_string(), "P10Y".to_string()];
-        });
+    // --- Case 2: remaining validity ~180 days (below P1Y minimum) -- firewall must block ---
+    struct MockTimeGuard;
+    impl Drop for MockTimeGuard {
+        fn drop(&mut self) {
+            human_money_core::services::utils::set_mock_time(None);
+        }
+    }
+    let valid_until_dt = DateTime::parse_from_rfc3339(&voucher_allowed.valid_until)
+        .expect("voucher valid_until must be RFC3339")
+        .with_timezone(&Utc);
+    let late_now = valid_until_dt - chrono::Duration::days(180);
+    assert!(valid_until_dt > late_now);
+    human_money_core::services::utils::set_mock_time(Some(
+        late_now.to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
+    ));
+    let mock_guard = MockTimeGuard;
 
-    let voucher_data_short = NewVoucherData {
-        creator_profile: human_money_core::models::profile::PublicProfile {
-            id: Some(creator.user_id.clone()),
-            ..Default::default()
-        },
-        nominal_value: ValueDefinition {
-            amount: "100".to_string(),
-            ..Default::default()
-        },
-        validity_duration: Some("P1D".to_string()), // Only 1 day – well below P1Y
-        ..Default::default()
-    };
-
-    let voucher_short = human_money_core::models::voucher::Voucher::create_with_key(
-        voucher_data_short,
-        &standard_no_min,
-        &hash_no_min,
-        &creator.signing_key,
-    )
-    .expect("create_voucher with P1D on no-min standard should succeed");
-
-    let holder_key_short =
-        human_money_core::test_utils::derive_holder_key(&voucher_short, &creator.signing_key);
-
-    // Attempt the transaction against the stricter P1Y standard -- firewall must block it.
-    let result_short = human_money_core::models::voucher::Transaction::create(
-        &voucher_short,
+    let result_firewall = human_money_core::models::voucher::Transaction::create(
+        &voucher_allowed,
         &standard_with_p1y,
         &creator.user_id,
         &creator.signing_key,
-        &holder_key_short,
+        &holder_key_allowed,
         &recipient.user_id,
         "10",
         None,
     );
+    drop(mock_guard);
 
+    let Err(VoucherCoreError::InvalidValidityDuration(msg)) = result_firewall else {
+        panic!("expected InvalidValidityDuration from firewall, got: {:?}", result_firewall);
+    };
     assert!(
-        result_short.is_err(),
-        "Voucher with only P1D validity must be blocked by the P1Y issuance firewall"
+        msg.contains("Issuance failed: Voucher validity"),
+        "expected issuance firewall message, got: {msg}"
+    );
+    assert!(
+        msg.contains(&valid_until_dt.to_rfc3339()),
+        "expected voucher valid_until in firewall error, got: {msg}"
     );
 }
 use human_money_core::services::crypto::get_hash;
@@ -626,12 +624,13 @@ fn test_local_id_for_non_owner() {
     let non_owner = &ACTORS.hacker;
     let voucher = create_base_voucher(&creator.user_id, "100");
 
-    let result = Wallet::calculate_local_instance_id(&voucher, &non_owner.user_id);
-    assert!(result.is_err());
-    assert!(matches!(
-        result.unwrap_err(),
-        VoucherCoreError::VoucherOwnershipNotFound(_)
-    ));
+    let Err(VoucherCoreError::VoucherOwnershipNotFound(msg)) =
+        Wallet::calculate_local_instance_id(&voucher, &non_owner.user_id)
+    else {
+        panic!("expected VoucherOwnershipNotFound for non-owner");
+    };
+    assert!(msg.contains(&non_owner.user_id), "missing user_id in: {msg}");
+    assert!(msg.contains(&voucher.voucher_id), "missing voucher_id in: {msg}");
 }
 
 /// Ensures that the `local_instance_id` changes when a voucher
@@ -669,8 +668,14 @@ fn test_local_id_changes_on_round_trip() {
     voucher.transactions.push(tx_to_bob);
 
     // 3. Verify: Bob owns it now, Alice no longer does
-    let _bobs_id = Wallet::calculate_local_instance_id(&voucher, &bob.user_id)
+    let bobs_id = Wallet::calculate_local_instance_id(&voucher, &bob.user_id)
         .expect("Bob should now own the voucher");
+    assert_eq!(
+        bobs_id,
+        get_hash(format!("{}{}{}", voucher.voucher_id, "t-alice-to-bob", &bob.user_id)),
+        "Bob's local ID should match hash of voucher_id + t-alice-to-bob + bob.user_id"
+    );
+    assert_ne!(bobs_id, initial_alice_id);
     let alice_result_after_send = Wallet::calculate_local_instance_id(&voucher, &alice.user_id);
     // AFTER CHANGE: Alice's call must succeed and return a NEW ID that is
     // based on the transaction where she was the sender.

@@ -6,16 +6,16 @@ use std::path::PathBuf;
 fn test_update_public_profile_locked() {
     let mut app_service = AppService::new(&PathBuf::from("/tmp/test")).unwrap();
     let profile = PublicProfile::default();
-    let result = app_service.update_public_profile(profile, Some("password"));
-    assert!(result.is_err());
-    assert!(matches!(result.unwrap_err(), AppFacadeError::WalletLocked));
+    let err = app_service
+        .update_public_profile(profile, Some("password"))
+        .expect_err("locked wallet update_public_profile must fail");
+    let is_locked = matches!(err, AppFacadeError::WalletLocked);
+    assert!(is_locked, "Expected WalletLocked, got: {err:?}");
+    assert_eq!(err.to_string(), AppFacadeError::WalletLocked.to_string());
 }
 
 #[test]
 fn test_get_allowed_signature_roles_from_standard() {
-    #[cfg(feature = "test-utils")]
-    human_money_core::set_signature_bypass(true);
-
     let valid_toml = include_str!("../test_data/standards/standard_required_signatures.toml");
 
     let result = human_money_core::models::voucher_standard_definition::VoucherStandardDefinition::from_toml(valid_toml)
@@ -29,9 +29,12 @@ fn test_get_allowed_signature_roles_from_standard() {
 #[test]
 fn test_get_public_profile_locked() {
     let app_service = AppService::new(&PathBuf::from("/tmp/test")).unwrap();
-    let result = app_service.with_wallet(|w| w.profile.to_public_profile());
-    assert!(result.is_err());
-    assert!(matches!(result.unwrap_err(), AppFacadeError::WalletLocked));
+    let err = app_service
+        .with_wallet(|w| w.profile.to_public_profile())
+        .expect_err("locked wallet with_wallet must fail");
+    let is_locked = matches!(err, AppFacadeError::WalletLocked);
+    assert!(is_locked, "Expected WalletLocked, got: {err:?}");
+    assert_eq!(err.to_string(), AppFacadeError::WalletLocked.to_string());
 }
 
 #[test]
@@ -43,7 +46,10 @@ fn test_is_wallet_unlocked() {
 #[test]
 fn test_open_voucher_signing_request_locked() {
     let app_service = AppService::new(&PathBuf::from("/tmp/test")).unwrap();
-    let result = app_service.open_voucher_signing_request(&[], None);
-    assert!(result.is_err());
-    assert!(matches!(result.unwrap_err(), AppFacadeError::WalletLocked));
+    let err = app_service
+        .open_voucher_signing_request(&[], None)
+        .expect_err("locked wallet open_voucher_signing_request must fail");
+    let is_locked = matches!(err, AppFacadeError::WalletLocked);
+    assert!(is_locked, "Expected WalletLocked, got: {err:?}");
+    assert_eq!(err.to_string(), AppFacadeError::WalletLocked.to_string());
 }

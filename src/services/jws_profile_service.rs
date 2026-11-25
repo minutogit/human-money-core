@@ -248,18 +248,33 @@ mod tests {
         profile.first_name = Some("Test".to_string());
 
         let mut jws = export_profile_as_jws(&signing_key, &profile).expect("JWS export failed");
+        let (baseline_profile, _) = verify_and_import_jws_profile(&jws)
+            .expect("unmodified JWS baseline must verify cleanly");
+        assert_eq!(baseline_profile, profile);
 
         // Manipulate signature (replace last character)
         let last_char = jws.pop().unwrap();
         jws.push(if last_char == 'A' { 'B' } else { 'A' });
 
-        let result = verify_and_import_jws_profile(&jws);
-        assert!(result.is_err());
+        let sig_err = verify_and_import_jws_profile(&jws)
+            .expect_err("tampered JWS signature must be rejected");
+        assert!(
+            matches!(sig_err, VoucherCoreError::Crypto(ref msg) if msg == "Signature verification failed"),
+            "expected Crypto signature failure, got: {sig_err:?}"
+        );
     }
 
     #[test]
     fn test_jws_missing_parts() {
-        let result = verify_and_import_jws_profile("invalid.jws");
-        assert!(result.is_err());
+        let parts_err = verify_and_import_jws_profile("invalid.jws")
+            .expect_err("2-part JWS must be rejected");
+        assert!(
+            matches!(
+                parts_err,
+                crate::Error::Wallet(crate::error::WalletError::JwsError { ref reason })
+                    if reason.contains("must have exactly 3 parts")
+            ),
+            "expected JwsError 3-parts failure, got: {parts_err:?}"
+        );
     }
 }

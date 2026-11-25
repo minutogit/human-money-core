@@ -93,26 +93,75 @@ fn test_jws_profile_invalid_signature() {
     profile.first_name = Some("Test".to_string());
 
     let mut jws = export_profile_as_jws(&signing_key, &profile).expect("Export failed");
+    let (baseline_profile, _) =
+        verify_and_import_jws_profile(&jws).expect("Unmodified JWS baseline must verify");
+    assert_eq!(baseline_profile, profile);
 
     // Manipulate the signature (replace the last character)
     let last_char = jws.pop().unwrap();
     jws.push(if last_char == 'A' { 'B' } else { 'A' });
 
-    let result = verify_and_import_jws_profile(&jws);
+    let sig_err =
+        verify_and_import_jws_profile(&jws).expect_err("Invalid signature must fail verification");
     assert!(
-        result.is_err(),
-        "Invalid signature should fail verification"
+        matches!(
+            sig_err,
+            human_money_core::VoucherCoreError::Crypto(ref msg)
+                if msg == "Signature verification failed"
+        ),
+        "Expected Crypto signature failure, got: {sig_err:?}"
     );
 }
 
 #[test]
 fn test_jws_profile_missing_parts() {
-    // Test: Missing parts in JWS should fail
-    let result = verify_and_import_jws_profile("invalid.jws");
-    assert!(result.is_err());
+    let two_parts_err =
+        verify_and_import_jws_profile("invalid.jws").expect_err("2-part JWS must fail");
+    assert!(
+        matches!(
+            two_parts_err,
+            human_money_core::Error::Wallet(human_money_core::error::WalletError::JwsError {
+                ref reason
+            }) if reason.contains("must have exactly 3 parts")
+        ),
+        "Expected 3-part JwsError, got: {two_parts_err:?}"
+    );
 
-    let result2 = verify_and_import_jws_profile("only.two.parts");
-    assert!(result2.is_err());
+    let one_part_err =
+        verify_and_import_jws_profile("onlyonepart").expect_err("1-part JWS must fail");
+    assert!(
+        matches!(
+            one_part_err,
+            human_money_core::Error::Wallet(human_money_core::error::WalletError::JwsError {
+                ref reason
+            }) if reason.contains("must have exactly 3 parts")
+        ),
+        "Expected 3-part JwsError, got: {one_part_err:?}"
+    );
+
+    let bad_len_err = verify_and_import_jws_profile("not.valid!.base64")
+        .expect_err("Short signature segment must fail length check");
+    assert!(
+        matches!(
+            bad_len_err,
+            human_money_core::Error::Wallet(human_money_core::error::WalletError::JwsError {
+                ref reason
+            }) if reason.contains("Invalid JWS header or signature component length")
+        ),
+        "Expected length JwsError, got: {bad_len_err:?}"
+    );
+
+    let bad_b64_jws = format!("not!valid.e30.{}", "A".repeat(86));
+    let bad_b64_err =
+        verify_and_import_jws_profile(&bad_b64_jws).expect_err("Invalid base64 header must fail");
+    assert!(
+        matches!(
+            bad_b64_err,
+            human_money_core::VoucherCoreError::Base64(ref msg)
+                if msg.contains("Encoded text cannot have a 6-bit remainder")
+        ),
+        "Expected Base64 decode error for malformed header, got: {bad_b64_err:?}"
+    );
 }
 
 #[test]
@@ -124,8 +173,17 @@ fn test_jws_profile_missing_id() {
 
     let jws = export_profile_as_jws(&signing_key, &profile).expect("Export succeeded");
 
-    let result = verify_and_import_jws_profile(&jws);
-    assert!(result.is_err(), "Profile without ID should fail import");
+    let missing_id_err =
+        verify_and_import_jws_profile(&jws).expect_err("Profile without ID must fail import");
+    assert!(
+        matches!(
+            missing_id_err,
+            human_money_core::Error::Wallet(human_money_core::error::WalletError::JwsError {
+                ref reason
+            }) if reason.contains("'id' field")
+        ),
+        "Expected JwsError for missing profile id, got: {missing_id_err:?}"
+    );
 }
 
 #[test]

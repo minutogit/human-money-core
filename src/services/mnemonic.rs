@@ -617,27 +617,29 @@ mod tests {
     #[test]
     fn test_german_mnemonic_invalid_checksum() {
         let mnemonic = "abbau abbau abbau abbau abbau abbau abbau abbau abbau abbau abbau abbau";
-        let result = MnemonicProcessor::validate(mnemonic, MnemonicLanguage::German);
-        assert!(result.is_err());
-        assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .contains("checksum mismatch")
-        );
+        let err = MnemonicProcessor::validate(mnemonic, MnemonicLanguage::German)
+            .expect_err("invalid checksum mnemonic must fail");
+        let msg = match &err {
+            VoucherCoreError::Crypto(msg) => msg.as_str(),
+            other => panic!("expected Crypto error for checksum mismatch, got: {other:?}"),
+        };
+        assert!(msg.contains("checksum mismatch"));
+        assert!(!msg.is_empty());
     }
 
     #[test]
     fn test_german_mnemonic_invalid_word() {
         let mnemonic =
             "abbau abbau abbau abbau abbau abbau abbau abbau abbau abbau abbau invalidword";
-        let result = MnemonicProcessor::validate(mnemonic, MnemonicLanguage::German);
-        assert!(result.is_err());
-        // The error must only carry positional info, never the phrase word
-        // itself (CWE-209).
-        let msg = result.unwrap_err().to_string();
-        assert!(msg.contains("Nummer"));
-        assert!(!msg.contains("invalidword"));
+        // Error must only report word index, never the invalid word itself (CWE-209).
+        let err = MnemonicProcessor::validate(mnemonic, MnemonicLanguage::German)
+            .expect_err("invalid German mnemonic word must fail");
+        let VoucherCoreError::Crypto(msg) = err else {
+            panic!("expected Crypto error for invalid word, got: {err:?}");
+        };
+        assert!(msg.contains("Nummer"), "expected positional hint, got: {msg}");
+        assert!(!msg.contains("invalidword"), "must not leak invalid word: {msg}");
+        assert!(!msg.is_empty());
     }
 
     #[test]
@@ -738,11 +740,17 @@ mod tests {
     #[test]
     fn test_from_entropy_invalid_length() {
         let invalid_entropy = vec![42u8; 15];
+        let en_err = MnemonicProcessor::from_entropy(&invalid_entropy, MnemonicLanguage::English)
+            .expect_err("15-byte English entropy must fail");
         assert!(
-            MnemonicProcessor::from_entropy(&invalid_entropy, MnemonicLanguage::English).is_err()
+            matches!(en_err, VoucherCoreError::Crypto(ref msg) if msg.contains("Invalid entropy")),
+            "expected Crypto Invalid entropy error for English, got: {en_err:?}"
         );
+        let de_err = MnemonicProcessor::from_entropy(&invalid_entropy, MnemonicLanguage::German)
+            .expect_err("15-byte German entropy must fail");
         assert!(
-            MnemonicProcessor::from_entropy(&invalid_entropy, MnemonicLanguage::German).is_err()
+            matches!(de_err, VoucherCoreError::Crypto(ref msg) if msg.contains("Invalid entropy length")),
+            "expected Crypto Invalid entropy length error for German, got: {de_err:?}"
         );
     }
 }
