@@ -1,7 +1,7 @@
 # Test Audit State
 
 - **Repository:** `/home/basti/Coding/humoco/human-money-core`
-- **Updated at HEAD:** `fed858d`
+- **Updated at HEAD:** `8dae301`
 - **Total Test Files:** 173 | **Total Test Functions:** 1130
 
 | Test File | Prio | Tests | Scan (C/H/M) | Status | Verified SHA | Proof / Notes |
@@ -101,25 +101,25 @@
 | `tests/wallet_api/conflict_management.rs` | P1 | 6 | 0/0/0 | 🟢 Verified | `568074c` | Batch 16: exact WalletError::InvariantViolation & KnownOffender(proof_id) assertions + extracted insert_witness_proof helper, 0/0/0 scan, mutants: 6/6 caught in wallet::conflicts::proofs |
 | `tests/wallet_api/signature_workflows.rs` | P1 | 20 | 0/0/0 | 🟢 Verified | `992d107` | Batch 5: removed all 20 set_signature_bypass calls, extracted guarantor helper (<160L), removed dbg!/dead code, added tampered baseline, 0/0/0 scan, 9/9 caught (remove_signature) |
 | `src/app_service/lifecycle.rs` | P2 | 3 | 0/0/0 | 🟢 Verified | `0f46149` | Batch 21: added zero-sleep sliding-window tests for refresh_session_activity & action refresh via backdate_session helper, 0/0/0 scan, caught in AppService::unlock_session |
-| `src/app_service/orchestrator.rs` | P2 | 3 | 0/0/0 | ⚪ Pending | — | — |
+| `src/app_service/orchestrator.rs` | P2 | 3 | 0/0/0 | 🟢 Verified | `8dae301` | Batch 28: tightened corrupt-seal Storage(_) wildcard to exact StorageError::InvalidFormat, 0/0/0 scan, full suite 1124 passed |
 | `src/app_service/storage_ops.rs` | P2 | 16 | 0/0/0 | 🟢 Verified | `0f46149` | Batch 21: migrated tempdir & eliminated all 8 set_signature_bypass calls via signed_sample_toml, exact AppError/ValidationError/SymmetricEncryptionError assertions & open_trust_container rejection checks, 0/0/0 scan, 9/9 mutants caught (with lifecycle & lifecycle_and_data) |
-| `src/bin/wallet_cli/context.rs` | P2 | 1 | 0/0/0 | ⚪ Pending | — | — |
-| `src/models/profile.rs` | P2 | 1 | 0/0/0 | ⚪ Pending | — | — |
-| `src/models/wallet_event.rs` | P2 | 1 | 0/0/0 | ⚪ Pending | — | — |
+| `src/bin/wallet_cli/context.rs` | P2 | 1 | 0/0/0 | 🟢 Verified | `8dae301` | Batch 28 clean: verified subset-sum fallback, disallow-partial rejection & split assertions exact, 0/0/0 scan, 28/28 targeted passed |
+| `src/models/profile.rs` | P2 | 1 | 0/0/0 | 🟢 Verified | `8dae301` | Batch 28 clean: verified prune_expired_checkout_purchases exact key retention & boundary timestamp, 0/0/0 scan, 28/28 targeted passed |
+| `src/models/wallet_event.rs` | P2 | 1 | 0/0/0 | 🟢 Verified | `8dae301` | Batch 28 clean: verified WalletEventType known & Unknown serialization roundtrip, 0/0/0 scan, 28/28 targeted passed |
 | `src/services/bundle_processor.rs` | P2 | 11 | 0/0/0 | 🟢 Verified | `07131d7` | Batch 20: added MAX_WOT_SYNC/MAX_CONTACT_CARD bounds & container/card tamper baselines, exact InvalidBundleSignature/InvalidTransaction msgs, removed if-let skip, 0/0/0 scan, 2/2 caught (open_and_verify_bundle[357:22], verify_bundle_signature) |
 | `src/services/jws_profile_service.rs` | P2 | 3 | 0/0/0 | 🟢 Verified | `149d314` | Batch 24: added untampered JWS import baseline & exact Crypto("Signature verification failed") + 3-part JwsError assertions, 0/0/0 scan, 8/8 viable mutants caught across Batch 24 |
-| `src/services/latency_router.rs` | P2 | 20 | 0/0/0 | ⚪ Pending | — | — |
+| `src/services/latency_router.rs` | P2 | 20 | 0/0/0 | 🟢 Verified | `8dae301` | Batch 28 clean: 20 exact boundary/rounding/jitter/offline unit tests, 0/0/0 scan, 6/6 viable mutants caught (compute_median_latency, update_ema_latency, select_best_peer) |
 | `src/services/mnemonic.rs` | P2 | 10 | 0/0/0 | 🟢 Verified | `149d314` | Batch 24: replaced bare is_err in checksum/invalid-word/entropy-length tests with exact VoucherCoreError::Crypto assertions & CWE-209 word-leak checks, 0/0/0 scan, 8/8 viable mutants caught across Batch 24 |
 | `src/services/utils.rs` | P2 | 4 | 0/0/0 | 🟢 Verified | `149d314` | Batch 24: added RAII MockTimeGuard with drop restoration check & exact WalletError::InvariantViolation/InvalidTimestamp assertions, 0/0/0 scan, 8/8 viable mutants caught across Batch 24 |
-| `src/storage/event_store.rs` | P2 | 1 | 0/0/0 | ⚪ Pending | — | — |
+| `src/storage/event_store.rs` | P2 | 1 | 0/0/0 | 🟢 Verified | `8dae301` | Batch 28 clean: verified multi-digit numeric chunk sorting & rotation (_99/_100 -> _101), 0/0/0 scan, 28/28 targeted passed |
 | `src/storage/file_storage.rs` | P2 | 1 | 0/0/0 | 🟢 Verified | `fed858d` | Batch 27: added needs_drop runtime asserts alongside compile-time ZeroizeOnDrop check for ProfilePayload & MnemonicVaultPayload, 0/0/0 scan, 1124 passed |
-| `src/storage/key_manager.rs` | P2 | 0 | 0/0/0 | ⚪ Pending | — | — |
+| `src/storage/key_manager.rs` | P2 | 0 | 0/0/0 | 🟢 Verified | `8dae301` | Batch 28 clean: confirmed 0 tests (only pub(crate) cfg(test) get_file_key helper), 0/0/0 scan |
 | `src/storage/wallet_transaction.rs` | P2 | 10 | 0/0/0 | 🟢 Verified | `0ff60df` | Batch 22: added lock-lifecycle asserts in crash_child, named 5 WalletLockGuards with explicit drop(), removed discarded remove_journal, tightened all 9 StorageError::*/Error::Storage matches, 0/0/0 scan, 5/5 viable mutants caught (recover_wallet_transaction, validate, recover) |
 | `src/wallet/coin_selection.rs` | P2 | 12 | 0/0/0 | 🟢 Verified | `401cc4f` | Batch 25: hardened test_find_exact_subset_early_exit from bare .is_some() to assert exact greedy [v1, v2] early-exit subset & sum, 0/0/0 scan, 3/3 viable mutants caught across Batch 25 |
-| `src/wallet/mod.rs` | P2 | 0 | 0/0/0 | ⚪ Pending | — | — |
+| `src/wallet/mod.rs` | P2 | 0 | 0/0/0 | 🟢 Verified | `8dae301` | Batch 28 clean: confirmed 0 tests (module declarations for reputation_tests & tests only), 0/0/0 scan |
 | `src/wallet/reputation_tests.rs` | P2 | 24 | 0/0/0 | 🟢 Verified | `cb7ed77` | Batch 26: tightened proportional quarantine excess (SecurityViolation) & 321-fingerprint scaling overflow (InvalidTransaction) to exact variant & bound messages, 0/0/0 scan, 1124 passed |
 | `src/wallet/tests.rs` | P2 | 10 | 0/0/0 | 🟢 Verified | `fed858d` | Batch 27: tightened test_rederive_secret_seed_logic from bare is_err to exact WalletError::SeedDerivationFailed & reason check, 0/0/0 scan, 2/2 viable mutants caught |
-| `src/wallet/types.rs` | P2 | 1 | 0/0/0 | ⚪ Pending | — | — |
+| `src/wallet/types.rs` | P2 | 1 | 0/0/0 | 🟢 Verified | `8dae301` | Batch 28 clean: verified TransferSummary exact decimal arithmetic & item counting, 0/0/0 scan, 28/28 targeted passed |
 | `tests/app_service/integration_tests.rs` | P2 | 5 | 0/0/0 | 🟢 Verified | `149d314` | Batch 24: removed unused set_signature_bypass(true) in allowed_signature_roles & merged tight AppFacadeError::WalletLocked assertions, 0/0/0 scan, full suite 1123 passed |
 | `tests/app_service/mod.rs` | P2 | 0 | 0/0/0 | ⚪ Pending | — | — |
 | `tests/coin_selection_test.rs` | P2 | 10 | 0/0/0 | 🟢 Verified | `0ff60df` | Batch 22: removed all 9 unused set_signature_bypass(true) calls & replaced dead tuple discard with score_other > score_eigen assertion, 0/0/0 scan, 5/5 viable mutants caught (score_voucher, rank_vouchers, prepare_transfer) |
