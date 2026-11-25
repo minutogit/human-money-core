@@ -7,50 +7,73 @@ use human_money_core::test_utils::{
 fn test_voucher_summary_uses_human_readable_standard_name() {
     let alice = &ACTORS.alice;
     let mut wallet = setup_in_memory_wallet(&alice.identity);
-    let (standard, _) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
+    let standard = &FREETALER_STANDARD.0;
 
-    add_voucher_to_wallet(&mut wallet, &alice.identity, "100", standard, true).unwrap();
+    let live_id = add_voucher_to_wallet(&mut wallet, &alice.identity, "100", standard, true).unwrap();
+    let test_id = add_voucher_to_wallet(&mut wallet, &alice.identity, "50", standard, true).unwrap();
+    assert_ne!(live_id, test_id);
+    wallet
+        .voucher_store
+        .vouchers
+        .get_mut(&test_id)
+        .unwrap()
+        .voucher
+        .non_redeemable_test_voucher = true;
 
-    // list_vouchers returns Vec<VoucherSummary>
     let summaries = wallet.list_vouchers(Some(&alice.identity), None, None, None);
+    assert_eq!(summaries.len(), 2, "Expected both live and test vouchers");
 
-    assert!(!summaries.is_empty(), "No vouchers found in test wallet");
-
-    let ft_summary = summaries
+    let live_summary = summaries
         .iter()
-        .find(|s| s.voucher_standard_uuid == standard.immutable.identity.uuid)
-        .expect("FreeTaler voucher not found in summaries");
+        .find(|s| s.local_instance_id == live_id)
+        .expect("FreeTaler live voucher not found in summaries");
+    let test_summary = summaries
+        .iter()
+        .find(|s| s.local_instance_id == test_id)
+        .expect("FreeTaler test voucher not found in summaries");
 
-    // FreeTaler standard name is "FreeTaler"
-    // FREETALER_STANDARD in test_utils might be a test voucher.
-    // Let's check what format_bff_name does.
-    if ft_summary.is_test_voucher {
-        assert_eq!(ft_summary.display_standard_name, "TEST-FreeTaler");
-    } else {
-        assert_eq!(ft_summary.display_standard_name, "FreeTaler");
-    }
-
-    assert_ne!(ft_summary.display_standard_name, "freetaler_v1");
+    assert!(!live_summary.is_test_voucher);
+    assert!(test_summary.is_test_voucher);
+    assert_eq!(
+        live_summary.voucher_standard_uuid,
+        standard.immutable.identity.uuid
+    );
+    assert_eq!(live_summary.display_standard_name, "FreeTaler");
+    assert_eq!(test_summary.display_standard_name, "TEST-FreeTaler");
+    assert_ne!(live_summary.display_standard_name, "freetaler_v1");
 }
 
 #[test]
 fn test_voucher_summary_uses_human_readable_currency_name() {
     let alice = &ACTORS.alice;
     let mut wallet = setup_in_memory_wallet(&alice.identity);
-    let (standard, _) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
+    let standard = &FREETALER_STANDARD.0;
 
-    add_voucher_to_wallet(&mut wallet, &alice.identity, "100", standard, true).unwrap();
+    let live_id = add_voucher_to_wallet(&mut wallet, &alice.identity, "100", standard, true).unwrap();
+    let test_id = add_voucher_to_wallet(&mut wallet, &alice.identity, "50", standard, true).unwrap();
+    assert_ne!(live_id, test_id);
+    wallet
+        .voucher_store
+        .vouchers
+        .get_mut(&test_id)
+        .unwrap()
+        .voucher
+        .non_redeemable_test_voucher = true;
 
     let summaries = wallet.list_vouchers(Some(&alice.identity), None, None, None);
-    let ft_summary = summaries
-        .iter()
-        .find(|s| s.voucher_standard_uuid == standard.immutable.identity.uuid)
-        .expect("FreeTaler voucher not found in summaries");
+    assert_eq!(summaries.len(), 2, "Expected both live and test vouchers");
 
-    // FreeTaler abbreviation is "Taler"
-    if ft_summary.is_test_voucher {
-        assert_eq!(ft_summary.display_currency, "TEST-Taler");
-    } else {
-        assert_eq!(ft_summary.display_currency, "Taler");
-    }
+    let live_summary = summaries
+        .iter()
+        .find(|s| s.local_instance_id == live_id)
+        .expect("FreeTaler live voucher not found in summaries");
+    let test_summary = summaries
+        .iter()
+        .find(|s| s.local_instance_id == test_id)
+        .expect("FreeTaler test voucher not found in summaries");
+
+    assert!(!live_summary.is_test_voucher);
+    assert!(test_summary.is_test_voucher);
+    assert_eq!(live_summary.display_currency, "Taler");
+    assert_eq!(test_summary.display_currency, "TEST-Taler");
 }

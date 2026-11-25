@@ -1,8 +1,9 @@
+use human_money_core::error::ValidationError;
 use human_money_core::models::profile::PublicProfile;
 use human_money_core::test_utils::{
     ACTORS, FREETALER_STANDARD, create_minuto_voucher_data, derive_recipient_holder_key,
 };
-use human_money_core::validate_voucher_against_standard;
+use human_money_core::{VoucherCoreError, validate_voucher_against_standard};
 
 #[test]
 fn test_init_transfer_split_chain() {
@@ -59,44 +60,21 @@ fn test_init_transfer_split_chain() {
     .expect("Transfer Alice->Bob failed");
 
     assert_eq!(voucher_1.transactions.len(), 2);
-    let _tx_1 = &voucher_1.transactions[1];
-
-    // Verify Hash Chain
-    // prev_hash of TX 1 must match Hash(TX 0) -- roughly, or Hash(TX 0 content).
-    // The system logic calculates the hash of the previous transaction state.
-    // Let's verify continuity:
-    // We cannot easily re-calculate the exact hash here without internal tools,
-    // but we can check checking logic via `validate_voucher`.
-    assert!(validate_voucher_against_standard(&voucher_1, standard).is_ok());
+    let tx_1 = &voucher_1.transactions[1];
+    assert_eq!(tx_1.t_type, "transfer");
+    assert_eq!(tx_1.amount, "50.00");
+    assert_eq!(tx_1.recipient_id, human_money_core::models::voucher::ANONYMOUS_ID);
+    assert!(!tx_1.prev_hash.is_empty());
+    assert!(
+        tx_1.receiver_ephemeral_pub_hash
+            .as_deref()
+            .is_some_and(|h| !h.is_empty())
+    );
+    validate_voucher_against_standard(&voucher_1, standard)
+        .expect("transfer voucher must validate");
 
     // 3. SPLIT: Bob -> Charlie (10) + Bob (40 Change)
     // -----------------------------------------------
-    // Bob is now the holder. He needs the key from the previous output.
-    // The `receiver_ephemeral_pub` from Tx1 became the `sender_ephemeral_pub` for Tx2?
-    // No, Bob has the PRIVATE key corresponding to `receiver_ephemeral_pub` of Tx1.
-    // In `create_transaction` test utils, we usually need the current holder's signing key.
-    // But `create_transaction` signature asks for `sender_signing_key` and `sender_ephemeral_key`?
-    // Wait, let's look at `create_transaction` signature in `lifecycle.rs`:
-    // human_money_core::models::voucher::Transaction::create(..., &sender.signing_key, &holder_key, ...)
-    // For Bob, he needs to RECOVER the key from the `secrets_1` (which simulated the encrypted payload).
-    // OR we assume Bob is the recipient and `secrets_1` creates it?
-    // Actually, `create_transaction` returns (Voucher, Vec<Secret>).
-    // We need to extract the key for Bob from `voucher_1` using `bob`'s key.
-    // BUT: `test_utils` might not have a helper for "receive and decrypt".
-    // `lifecycle.rs` used `derive_holder_key` which cheats by using the voucher seed?
-    // NO, `derive_holder_key` takes `voucher` and `master_key`.
-    // If Bob is the recipient, can he derive the key using `derive_holder_key`?
-    // `derive_holder_key` implementation in `test_utils` likely re-derives based on knowledge of the seed OR it simulates the recipient flow.
-    // Let's check `test_utils::derive_holder_key` if possible.
-    // If not, I'll rely on the pattern from `test_split_transaction_cycle_and_balance_check` which used `derive_holder_key` for Alice again?
-    // No, in that test Alice sent to Bob. A split was Alice -> Bob (part) + Alice (part).
-    // Alice was still the sender.
-
-    // Here Bob is the sender. Bob doesn't have the Voucher Seed (Alice created it).
-    // So `derive_holder_key` might fail for Bob if it relies on the seed.
-    // UNLESS `derive_holder_key` is smart enough to find the key for `Bob` if he is the last recipient.
-
-    // Bob derives his stealth ephemeral key from secrets_1.recipient_seed and his identity
     let holder_key_bob = derive_recipient_holder_key(&bob.identity, &secrets_1.recipient_seed);
 
     // Bob sends 10 to Charlie.
@@ -115,43 +93,35 @@ fn test_init_transfer_split_chain() {
     assert_eq!(voucher_2.transactions.len(), 3); // genesis, transfer, split
     let tx_2 = &voucher_2.transactions[2];
     assert_eq!(tx_2.t_type, "split");
+    assert_eq!(tx_2.amount, "10.00");
+    assert_eq!(tx_2.sender_remaining_amount.as_deref(), Some("40.00"));
+    assert_eq!(tx_2.recipient_id, human_money_core::models::voucher::ANONYMOUS_ID);
+    assert!(!tx_2.prev_hash.is_empty());
+    assert!(
+        tx_2.receiver_ephemeral_pub_hash
+            .as_deref()
+            .is_some_and(|h| !h.is_empty())
+    );
+    assert!(
+        tx_2.change_ephemeral_pub_hash
+            .as_deref()
+            .is_some_and(|h| !h.is_empty())
+    );
+    assert_ne!(
+        tx_2.receiver_ephemeral_pub_hash,
+        tx_2.change_ephemeral_pub_hash
+    );
 
-    // Expectation: Charlie gets an anchor. Bob gets a NEW anchor (change).
-    // The `split` transaction usually has MULTIPLE outputs?
-    // Or is it one transaction with multiple recipients?
-    // The `create_transaction` implementation in `core` normally handles 1 recipient + change.
-    // So it logic checks out.
+    validate_voucher_against_standard(&voucher_2, standard)
+        .expect("split voucher must validate");
 
-    // Check Outputs/Anchors
-    // In V4.5, outputs are not explicit list in `Transaction` struct if it's a simple chain.
-    // But a Split implies creating TWO standard output states: one for Charlie, one for Bob.
-    // How is this represented?
-    // `Transaction` has `receiver_ephemeral_pub_hash` (primary recipient).
-    // Does it have `change_ephemeral_pub_hash`?
-    // Or does it use a different structure for Split?
-    // `lifecycle.rs` assertions don't show structure.
-    // `Transaction` struct has `outputs: Vec<TransactionOutput>`? Or flat fields?
-    // If flat fields, `split` might rely on `next_vouchers` (DAG)?
-    // OR `human-money-core` uses a linear chain where a split forks the voucher into two VOUCHERS?
-    // "Split: Bob to Charlie (10) and Bob_Remainder (40)." -> "Charlie receives his own anchor. Bob receives... a new one".
-    // If the Voucher is split, we usually get TWO Voucher instances (DAG fork).
-    // The return type of `create_transaction` is `(Voucher, ...)` - singular.
-    // Does it return the voucher *that Alice holds*? Or the *original* updated?
-    // `create_transaction` updates the voucher in place (adds a transaction).
-    // If it's a split, the transaction implies a fork.
-    // The `voucher_2` variable holds the history.
-    // The *state* is now split.
-    // Charlie gets a copy of `voucher_2` + proof he owns 10.
-    // Bob gets a copy of `voucher_2` + proof he owns 40.
-
-    // The expectation "Charlie receives his own anchor" means the `Transaction` struct contains data for both.
-    // Let's check `Transaction` fields in `tx_2`.
-    // If `Transaction` supports split, it might have a list of outputs/hashes.
-    // Or `recipient_payloads` is a map/list.
-
-    // I will verify that `tx_2` has mechanism for multiple recipients.
-    // Since I cannot see the struct, I will rely on `validate_voucher` to ensure the split is valid.
-    // And I will assert that `tx_2.t_type == "split"`.
-
-    assert!(validate_voucher_against_standard(&voucher_2, standard).is_ok());
+    // Negative check: mutating split transaction amount invalidates the bound t_id hash
+    let expected_tx2_id = tx_2.t_id.to_owned();
+    let mut tampered = voucher_2;
+    tampered.transactions[2].amount = "11.00".to_string();
+    assert!(matches!(
+        validate_voucher_against_standard(&tampered, standard),
+        Err(VoucherCoreError::Validation(ValidationError::MismatchedTransactionId { t_id }))
+            if t_id == expected_tx2_id
+    ));
 }

@@ -67,10 +67,53 @@ fn test_sst_identity_recovery_from_conflicting_fingerprints() {
     // Verify against Alice's actual ID
     let alice_id_point = crypto::ed25519_pk_to_curve_point(&alice.public_key).unwrap();
 
+    let bob_id_point = crypto::ed25519_pk_to_curve_point(&ACTORS.bob.public_key).unwrap();
     assert_eq!(
         recovered_id_point, alice_id_point,
         "Recovered Identity Point must match Alice's Public Key Point!"
     );
+    assert_ne!(
+        recovered_id_point, bob_id_point,
+        "Recovered Identity Point must not match an uninvolved actor"
+    );
 
-    println!("SUCCESS: Identity of Double Spender recovered mathematically!");
+    // Negative path: fingerprints with mismatched ds_tag must fail closed
+    let mut fp_wrong_tag = fp_b.clone();
+    fp_wrong_tag.ds_tag = "wrong_ds_tag".to_string();
+    assert!(matches!(
+        trap_manager::extract_sst_identity(&fp_a.ds_tag, &eph, &fp_a, &fp_wrong_tag),
+        Err(human_money_core::VoucherCoreError::Crypto(msg))
+            if msg == "SST extraction failed: fingerprints do not share the collision ds_tag"
+    ));
+
+    // Negative path: identical evaluation point (same tau / t_id) must fail closed
+    assert!(matches!(
+        trap_manager::extract_sst_identity(&fp_a.ds_tag, &eph, &fp_a, &fp_a),
+        Err(human_money_core::VoucherCoreError::Crypto(msg))
+            if msg == "SST collision rejected: identical tau values (no fork detected)"
+    ));
+
+    // Bound sender_ephemeral_pub matching succeeds; mismatched sender_ephemeral_pub fails closed
+    let eph_b58 = bs58::encode(eph).into_string();
+    let fp_a_eph = TransactionFingerprint {
+        sender_ephemeral_pub: eph_b58.clone(),
+        ..fp_a
+    };
+    let fp_b_eph = TransactionFingerprint {
+        sender_ephemeral_pub: eph_b58,
+        ..fp_b
+    };
+    assert_eq!(
+        trap_manager::extract_sst_identity(&fp_a_eph.ds_tag, &eph, &fp_a_eph, &fp_b_eph).unwrap(),
+        alice_id_point
+    );
+    let fp_wrong_eph = TransactionFingerprint {
+        sender_ephemeral_pub: bs58::encode([0xFFu8; 32]).into_string(),
+        ..fp_b_eph
+    };
+    assert!(matches!(
+        trap_manager::extract_sst_identity(&fp_a_eph.ds_tag, &eph, &fp_a_eph, &fp_wrong_eph),
+        Err(human_money_core::VoucherCoreError::Crypto(msg))
+            if msg == "SST extraction failed: fingerprint sender_ephemeral_pub mismatch"
+    ));
 }

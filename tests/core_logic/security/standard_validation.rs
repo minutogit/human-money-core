@@ -8,9 +8,9 @@ use super::test_utils;
 use human_money_core::NewVoucherData;
 use human_money_core::error::ValidationError;
 use human_money_core::models::voucher::{ValueDefinition, Voucher, VoucherSignature};
-use human_money_core::services::crypto::{get_hash, get_hash_from_slices, sign_ed25519};
+use human_money_core::services::crypto::sign_ed25519;
 use human_money_core::services::utils::get_current_timestamp;
-use human_money_core::{VoucherCoreError, to_canonical_json, validate_voucher_against_standard};
+use human_money_core::{VoucherCoreError, validate_voucher_against_standard};
 
 #[cfg(test)]
 mod required_signatures_validation {
@@ -75,22 +75,11 @@ mod required_signatures_validation {
         // CORRECTION: signature_id must be calculated from the hash of metadata *without*
         // the fields 'signature_id' and 'signature' itself. The verification logic
         // does exactly that. We need to replicate it precisely here.
-        let mut data_for_id_hash = sig.clone();
-        println!("\n[DEBUG TEST CREATE SIG] --- START CREATION ---");
-        data_for_id_hash.signature_id = "".to_string();
-        data_for_id_hash.signature = "".to_string();
-        let init_t_id = &voucher.transactions[0].t_id;
-        sig.signature_id = get_hash_from_slices(&[
-            to_canonical_json(&data_for_id_hash).unwrap().as_bytes(),
-            init_t_id.as_bytes(),
-        ]);
-        println!(
-            "[DEBUG TEST CREATE SIG] Generated signature_id: {}",
-            sig.signature_id
-        );
+        sig.signature_id = sig
+            .calculate_signature_id(&voucher.transactions[0].t_id)
+            .unwrap();
         let digital_sig = sign_ed25519(&signer.signing_key, sig.signature_id.as_bytes());
         sig.signature = bs58::encode(digital_sig.to_bytes()).into_string();
-        println!("[DEBUG TEST CREATE SIG] --- END CREATION ---\n");
         sig
     }
 
@@ -102,16 +91,10 @@ mod required_signatures_validation {
             .signatures
             .push(create_valid_approval_signature(&voucher));
 
-        let result = validate_voucher_against_standard(&voucher, &standard);
-        if let Err(e) = &result {
-            // Add debug output to see the exact error
-            panic!(
-                "Validation failed unexpectedly in test_required_signature_ok: {:?}",
-                e
-            );
-        }
-        // The original assertion remains to keep the test passing on success.
-        assert!(result.is_ok());
+        assert!(matches!(
+            validate_voucher_against_standard(&voucher, &standard),
+            Ok(())
+        ));
     }
 
     #[test]
@@ -140,10 +123,9 @@ mod required_signatures_validation {
         let hacker_identity = &ACTORS.hacker;
         wrong_sig.signer_id = hacker_identity.user_id.clone(); // Not in allowed_signer_ids
         // Must be resigned because data changed
-        let mut obj_to_hash = wrong_sig.clone();
-        obj_to_hash.signature_id = "".to_string();
-        obj_to_hash.signature = "".to_string();
-        wrong_sig.signature_id = get_hash(to_canonical_json(&obj_to_hash).unwrap());
+        wrong_sig.signature_id = wrong_sig
+            .calculate_signature_id(&voucher.transactions[0].t_id)
+            .unwrap();
         let digital_sig = sign_ed25519(
             &hacker_identity.signing_key,
             wrong_sig.signature_id.as_bytes(),
@@ -172,10 +154,9 @@ mod required_signatures_validation {
         wrong_desc_sig.role = "Some other description".to_string();
         // Must be resigned
         let signer = &ACTORS.charlie; // Must be the same correct signer
-        let mut obj_to_hash = wrong_desc_sig.clone();
-        obj_to_hash.signature_id = "".to_string();
-        obj_to_hash.signature = "".to_string();
-        wrong_desc_sig.signature_id = get_hash(to_canonical_json(&obj_to_hash).unwrap());
+        wrong_desc_sig.signature_id = wrong_desc_sig
+            .calculate_signature_id(&voucher.transactions[0].t_id)
+            .unwrap();
         let digital_sig = sign_ed25519(&signer.signing_key, wrong_desc_sig.signature_id.as_bytes());
         wrong_desc_sig.signature = bs58::encode(digital_sig.to_bytes()).into_string();
         voucher.signatures.push(wrong_desc_sig);
@@ -237,22 +218,11 @@ mod required_signatures_validation {
 
         let validation_result = validate_voucher_against_standard(&voucher, standard);
 
-        // --- DEBUG output added ---
-        if let Err(e) = &validation_result {
-            println!("[DEBUG] Validation failed as expected. The actual error was:");
-            println!("[DEBUG] {:?}", e);
-        } else {
-            // If validation unexpectedly succeeds, fail the test.
-            panic!("[DEBUG] Validation unexpectedly succeeded, but should have failed!");
-        }
-        // --- End DEBUG output ---
-
-        // NOTE: With the implementation of the "Anti-Signature-Reuse-Firewall"
-        // in `voucher_validation.rs` we now check the cryptographic
-        // key, which triggers the `DuplicateIdentityDetected` error.
         assert!(matches!(
-            validation_result.unwrap_err(),
-            VoucherCoreError::Validation(ValidationError::DuplicateIdentityDetected { .. })
+            validation_result,
+            Err(VoucherCoreError::Validation(
+                ValidationError::DuplicateIdentityDetected { signer_id }
+            )) if signer_id == creator_identity.user_id
         ));
     }
 }

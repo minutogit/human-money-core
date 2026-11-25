@@ -34,11 +34,22 @@ fn test_cel_regex_patterns() {
         "creator": { "first_name": "Alice" }
     });
 
-    // cel-interpreter native regex evaluation
+    // cel-interpreter native regex evaluation (positive and negative cases)
     let expr = "Voucher.creator.first_name.matches('^[A-Z][a-z]+$')";
     assert_eq!(
         DynamicPolicyEngine::evaluate_rule(expr, &voucher_json),
         Ok(true)
+    );
+    assert_eq!(
+        DynamicPolicyEngine::evaluate_rule(expr, &json!({ "creator": { "first_name": "alice" } })),
+        Ok(false)
+    );
+    assert_eq!(
+        DynamicPolicyEngine::evaluate_rule(
+            expr,
+            &json!({ "creator": { "first_name": "Alice123" } })
+        ),
+        Ok(false)
     );
 }
 
