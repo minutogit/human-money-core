@@ -6,7 +6,9 @@
 //! fail-closed validation on both creation and opening and zero legacy fallback.
 
 use ed25519_dalek::SigningKey;
+use human_money_core::Error;
 use human_money_core::app_service::AppService;
+use human_money_core::error::ValidationError;
 use human_money_core::humoco_proto::{
     AnchorAuthority, AnchorManifest, NominatedBy, ServerEntry, encode_quarter,
 };
@@ -254,16 +256,19 @@ fn s06_f10_n0_voucher_rejects_anchor_metadata_on_create_and_open() {
     assert_eq!(opened.anchor_delegations_json, None);
 
     // N=0 with non-empty delegations MUST fail closed on create
+    let err_n0_del_create = alice.create_signing_request_bundle(
+        &n0_local_id,
+        ContainerConfig::TargetDid(bob_did.clone(), PrivacyMode::TrialDecryption),
+        Some("[{\"lock_pub\":\"aa\"}]"),
+        Some(pw),
+    );
     assert!(
-        alice
-            .create_signing_request_bundle(
-                &n0_local_id,
-                ContainerConfig::TargetDid(bob_did.clone(), PrivacyMode::TrialDecryption),
-                Some("[{\"lock_pub\":\"aa\"}]"),
-                Some(pw),
-            )
-            .is_err(),
-        "N=0 voucher must reject non-empty anchor_delegations_json on create"
+        matches!(
+            err_n0_del_create,
+            Err(Error::Validation(ValidationError::InvalidTransaction(ref msg)))
+                if msg.contains("unanchored (N=0)")
+        ),
+        "N=0 voucher must reject non-empty anchor_delegations_json on create, got: {err_n0_del_create:?}"
     );
 
     // Manually crafted signed SigningRequestBundle with anchor_manifest on N=0 MUST fail closed on open
@@ -280,13 +285,15 @@ fn s06_f10_n0_voucher_rejects_anchor_metadata_on_create_and_open() {
         PayloadType::VoucherForSigning,
     )
     .unwrap();
+    let err_n0_manifest_open =
+        bob.open_voucher_signing_request(&serde_json::to_vec(&bad_manifest_container).unwrap(), None);
     assert!(
-        bob.open_voucher_signing_request(
-            &serde_json::to_vec(&bad_manifest_container).unwrap(),
-            None
-        )
-        .is_err(),
-        "N=0 voucher carrying anchor_manifest must fail closed on open"
+        matches!(
+            err_n0_manifest_open,
+            Err(Error::Validation(ValidationError::InvalidTransaction(ref msg)))
+                if msg.contains("anchor_manifest for unanchored (N=0)")
+        ),
+        "N=0 voucher carrying anchor_manifest must fail closed on open, got: {err_n0_manifest_open:?}"
     );
 
     // Manually crafted signed SigningRequestBundle with anchor_delegations_json on N=0 MUST fail closed on open
@@ -302,15 +309,20 @@ fn s06_f10_n0_voucher_rejects_anchor_metadata_on_create_and_open() {
         PayloadType::VoucherForSigning,
     )
     .unwrap();
+    let err_n0_del_open =
+        bob.open_voucher_signing_request(&serde_json::to_vec(&bad_del_container).unwrap(), None);
     assert!(
-        bob.open_voucher_signing_request(&serde_json::to_vec(&bad_del_container).unwrap(), None)
-            .is_err(),
-        "N=0 voucher carrying anchor_delegations_json must fail closed on open"
+        matches!(
+            err_n0_del_open,
+            Err(Error::Validation(ValidationError::InvalidTransaction(ref msg)))
+                if msg.contains("anchor_delegations_json for unanchored (N=0)")
+        ),
+        "N=0 voucher carrying anchor_delegations_json must fail closed on open, got: {err_n0_del_open:?}"
     );
 }
 
 #[test]
-fn s06_f10_fail_closed_on_tampering_mismatch_oversize_legacy_and_outer_keys() {
+fn s06_f10_fail_closed_on_tampering_and_manifest_mismatch() {
     let dir = TempDir::new().unwrap();
     let pw = "pw-s06-f10-sec";
 
@@ -335,15 +347,20 @@ fn s06_f10_fail_closed_on_tampering_mismatch_oversize_legacy_and_outer_keys() {
         )
         .unwrap();
 
-    // 1. Tampered ciphertext fails AEAD
+    // 1. Tampered ciphertext fails integrity / AEAD verification
     let mut tampered_container: SecureContainer = serde_json::from_slice(&valid_bytes).unwrap();
     let mut ct_chars: Vec<char> = tampered_container.ciphertext.chars().collect();
     ct_chars[0] = if ct_chars[0] == 'A' { 'B' } else { 'A' };
     tampered_container.ciphertext = ct_chars.into_iter().collect();
+    let err_tamper =
+        bob.open_voucher_signing_request(&serde_json::to_vec(&tampered_container).unwrap(), None);
     assert!(
-        bob.open_voucher_signing_request(&serde_json::to_vec(&tampered_container).unwrap(), None)
-            .is_err(),
-        "Tampered ciphertext must fail AEAD/integrity verification"
+        matches!(
+            err_tamper,
+            Err(Error::Validation(ValidationError::InvalidContainerSignature))
+                | Err(Error::SymmetricEncryption(_))
+        ),
+        "Tampered ciphertext must fail AEAD/integrity verification, got: {err_tamper:?}"
     );
 
     // 2. Mismatched anchor_manifest for different anchor_id fails closed on open
@@ -360,10 +377,15 @@ fn s06_f10_fail_closed_on_tampering_mismatch_oversize_legacy_and_outer_keys() {
         PayloadType::VoucherForSigning,
     )
     .unwrap();
+    let err_mismatch_open = bob
+        .open_voucher_signing_request(&serde_json::to_vec(&mismatched_container).unwrap(), None);
     assert!(
-        bob.open_voucher_signing_request(&serde_json::to_vec(&mismatched_container).unwrap(), None)
-            .is_err(),
-        "Mismatched anchor_manifest for a different anchor_id must fail closed"
+        matches!(
+            err_mismatch_open,
+            Err(Error::Validation(ValidationError::InvalidTransaction(ref msg)))
+                if msg.contains("verify_anchor_id")
+        ),
+        "Mismatched anchor_manifest for a different anchor_id must fail closed, got: {err_mismatch_open:?}"
     );
 
     // 2b. Corrupted local manifest in wallet under anchor_a fails closed on create
@@ -374,50 +396,77 @@ fn s06_f10_fail_closed_on_tampering_mismatch_oversize_legacy_and_outer_keys() {
             .l2_anchor_manifests
             .insert(hex::encode(anchor_a), manifest_b);
     }
-    assert!(
-        alice
-            .create_signing_request_bundle(
-                &local_id_a,
-                ContainerConfig::TargetDid(bob_did.clone(), PrivacyMode::TrialDecryption),
-                None,
-                Some(pw),
-            )
-            .is_err(),
-        "Corrupted local manifest failing verify_anchor_id must fail closed on create"
+    let err_mismatch_create = alice.create_signing_request_bundle(
+        &local_id_a,
+        ContainerConfig::TargetDid(bob_did, PrivacyMode::TrialDecryption),
+        None,
+        Some(pw),
     );
-    // Restore authentic local manifest for remaining checks
-    {
-        let (wallet, _) = alice.get_unlocked_mut_for_test();
-        wallet
-            .profile
-            .l2_anchor_manifests
-            .insert(hex::encode(anchor_a), manifest_a.clone());
-    }
+    assert!(
+        matches!(
+            err_mismatch_create,
+            Err(Error::Validation(ValidationError::InvalidTransaction(ref msg)))
+                if msg.contains("verify_anchor_id")
+        ),
+        "Corrupted local manifest failing verify_anchor_id must fail closed on create, got: {err_mismatch_create:?}"
+    );
+}
+
+#[test]
+fn s06_f10_fail_closed_on_oversize_legacy_and_outer_keys() {
+    let dir = TempDir::new().unwrap();
+    let pw = "pw-s06-f10-oversize";
+
+    let (mut alice, _) =
+        setup_service_with_profile(&dir.path().join("a"), &ACTORS.alice, "Alice", pw);
+    let (bob, _) = setup_service_with_profile(&dir.path().join("b"), &ACTORS.bob, "Bob", pw);
+    let bob_did = bob.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+
+    let (manifest_a, anchor_a, _) = make_manifest(91, "anchor-a");
+    alice
+        .update_l2_anchor_manifest(manifest_a.clone(), Some(pw))
+        .unwrap();
+    let (voucher_a, local_id_a) = create_test_voucher(&mut alice, pw, Some(anchor_a));
+    let valid_bytes = alice
+        .create_signing_request_bundle(
+            &local_id_a,
+            ContainerConfig::TargetDid(bob_did.clone(), PrivacyMode::TrialDecryption),
+            Some("[{\"lock_pub\":\"cc\"}]"),
+            Some(pw),
+        )
+        .unwrap();
+    let alice_id = alice.with_wallet_and_identity(|_, id| id.clone()).unwrap();
 
     // 3. Oversized anchor_delegations_json (> 65_536 B) fails closed on create AND open
     let oversized = "x".repeat(MAX_ANCHOR_DELEGATIONS_JSON_BYTES + 1);
     let oversized_ws = " ".repeat(MAX_ANCHOR_DELEGATIONS_JSON_BYTES + 1);
-    assert!(
-        alice
-            .create_signing_request_bundle(
-                &local_id_a,
-                ContainerConfig::TargetDid(bob_did.clone(), PrivacyMode::TrialDecryption),
-                Some(&oversized),
-                Some(pw),
-            )
-            .is_err(),
-        "Oversized anchor_delegations_json must fail closed on create"
+    let err_oversized_create = alice.create_signing_request_bundle(
+        &local_id_a,
+        ContainerConfig::TargetDid(bob_did.clone(), PrivacyMode::TrialDecryption),
+        Some(&oversized),
+        Some(pw),
     );
     assert!(
-        alice
-            .create_signing_request_bundle(
-                &local_id_a,
-                ContainerConfig::TargetDid(bob_did.clone(), PrivacyMode::TrialDecryption),
-                Some(&oversized_ws),
-                Some(pw),
-            )
-            .is_err(),
-        "Oversized whitespace anchor_delegations_json must fail closed on create"
+        matches!(
+            err_oversized_create,
+            Err(Error::Validation(ValidationError::InvalidTransaction(ref msg)))
+                if msg.contains("exceeds maximum size")
+        ),
+        "Oversized anchor_delegations_json must fail closed on create, got: {err_oversized_create:?}"
+    );
+    let err_oversized_ws_create = alice.create_signing_request_bundle(
+        &local_id_a,
+        ContainerConfig::TargetDid(bob_did.clone(), PrivacyMode::TrialDecryption),
+        Some(&oversized_ws),
+        Some(pw),
+    );
+    assert!(
+        matches!(
+            err_oversized_ws_create,
+            Err(Error::Validation(ValidationError::InvalidTransaction(ref msg)))
+                if msg.contains("exceeds maximum size")
+        ),
+        "Oversized whitespace anchor_delegations_json must fail closed on create, got: {err_oversized_ws_create:?}"
     );
     let oversized_bundle = SigningRequestBundle {
         voucher: voucher_a.clone(),
@@ -431,10 +480,15 @@ fn s06_f10_fail_closed_on_tampering_mismatch_oversize_legacy_and_outer_keys() {
         PayloadType::VoucherForSigning,
     )
     .unwrap();
+    let err_oversized_open =
+        bob.open_voucher_signing_request(&serde_json::to_vec(&oversized_container).unwrap(), None);
     assert!(
-        bob.open_voucher_signing_request(&serde_json::to_vec(&oversized_container).unwrap(), None)
-            .is_err(),
-        "Oversized anchor_delegations_json must fail closed on open"
+        matches!(
+            err_oversized_open,
+            Err(Error::Validation(ValidationError::InvalidTransaction(ref msg)))
+                if msg.contains("exceeds maximum size")
+        ),
+        "Oversized anchor_delegations_json must fail closed on open, got: {err_oversized_open:?}"
     );
 
     // 4. Bare legacy Voucher payload (no SigningRequestBundle wrapper) fails closed on open
@@ -445,13 +499,11 @@ fn s06_f10_fail_closed_on_tampering_mismatch_oversize_legacy_and_outer_keys() {
         PayloadType::VoucherForSigning,
     )
     .unwrap();
+    let err_legacy_open = bob
+        .open_voucher_signing_request(&serde_json::to_vec(&legacy_bare_container).unwrap(), None);
     assert!(
-        bob.open_voucher_signing_request(
-            &serde_json::to_vec(&legacy_bare_container).unwrap(),
-            None
-        )
-        .is_err(),
-        "Legacy bare Voucher payload inside VoucherForSigning must fail closed (zero fallback)"
+        matches!(err_legacy_open, Err(Error::Json(_))),
+        "Legacy bare Voucher payload inside VoucherForSigning must fail closed with Json error, got: {err_legacy_open:?}"
     );
 
     // 5. Bogus outer JSON keys appended to SecureContainer have ZERO effect

@@ -1,3 +1,4 @@
+use human_money_core::error::{ValidationError, VoucherCoreError};
 use human_money_core::models::profile::PublicProfile;
 use human_money_core::models::signature::DetachedSignature;
 use human_money_core::models::voucher::{Address, NewVoucherData, ValueDefinition, Voucher};
@@ -104,10 +105,11 @@ fn test_layer2_anchor_explicit_json_and_zero_compat_deserialization() {
 
     // 2. Omitting `layer2_anchor` completely MUST fail deserialization (Zero-Compat).
     obj.remove("layer2_anchor");
-    let missing_res = serde_json::from_value::<Voucher>(serde_json::Value::Object(obj.clone()));
+    let missing_err = serde_json::from_value::<Voucher>(serde_json::Value::Object(obj.to_owned()))
+        .expect_err("deserializing Voucher without `layer2_anchor` field must fail");
     assert!(
-        missing_res.is_err(),
-        "deserializing Voucher without `layer2_anchor` field must fail"
+        missing_err.to_string().contains("layer2_anchor"),
+        "expected missing field `layer2_anchor` error, got: {missing_err}"
     );
 
     // 3. Uppercase hex MUST fail deserialization.
@@ -152,21 +154,27 @@ fn test_layer2_anchor_explicit_json_and_zero_compat_deserialization() {
         "layer2_anchor".to_string(),
         serde_json::Value::String(expected_hex.to_uppercase()),
     );
+    let upper_err = serde_json::from_value::<Voucher>(serde_json::Value::Object(uppercase_obj))
+        .expect_err("uppercase hex in `layer2_anchor` must fail deserialization");
     assert!(
-        serde_json::from_value::<Voucher>(serde_json::Value::Object(uppercase_obj)).is_err(),
-        "uppercase hex in `layer2_anchor` must fail deserialization"
+        upper_err.to_string().contains("hex must be lowercase"),
+        "expected lowercase hex error, got: {upper_err}"
     );
 
     // 4. Truncated or non-hex strings MUST fail deserialization.
     for invalid in ["ab", "zz".repeat(32).as_str(), "ab".repeat(33).as_str()] {
-        let mut invalid_obj = anchored_json.as_object().unwrap().clone();
+        let mut invalid_obj = anchored_json.as_object().unwrap().to_owned();
         invalid_obj.insert(
             "layer2_anchor".to_string(),
             serde_json::Value::String(invalid.to_string()),
         );
+        let invalid_err = serde_json::from_value::<Voucher>(serde_json::Value::Object(invalid_obj))
+            .expect_err("invalid hex must fail deserialization");
         assert!(
-            serde_json::from_value::<Voucher>(serde_json::Value::Object(invalid_obj)).is_err(),
-            "invalid hex `{invalid}` must fail deserialization"
+            invalid_err.to_string().contains("layer2_anchor")
+                || invalid_err.to_string().contains("hex")
+                || invalid_err.to_string().contains("64"),
+            "invalid hex `{invalid}` returned unexpected error: {invalid_err}"
         );
     }
 
@@ -192,42 +200,96 @@ fn test_layer2_anchor_mutation_breaks_voucher_id_and_guarantor_signatures() {
     );
 
     // Case 1: None -> Some(anchor_a) without re-signing breaks voucher validation.
-    let mut mutated_none_to_a = voucher_none.clone();
+    let mut mutated_none_to_a = voucher_none;
     mutated_none_to_a.layer2_anchor = Some(anchor_a);
+    let err_none_to_a = validate_voucher_against_standard(&mutated_none_to_a, standard);
     assert!(
-        validate_voucher_against_standard(&mutated_none_to_a, standard).is_err(),
-        "mutating layer2_anchor None -> Some(A) must break voucher_id / standard validation"
+        matches!(
+            err_none_to_a,
+            Err(VoucherCoreError::Validation(ValidationError::InvalidVoucherHash))
+        ),
+        "mutating layer2_anchor None -> Some(A) must fail with InvalidVoucherHash, got {err_none_to_a:?}"
     );
 
     // Case 2: Some(anchor_a) -> None without re-signing breaks voucher validation.
-    let mut mutated_a_to_none = voucher_a.clone();
+    let mut mutated_a_to_none = voucher_a.to_owned();
     mutated_a_to_none.layer2_anchor = None;
+    let err_a_to_none = validate_voucher_against_standard(&mutated_a_to_none, standard);
     assert!(
-        validate_voucher_against_standard(&mutated_a_to_none, standard).is_err(),
-        "mutating layer2_anchor Some(A) -> None must break voucher_id / standard validation"
+        matches!(
+            err_a_to_none,
+            Err(VoucherCoreError::Validation(ValidationError::InvalidVoucherHash))
+        ),
+        "mutating layer2_anchor Some(A) -> None must fail with InvalidVoucherHash, got {err_a_to_none:?}"
     );
 
     // Case 3: Some(anchor_a) -> Some(anchor_b) AND even if an attacker recalculates `voucher_id`,
     // the existing guarantor signatures MUST reject because guarantors signed the original `voucher_id`.
-    let mut mutated_a_to_b = voucher_a.clone();
+    let mut mutated_a_to_b = voucher_a.to_owned();
     mutated_a_to_b.layer2_anchor = Some(anchor_b);
+    let err_a_to_b = validate_voucher_against_standard(&mutated_a_to_b, standard);
     assert!(
-        validate_voucher_against_standard(&mutated_a_to_b, standard).is_err(),
-        "mutating layer2_anchor Some(A) -> Some(B) must break validation"
+        matches!(
+            err_a_to_b,
+            Err(VoucherCoreError::Validation(ValidationError::InvalidVoucherHash))
+        ),
+        "mutating layer2_anchor Some(A) -> Some(B) must fail with InvalidVoucherHash, got {err_a_to_b:?}"
     );
 
     // Explicitly recompute `voucher_id` over the mutated `layer2_anchor`:
     // Even if an attacker recomputes `voucher_id` matching `anchor_b`, existing guarantor
     // signatures MUST still be rejected because guarantors signed the original `voucher_id`.
-    let mut header_for_id = mutated_a_to_b.clone();
+    let mut header_for_id = mutated_a_to_b.to_owned();
     header_for_id.voucher_id = String::new();
     header_for_id.transactions.clear();
     header_for_id.signatures.clear();
     let recomputed_id = get_hash(to_canonical_json(&header_for_id).unwrap());
     assert_ne!(recomputed_id, voucher_a.voucher_id);
     mutated_a_to_b.voucher_id = recomputed_id;
+    let err_recomputed = validate_voucher_against_standard(&mutated_a_to_b, standard);
     assert!(
-        validate_voucher_against_standard(&mutated_a_to_b, standard).is_err(),
-        "recomputing voucher_id after mutating layer2_anchor must invalidate guarantor signatures"
+        matches!(
+            err_recomputed,
+            Err(VoucherCoreError::Validation(
+                ValidationError::InvalidTransaction(ref msg)
+            )) if msg.contains("Initial transaction has invalid prev_hash")
+        ),
+        "recomputing voucher_id without updating init prev_hash must fail init prev_hash check, got {err_recomputed:?}"
+    );
+
+    // Stronger creator-forgery attack: creator even rewrites tx[0] (prev_hash + ephemeral sig) for anchor_b.
+    // Existing guarantor signatures MUST still reject with MismatchedVoucherIdInSignature.
+    let creator = &ACTORS.alice.identity;
+    let nonce_bytes = bs58::decode(&mutated_a_to_b.voucher_nonce)
+        .into_vec()
+        .unwrap();
+    let prefix = human_money_core::services::crypto::get_prefix_from_user_id(&creator.user_id);
+    let (genesis_sk, _) = human_money_core::services::crypto::derive_ephemeral_key_pair(
+        &creator.signing_key,
+        &nonce_bytes,
+        "genesis",
+        prefix,
+    )
+    .unwrap();
+    let mut forged_init = mutated_a_to_b.transactions[0].to_owned();
+    forged_init.prev_hash = human_money_core::services::crypto::get_hash_from_slices(&[
+        &human_money_core::services::crypto::decode_bs58_fixed::<32>(
+            &mutated_a_to_b.voucher_id,
+            "voucher_id",
+        )
+        .unwrap(),
+        &nonce_bytes,
+    ]);
+    mutated_a_to_b.transactions[0] =
+        human_money_core::test_utils::resign_transaction_ext(forged_init, &creator.signing_key, "", Some(&genesis_sk));
+    let err_forged_init = validate_voucher_against_standard(&mutated_a_to_b, standard);
+    assert!(
+        matches!(
+            err_forged_init,
+            Err(VoucherCoreError::Validation(
+                ValidationError::MismatchedVoucherIdInSignature { .. }
+            ))
+        ),
+        "even with rewritten tx[0], mismatched guarantor voucher_id must fail with MismatchedVoucherIdInSignature, got {err_forged_init:?}"
     );
 }

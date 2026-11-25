@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use ed25519_dalek::{Signer, SigningKey};
 use human_money_core::app_service::AppService;
+use human_money_core::error::ValidationError;
 use human_money_core::models::backup::{BackupProtection, BackupRestoreCredentials};
 use human_money_core::models::layer2_api::{
     AnchorManifest, GenesisTicket, LockReceipt, LockReceiptKind, ObservedSlotState,
@@ -106,6 +107,35 @@ fn make_l2_fixture() -> (
     (manifest, anchor_id, keys, creator_mig, tickets)
 }
 
+fn seal_detached_sig_container(
+    signer: &human_money_core::models::profile::UserIdentity,
+    target_did: &str,
+    voucher_id: &str,
+    signer_id: &str,
+    role: &str,
+    t_id: &str,
+) -> Vec<u8> {
+    let detached = DetachedSignature::Signature(VoucherSignature {
+        voucher_id: voucher_id.to_owned(),
+        signer_id: signer_id.to_owned(),
+        role: role.to_owned(),
+        ..Default::default()
+    })
+    .complete_and_sign(signer, None, voucher_id, t_id)
+    .unwrap();
+    let container = human_money_core::models::secure_container::SecureContainer::seal(
+        signer,
+        &human_money_core::models::secure_container::ContainerConfig::TargetDid(
+            target_did.to_owned(),
+            human_money_core::models::secure_container::PrivacyMode::TrialDecryption,
+        ),
+        to_canonical_json(&detached).unwrap().as_bytes(),
+        human_money_core::models::secure_container::PayloadType::DetachedSignature,
+    )
+    .unwrap();
+    serde_json::to_vec(&container).unwrap()
+}
+
 #[test]
 fn test_k1_attach_signature_rejects_circulated_and_never_quarantines_active() {
     human_money_core::set_signature_bypass(false);
@@ -157,36 +187,23 @@ fn test_k1_attach_signature_rejects_circulated_and_never_quarantines_active() {
         )
         .unwrap();
 
-    let sig_for_alice = DetachedSignature::Signature(VoucherSignature {
-        voucher_id: created.voucher_id.clone(),
-        signer_id: alice_id.clone(),
-        role: "guarantor".to_string(),
-        ..Default::default()
-    })
-    .complete_and_sign(
+    let container_alice_bytes = seal_detached_sig_container(
         &test_utils::ACTORS.alice.identity,
-        None,
+        &alice_id,
         &created.voucher_id,
+        &alice_id,
+        "guarantor",
         &created.transactions[0].t_id,
-    )
-    .unwrap();
-    let container_alice = human_money_core::models::secure_container::SecureContainer::seal(
-        &test_utils::ACTORS.alice.identity,
-        &human_money_core::models::secure_container::ContainerConfig::TargetDid(
-            alice_id,
-            human_money_core::models::secure_container::PrivacyMode::TrialDecryption,
-        ),
-        to_canonical_json(&sig_for_alice).unwrap().as_bytes(),
-        human_money_core::models::secure_container::PayloadType::DetachedSignature,
-    )
-    .unwrap();
-    let container_alice_bytes = serde_json::to_vec(&container_alice).unwrap();
+    );
 
     let res_alice =
         alice.process_and_attach_signature(&container_alice_bytes, &standards, None, Some(PW));
     assert!(
-        res_alice.is_err(),
-        "Duplicate identity guarantor signature on Active Freetaler voucher must be rejected"
+        matches!(
+            res_alice,
+            Err(Error::Validation(ValidationError::DuplicateIdentityDetected { .. }))
+        ),
+        "Duplicate identity guarantor signature on Active Freetaler voucher must be rejected with DuplicateIdentityDetected, got {res_alice:?}"
     );
     let alice_status = alice
         .with_wallet(|w| {
@@ -196,7 +213,7 @@ fn test_k1_attach_signature_rejects_circulated_and_never_quarantines_active() {
                 .find(|v| v.voucher.voucher_id == created.voucher_id)
                 .unwrap()
                 .status
-                .clone()
+                .to_owned()
         })
         .unwrap();
     assert_eq!(
@@ -214,13 +231,13 @@ fn test_k1_attach_signature_rejects_circulated_and_never_quarantines_active() {
                 .find(|v| v.voucher.voucher_id == created.voucher_id)
                 .unwrap()
                 .local_instance_id
-                .clone()
+                .to_owned()
         })
         .unwrap();
     let bundle = alice
         .create_transfer_bundle(
             MultiTransferRequest {
-                recipient_id: bob_id.clone(),
+                recipient_id: bob_id.to_owned(),
                 sources: vec![SourceTransfer {
                     local_instance_id: alice_local_id,
                     amount_to_send: "50.00".into(),
@@ -239,33 +256,14 @@ fn test_k1_attach_signature_rejects_circulated_and_never_quarantines_active() {
     bob.receive_bundle(&bundle.bundle_bytes, &standards, None, Some(PW), false)
         .unwrap();
 
-    let container_bob = human_money_core::models::secure_container::SecureContainer::seal(
+    let container_bob_bytes = seal_detached_sig_container(
         &test_utils::ACTORS.charlie.identity,
-        &human_money_core::models::secure_container::ContainerConfig::TargetDid(
-            bob_id,
-            human_money_core::models::secure_container::PrivacyMode::TrialDecryption,
-        ),
-        to_canonical_json(
-            &DetachedSignature::Signature(VoucherSignature {
-                voucher_id: created.voucher_id.clone(),
-                signer_id: test_utils::ACTORS.charlie.identity.user_id.clone(),
-                role: "guarantor".to_string(),
-                ..Default::default()
-            })
-            .complete_and_sign(
-                &test_utils::ACTORS.charlie.identity,
-                None,
-                &created.voucher_id,
-                &created.transactions[0].t_id,
-            )
-            .unwrap(),
-        )
-        .unwrap()
-        .as_bytes(),
-        human_money_core::models::secure_container::PayloadType::DetachedSignature,
-    )
-    .unwrap();
-    let container_bob_bytes = serde_json::to_vec(&container_bob).unwrap();
+        &bob_id,
+        &created.voucher_id,
+        &test_utils::ACTORS.charlie.identity.user_id,
+        "guarantor",
+        &created.transactions[0].t_id,
+    );
 
     let res_bob =
         bob.process_and_attach_signature(&container_bob_bytes, &standards, None, Some(PW));
@@ -559,7 +557,13 @@ fn test_k9_lock_lifecycle_drop_same_profile_relogin_and_handover() {
         b"init"
     );
     let err_wrong_pw = app2.handover_to_this_device(&folder_a, "wrong-password", "dev-3".into());
-    assert!(err_wrong_pw.is_err());
+    assert!(
+        matches!(
+            err_wrong_pw,
+            Err(Error::Crypto(ref msg)) if msg.contains("Authentication failed")
+        ),
+        "Wrong password during handover must fail with Authentication failed, got {err_wrong_pw:?}"
+    );
     assert!(
         lock_a.exists(),
         "Failed handover re-attempt must not wipe already active session lock"
@@ -641,10 +645,19 @@ fn test_h7_register_l2_anchor_template_rejects_foreign_and_duplicate_tickets() {
 
     let mut with_rogue = tickets.clone();
     with_rogue[0] = rogue_ticket;
+    let err_rogue = app.register_l2_anchor_template_with_nonce(
+        manifest.to_owned(),
+        with_rogue,
+        None,
+        Some(PW),
+    );
     assert!(
-        app.register_l2_anchor_template_with_nonce(manifest.clone(), with_rogue, None, Some(PW))
-            .is_err(),
-        "Foreign GenesisTicket.lock_pub not in manifest.servers must be rejected"
+        matches!(
+            err_rogue,
+            Err(Error::Validation(ValidationError::SecurityViolation(ref msg)))
+                if msg.contains("invalid GenesisTicket for AnchorManifest")
+        ),
+        "Foreign GenesisTicket.lock_pub not in manifest.servers must be rejected, got {err_rogue:?}"
     );
 
     // 2. Duplicate ticket for keys[0]
@@ -657,47 +670,27 @@ fn test_h7_register_l2_anchor_template_rejects_foreign_and_duplicate_tickets() {
     };
     dup_ticket.sig = keys[0].sign(&dup_ticket.digest()).to_bytes();
     tickets[1] = dup_ticket;
+    let err_dup = app.register_l2_anchor_template_with_nonce(manifest, tickets, None, Some(PW));
     assert!(
-        app.register_l2_anchor_template_with_nonce(manifest, tickets, None, Some(PW))
-            .is_err(),
-        "Duplicate GenesisTicket.lock_pub must be rejected"
+        matches!(
+            err_dup,
+            Err(Error::Validation(ValidationError::SecurityViolation(ref msg)))
+                if msg.contains("invalid GenesisTicket for AnchorManifest")
+        ),
+        "Duplicate GenesisTicket.lock_pub must be rejected, got {err_dup:?}"
     );
 }
 
-#[test]
-fn test_h12_complete_checkout_with_companions_honors_force_accept_tolerance_bundle() {
-    human_money_core::set_signature_bypass(false);
-    let dir = tempdir().unwrap();
-    let (sender, _) = test_utils::setup_service_with_profile(
-        &dir.path().join("sender"),
-        &test_utils::ACTORS.alice,
-        "Alice",
-        PW,
-    );
-    let (mut receiver, _) = test_utils::setup_service_with_profile(
-        &dir.path().join("receiver"),
-        &test_utils::ACTORS.bob,
-        "Bob",
-        PW,
-    );
-
-    let (manifest, anchor_id, server_keys, creator_mig_sk, tickets) = make_l2_fixture();
-    let (standard, standard_hash) = &*test_utils::FREETALER_STANDARD;
-    let freetaler_toml = test_utils::generate_signed_standard_toml(FREETALER_PATH);
-    let standards = HashMap::from([(
-        standard.immutable.identity.uuid.clone(),
-        freetaler_toml.clone(),
-    )]);
-    let sender_id = sender.with_wallet(|w| w.get_user_id().to_string()).unwrap();
-    let receiver_id = receiver
-        .with_wallet(|w| w.get_user_id().to_string())
-        .unwrap();
-
-    // Receiver creates backup and restores later so epoch == 1 and epoch_start_time == now.
-    let backup = receiver
-        .create_differential_backup(None, BackupProtection::CustomBackupPassword(PW), Some(PW))
-        .unwrap();
-
+fn build_backdated_anchored_spent_bundle(
+    standard: &human_money_core::models::voucher_standard_definition::VoucherStandardDefinition,
+    standard_hash: &str,
+    sender_id: &str,
+    receiver_id: &str,
+    manifest: AnchorManifest,
+    anchor_id: [u8; 32],
+    creator_mig_sk: &SigningKey,
+    tickets: Vec<GenesisTicket>,
+) -> Vec<u8> {
     // Build an anchored voucher + transfer whose timestamps are 2 hours in the past (ToleranceZone).
     let t_init = (chrono::Utc::now() - chrono::Duration::hours(3))
         .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
@@ -707,7 +700,7 @@ fn test_h12_complete_checkout_with_companions_honors_force_accept_tolerance_bund
     let mut voucher = Voucher::create_with_key(
         NewVoucherData {
             creator_profile: PublicProfile {
-                id: Some(sender_id.clone()),
+                id: Some(sender_id.to_owned()),
                 ..Default::default()
             },
             nominal_value: ValueDefinition {
@@ -725,15 +718,15 @@ fn test_h12_complete_checkout_with_companions_honors_force_accept_tolerance_bund
     .unwrap();
 
     // Re-timestamp creation_date & tx[0], recomputing voucher_id and tx[0] sigs.
-    voucher.creation_date = t_init.clone();
-    let mut header = voucher.clone();
+    voucher.creation_date = t_init.to_owned();
+    let mut header = voucher.to_owned();
     header.voucher_id.clear();
     header.transactions.clear();
     header.signatures.clear();
     voucher.voucher_id = get_hash(to_canonical_json(&header).unwrap());
 
     let nonce_bytes = bs58::decode(&voucher.voucher_nonce).into_vec().unwrap();
-    let alice_prefix = get_prefix_from_user_id(&sender_id);
+    let alice_prefix = get_prefix_from_user_id(sender_id);
     let (genesis_sk, _) = derive_ephemeral_key_pair(
         &test_utils::ACTORS.alice.identity.signing_key,
         &nonce_bytes,
@@ -742,8 +735,8 @@ fn test_h12_complete_checkout_with_companions_honors_force_accept_tolerance_bund
     )
     .unwrap();
 
-    let mut init_tx = voucher.transactions[0].clone();
-    init_tx.t_time = t_init.clone();
+    let mut init_tx = voucher.transactions[0].to_owned();
+    init_tx.t_time = t_init.to_owned();
     init_tx.prev_hash = get_hash_from_slices(&[
         &decode_bs58_fixed::<32>(&voucher.voucher_id, "voucher_id").unwrap(),
         &nonce_bytes,
@@ -756,9 +749,9 @@ fn test_h12_complete_checkout_with_companions_honors_force_accept_tolerance_bund
     );
     let init_tx_hash = get_hash(to_canonical_json(&voucher.transactions[0]).unwrap());
     let mut creator_sig = VoucherSignature {
-        voucher_id: voucher.voucher_id.clone(),
+        voucher_id: voucher.voucher_id.to_owned(),
         signature_id: String::new(),
-        signer_id: sender_id.clone(),
+        signer_id: sender_id.to_owned(),
         signature: String::new(),
         signature_time: t_init,
         role: "creator".to_string(),
@@ -780,22 +773,22 @@ fn test_h12_complete_checkout_with_companions_honors_force_accept_tolerance_bund
     let (mut spent, _) = voucher
         .create_transaction(
             standard,
-            &sender_id,
+            sender_id,
             &test_utils::ACTORS.alice.identity.signing_key,
             &holder_key,
-            &receiver_id,
+            receiver_id,
             "30.00",
             Some(false),
         )
         .unwrap();
-    let mut tx1 = spent.transactions[1].clone();
+    let mut tx1 = spent.transactions[1].to_owned();
     tx1.t_time = t_spend;
-    let ds_tag_str = tx1.trap_data.as_ref().unwrap().ds_tag.clone();
+    let ds_tag_str = tx1.trap_data.as_ref().unwrap().ds_tag.to_owned();
     let eph_pub_32 = holder_key.verifying_key().to_bytes();
     let guard_hash = human_money_core::services::l2_gateway::privacy_guard_commitment(
         tx1.privacy_guard.as_deref(),
     );
-    let mut tx1_for_id = tx1.clone();
+    let mut tx1_for_id = tx1.to_owned();
     tx1_for_id.trap_data = None;
     tx1_for_id.privacy_guard = None;
     tx1_for_id.t_id.clear();
@@ -833,24 +826,24 @@ fn test_h12_complete_checkout_with_companions_honors_force_accept_tolerance_bund
         "gen_pub",
     )
     .unwrap();
-    let root_mig_sig = sign_root_mig_auth(&creator_mig_sk, &anchor_id, &root_slot, &gen_pub);
+    let root_mig_sig = sign_root_mig_auth(creator_mig_sk, &anchor_id, &root_slot, &gen_pub);
 
     let proof = create_output_proof(&spent, &holder_key).unwrap();
     let mut causal = BTreeMap::new();
-    causal.insert(spent.transactions[0].t_id.clone(), init_proof);
-    causal.insert(spent.transactions[1].t_id.clone(), proof);
+    causal.insert(spent.transactions[0].t_id.to_owned(), init_proof);
+    causal.insert(spent.transactions[1].t_id.to_owned(), proof);
 
     let mut anchor_manifests = BTreeMap::new();
     anchor_manifests.insert(hex::encode(anchor_id), manifest);
     let mut root_mig_sigs = BTreeMap::new();
     root_mig_sigs.insert(
-        spent.transactions[0].t_id.clone(),
+        spent.transactions[0].t_id.to_owned(),
         hex::encode(root_mig_sig),
     );
     let (bundle_bytes, _) = create_and_encrypt_bundle_with_sync_locks(
         &test_utils::ACTORS.alice.identity,
         vec![spent],
-        &receiver_id,
+        receiver_id,
         None,
         Vec::new(),
         Vec::new(),
@@ -864,6 +857,53 @@ fn test_h12_complete_checkout_with_companions_honors_force_accept_tolerance_bund
         None,
     )
     .unwrap();
+    bundle_bytes
+}
+
+#[test]
+fn test_h12_complete_checkout_with_companions_honors_force_accept_tolerance_bundle() {
+    human_money_core::set_signature_bypass(false);
+    let dir = tempdir().unwrap();
+    let (sender, _) = test_utils::setup_service_with_profile(
+        &dir.path().join("sender"),
+        &test_utils::ACTORS.alice,
+        "Alice",
+        PW,
+    );
+    let (mut receiver, _) = test_utils::setup_service_with_profile(
+        &dir.path().join("receiver"),
+        &test_utils::ACTORS.bob,
+        "Bob",
+        PW,
+    );
+
+    let (manifest, anchor_id, server_keys, creator_mig_sk, tickets) = make_l2_fixture();
+    let (standard, standard_hash) = &*test_utils::FREETALER_STANDARD;
+    let freetaler_toml = test_utils::generate_signed_standard_toml(FREETALER_PATH);
+    let standards = HashMap::from([(
+        standard.immutable.identity.uuid.clone(),
+        freetaler_toml.clone(),
+    )]);
+    let sender_id = sender.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let receiver_id = receiver
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
+
+    // Receiver creates backup and restores later so epoch == 1 and epoch_start_time == now.
+    let backup = receiver
+        .create_differential_backup(None, BackupProtection::CustomBackupPassword(PW), Some(PW))
+        .unwrap();
+
+    let bundle_bytes = build_backdated_anchored_spent_bundle(
+        standard,
+        standard_hash,
+        &sender_id,
+        &receiver_id,
+        manifest,
+        anchor_id,
+        &creator_mig_sk,
+        tickets,
+    );
 
     // Restore receiver into a new folder so epoch == 1 and epoch_start_time == now (> 2h after tx1).
     let restored_dir = tempdir().unwrap();

@@ -48,9 +48,8 @@ mod tests {
         );
         let wallet_path = dir.path().join(&profile.folder_name);
         let lock_file = wallet_path.join(".wallet.lock");
-        if lock_file.exists() {
-            std::fs::remove_file(&lock_file).unwrap();
-        }
+        service.logout();
+        assert!(!lock_file.exists(), "logout must clear .wallet.lock before re-login");
         service
             .login(
                 &profile.folder_name,
@@ -125,9 +124,8 @@ mod tests {
         );
         let wallet_path = dir.path().join(&profile.folder_name);
         let lock_file = wallet_path.join(".wallet.lock");
-        if lock_file.exists() {
-            std::fs::remove_file(&lock_file).unwrap();
-        }
+        service.logout();
+        assert!(!lock_file.exists(), "logout must clear .wallet.lock before re-login");
         service
             .login(
                 &profile.folder_name,
@@ -187,9 +185,8 @@ mod tests {
         );
         let wallet_path = dir.path().join(&profile.folder_name);
         let lock_file = wallet_path.join(".wallet.lock");
-        if lock_file.exists() {
-            std::fs::remove_file(&lock_file).unwrap();
-        }
+        service.logout();
+        assert!(!lock_file.exists(), "logout must clear .wallet.lock before re-login");
         service
             .login(&profile.folder_name, PASSWORD, false, "test-id".to_string())
             .unwrap();
@@ -216,9 +213,11 @@ mod tests {
         std::fs::remove_file(wallet_path.join("own_fingerprints.enc")).unwrap();
         std::fs::remove_file(wallet_path.join("known_fingerprints.enc")).unwrap();
         let seal_path = wallet_path.join("seal.enc");
-        if seal_path.exists() {
-            std::fs::remove_file(seal_path).unwrap();
-        }
+        assert!(
+            seal_path.exists(),
+            "seal.enc must exist after profile creation and voucher issuance"
+        );
+        std::fs::remove_file(seal_path).unwrap();
 
         let login_err = service
             .login(&profile.folder_name, PASSWORD, false, "test-id".to_string())
@@ -247,14 +246,26 @@ mod tests {
 
         let alice_wallet_path = dir.path().join(&alice_profile.folder_name);
         let alice_lock_file = alice_wallet_path.join(".wallet.lock");
-        if alice_lock_file.exists() {
-            std::fs::remove_file(&alice_lock_file).unwrap();
-        }
+        assert!(
+            alice_lock_file.exists(),
+            "setup_test_environment must hold active .wallet.lock before logout"
+        );
+        alice_service.logout();
+        assert!(
+            !alice_lock_file.exists(),
+            "logout must remove Alice's .wallet.lock before re-login"
+        );
         let bob_wallet_path = dir.path().join(&bob_profile.folder_name);
         let bob_lock_file = bob_wallet_path.join(".wallet.lock");
-        if bob_lock_file.exists() {
-            std::fs::remove_file(&bob_lock_file).unwrap();
-        }
+        assert!(
+            bob_lock_file.exists(),
+            "setup_test_environment must hold active Bob .wallet.lock before logout"
+        );
+        bob_service.logout();
+        assert!(
+            !bob_lock_file.exists(),
+            "logout must remove Bob's .wallet.lock before re-login"
+        );
 
         alice_service
             .login(
@@ -382,14 +393,26 @@ mod tests {
 
         let alice_wallet_path = dir.path().join(&alice_profile.folder_name);
         let alice_lock_file = alice_wallet_path.join(".wallet.lock");
-        if alice_lock_file.exists() {
-            std::fs::remove_file(&alice_lock_file).unwrap();
-        }
+        assert!(
+            alice_lock_file.exists(),
+            "setup_test_environment must hold active .wallet.lock before logout"
+        );
+        alice_service.logout();
+        assert!(
+            !alice_lock_file.exists(),
+            "logout must remove Alice's .wallet.lock before re-login"
+        );
         let bob_wallet_path = dir.path().join(&bob_profile.folder_name);
         let bob_lock_file = bob_wallet_path.join(".wallet.lock");
-        if bob_lock_file.exists() {
-            std::fs::remove_file(&bob_lock_file).unwrap();
-        }
+        assert!(
+            bob_lock_file.exists(),
+            "setup_test_environment must hold active Bob .wallet.lock before logout"
+        );
+        bob_service.logout();
+        assert!(
+            !bob_lock_file.exists(),
+            "logout must remove Bob's .wallet.lock before re-login"
+        );
 
         alice_service
             .login(
@@ -513,9 +536,15 @@ mod tests {
 
         let alice_wallet_path = dir.path().join(&alice_profile.folder_name);
         let alice_lock_file = alice_wallet_path.join(".wallet.lock");
-        if alice_lock_file.exists() {
-            std::fs::remove_file(&alice_lock_file).unwrap();
-        }
+        assert!(
+            alice_lock_file.exists(),
+            "setup_test_environment must hold active .wallet.lock before logout"
+        );
+        alice_service.logout();
+        assert!(
+            !alice_lock_file.exists(),
+            "logout must remove Alice's .wallet.lock before re-login"
+        );
 
         alice_service
             .login(
@@ -563,9 +592,15 @@ mod tests {
 
         let alice_wallet_path = dir.path().join(&alice_profile.folder_name);
         let alice_lock_file = alice_wallet_path.join(".wallet.lock");
-        if alice_lock_file.exists() {
-            std::fs::remove_file(&alice_lock_file).unwrap();
-        }
+        assert!(
+            alice_lock_file.exists(),
+            "setup_test_environment must hold active .wallet.lock before logout"
+        );
+        alice_service.logout();
+        assert!(
+            !alice_lock_file.exists(),
+            "logout must remove Alice's .wallet.lock before re-login"
+        );
 
         alice_service
             .login(
@@ -655,9 +690,15 @@ mod tests {
 
         let alice_wallet_path = dir.path().join(&alice_profile.folder_name);
         let alice_lock_file = alice_wallet_path.join(".wallet.lock");
-        if alice_lock_file.exists() {
-            std::fs::remove_file(&alice_lock_file).unwrap();
-        }
+        assert!(
+            alice_lock_file.exists(),
+            "setup_test_environment must hold active .wallet.lock before logout"
+        );
+        alice_service.logout();
+        assert!(
+            !alice_lock_file.exists(),
+            "logout must remove Alice's .wallet.lock before re-login"
+        );
 
         alice_service
             .login(
@@ -743,9 +784,15 @@ mod tests {
 
         let alice_wallet_path = dir.path().join(&alice_profile.folder_name);
         let alice_lock_file = alice_wallet_path.join(".wallet.lock");
-        if alice_lock_file.exists() {
-            std::fs::remove_file(&alice_lock_file).unwrap();
-        }
+        assert!(
+            alice_lock_file.exists(),
+            "setup_test_environment must hold active .wallet.lock before logout"
+        );
+        alice_service.logout();
+        assert!(
+            !alice_lock_file.exists(),
+            "logout must remove Alice's .wallet.lock before re-login"
+        );
 
         alice_service
             .login(
