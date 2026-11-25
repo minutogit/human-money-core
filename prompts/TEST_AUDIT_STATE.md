@@ -1,7 +1,7 @@
 # Test Audit State
 
 - **Repository:** `/home/basti/Coding/humoco/human-money-core`
-- **Updated at HEAD:** `9223699`
+- **Updated at HEAD:** `149d314`
 - **Total Test Files:** 173 | **Total Test Functions:** 1129
 
 | Test File | Prio | Tests | Scan (C/H/M) | Status | Verified SHA | Proof / Notes |
@@ -100,15 +100,9 @@
 | `tests/wallet_api/conflict_detection.rs` | P1 | 18 | 0/0/0 | 🟢 Verified | `568074c` | Batch 16: removed dead code, replaced disjunctive cross-source check with strict verifiable assertion + anonymous proof_id determinism/sensitivity checks, 0/0/0 scan, mutants: 8/8 caught in conflict_manager::{encrypt,decrypt}_transaction_timestamp |
 | `tests/wallet_api/conflict_management.rs` | P1 | 6 | 0/0/0 | 🟢 Verified | `568074c` | Batch 16: exact WalletError::InvariantViolation & KnownOffender(proof_id) assertions + extracted insert_witness_proof helper, 0/0/0 scan, mutants: 6/6 caught in wallet::conflicts::proofs |
 | `tests/wallet_api/signature_workflows.rs` | P1 | 20 | 0/0/0 | 🟢 Verified | `992d107` | Batch 5: removed all 20 set_signature_bypass calls, extracted guarantor helper (<160L), removed dbg!/dead code, added tampered baseline, 0/0/0 scan, 9/9 caught (remove_signature) |
-| `src/services/mnemonic.rs` | P2 | 10 | 0/4/0 | ⚪ Pending | — | — |
-| `src/services/utils.rs` | P2 | 4 | 0/4/0 | ⚪ Pending | — | — |
-| `tests/app_service/integration_tests.rs` | P2 | 5 | 0/4/0 | ⚪ Pending | — | — |
-| `tests/services/jws_profile.rs` | P2 | 7 | 0/4/0 | ⚪ Pending | — | — |
-| `tests/services/utils.rs` | P2 | 12 | 0/4/1 | ⚪ Pending | — | — |
 | `tests/wallet_api/chained_workflows.rs` | P2 | 3 | 0/3/1 | ⚪ Pending | — | — |
 | `tests/wallet_api/role_integration.rs` | P2 | 3 | 0/3/3 | ⚪ Pending | — | — |
 | `tests/wallet_api/voucher_states.rs` | P2 | 3 | 0/3/0 | ⚪ Pending | — | — |
-| `src/services/jws_profile_service.rs` | P2 | 3 | 0/2/0 | ⚪ Pending | — | — |
 | `src/wallet/reputation_tests.rs` | P2 | 24 | 0/2/0 | ⚪ Pending | — | — |
 | `tests/services/flexible_encryption.rs` | P2 | 4 | 0/2/4 | ⚪ Pending | — | — |
 | `tests/wallet_api/future_dates.rs` | P2 | 1 | 0/2/1 | ⚪ Pending | — | — |
@@ -128,20 +122,26 @@
 | `src/models/profile.rs` | P2 | 1 | 0/0/0 | ⚪ Pending | — | — |
 | `src/models/wallet_event.rs` | P2 | 1 | 0/0/0 | ⚪ Pending | — | — |
 | `src/services/bundle_processor.rs` | P2 | 11 | 0/0/0 | 🟢 Verified | `07131d7` | Batch 20: added MAX_WOT_SYNC/MAX_CONTACT_CARD bounds & container/card tamper baselines, exact InvalidBundleSignature/InvalidTransaction msgs, removed if-let skip, 0/0/0 scan, 2/2 caught (open_and_verify_bundle[357:22], verify_bundle_signature) |
+| `src/services/jws_profile_service.rs` | P2 | 3 | 0/0/0 | 🟢 Verified | `149d314` | Batch 24: added untampered JWS import baseline & exact Crypto("Signature verification failed") + 3-part JwsError assertions, 0/0/0 scan, 8/8 viable mutants caught across Batch 24 |
 | `src/services/latency_router.rs` | P2 | 20 | 0/0/0 | ⚪ Pending | — | — |
+| `src/services/mnemonic.rs` | P2 | 10 | 0/0/0 | 🟢 Verified | `149d314` | Batch 24: replaced bare is_err in checksum/invalid-word/entropy-length tests with exact VoucherCoreError::Crypto assertions & CWE-209 word-leak checks, 0/0/0 scan, 8/8 viable mutants caught across Batch 24 |
+| `src/services/utils.rs` | P2 | 4 | 0/0/0 | 🟢 Verified | `149d314` | Batch 24: added RAII MockTimeGuard with drop restoration check & exact WalletError::InvariantViolation/InvalidTimestamp assertions, 0/0/0 scan, 8/8 viable mutants caught across Batch 24 |
 | `src/storage/event_store.rs` | P2 | 1 | 0/0/0 | ⚪ Pending | — | — |
 | `src/storage/key_manager.rs` | P2 | 0 | 0/0/0 | ⚪ Pending | — | — |
 | `src/storage/wallet_transaction.rs` | P2 | 10 | 0/0/0 | 🟢 Verified | `0ff60df` | Batch 22: added lock-lifecycle asserts in crash_child, named 5 WalletLockGuards with explicit drop(), removed discarded remove_journal, tightened all 9 StorageError::*/Error::Storage matches, 0/0/0 scan, 5/5 viable mutants caught (recover_wallet_transaction, validate, recover) |
 | `src/wallet/coin_selection.rs` | P2 | 12 | 0/0/1 | ⚪ Pending | — | — |
 | `src/wallet/mod.rs` | P2 | 0 | 0/0/0 | ⚪ Pending | — | — |
 | `src/wallet/types.rs` | P2 | 1 | 0/0/0 | ⚪ Pending | — | — |
+| `tests/app_service/integration_tests.rs` | P2 | 5 | 0/0/0 | 🟢 Verified | `149d314` | Batch 24: removed unused set_signature_bypass(true) in allowed_signature_roles & merged tight AppFacadeError::WalletLocked assertions, 0/0/0 scan, full suite 1123 passed |
 | `tests/app_service/mod.rs` | P2 | 0 | 0/0/0 | ⚪ Pending | — | — |
 | `tests/coin_selection_test.rs` | P2 | 10 | 0/0/0 | 🟢 Verified | `0ff60df` | Batch 22: removed all 9 unused set_signature_bypass(true) calls & replaced dead tuple discard with score_other > score_eigen assertion, 0/0/0 scan, 5/5 viable mutants caught (score_voucher, rank_vouchers, prepare_transfer) |
 | `tests/core_logic/lifecycle.rs` | P2 | 19 | 0/0/0 | 🟢 Verified | `07131d7` | Batch 20: rescued wrong-gate creator.phone CEL placebo + baseline, RAII SignatureBypassGuard & MockTimeGuard, spendable_balance=60 baseline, removed silent if-lets/bare is_err, 0/0/0 scan, 2/2 caught (validate_voucher_against_standard, spendable_balance) |
 | `tests/persistence/event_chunking.rs` | P2 | 1 | 0/0/0 | ⚪ Pending | — | — |
 | `tests/persistence/event_log.rs` | P2 | 2 | 0/0/0 | ⚪ Pending | — | — |
 | `tests/services/bypass.rs` | P2 | 2 | 0/0/0 | 🟢 Verified | `07131d7` | Batch 20: added RAII SignatureBypassGuard, valid baseline, exact SignatureDecodeError & non-signature InitAmountMismatch assertions, 0/0/0 scan, 1/1 caught (validate_voucher_against_standard) |
+| `tests/services/jws_profile.rs` | P2 | 7 | 0/0/0 | 🟢 Verified | `149d314` | Batch 24: added valid JWS baseline, fixed missing-parts ("only.two.parts" 3-part bug -> "onlyonepart"), covered length JwsError vs Base64 decode error + missing 'id' JwsError, 0/0/0 scan, 8/8 viable caught |
 | `tests/services/mod.rs` | P2 | 0 | 0/0/0 | ⚪ Pending | — | — |
+| `tests/services/utils.rs` | P2 | 12 | 0/0/0 | 🟢 Verified | `149d314` | Batch 24: rescued firewall placebo (voucher_short hit verify_standard_identity before validate_issuance_firewall) using RAII MockTimeGuard on P2Y voucher, pinned now in duration test, tightened InvalidDuration/VoucherOwnershipNotFound & bob local_id equality, 0/0/0 scan |
 | `tests/wallet_api/endorsed_vouchers.rs` | P2 | 3 | 0/0/0 | ⚪ Pending | — | — |
 | `tests/wallet_api/event_sourcing.rs` | P2 | 5 | 0/0/0 | ⚪ Pending | — | — |
 | `tests/wallet_api/general_workflows.rs` | P2 | 19 | 0/0/0 | 🟢 Verified | `0ff60df` | Batch 22: fixed wrong-gate mnemonic word ("hello" -> "notabipword"), removed set_signature_bypass via create_custom_standard & valid Voucher baseline, tightened 12 bare is_err calls to exact Error/VoucherCoreError variants, 0/0/0 scan, 4/4 caught (generate_mnemonic, validate_mnemonic, recover_wallet_and_set_new_password) |
