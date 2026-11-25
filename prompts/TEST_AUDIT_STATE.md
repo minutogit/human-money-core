@@ -164,18 +164,18 @@
 | `tests/architecture/rollback_guard_tests.rs` | P3 | 2 | 0/0/0 | 🟢 Verified | `218bae7` | Batch 31: fixed ignored login & wrong folder in test_fork_lock_prevents_state_changes (asserting WalletLockedDueToFork on both live receive_bundle & reload login) and replaced fake-data placeholder in test_zone_2_soft_rejection_and_override with end-to-end Zone-2 backdated bundle reject/override, 0/0/0 scan |
 | `tests/core_logic/privacy_traceability.rs` | P3 | 7 | 0/0/0 | 🟢 Verified | `218bae7` | Batch 31: eliminated set_signature_bypass(true) in test_receive_private_bundle_with_spoofed_identity via signed tx + resign_transaction_ext, tightened exact MismatchedPrivacySenderId & WalletError::InvariantViolation assertions, 0/0/0 scan |
 | `tests/core_logic/math.rs` | P3 | 4 | 0/0/0 | 🟢 Verified | `218bae7` | Batch 31: split 299L test_chained_transaction_math_and_scaling cleanly into 3 focused <120L tests keeping all balance/precision assertions & tightened bare .is_err() to AmountPrecisionExceeded(4,5), 0/0/0 scan |
-| `scripts/retest_missed.sh` | P3 | 0 | 0/0/0 | ⚪ Pending | — | — |
-| `scripts/run_mutation_tests.sh` | P3 | 0 | 0/0/0 | ⚪ Pending | — | — |
-| `sign_test_standards.sh` | P3 | 0 | 0/0/0 | ⚪ Pending | — | — |
-| `src/archive/file_archive.rs` | P3 | 1 | 0/0/0 | ⚪ Pending | — | — |
-| `src/test_utils/mod.rs` | P3 | 3 | 0/0/0 | ⚪ Pending | — | — |
-| `tests/architecture/gossip_decoupled_double_spend.rs` | P3 | 1 | 0/0/1 | ⚪ Pending | — | — |
-| `tests/architecture/mod.rs` | P3 | 0 | 0/0/0 | ⚪ Pending | — | — |
-| `tests/causality_depth_tests.rs` | P3 | 9 | 0/0/0 | ⚪ Pending | — | — |
-| `tests/core_logic/mod.rs` | P3 | 0 | 0/0/0 | ⚪ Pending | — | — |
-| `tests/core_logic/privacy_split_workflows.rs` | P3 | 1 | 0/0/0 | ⚪ Pending | — | — |
-| `tests/core_logic/voucher_traceability_deep.rs` | P3 | 1 | 0/0/1 | ⚪ Pending | — | — |
-| `tests/integration_tests.rs` | P3 | 0 | 0/0/0 | ⚪ Pending | — | — |
-| `tests/persistence/archive.rs` | P3 | 1 | 0/0/0 | ⚪ Pending | — | — |
-| `tests/persistence/mod.rs` | P3 | 0 | 0/0/0 | ⚪ Pending | — | — |
-| `tests/redeem_terminal_state_tests.rs` | P3 | 6 | 0/0/0 | ⚪ Pending | — | — |
+| `scripts/retest_missed.sh` | P3 | 0 | 0/0/0 | 🟢 Verified | `d33d45a` | Batch 32 clean: inspected script and verified syntax via bash -n, 0/0/0 scan |
+| `scripts/run_mutation_tests.sh` | P3 | 0 | 0/0/0 | 🟢 Verified | `d33d45a` | Batch 32 clean: verified bash -n syntax (note: CRITICAL_FILES references legacy paths crypto_utils/voucher_validation/transaction_handler, preserved untouched), 0/0/0 scan |
+| `sign_test_standards.sh` | P3 | 0 | 0/0/0 | 🟢 Verified | `d33d45a` | Batch 32 clean: inspected script and verified syntax via bash -n (uses set -e), 0/0/0 scan |
+| `src/archive/file_archive.rs` | P3 | 1 | 0/0/0 | 🟢 Verified | `d33d45a` | Batch 32 clean: verified zeroize-on-drop test on ArchiveKeySource RawKey/Password inside mod tests, 0/0/0 scan, 1129 passed |
+| `src/test_utils/mod.rs` | P3 | 3 | 0/0/0 | 🟢 Verified | `d33d45a` | Batch 32 clean: inspected 3 timestamp format/year-end tests in mod tests, 0/0/0 scan, 1129 passed |
+| `tests/architecture/gossip_decoupled_double_spend.rs` | P3 | 1 | 0/0/0 | 🟢 Verified | `d33d45a` | Batch 32: refactored 590L mega-test cleanly via logout-based make_user (removing clear_lock workaround) & stealth delivery helpers keeping all 4 collision/soft-proof/attribution assertions (<65L main body), 0/0/0 scan, 1129 passed |
+| `tests/architecture/mod.rs` | P3 | 0 | 0/0/0 | 🟢 Verified | `d33d45a` | Batch 32 clean: confirmed 0 test functions (module aggregator only), 0/0/0 scan |
+| `tests/causality_depth_tests.rs` | P3 | 9 | 0/0/0 | 🟢 Verified | `d33d45a` | Batch 32: wrapped unguarded set_signature_bypass(true) in panic-safe RAII BypassGuard across 7 path-depth/consolidation/min-transfer tests, 2/2 mutants caught on Voucher::hop_depth, 0/0/0 scan, 1129 passed |
+| `tests/core_logic/mod.rs` | P3 | 0 | 0/0/0 | 🟢 Verified | `d33d45a` | Batch 32 clean: confirmed 0 test functions (module aggregator only), 0/0/0 scan |
+| `tests/core_logic/privacy_split_workflows.rs` | P3 | 1 | 0/0/0 | 🟢 Verified | `d33d45a` | Batch 32 clean: inspected chained privacy-mode split workflow and change-balance assertions, 0/0/0 scan, 1129 passed |
+| `tests/core_logic/voucher_traceability_deep.rs` | P3 | 1 | 0/0/0 | 🟢 Verified | `d33d45a` | Batch 32: refactored 211L mega-test cleanly into <105L via send_and_receive helper preserving all 5 source-sender traceability assertions, 0/0/0 scan, 1129 passed |
+| `tests/integration_tests.rs` | P3 | 0 | 0/0/0 | 🟢 Verified | `d33d45a` | Batch 32 clean: confirmed 0 test functions (module aggregator only), 0/0/0 scan |
+| `tests/persistence/archive.rs` | P3 | 1 | 0/0/0 | 🟢 Verified | `d33d45a` | Batch 32 clean: inspected full-spend archiving & decrypted state roundtrip equality assertion, 0/0/0 scan, 1129 passed |
+| `tests/persistence/mod.rs` | P3 | 0 | 0/0/0 | 🟢 Verified | `d33d45a` | Batch 32 clean: confirmed 0 test functions (module aggregator only), 0/0/0 scan |
+| `tests/redeem_terminal_state_tests.rs` | P3 | 6 | 0/0/0 | 🟢 Verified | `d33d45a` | Batch 32: wrapped unguarded set_signature_bypass(true) in panic-safe RAII BypassGuard across 5 redeem/consolidation/expiry tests, 0/0/0 scan, 1129 passed |
