@@ -93,13 +93,106 @@ fn resign_role_transaction(
     test_utils::resign_transaction_ext(tx, owner, voucher_id, Some(input))
 }
 
+fn setup_alice_and_bob_with_bob_voucher() -> (
+    tempfile::TempDir,
+    tempfile::TempDir,
+    human_money_core::app_service::AppService,
+    human_money_core::app_service::AppService,
+    String,
+    String,
+    HashMap<String, String>,
+    human_money_core::models::voucher::Voucher,
+) {
+    let (dir_alice, dir_bob) = (tempdir().unwrap(), tempdir().unwrap());
+    let (alice, bob) = (&ACTORS.alice, &ACTORS.bob);
+    let (mut service_alice, _) =
+        test_utils::setup_service_with_profile(dir_alice.path(), alice, "Alice", "pwd");
+    let (mut service_bob, _) =
+        test_utils::setup_service_with_profile(dir_bob.path(), bob, "Bob", "pwd");
+    service_alice.unlock_session("pwd", 60).unwrap();
+    service_bob.unlock_session("pwd", 60).unwrap();
+    let id_alice = service_alice.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let id_bob = service_bob.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+
+    let freetaler_toml =
+        generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+    let mut standards_map = HashMap::new();
+    standards_map.insert(
+        FREETALER_STANDARD.0.immutable.identity.uuid.clone(),
+        freetaler_toml.clone(),
+    );
+
+    service_bob
+        .create_new_voucher(
+            &freetaler_toml,
+            NewVoucherData {
+                nominal_value: ValueDefinition {
+                    amount: "100".to_string(),
+                    ..Default::default()
+                },
+                creator_profile: PublicProfile {
+                    id: Some(id_bob.clone()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            Some("pwd"),
+        )
+        .unwrap();
+
+    let bob_v_id = service_bob
+        .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
+        .unwrap()[0]
+        .local_instance_id
+        .clone();
+    let voucher_base = {
+        let (wallet_bob, _) = service_bob.get_unlocked_mut_for_test();
+        wallet_bob.voucher_store.vouchers.get(&bob_v_id).unwrap().voucher.clone()
+    };
+
+    (
+        dir_alice,
+        dir_bob,
+        service_alice,
+        service_bob,
+        id_alice,
+        id_bob,
+        standards_map,
+        voucher_base,
+    )
+}
+
+fn attach_proof_evidence(
+    proof: &mut human_money_core::models::conflict::ProofOfDoubleSpend,
+    voucher_base: &human_money_core::models::voucher::Voucher,
+    tx_early: &Transaction,
+    tx_late: &Transaction,
+    owner: &human_money_core::models::profile::UserIdentity,
+    holder_key: &crypto::EphemeralKey,
+) {
+    let mut v_early = voucher_base.clone();
+    v_early.transactions.push(tx_early.clone());
+    let mut v_late = voucher_base.clone();
+    v_late.transactions.push(tx_late.clone());
+    proof.fingerprints = vec![
+        human_money_core::services::conflict_manager::create_fingerprint_for_transaction(
+            tx_early, &v_early,
+        )
+        .unwrap(),
+        human_money_core::services::conflict_manager::create_fingerprint_for_transaction(
+            tx_late, &v_late,
+        )
+        .unwrap(),
+    ];
+    let seed = holder_key.input_seed().unwrap();
+    test_utils::disclose_proof_receipt(proof, owner, &seed, 0);
+}
+
 /// Tests whether a user is correctly identified as a VICTIM.
 /// Scenario: Alice has a voucher that is quarantined by an external proof (gossip)
 /// because someone else received it earlier.
 #[test]
 fn test_integration_detects_victim_role() {
-    human_money_core::set_signature_bypass(true);
-
     // --- 1. Setup ---
     let dir_alice = tempdir().unwrap();
     let alice = &ACTORS.alice;
@@ -208,15 +301,24 @@ fn test_integration_detects_victim_role() {
 
     // SECURITY: proofs must be properly signed and internally consistent
     // (import_proof enforces structure, reporter signature and proof-id).
-    let genuine_proof = human_money_core::services::conflict_manager::create_proof_of_double_spend(
-        id_alice.clone(),
-        prev_tx_hash.clone(),
-        vec![tx_early.clone(), tx_late.clone()],
-        (Utc::now() + Duration::days(1)).to_rfc3339(),
-        &ACTORS.charlie.identity,
-        false,
-    )
-    .unwrap();
+    let mut genuine_proof =
+        human_money_core::services::conflict_manager::create_proof_of_double_spend(
+            id_alice.clone(),
+            prev_tx_hash.clone(),
+            vec![tx_early.clone(), tx_late.clone()],
+            (Utc::now() + Duration::days(1)).to_rfc3339(),
+            &ACTORS.charlie.identity,
+            false,
+        )
+        .unwrap();
+    attach_proof_evidence(
+        &mut genuine_proof,
+        &voucher_base,
+        &tx_early,
+        &tx_late,
+        service_alice.get_unlocked_mut_for_test().1,
+        &alice_holder_key,
+    );
     let test_proof_id = genuine_proof.proof_id.clone();
 
     // --- 4. Alice must first have the losing transaction locally (quarantined), so import_proof identifies Victim ---
@@ -236,15 +338,15 @@ fn test_integration_detects_victim_role() {
 
     // --- 6. ASSERT ---
     let conflicts = service_alice.list_conflicts().unwrap();
-    let victim_conflict = conflicts.iter().find(|c| c.proof_id == test_proof_id);
-    assert!(victim_conflict.is_some());
+    let Some(victim_conflict) = conflicts.iter().find(|c| c.proof_id == test_proof_id) else {
+        panic!("Alice must record conflict for {test_proof_id}, got: {conflicts:?}");
+    };
+    assert_eq!(conflicts.len(), 1);
     assert_eq!(
-        victim_conflict.unwrap().conflict_role,
+        victim_conflict.conflict_role,
         ConflictRole::Victim,
         "Alice must be identified as Victim"
     );
-
-    human_money_core::set_signature_bypass(false);
 }
 
 /// Tests whether a user is correctly identified as a WITNESS.
@@ -252,64 +354,18 @@ fn test_integration_detects_victim_role() {
 /// She retains an active voucher and is therefore only a witness to the fraud attempt.
 #[test]
 fn test_integration_detects_witness_role_on_split_win() {
-    human_money_core::set_signature_bypass(true);
-
-    // --- 1. Setup ---
-    let (dir_alice, dir_bob) = (tempdir().unwrap(), tempdir().unwrap());
-    let (alice, bob) = (&ACTORS.alice, &ACTORS.bob);
-    let (mut service_alice, _) =
-        test_utils::setup_service_with_profile(dir_alice.path(), alice, "Alice", "pwd");
-    let (mut service_bob, _) =
-        test_utils::setup_service_with_profile(dir_bob.path(), bob, "Bob", "pwd");
-    service_alice.unlock_session("pwd", 60).unwrap();
-    service_bob.unlock_session("pwd", 60).unwrap();
-    let id_alice = service_alice
-        .with_wallet(|w| w.get_user_id().to_string())
-        .unwrap();
-    let id_bob = service_bob
-        .with_wallet(|w| w.get_user_id().to_string())
-        .unwrap();
-
-    let freetaler_toml =
-        generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
-    let mut standards_map = HashMap::new();
-    standards_map.insert(
-        FREETALER_STANDARD.0.immutable.identity.uuid.clone(),
-        freetaler_toml.clone(),
-    );
-
-    // --- 2. Bob creates a voucher ---
-    service_bob
-        .create_new_voucher(
-            &freetaler_toml,
-            NewVoucherData {
-                nominal_value: ValueDefinition {
-                    amount: "100".to_string(),
-                    ..Default::default()
-                },
-                creator_profile: PublicProfile {
-                    id: Some(id_bob.clone()),
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
-            Some("pwd"),
-        )
-        .unwrap();
-
-    let bob_v_id = service_bob
-        .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
-        .unwrap()[0]
-        .local_instance_id
-        .clone();
-    let (wallet_bob, identity_bob) = service_bob.get_unlocked_mut_for_test();
-    let voucher_base = wallet_bob
-        .voucher_store
-        .vouchers
-        .get(&bob_v_id)
-        .unwrap()
-        .voucher
-        .clone();
+    // --- 1-2. Setup Alice, Bob & Bob's voucher ---
+    let (
+        _dir_alice,
+        _dir_bob,
+        mut service_alice,
+        mut service_bob,
+        id_alice,
+        id_bob,
+        standards_map,
+        voucher_base,
+    ) = setup_alice_and_bob_with_bob_voucher();
+    let identity_bob = service_bob.get_unlocked_mut_for_test().1;
 
     // --- 3. Bob creates two competing paths to Alice ---
     let prev_tx = voucher_base.transactions.last().unwrap();
@@ -381,79 +437,32 @@ fn test_integration_detects_witness_role_on_split_win() {
 
     // --- 5. ASSERT ---
     let conflicts = service_alice.list_conflicts().unwrap();
-    let witness_conflict = conflicts
+    let Some(witness_conflict) = conflicts
         .iter()
-        .find(|c| c.conflict_role == ConflictRole::Witness);
-    assert!(
-        witness_conflict.is_some(),
-        "Alice must be identified as Witness, since she retains an active path"
-    );
-
-    human_money_core::set_signature_bypass(false);
+        .find(|c| c.conflict_role == ConflictRole::Witness)
+    else {
+        panic!("Alice must be identified as Witness, got conflicts: {conflicts:?}");
+    };
+    assert_eq!(witness_conflict.conflict_role, ConflictRole::Witness);
+    assert_eq!(conflicts.len(), 1);
 }
 
 /// Tests whether a user is correctly identified as a VICTIM when they ONLY possess the losing voucher
 /// and an external proof (gossip) is imported.
 #[test]
 fn test_integration_detects_victim_role_on_loser_only() {
-    human_money_core::set_signature_bypass(true);
-
-    // --- 1. Setup ---
-    let (dir_alice, dir_bob) = (tempdir().unwrap(), tempdir().unwrap());
-    let (alice, bob) = (&ACTORS.alice, &ACTORS.bob);
-    let (mut service_alice, _) =
-        test_utils::setup_service_with_profile(dir_alice.path(), alice, "Alice", "pwd");
-    let (mut service_bob, _) =
-        test_utils::setup_service_with_profile(dir_bob.path(), bob, "Bob", "pwd");
-    service_alice.unlock_session("pwd", 60).unwrap();
-    service_bob.unlock_session("pwd", 60).unwrap();
-    let id_alice = service_alice
-        .with_wallet(|w| w.get_user_id().to_string())
-        .unwrap();
-    let id_bob = service_bob
-        .with_wallet(|w| w.get_user_id().to_string())
-        .unwrap();
-
-    let freetaler_toml =
-        generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
-    let mut standards_map = HashMap::new();
-    standards_map.insert(
-        FREETALER_STANDARD.0.immutable.identity.uuid.clone(),
-        freetaler_toml.clone(),
-    );
-
-    // --- 2. Bob (Actor A) creates a voucher ---
-    service_bob
-        .create_new_voucher(
-            &freetaler_toml,
-            NewVoucherData {
-                nominal_value: ValueDefinition {
-                    amount: "100".to_string(),
-                    ..Default::default()
-                },
-                creator_profile: PublicProfile {
-                    id: Some(id_bob.clone()),
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
-            Some("pwd"),
-        )
-        .unwrap();
-
-    let bob_v_id = service_bob
-        .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
-        .unwrap()[0]
-        .local_instance_id
-        .clone();
-    let (wallet_bob, identity_bob) = service_bob.get_unlocked_mut_for_test();
-    let voucher_base = wallet_bob
-        .voucher_store
-        .vouchers
-        .get(&bob_v_id)
-        .unwrap()
-        .voucher
-        .clone();
+    // --- 1-2. Setup Alice, Bob & Bob's voucher ---
+    let (
+        _dir_alice,
+        _dir_bob,
+        mut service_alice,
+        mut service_bob,
+        id_alice,
+        id_bob,
+        standards_map,
+        voucher_base,
+    ) = setup_alice_and_bob_with_bob_voucher();
+    let identity_bob = service_bob.get_unlocked_mut_for_test().1;
 
     // Retrieve cryptographic data
     let prev_tx = voucher_base.transactions.last().unwrap();
@@ -534,15 +543,24 @@ fn test_integration_detects_victim_role_on_loser_only() {
     }
 
     // --- 5. Build proof (properly signed by an honest third party) ---
-    let genuine_proof = human_money_core::services::conflict_manager::create_proof_of_double_spend(
-        id_bob.clone(),
-        prev_tx_hash.clone(),
-        vec![tx_early, tx_late],
-        (Utc::now() + Duration::days(1)).to_rfc3339(),
-        &ACTORS.charlie.identity,
-        false,
-    )
-    .unwrap();
+    let mut genuine_proof =
+        human_money_core::services::conflict_manager::create_proof_of_double_spend(
+            id_bob.clone(),
+            prev_tx_hash.clone(),
+            vec![tx_early.clone(), tx_late.clone()],
+            (Utc::now() + Duration::days(1)).to_rfc3339(),
+            &ACTORS.charlie.identity,
+            false,
+        )
+        .unwrap();
+    attach_proof_evidence(
+        &mut genuine_proof,
+        &voucher_base,
+        &tx_early,
+        &tx_late,
+        service_bob.get_unlocked_mut_for_test().1,
+        &bob_holder_key,
+    );
     let test_proof_id = genuine_proof.proof_id.clone();
 
     // --- 6. Import proof into Alice ---
@@ -563,13 +581,13 @@ fn test_integration_detects_victim_role_on_loser_only() {
 
     // B: Alice must be identified as Victim
     let conflicts = service_alice.list_conflicts().unwrap();
-    let victim_conflict = conflicts.iter().find(|c| c.proof_id == test_proof_id);
-    assert!(victim_conflict.is_some());
+    let Some(victim_conflict) = conflicts.iter().find(|c| c.proof_id == test_proof_id) else {
+        panic!("Alice must record Victim conflict for {test_proof_id}, got: {conflicts:?}");
+    };
+    assert_eq!(conflicts.len(), 1);
     assert_eq!(
-        victim_conflict.unwrap().conflict_role,
+        victim_conflict.conflict_role,
         ConflictRole::Victim,
         "Alice must be identified as Victim, since she possesses the losing voucher"
     );
-
-    human_money_core::set_signature_bypass(false);
 }

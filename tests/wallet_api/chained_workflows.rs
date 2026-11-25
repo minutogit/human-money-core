@@ -4,8 +4,6 @@ use human_money_core::VoucherStatus;
 use human_money_core::models::voucher_standard_definition::{
     PrivacyMode, VoucherStandardDefinition,
 };
-use human_money_core::services::crypto::get_hash;
-use human_money_core::services::utils::to_canonical_json;
 use human_money_core::test_utils::{self, ACTORS, FREETALER_STANDARD};
 use human_money_core::wallet::Wallet;
 use human_money_core::wallet::types::{CreateBundleResult, MultiTransferRequest, SourceTransfer};
@@ -19,9 +17,10 @@ fn setup_standard(
     String,
     HashMap<String, VoucherStandardDefinition>,
 ) {
-    let mut standard_def = FREETALER_STANDARD.0.clone();
-    standard_def.immutable.features.privacy_mode = mode;
-    let standard_hash = get_hash(to_canonical_json(&standard_def.immutable).unwrap());
+    let (standard_def, standard_hash) =
+        test_utils::create_custom_standard(&FREETALER_STANDARD.0, |s| {
+            s.immutable.features.privacy_mode = mode;
+        });
 
     let mut standards_map = HashMap::new();
     standards_map.insert(
@@ -30,6 +29,40 @@ fn setup_standard(
     );
 
     (standard_def, standard_hash, standards_map)
+}
+
+fn send_first_and_receive(
+    sender: &mut Wallet,
+    sender_identity: &human_money_core::models::profile::UserIdentity,
+    recipient: &mut Wallet,
+    recipient_identity: &human_money_core::models::profile::UserIdentity,
+    standards_map: &HashMap<String, VoucherStandardDefinition>,
+    amount: &str,
+    use_privacy_mode: Option<bool>,
+) {
+    let local_id = get_first_local_id(sender);
+    let CreateBundleResult { bundle_bytes, .. } = sender
+        .execute_multi_transfer_and_bundle(
+            sender_identity,
+            standards_map,
+            MultiTransferRequest {
+                recipient_id: recipient_identity.user_id.clone(),
+                sources: vec![SourceTransfer {
+                    local_instance_id: local_id,
+                    amount_to_send: amount.to_string(),
+                }],
+                notes: None,
+                sender_profile_name: None,
+                use_privacy_mode,
+                wot_sync_json: None,
+                contact_card_json: None,
+            },
+            None,
+        )
+        .expect("transfer failed");
+    recipient
+        .process_encrypted_transaction_bundle(recipient_identity, &bundle_bytes, None, standards_map)
+        .expect("receive failed");
 }
 
 /// Helper to get the first local ID from a wallet
@@ -56,7 +89,6 @@ fn list_active(
 // ============================================================================
 #[test]
 fn test_chained_workflow_strict_public() {
-    human_money_core::set_signature_bypass(true);
     let (standard_def, _standard_hash, standards_map) = setup_standard(PrivacyMode::Public);
 
     let mut alice = test_utils::setup_in_memory_wallet(&ACTORS.alice.identity);
@@ -74,27 +106,32 @@ fn test_chained_workflow_strict_public() {
     .expect("Voucher creation failed");
 
     // --- PHASE 1: Alice sends 40 to Bob (Split) ---
+    let err_privacy = alice
+        .execute_multi_transfer_and_bundle(
+            &ACTORS.alice.identity,
+            &standards_map,
+            MultiTransferRequest {
+                recipient_id: ACTORS.bob.user_id.clone(),
+                sources: vec![SourceTransfer {
+                    local_instance_id: local_id.clone(),
+                    amount_to_send: "40".to_string(),
+                }],
+                notes: None,
+                sender_profile_name: None,
+                use_privacy_mode: Some(true),
+                wot_sync_json: None,
+                contact_card_json: None,
+            },
+            None,
+        )
+        .expect_err("Public standard should reject use_privacy_mode=true");
     assert!(
-        alice
-            .execute_multi_transfer_and_bundle(
-                &ACTORS.alice.identity,
-                &standards_map,
-                MultiTransferRequest {
-                    recipient_id: ACTORS.bob.user_id.clone(),
-                    sources: vec![SourceTransfer {
-                        local_instance_id: local_id.clone(),
-                        amount_to_send: "40".to_string()
-                    }],
-                    notes: None,
-                    sender_profile_name: None,
-                    use_privacy_mode: Some(true),
-                    wot_sync_json: None,
-                    contact_card_json: None,
-                },
-                None
-            )
-            .is_err(),
-        "Public standard should reject use_privacy_mode=true"
+        matches!(
+            err_privacy,
+            human_money_core::Error::Wallet(human_money_core::error::WalletError::InvariantViolation { ref message })
+                if message == "Cannot use privacy mode on a public standard"
+        ),
+        "expected InvariantViolation for privacy mode on public standard, got: {err_privacy:?}"
     );
 
     let CreateBundleResult { bundle_bytes, .. } = alice
@@ -199,7 +236,6 @@ fn test_chained_workflow_strict_public() {
 // ============================================================================
 #[test]
 fn test_chained_workflow_strict_private() {
-    human_money_core::set_signature_bypass(true);
     let (standard_def, _standard_hash, standards_map) = setup_standard(PrivacyMode::Stealth);
 
     let mut alice = test_utils::setup_in_memory_wallet(&ACTORS.alice.identity);
@@ -343,7 +379,6 @@ fn test_chained_workflow_strict_private() {
 // ============================================================================
 #[test]
 fn test_chained_workflow_ultimate_flexible() {
-    human_money_core::set_signature_bypass(true);
     let (standard_def, _standard_hash, standards_map) = setup_standard(PrivacyMode::Flexible);
 
     let mut alice = test_utils::setup_in_memory_wallet(&ACTORS.alice.identity);
@@ -352,7 +387,7 @@ fn test_chained_workflow_ultimate_flexible() {
     let mut dave = test_utils::setup_in_memory_wallet(&ACTORS.david.identity);
 
     // --- INIT ---
-    let local_id = test_utils::add_voucher_to_wallet(
+    test_utils::add_voucher_to_wallet(
         &mut alice,
         &ACTORS.alice.identity,
         "100",
@@ -362,32 +397,15 @@ fn test_chained_workflow_ultimate_flexible() {
     .unwrap();
 
     // --- PHASE 1: Public Split: Alice -> Bob 50 ---
-    let CreateBundleResult { bundle_bytes, .. } = alice
-        .execute_multi_transfer_and_bundle(
-            &ACTORS.alice.identity,
-            &standards_map,
-            MultiTransferRequest {
-                recipient_id: ACTORS.bob.user_id.clone(),
-                sources: vec![SourceTransfer {
-                    local_instance_id: local_id,
-                    amount_to_send: "50".to_string(),
-                }],
-                notes: None,
-                sender_profile_name: None,
-                use_privacy_mode: Some(false),
-                wot_sync_json: None,
-                contact_card_json: None,
-            },
-            None,
-        )
-        .unwrap();
-    bob.process_encrypted_transaction_bundle(
+    send_first_and_receive(
+        &mut alice,
+        &ACTORS.alice.identity,
+        &mut bob,
         &ACTORS.bob.identity,
-        &bundle_bytes,
-        None,
         &standards_map,
-    )
-    .unwrap();
+        "50",
+        Some(false),
+    );
 
     let v_bob = bob
         .get_voucher_details(&get_first_local_id(&bob))
@@ -405,33 +423,16 @@ fn test_chained_workflow_ultimate_flexible() {
     );
 
     // --- PHASE 2: Private Split: Bob -> Charlie 30 ---
-    let CreateBundleResult { bundle_bytes, .. } = bob
-        .execute_multi_transfer_and_bundle(
-            &ACTORS.bob.identity,
-            &standards_map,
-            MultiTransferRequest {
-                recipient_id: ACTORS.charlie.user_id.clone(),
-                sources: vec![SourceTransfer {
-                    local_instance_id: get_first_local_id(&bob),
-                    amount_to_send: "30".to_string(),
-                }],
-                notes: None,
-                sender_profile_name: None,
-                use_privacy_mode: Some(true),
-                wot_sync_json: None,
-                contact_card_json: None,
-            },
-            None,
-        )
-        .expect("Bob private split failed");
-    charlie
-        .process_encrypted_transaction_bundle(
-            &ACTORS.charlie.identity,
-            &bundle_bytes,
-            None,
-            &standards_map,
-        )
-        .unwrap();
+    send_first_and_receive(
+        &mut bob,
+        &ACTORS.bob.identity,
+        &mut charlie,
+        &ACTORS.charlie.identity,
+        &standards_map,
+        "30",
+        Some(true),
+    );
+    assert_eq!(list_active(&charlie, &ACTORS.charlie.identity).len(), 1);
 
     let v_charlie = charlie
         .get_voucher_details(&get_first_local_id(&charlie))
@@ -445,60 +446,26 @@ fn test_chained_workflow_ultimate_flexible() {
     assert_eq!(tx_charlie.recipient_id, "anonymous");
 
     // --- PHASE 3: Public Full: Charlie -> Dave 30 ---
-    let CreateBundleResult { bundle_bytes, .. } = charlie
-        .execute_multi_transfer_and_bundle(
-            &ACTORS.charlie.identity,
-            &standards_map,
-            MultiTransferRequest {
-                recipient_id: ACTORS.david.user_id.clone(),
-                sources: vec![SourceTransfer {
-                    local_instance_id: get_first_local_id(&charlie),
-                    amount_to_send: "30".to_string(),
-                }],
-                notes: None,
-                sender_profile_name: None,
-                use_privacy_mode: Some(false),
-                wot_sync_json: None,
-                contact_card_json: None,
-            },
-            None,
-        )
-        .unwrap();
-    dave.process_encrypted_transaction_bundle(
+    send_first_and_receive(
+        &mut charlie,
+        &ACTORS.charlie.identity,
+        &mut dave,
         &ACTORS.david.identity,
-        &bundle_bytes,
-        None,
         &standards_map,
-    )
-    .unwrap();
+        "30",
+        Some(false),
+    );
 
     // --- PHASE 4: Private Full: Alice -> Dave 50 (Restliches Wechselgeld) ---
-    let CreateBundleResult { bundle_bytes, .. } = alice
-        .execute_multi_transfer_and_bundle(
-            &ACTORS.alice.identity,
-            &standards_map,
-            MultiTransferRequest {
-                recipient_id: ACTORS.david.user_id.clone(),
-                sources: vec![SourceTransfer {
-                    local_instance_id: get_first_local_id(&alice),
-                    amount_to_send: "50".to_string(),
-                }],
-                notes: None,
-                sender_profile_name: None,
-                use_privacy_mode: Some(true),
-                wot_sync_json: None,
-                contact_card_json: None,
-            },
-            None,
-        )
-        .unwrap();
-    dave.process_encrypted_transaction_bundle(
+    send_first_and_receive(
+        &mut alice,
+        &ACTORS.alice.identity,
+        &mut dave,
         &ACTORS.david.identity,
-        &bundle_bytes,
-        None,
         &standards_map,
-    )
-    .unwrap();
+        "50",
+        Some(true),
+    );
 
     // Final Asserts
     assert_eq!(list_active(&alice, &ACTORS.alice.identity).len(), 0);

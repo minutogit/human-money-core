@@ -953,9 +953,12 @@ mod tests {
                 standard_uuid: "std".to_string(),
             },
         ];
-        let subset = find_exact_subset(&ranked, dec!(10));
-        assert!(subset.is_some());
-        let s = subset.unwrap();
+        let Some(s) = find_exact_subset(&ranked, dec!(10)) else {
+            panic!("exact subset summing to 10 must be found");
+        };
+        assert_eq!(s.len(), 2, "greedy early-exit should pick v1+v2 before v3");
+        assert_eq!(s[0].local_instance_id, "v1");
+        assert_eq!(s[1].local_instance_id, "v2");
         let total: Decimal = s
             .iter()
             .fold(Decimal::ZERO, |acc, v| acc.saturating_add(v.amount));

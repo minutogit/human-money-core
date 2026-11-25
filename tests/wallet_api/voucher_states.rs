@@ -8,6 +8,7 @@ use human_money_core::models::secure_container::{ContainerConfig, PrivacyMode};
 use human_money_core::test_utils::{
     ACTORS, MINUTO_STANDARD, add_voucher_to_wallet, setup_in_memory_wallet,
 };
+use human_money_core::error::ValidationError;
 use human_money_core::{VoucherCoreError, VoucherStatus};
 
 #[test]
@@ -88,21 +89,38 @@ fn test_delete_incomplete_voucher() {
     // 2. Foreign user cannot delete it
     let foreign_del = wallet.delete_incomplete_voucher(&incomplete_id, &bob.user_id);
     assert!(
-        foreign_del.is_err(),
-        "Foreign user must not be allowed to delete voucher"
+        matches!(
+            foreign_del,
+            Err(VoucherCoreError::Validation(ValidationError::InvalidTransaction(ref msg)))
+                if msg.contains("Cannot delete active, circulating, or foreign voucher")
+        ),
+        "Foreign user must not be allowed to delete voucher, got: {foreign_del:?}"
     );
+    assert!(wallet.voucher_store.vouchers.contains_key(&incomplete_id));
 
     // 3. Create active voucher - cannot be deleted
     let active_id = add_voucher_to_wallet(&mut wallet, alice, "100", standard, true).unwrap();
     let active_del = wallet.delete_incomplete_voucher(&active_id, &alice.user_id);
     assert!(
-        active_del.is_err(),
-        "Active voucher must not be allowed to be deleted"
+        matches!(
+            active_del,
+            Err(VoucherCoreError::Validation(ValidationError::InvalidTransaction(ref msg)))
+                if msg.contains("Cannot delete active, circulating, or foreign voucher")
+        ),
+        "Active voucher must not be allowed to be deleted, got: {active_del:?}"
     );
+    assert!(wallet.voucher_store.vouchers.contains_key(&active_id));
 
     // 4. Non-existent voucher cannot be deleted
     let non_existent_del = wallet.delete_incomplete_voucher("non-existent-id", &alice.user_id);
-    assert!(non_existent_del.is_err());
+    assert!(
+        matches!(
+            non_existent_del,
+            Err(VoucherCoreError::Validation(ValidationError::InvalidTransaction(ref msg)))
+                if msg.contains("Cannot delete active, circulating, or foreign voucher")
+        ),
+        "Non-existent voucher deletion must fail with InvalidTransaction, got: {non_existent_del:?}"
+    );
 
     // 5. Creator can delete incomplete voucher
     let success_del = wallet.delete_incomplete_voucher(&incomplete_id, &alice.user_id);
