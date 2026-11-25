@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -15,6 +15,7 @@ use std::time::Duration;
 use ed25519_dalek::{Signer, SigningKey};
 use human_money_core::MnemonicLanguage;
 use human_money_core::app_service::AppService;
+use human_money_core::error::{ValidationError, VoucherCoreError};
 use human_money_core::models::backup::{
     BackupProtection, BackupRestoreCredentials, RestoreOutcome,
 };
@@ -41,9 +42,13 @@ use tempfile::TempDir;
 const POW_BITS: u32 = 8;
 
 fn sync_server_bin() -> PathBuf {
-    let core_manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let humoco_root = core_manifest.parent().expect("humoco workspace root");
-    let bin = humoco_root.join("humoco-sync/rust/target/debug/humoco-sync-server");
+    let bin = std::env::var_os("HUMOCO_SYNC_SERVER_BIN")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            let core_manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+            let humoco_root = core_manifest.parent().expect("humoco workspace root");
+            humoco_root.join("humoco-sync/rust/target/debug/humoco-sync-server")
+        });
     assert!(
         bin.exists(),
         "humoco-sync-server binary missing at {:?}; build with `cargo build --bin humoco-sync-server --offline`",
@@ -503,6 +508,221 @@ fn make_transfer_bundle(
         .bundle_bytes
 }
 
+struct EquivocatingServer {
+    port: u16,
+    url: String,
+    sk: SigningKey,
+    lock_pub: [u8; 32],
+    admin_pub: [u8; 32],
+    stop: Arc<AtomicBool>,
+    handle: std::thread::JoinHandle<()>,
+}
+
+impl EquivocatingServer {
+    fn spawn(lock_seed: u8, admin_seed: u8, retain_q: u16) -> Self {
+        let sk = SigningKey::from_bytes(&[lock_seed; 32]);
+        let lock_pub = sk.verifying_key().to_bytes();
+        let admin_pub = SigningKey::from_bytes(&[admin_seed; 32])
+            .verifying_key()
+            .to_bytes();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_clone = stop.clone();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let url = format!("http://127.0.0.1:{port}/sync.php");
+        let sk_thread = sk.clone();
+        let handle = std::thread::spawn(move || {
+            while let Ok((mut stream, _)) = listener.accept() {
+                if stop_clone.load(Ordering::Acquire) {
+                    break;
+                }
+                let mut buf = [0u8; 65536];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    continue;
+                }
+                let raw = String::from_utf8_lossy(&buf[..n]);
+                let body_part = raw.split("\r\n\r\n").nth(1).unwrap_or("{}");
+                let val: serde_json::Value = serde_json::from_str(body_part).unwrap_or_default();
+                let anchor_hex = val["anchor_id"].as_str().unwrap_or("");
+                let anchor_id = humoco_proto::decode_hex_fixed::<32>(anchor_hex).unwrap_or([0; 32]);
+                let nonce = humoco_proto::decode_hex_fixed::<32>(
+                    val["recipient_nonce"].as_str().unwrap_or(""),
+                )
+                .unwrap_or([0x55; 32]);
+                let entry_hex = val["entries"]
+                    .as_array()
+                    .and_then(|a| a.last())
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let mut receipts = Vec::new();
+                if let Ok(entry) = LockEntry::from_wire_hex(entry_hex) {
+                    let eh = entry.entry_hash().unwrap();
+                    let bucket = derive_bucket(&anchor_id, &lock_pub);
+                    let mut r1 = LockReceipt {
+                        kind: LockReceiptKind::FirstWrite,
+                        lock_pub,
+                        bucket,
+                        slot: entry.slot,
+                        child_lock: entry.child_lock,
+                        entry_hash: eh,
+                        retain_until_quarter: retain_q,
+                        write_seq: 1,
+                        bucket_head: eh,
+                        recipient_nonce: nonce,
+                        sig: [0; 64],
+                    };
+                    r1.sig = sk_thread.sign(&r1.digest()).to_bytes();
+                    // Equivocation: sign a SECOND distinct child_lock on the SAME (anchor, slot)!
+                    let mut r2 = LockReceipt {
+                        kind: LockReceiptKind::FirstWrite,
+                        lock_pub,
+                        bucket,
+                        slot: entry.slot,
+                        child_lock: [0xEE; 32],
+                        entry_hash: [0xDD; 32],
+                        retain_until_quarter: retain_q,
+                        write_seq: 1,
+                        bucket_head: [0xDD; 32],
+                        recipient_nonce: nonce,
+                        sig: [0; 64],
+                    };
+                    r2.sig = sk_thread.sign(&r2.digest()).to_bytes();
+                    receipts.push(r1);
+                    receipts.push(r2);
+                }
+                let resp_json = serde_json::to_vec(&SyncLockBatchResponse {
+                    status: "ok".into(),
+                    bucket: [0; 32],
+                    retain_until_quarter: retain_q,
+                    receipts,
+                    conflict: None,
+                })
+                .unwrap();
+                let hdr = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    resp_json.len()
+                );
+                stream
+                    .write_all(hdr.as_bytes())
+                    .expect("write equivocating HTTP headers");
+                stream
+                    .write_all(&resp_json)
+                    .expect("write equivocating HTTP body");
+            }
+        });
+        Self {
+            port,
+            url,
+            sk,
+            lock_pub,
+            admin_pub,
+            stop,
+            handle,
+        }
+    }
+
+    fn server_entry(&self, nominated_by: NominatedBy) -> ServerEntry {
+        ServerEntry {
+            write_url: self.url.clone(),
+            read_url: self.url.clone(),
+            admin_pub: self.admin_pub,
+            lock_pub: self.lock_pub,
+            nominated_by,
+        }
+    }
+
+    fn genesis_ticket(&self, anchor_id: [u8; 32], retain_q: u16) -> GenesisTicket {
+        let mut ticket = GenesisTicket {
+            anchor_id,
+            retain_until_quarter: retain_q,
+            issued_at: 1_760_000_000,
+            lock_pub: self.lock_pub,
+            sig: [0; 64],
+        };
+        ticket.sig = self.sk.sign(&ticket.digest()).to_bytes();
+        ticket
+    }
+
+    fn shutdown(self) {
+        self.stop.store(true, Ordering::Release);
+        TcpStream::connect(("127.0.0.1", self.port)).expect("wake equivocating mock server");
+        self.handle
+            .join()
+            .expect("equivocating mock server thread must exit cleanly");
+    }
+}
+
+async fn post_slot_receipts(
+    client: &reqwest::Client,
+    reqs: &[(ServerEntry, SyncLockBatchRequest)],
+    slot: [u8; 32],
+) -> Vec<LockReceipt> {
+    let (all_r, _) = post_checkout_to_servers(client, reqs).await;
+    all_r.into_iter().filter(|r| r.slot == slot).collect()
+}
+
+fn lock_static_url(
+    node: &SyncServerNode,
+    quarter: u16,
+    anchor_id: &[u8; 32],
+    slot: &[u8; 32],
+) -> String {
+    format!(
+        "{}/locks/{}/{}/{}.lock",
+        node.read_url(),
+        format_quarter(quarter).unwrap(),
+        hex::encode(derive_bucket(anchor_id, &node.lock_pub)),
+        hex::encode(derive_slot_file_id(slot, &node.lock_pub))
+    )
+}
+
+async fn http_get_status(client: &reqwest::Client, url: &str) -> u16 {
+    client.get(url).send().await.unwrap().status().as_u16()
+}
+
+async fn register_and_delete_open_account(
+    client: &reqwest::Client,
+    node: &SyncServerNode,
+    seed: u8,
+) {
+    let user_sk = SigningKey::from_bytes(&[seed; 32]);
+    let user_pk = hex::encode(user_sk.verifying_key().to_bytes());
+    let reg_status = client
+        .post(format!("{}/register/open", node.base_url))
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .body(format!("pubkey={user_pk}"))
+        .send()
+        .await
+        .unwrap()
+        .status()
+        .as_u16();
+    assert!(
+        reg_status == 303 || reg_status == 200,
+        "unexpected register status {reg_status}"
+    );
+
+    let ts_del = unix_now_secs() as i64;
+    let nonce_del = hex::encode([0xD1; 16]);
+    let del_msg = format!(
+        "HUMOCO-DROP-REQ-V1\nDELETE_ACCOUNT\n\n{}\n{}\n{}",
+        ts_del, nonce_del, EMPTY_SHA256_HEX
+    );
+    let del_resp = client
+        .delete(format!("{}/sync.php?account", node.base_url))
+        .header("X-Drop-Pubkey", &user_pk)
+        .header("X-Drop-Timestamp", ts_del.to_string())
+        .header("X-Drop-Nonce", &nonce_del)
+        .header(
+            "X-Drop-Signature",
+            hex::encode(user_sk.sign(del_msg.as_bytes()).to_bytes()),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(del_resp.status().as_u16(), 200);
+}
+
 #[tokio::test]
 async fn a9_scenario_1_normal_purchase_2of3_and_3of4_with_leap_lock() {
     human_money_core::set_signature_bypass(false);
@@ -784,7 +1004,14 @@ async fn a9_scenario_2_parallel_double_spend_2to1_split_and_sst_v4_exposure() {
             Some(pw),
         )
         .unwrap_err();
-    assert!(!charlie_err.to_string().is_empty());
+    assert!(
+        matches!(
+            charlie_err,
+            VoucherCoreError::Validation(ValidationError::SecurityViolation(ref msg))
+                if msg == "ConflictSeen, equivocation, wrong child_lock, or retention violation"
+        ),
+        "Expected exact Red/Quarantined SecurityViolation for loser Charlie, got: {charlie_err:?}"
+    );
 
     let detected = charlie
         .record_checkout_upstream_conflict(&bundle_charlie, &conf_c_s12[0].1, POW_BITS, Some(pw))
@@ -885,11 +1112,7 @@ async fn a9_scenario_3_three_way_tie_1_1_1_hard_freeze() {
 
     // Now all three query all 3 servers -> each receives 1 FirstWrite + 2 ConflictSeen -> Quarantined!
     let trusted = vec![s1.lock_pub, s2.lock_pub, s3.lock_pub];
-    for (merchant_did, bundle, ctx, reqs) in [
-        (&bob_did, &b1, &c1, &r1),
-        (&charlie_did, &b2, &c2, &r2),
-        (&david_did, &b3, &c3, &r3),
-    ] {
+    for (merchant_did, ctx, reqs) in [(&bob_did, &c1, &r1), (&charlie_did, &c2, &r2), (&david_did, &c3, &r3)] {
         let (all_r, conf) = post_checkout_to_servers(&client, reqs).await;
         assert_eq!(conf.len(), 2, "each branch collides on the other 2 servers");
         let slot_r: Vec<LockReceipt> = all_r
@@ -911,7 +1134,6 @@ async fn a9_scenario_3_three_way_tie_1_1_1_hard_freeze() {
             matches!(outcome, L2ProcessingOutcome::Quarantined { .. }),
             "1:1:1 tie must hard-freeze as Quarantined, got {outcome:?}"
         );
-        let _ = bundle;
     }
 }
 
@@ -920,97 +1142,8 @@ async fn a9_scenario_4_lying_server_equivocation_proof() {
     human_money_core::set_signature_bypass(false);
     let s1 = SyncServerNode::spawn(41, 50_000).await;
     let s2 = SyncServerNode::spawn(42, 50_000).await;
-
-    // Spawn a controlled equivocating HTTP server S3_fake holding sk3
-    let sk3 = SigningKey::from_bytes(&[43u8; 32]);
-    let pub3 = sk3.verifying_key().to_bytes();
-    let admin3_sk = SigningKey::from_bytes(&[143u8; 32]);
-    let admin3_pub = admin3_sk.verifying_key().to_bytes();
-    let stop_flag = Arc::new(AtomicBool::new(false));
-    let stop_clone = stop_flag.clone();
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port3 = listener.local_addr().unwrap().port();
-    let url3 = format!("http://127.0.0.1:{}/sync.php", port3);
     let retain_q = encode_quarter(2035, 4).unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let sk3_thread = sk3.clone();
-    let handle = std::thread::spawn(move || {
-        while !stop_clone.load(Ordering::Relaxed) {
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    let mut buf = [0u8; 65536];
-                    let n = stream.read(&mut buf).unwrap_or(0);
-                    let raw = String::from_utf8_lossy(&buf[..n]);
-                    let body_part = raw.split("\r\n\r\n").nth(1).unwrap_or("{}");
-                    let val: serde_json::Value =
-                        serde_json::from_str(body_part).unwrap_or_default();
-                    let anchor_hex = val["anchor_id"].as_str().unwrap_or("");
-                    let anchor_id =
-                        humoco_proto::decode_hex_fixed::<32>(anchor_hex).unwrap_or([0; 32]);
-                    let nonce = humoco_proto::decode_hex_fixed::<32>(
-                        val["recipient_nonce"].as_str().unwrap_or(""),
-                    )
-                    .unwrap_or([0x55; 32]);
-                    let entry_hex = val["entries"]
-                        .as_array()
-                        .and_then(|a| a.last())
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
-                    let mut receipts = Vec::new();
-                    if let Ok(entry) = LockEntry::from_wire_hex(entry_hex) {
-                        let eh = entry.entry_hash().unwrap();
-                        let bucket = derive_bucket(&anchor_id, &pub3);
-                        let mut r1 = LockReceipt {
-                            kind: LockReceiptKind::FirstWrite,
-                            lock_pub: pub3,
-                            bucket,
-                            slot: entry.slot,
-                            child_lock: entry.child_lock,
-                            entry_hash: eh,
-                            retain_until_quarter: retain_q,
-                            write_seq: 1,
-                            bucket_head: eh,
-                            recipient_nonce: nonce,
-                            sig: [0; 64],
-                        };
-                        r1.sig = sk3_thread.sign(&r1.digest()).to_bytes();
-                        // Equivocation: sign a SECOND distinct child_lock on the SAME (anchor, slot)!
-                        let mut r2 = LockReceipt {
-                            kind: LockReceiptKind::FirstWrite,
-                            lock_pub: pub3,
-                            bucket,
-                            slot: entry.slot,
-                            child_lock: [0xEE; 32],
-                            entry_hash: [0xDD; 32],
-                            retain_until_quarter: retain_q,
-                            write_seq: 1,
-                            bucket_head: [0xDD; 32],
-                            recipient_nonce: nonce,
-                            sig: [0; 64],
-                        };
-                        r2.sig = sk3_thread.sign(&r2.digest()).to_bytes();
-                        receipts.push(r1);
-                        receipts.push(r2);
-                    }
-                    let resp_json = serde_json::to_vec(&SyncLockBatchResponse {
-                        status: "ok".into(),
-                        bucket: [0; 32],
-                        retain_until_quarter: retain_q,
-                        receipts,
-                        conflict: None,
-                    })
-                    .unwrap();
-                    let hdr = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                        resp_json.len()
-                    );
-                    let _ = stream.write_all(hdr.as_bytes());
-                    let _ = stream.write_all(&resp_json);
-                }
-                Err(_) => std::thread::sleep(Duration::from_millis(15)),
-            }
-        }
-    });
+    let s3_fake = EquivocatingServer::spawn(43, 143, retain_q);
 
     let dir = TempDir::new().unwrap();
     let pw = "test-pw";
@@ -1027,13 +1160,7 @@ async fn a9_scenario_4_lying_server_equivocation_proof() {
         servers: vec![
             s1.server_entry(NominatedBy::Creator),
             s2.server_entry(NominatedBy::Guarantor(0)),
-            ServerEntry {
-                write_url: url3.clone(),
-                read_url: url3,
-                admin_pub: admin3_pub,
-                lock_pub: pub3,
-                nominated_by: NominatedBy::Guarantor(0),
-            },
+            s3_fake.server_entry(NominatedBy::Guarantor(0)),
         ],
         successors: vec![],
         authority: AnchorAuthority {
@@ -1045,18 +1172,10 @@ async fn a9_scenario_4_lying_server_equivocation_proof() {
         retain_until_quarter: retain_q,
     };
     let anchor_id = manifest.rev1_anchor_id().unwrap();
-    let mut ticket3 = GenesisTicket {
-        anchor_id,
-        retain_until_quarter: retain_q,
-        issued_at: 1_760_000_000,
-        lock_pub: pub3,
-        sig: [0; 64],
-    };
-    ticket3.sig = sk3.sign(&ticket3.digest()).to_bytes();
     let tickets = vec![
         s1.acquire_ticket(anchor_id, retain_q).await,
         s2.acquire_ticket(anchor_id, retain_q).await,
-        ticket3,
+        s3_fake.genesis_ticket(anchor_id, retain_q),
     ];
     alice
         .register_l2_anchor_template_with_nonce(
@@ -1104,16 +1223,12 @@ async fn a9_scenario_4_lying_server_equivocation_proof() {
         )
         .unwrap();
     let client = reqwest::Client::new();
-    let (all_r, _) = post_checkout_to_servers(&client, &reqs).await;
-    let target_r: Vec<LockReceipt> = all_r
-        .into_iter()
-        .filter(|r| r.slot == ctx.target_slot)
-        .collect();
+    let target_r = post_slot_receipts(&client, &reqs, ctx.target_slot).await;
 
     let proof: EquivocationProof = detect_equivocation(&target_r).expect("equivocation detected");
-    assert_eq!(proof.verify().unwrap(), pub3);
+    assert_eq!(proof.verify().unwrap(), s3_fake.lock_pub);
 
-    let trusted = vec![s1.lock_pub, s2.lock_pub, pub3];
+    let trusted = vec![s1.lock_pub, s2.lock_pub, s3_fake.lock_pub];
     let eval = evaluate_bundle_checkout(
         &v,
         &manifest,
@@ -1127,8 +1242,48 @@ async fn a9_scenario_4_lying_server_equivocation_proof() {
     );
     assert!(matches!(eval, L2ProcessingOutcome::Quarantined { .. }));
 
-    stop_flag.store(true, Ordering::Relaxed);
-    let _ = handle.join();
+    s3_fake.shutdown();
+}
+
+async fn verify_a9_s5_outage_green_phase(
+    alice: &mut AppService,
+    bob: &mut AppService,
+    bob_did: &str,
+    pw: &str,
+    s1: &SyncServerNode,
+    s2: &SyncServerNode,
+    s3: &mut SyncServerNode,
+    retain_q: u16,
+    now_ms: u64,
+    standards: &HashMap<String, String>,
+    client: &reqwest::Client,
+    trusted: &[LockPubKey],
+) {
+    let (_v1, local_a1, _m1, _a1) =
+        setup_committee_and_voucher(alice, pw, &[s1, s2, s3], 2, retain_q, "20.00", b"a9-s5-a")
+            .await;
+    let b1 = make_transfer_bundle(alice, &local_a1, bob_did, "20.00", standards, pw);
+    s3.stop();
+
+    let (ctx1, reqs1) = bob
+        .prepare_checkout_requests("outage-1", &b1, POW_BITS, now_ms, &HashMap::new(), Some(pw))
+        .unwrap();
+    let target_r1 = post_slot_receipts(client, &reqs1, ctx1.target_slot).await;
+    assert_eq!(target_r1.len(), 2);
+    let comp1 = bob
+        .complete_checkout_purchase(
+            "outage-1",
+            &b1,
+            &target_r1,
+            trusted,
+            &[s1.lock_pub],
+            standards,
+            now_ms + 10,
+            Some(pw),
+        )
+        .unwrap();
+    assert!(comp1.verdict.can_release_goods_automatically);
+    s3.start().await;
 }
 
 #[tokio::test]
@@ -1149,47 +1304,14 @@ async fn a9_scenario_5_outage_green_yellow_and_recovery_catchup() {
     let retain_q = encode_quarter(2035, 4).unwrap();
     let client = reqwest::Client::new();
     let trusted = vec![s1.lock_pub, s2.lock_pub, s3.lock_pub];
+    let now_ms = current_unix_timestamp_ms();
 
-    // 5a: 1 of 3 down (S3 stopped) -> S1 + S2 = 2/3 still Green!
-    let (_v1, local_a1, _m1, _a1) = setup_committee_and_voucher(
-        &mut alice,
-        pw,
-        &[&s1, &s2, &s3],
-        2,
-        retain_q,
-        "20.00",
-        b"a9-s5-a",
+    // 5a: 1 of 3 down (S3 stopped) -> S1 + S2 = 2/3 still Green, then restart S3
+    verify_a9_s5_outage_green_phase(
+        &mut alice, &mut bob, &bob_did, pw, &s1, &s2, &mut s3, retain_q, now_ms, &standards,
+        &client, &trusted,
     )
     .await;
-    let b1 = make_transfer_bundle(&mut alice, &local_a1, &bob_did, "20.00", &standards, pw);
-    s3.stop();
-
-    let now_ms = current_unix_timestamp_ms();
-    let (ctx1, reqs1) = bob
-        .prepare_checkout_requests("outage-1", &b1, POW_BITS, now_ms, &HashMap::new(), Some(pw))
-        .unwrap();
-    let (r1, _) = post_checkout_to_servers(&client, &reqs1).await;
-    let target_r1: Vec<LockReceipt> = r1
-        .into_iter()
-        .filter(|r| r.slot == ctx1.target_slot)
-        .collect();
-    assert_eq!(target_r1.len(), 2);
-    let comp1 = bob
-        .complete_checkout_purchase(
-            "outage-1",
-            &b1,
-            &target_r1,
-            &trusted,
-            &[s1.lock_pub],
-            &standards,
-            now_ms + 10,
-            Some(pw),
-        )
-        .unwrap();
-    assert!(comp1.verdict.can_release_goods_automatically);
-
-    // Restart S3 before 5b creates the next voucher
-    s3.start().await;
 
     // 5b: 2 of 3 down (S2 + S3 stopped) -> only S1 reachable -> Yellow!
     let (v2, local_a2, m2, _) = setup_committee_and_voucher(
@@ -1233,11 +1355,7 @@ async fn a9_scenario_5_outage_green_yellow_and_recovery_catchup() {
     let reqs_outage = alice
         .build_intent_committee_requests(&local_a2, &nonce_y, &HashMap::new(), true)
         .unwrap();
-    let (r_outage, _) = post_checkout_to_servers(&client, &reqs_outage).await;
-    let target_r_outage: Vec<LockReceipt> = r_outage
-        .into_iter()
-        .filter(|r| r.slot == target_slot)
-        .collect();
+    let target_r_outage = post_slot_receipts(&client, &reqs_outage, target_slot).await;
     assert_eq!(target_r_outage.len(), 1);
     let eval_y = evaluate_bundle_checkout(
         &v2,
@@ -1274,11 +1392,7 @@ async fn a9_scenario_5_outage_green_yellow_and_recovery_catchup() {
     let reqs_all = alice
         .build_intent_committee_requests(&local_a2, &nonce_rec, &HashMap::new(), false)
         .unwrap();
-    let (r_rec, _) = post_checkout_to_servers(&client, &reqs_all).await;
-    let target_r_rec: Vec<LockReceipt> = r_rec
-        .into_iter()
-        .filter(|r| r.slot == target_slot)
-        .collect();
+    let target_r_rec = post_slot_receipts(&client, &reqs_all, target_slot).await;
     assert_eq!(target_r_rec.len(), 3);
     let s1_replay = target_r_rec
         .iter()
@@ -1596,8 +1710,12 @@ async fn a9_scenario_8_retention_short_manifest_gc_and_account_immunity() {
         .begin_checkout_purchase("pos-short", &b_short, now_ms, Some(pw))
         .unwrap_err();
     assert!(
-        short_err.to_string().contains("retain_until_quarter"),
-        "expected short retention rejection, got {short_err}"
+        matches!(
+            short_err,
+            VoucherCoreError::Validation(ValidationError::SecurityViolation(ref msg))
+                if msg == "manifest retain_until_quarter does not cover init.deletable_at"
+        ),
+        "Expected exact short-retention SecurityViolation, got: {short_err:?}"
     );
 
     // 8b: Simulated clock GC at purge_at - 1 vs purge_at using real `lock-gc` CLI on stopped S1
@@ -1613,44 +1731,17 @@ async fn a9_scenario_8_retention_short_manifest_gc_and_account_immunity() {
     assert_eq!(code_gc_w, 200, "lock write failed: {body_gc_w}");
 
     let entry0 = LockEntry::from_wire_hex(&reqs_ok[0].1.entries[0]).unwrap();
-    let lock_static_url = format!(
-        "{}/locks/{}/{}/{}.lock",
-        s1.read_url(),
-        format_quarter(valid_q).unwrap(),
-        hex::encode(derive_bucket(&anchor_ok, &s1.lock_pub)),
-        hex::encode(derive_slot_file_id(&entry0.slot, &s1.lock_pub))
-    );
-    assert_eq!(
-        client
-            .get(&lock_static_url)
-            .send()
-            .await
-            .unwrap()
-            .status()
-            .as_u16(),
-        200
-    );
+    let s1_static_url = lock_static_url(&s1, valid_q, &anchor_ok, &entry0.slot);
+    assert_eq!(http_get_status(&client, &s1_static_url).await, 200);
 
     let purge_at = bucket_purge_after_secs(valid_q).unwrap();
     s1.stop();
     let (gc_code_before, gc_out_before) = s1.run_lock_gc_cli(purge_at - 1);
-    assert_eq!(
-        gc_code_before, 0,
-        "lock-gc before expiry failed: {gc_out_before}"
-    );
-    assert!(
-        gc_out_before.contains("purged_buckets=0"),
-        "{gc_out_before}"
-    );
+    assert_eq!(gc_code_before, 0, "lock-gc before expiry failed: {gc_out_before}");
+    assert!(gc_out_before.contains("purged_buckets=0"), "{gc_out_before}");
     s1.start().await;
     assert_eq!(
-        client
-            .get(&lock_static_url)
-            .send()
-            .await
-            .unwrap()
-            .status()
-            .as_u16(),
+        http_get_status(&client, &s1_static_url).await,
         200,
         "static lock must survive at purge_at - 1"
     );
@@ -1661,13 +1752,7 @@ async fn a9_scenario_8_retention_short_manifest_gc_and_account_immunity() {
     assert!(gc_out_after.contains("purged_buckets=1"), "{gc_out_after}");
     s1.start().await;
     assert_eq!(
-        client
-            .get(&lock_static_url)
-            .send()
-            .await
-            .unwrap()
-            .status()
-            .as_u16(),
+        http_get_status(&client, &s1_static_url).await,
         404,
         "static lock must be purged at purge_at"
     );
@@ -1694,75 +1779,20 @@ async fn a9_scenario_8_retention_short_manifest_gc_and_account_immunity() {
             Some(pw),
         )
         .unwrap();
-    assert_eq!(
-        reqs_q[0].1.entries.len(),
-        2,
-        "0..=1 fills exact max_inodes=2"
-    );
+    assert_eq!(reqs_q[0].1.entries.len(), 2, "0..=1 fills exact max_inodes=2");
     let (code_qw, _, _) = s_quota.post_lock(&reqs_q[0].1).await;
     assert_eq!(code_qw, 200);
 
     let q_entry0 = LockEntry::from_wire_hex(&reqs_q[0].1.entries[0]).unwrap();
-    let q_static_url = format!(
-        "{}/locks/{}/{}/{}.lock",
-        s_quota.read_url(),
-        format_quarter(valid_q).unwrap(),
-        hex::encode(derive_bucket(&anchor_q, &s_quota.lock_pub)),
-        hex::encode(derive_slot_file_id(&q_entry0.slot, &s_quota.lock_pub))
-    );
-    assert_eq!(
-        client
-            .get(&q_static_url)
-            .send()
-            .await
-            .unwrap()
-            .status()
-            .as_u16(),
-        200
-    );
+    let q_static_url = lock_static_url(&s_quota, valid_q, &anchor_q, &q_entry0.slot);
+    assert_eq!(http_get_status(&client, &q_static_url).await, 200);
 
     // Exceeding max_inodes blocks NEW genesis tickets with HTTP 507
     let overflow_resp = s_quota.fetch_pow_ticket([0xF5; 32], valid_q).await;
     assert_eq!(overflow_resp.status().as_u16(), 507);
 
-    // Register a public sync account on S_quota, write to its card channel, and DELETE ?account
-    let user_sk = SigningKey::from_bytes(&[83u8; 32]);
-    let user_pk = hex::encode(user_sk.verifying_key().to_bytes());
-    let reg_status = client
-        .post(format!("{}/register/open", s_quota.base_url))
-        .header("Content-Type", "application/x-www-form-urlencoded")
-        .body(format!("pubkey={}", user_pk))
-        .send()
-        .await
-        .unwrap()
-        .status()
-        .as_u16();
-    assert!(
-        reg_status == 303 || reg_status == 200,
-        "unexpected register status {reg_status}"
-    );
-
-    let ts_del = unix_now_secs() as i64;
-    let nonce_del = hex::encode([0xD1; 16]);
-    let del_msg = format!(
-        "HUMOCO-DROP-REQ-V1\nDELETE_ACCOUNT\n\n{}\n{}\n{}",
-        ts_del, nonce_del, EMPTY_SHA256_HEX
-    );
-    let del_resp = client
-        .delete(format!("{}/sync.php?account", s_quota.base_url))
-        .header("X-Drop-Pubkey", &user_pk)
-        .header("X-Drop-Timestamp", ts_del.to_string())
-        .header("X-Drop-Nonce", &nonce_del)
-        .header(
-            "X-Drop-Signature",
-            hex::encode(user_sk.sign(del_msg.as_bytes()).to_bytes()),
-        )
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(del_resp.status().as_u16(), 200);
-
-    // Existing locks remain 200 intact after DELETE ?account!
+    // Register a public sync account on S_quota and DELETE ?account -> lock remains 200 intact!
+    register_and_delete_open_account(&client, &s_quota, 83).await;
     let after_del_get = client.get(&q_static_url).send().await.unwrap();
     assert_eq!(after_del_get.status().as_u16(), 200);
     assert_eq!(after_del_get.bytes().await.unwrap().len(), 605);

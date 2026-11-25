@@ -177,7 +177,17 @@ fn test_gateway_retry_preserves_identical_payload_and_handles_200_and_201() {
         &trusted,
         &[],
     );
-    assert!(matches!(verdict, L2ProcessingOutcome::Confirmed { .. }));
+    match verdict {
+        L2ProcessingOutcome::Confirmed {
+            quorum_certificates,
+        } => {
+            assert_eq!(quorum_certificates.len(), 1);
+            assert_eq!(quorum_certificates[0].slot, entry1.slot);
+            assert_eq!(quorum_certificates[0].child_lock, entry1.child_lock);
+            assert_eq!(quorum_certificates[0].receipts.len(), 2);
+        }
+        other => panic!("Expected Confirmed outcome with 2-receipt QC, got: {other:?}"),
+    }
 }
 
 #[test]
@@ -352,10 +362,12 @@ fn test_wallet_prevents_accidental_double_spend_after_status_detects_successor()
             0,
         )
         .unwrap();
-    assert!(matches!(
+    assert_eq!(
         res,
-        VoucherReconciliationResult::AlreadySpent { .. }
-    ));
+        VoucherReconciliationResult::AlreadySpent {
+            successor_t_id: bs58::encode(successor_entry.child_lock).into_string(),
+        }
+    );
     assert_eq!(
         wallet.get_voucher_instance(&local_id).unwrap().status,
         VoucherStatus::Archived
@@ -468,5 +480,16 @@ fn test_incoming_bundle_same_revision_does_not_overwrite_cached_manifest() {
         bob_wallet.profile.l2_anchor_manifests[&anchor_hex].servers[0].read_url,
         "https://s1.example/locks",
         "incoming bundle at same revision must never overwrite cached manifest URLs"
+    );
+    assert_eq!(bob_wallet.voucher_store.vouchers.len(), 1);
+    assert_eq!(
+        bob_wallet
+            .voucher_store
+            .vouchers
+            .values()
+            .next()
+            .unwrap()
+            .status,
+        VoucherStatus::Active
     );
 }

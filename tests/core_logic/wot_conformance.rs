@@ -17,17 +17,14 @@ use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret};
 const ED25519_MULTICODEC_PREFIX: [u8; 2] = [0xed, 0x01];
 const X25519_MULTICODEC_PREFIX: [u8; 2] = [0xec, 0x01];
 
-#[test]
-#[ignore = "requires WOT_SPEC_DIR or sibling ../wot-spec checkout"]
-fn wot_phase_1_identity_trust_and_hmc_vectors() -> Result<()> {
-    let phase1 = read_vector("phase-1-interop.json")?;
+fn verify_phase1_identity_and_did(phase1: &Value) -> Result<Vec<u8>> {
     let identity = &phase1["identity"];
 
     let mnemonic =
         Mnemonic::parse_in_normalized(Language::English, string_at(identity, "mnemonic")?)?;
     let bip39_seed = mnemonic.to_seed("");
     assert_eq!(
-        hex::encode(bip39_seed),
+        hex::encode(&bip39_seed),
         string_at(identity, "bip39_seed_hex")?
     );
 
@@ -94,7 +91,10 @@ fn wot_phase_1_identity_trust_and_hmc_vectors() -> Result<()> {
     assert_eq!(payload["issuer"], payload["iss"]);
     assert_eq!(payload["credentialSubject"]["id"], payload["sub"]);
 
-    let ecies = &phase1["ecies"];
+    Ok(bip39_seed.to_vec())
+}
+
+fn verify_phase1_ecies(ecies: &Value) -> Result<()> {
     let ephemeral_private = array32(hex_bytes(string_at(ecies, "ephemeral_private_hex")?)?)?;
     let recipient_public = X25519PublicKey::from(array32(
         URL_SAFE_NO_PAD.decode(string_at(ecies, "recipient_x25519_public_b64")?)?,
@@ -129,7 +129,10 @@ fn wot_phase_1_identity_trust_and_hmc_vectors() -> Result<()> {
         String::from_utf8(ecies_plaintext)?,
         string_at(ecies, "plaintext")?
     );
+    Ok(())
+}
 
+fn verify_phase1_log_encryption(phase1: &Value) -> Result<()> {
     let log_encryption = &phase1["log_payload_encryption"];
     let log_nonce_digest = Sha256::digest(
         format!(
@@ -181,8 +184,12 @@ fn wot_phase_1_identity_trust_and_hmc_vectors() -> Result<()> {
         verify_jws_with_public_key(string_at(capability, "jws")?, &capability_public_key)?;
     assert_eq!(capability_payload, capability["payload"]);
 
+    Ok(())
+}
+
+fn verify_phase1_admin_personal_and_sd_jwt(phase1: &Value, bip39_seed: &[u8]) -> Result<()> {
     let admin = &phase1["admin_key_derivation"];
-    let admin_seed = hkdf_sha256(&bip39_seed, string_at(admin, "hkdf_info")?.as_bytes())?;
+    let admin_seed = hkdf_sha256(bip39_seed, string_at(admin, "hkdf_info")?.as_bytes())?;
     assert_eq!(
         hex::encode(admin_seed),
         string_at(admin, "ed25519_seed_hex")?
@@ -197,7 +204,7 @@ fn wot_phase_1_identity_trust_and_hmc_vectors() -> Result<()> {
     assert_eq!(ed25519_did(&admin_public_key), string_at(admin, "did")?);
 
     let personal = &phase1["personal_doc"];
-    let personal_key = hkdf_sha256(&bip39_seed, string_at(personal, "hkdf_info")?.as_bytes())?;
+    let personal_key = hkdf_sha256(bip39_seed, string_at(personal, "hkdf_info")?.as_bytes())?;
     assert_eq!(hex::encode(personal_key), string_at(personal, "key_hex")?);
     assert_eq!(
         personal_doc_id(&personal_key),
@@ -222,6 +229,18 @@ fn wot_phase_1_identity_trust_and_hmc_vectors() -> Result<()> {
 
 #[test]
 #[ignore = "requires WOT_SPEC_DIR or sibling ../wot-spec checkout"]
+fn wot_phase_1_identity_trust_and_hmc_vectors() -> Result<()> {
+    let phase1 = read_vector("phase-1-interop.json")?;
+    let bip39_seed = verify_phase1_identity_and_did(&phase1)?;
+    assert_eq!(bip39_seed.len(), 64, "BIP39 seed must be 64 bytes");
+    verify_phase1_ecies(&phase1["ecies"])?;
+    verify_phase1_log_encryption(&phase1)?;
+    verify_phase1_admin_personal_and_sd_jwt(&phase1, &bip39_seed)?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires WOT_SPEC_DIR or sibling ../wot-spec checkout"]
 fn wot_device_delegation_vectors() -> Result<()> {
     let vector = read_vector("device-delegation.json")?;
 
@@ -240,9 +259,21 @@ fn wot_device_delegation_vectors() -> Result<()> {
     )?;
 
     for (name, invalid_case) in object_at(&vector["invalid_cases"])?.iter() {
-        let result =
-            verify_delegated_attestation_bundle(&invalid_case["bundle"], "sign-attestation");
-        assert!(result.is_err(), "invalid case {name} should be rejected");
+        match verify_delegated_attestation_bundle(&invalid_case["bundle"], "sign-attestation") {
+            Err(err) => {
+                let msg = err.to_string();
+                assert!(!msg.is_empty(), "invalid case {name} returned empty error");
+                let expected = invalid_case
+                    .get("expected_error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                assert!(
+                    msg.contains(expected),
+                    "invalid case {name}: expected error containing '{expected}', got '{msg}'"
+                );
+            }
+            Ok(()) => panic!("invalid case {name} should be rejected"),
+        }
     }
 
     Ok(())

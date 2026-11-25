@@ -170,7 +170,11 @@ fn wh4_05_001_record_substitution_within_directory_must_be_detected() {
     //    MUST be detected deterministically before any state is served.
     let after = archive.get_archived_voucher(&vid);
     assert!(
-        matches!(after, Err(StorageError::IntegrityViolation(_))),
+        matches!(
+            after,
+            Err(StorageError::IntegrityViolation(ref msg))
+                if msg.contains("does not match its sealed manifest entry")
+        ),
         "AUDIT-W4-STO-601 VIOLATION: copying the older genuine record <{}>.json \
          over the newest record <{}>.json went UNDETECTED — \
          get_archived_voucher served a ROLLED-BACK history ({} transactions \
@@ -305,51 +309,13 @@ fn wh4_05_002a_manifest_sync_must_refuse_diverged_disk_state() {
 
     match write_result {
         // Secure behavior: the sync refuses to enshrine the diverged state.
-        Err(StorageError::IntegrityViolation(_)) => { /* secure */ }
-        Err(other) => panic!(
-            "AUDIT-W4-STO-602 VIOLATION (wrong error class): the manifest sync \
-             detected the delete+inject divergence but surfaced {:?} instead of \
-             StorageError::IntegrityViolation — detection must be typed and \
-             deterministic (CWE-354/CWE-345).",
+        Err(StorageError::IntegrityViolation(ref msg))
+            if msg.contains("record set diverged from the sealed manifest") => {}
+        other => panic!(
+            "AUDIT-W4-STO-602 VIOLATION: expected StorageError::IntegrityViolation naming \
+             sealed-manifest divergence, got: {:?}",
             other
         ),
-        Ok(()) => {
-            // Laundering occurred: the manifest was rewritten over the
-            // tampered state without any error (THE vulnerability proof).
-            // Alternative secure design would tolerate the write but MUST let
-            // readers deterministically report the DIVERGENCE (manifest vs.
-            // disk bookkeeping). Prove that no such report exists today:
-            let read_after = archive.get_archived_voucher(&vid);
-            match read_after {
-                Ok(served) => panic!(
-                    "AUDIT-W4-STO-602 VIOLATION: after deleting <{}>.json and \
-                     injecting junk, the next legitimate archive_voucher \
-                     rewrote the sealed manifest WITHOUT error and \
-                     get_archived_voucher served a history of {} transactions \
-                     — delete+inject tampering was laundered permanently \
-                     (CWE-354/CWE-345).",
-                    t2_id,
-                    served.transactions.len()
-                ),
-                Err(read_error) => {
-                    let msg = read_error.to_string();
-                    assert!(
-                        msg.contains("manifest") || msg.contains("record set"),
-                        "AUDIT-W4-STO-602 VIOLATION: the manifest sync accepted \
-                         (laundered) the delete+inject divergence by rewriting \
-                         the manifest without error, and the subsequent read \
-                         only fails with an OPAQUE content error ('{}') instead \
-                         of a deterministic divergence report naming the \
-                         manifest/disk mismatch. Once rewritten, the deletion \
-                         evidence is destroyed forever and the junk record \
-                         bricks every future read (permanent \
-                         IntegrityViolation, self-healing-never) \
-                         (CWE-354/CWE-345).",
-                        msg
-                    );
-                }
-            }
-        }
     }
 }
 
@@ -431,7 +397,11 @@ fn wh4_05_002b_missing_manifest_must_not_bootstrap_over_deleted_records() {
     //    the attacker-reduced record set.
     let write_result = archive.archive_voucher(&state3, &alice.user_id, standard);
     assert!(
-        matches!(write_result, Err(StorageError::IntegrityViolation(_))),
+        matches!(
+            write_result,
+            Err(StorageError::IntegrityViolation(ref msg))
+                if msg.contains("directory already contains records without a sealed manifest")
+        ),
         "AUDIT-W4-STO-603 VIOLATION: after deleting the sealed manifest and the \
          genuine record <{}>.json, the next legitimate archive_voucher \
          BOOTSTRAPPED a fresh manifest from the tampered disk contents and \
@@ -514,10 +484,7 @@ fn wh4_05_003_file_storage_must_reject_empty_passwords_at_save_and_reset() {
     let save_result =
         storage_a.save_wallet(&profile, &empty_store, alice, &AuthMethod::Password(""));
     assert!(
-        matches!(
-            save_result,
-            Err(StorageError::EmptyPassword) | Err(StorageError::InvariantViolation { .. })
-        ),
+        matches!(save_result, Err(StorageError::EmptyPassword)),
         "AUDIT-W4-STO-604 VIOLATION (a): FileStorage::save_wallet accepted an \
          EMPTY password for the initial wallet save and wrapped the master \
          file key under KDF(\"\", salt) — a deterministic credential anyone \
@@ -546,10 +513,7 @@ fn wh4_05_003_file_storage_must_reject_empty_passwords_at_save_and_reset() {
 
     let reset_result = storage_b.reset_password(alice, "");
     assert!(
-        matches!(
-            reset_result,
-            Err(StorageError::EmptyPassword) | Err(StorageError::InvariantViolation { .. })
-        ),
+        matches!(reset_result, Err(StorageError::EmptyPassword)),
         "AUDIT-W4-STO-604 VIOLATION (b): FileStorage::reset_password accepted \
          an EMPTY new password and rewrapped the master file key under \
          KDF(\"\", new_salt), downgrading an existing protected wallet to a \
