@@ -153,11 +153,11 @@
 | `tests/wallet_api/voucher_states.rs` | P2 | 3 | 0/0/0 | 🟢 Verified | `401cc4f` | Batch 25: tightened all 3 bare .is_err() checks in test_delete_incomplete_voucher to exact ValidationError::InvalidTransaction message & map state checks, 0/0/0 scan, 3/3 viable mutants caught |
 | `tests/wallet_api/wallet_queries.rs` | P2 | 5 | 0/0/0 | 🟢 Verified | `fed858d` | Batch 27: tightened test_get_voucher_details_not_found to exact VoucherCoreError::VoucherNotFound("non-existent") & descriptive check, 0/0/0 scan, 1124 passed |
 | `tests/wallet_cli_e2e.rs` | P2 | 4 | 0/0/0 | 🟢 Verified | `fed858d` | Batch 27: extracted CliRunner helpers to keep both 255L/222L E2E tests <150L while preserving all assertions, 0/0/0 scan, 1124 passed |
-| `tests/architecture/resilience_and_gossip.rs` | P3 | 9 | 2/0/0 | ⚪ Pending | — | — |
-| `tests/s06_f10_signing_request_bundle.rs` | P3 | 3 | 0/10/1 | ⚪ Pending | — | — |
-| `tests/core_logic/privacy_modes.rs` | P3 | 8 | 0/8/0 | ⚪ Pending | — | — |
-| `tests/core_019_layer2_anchor.rs` | P3 | 2 | 0/7/0 | ⚪ Pending | — | — |
-| `tests/audit_wave1_regressions.rs` | P3 | 7 | 0/4/2 | ⚪ Pending | — | — |
+| `tests/architecture/resilience_and_gossip.rs` | P3 | 9 | 0/0/0 | 🟢 Verified | `d36c410` | Batch 30: replaced all conditional if seal_path.exists() & wallet.lock removals across 9 tests with assert!(exists) + logout() / direct remove, 0/0/0 scan, 1127 passed |
+| `tests/s06_f10_signing_request_bundle.rs` | P3 | 4 | 0/0/0 | 🟢 Verified | `d36c410` | Batch 30: split 163L mega-test into 2 focused tests & tightened all 10 bare .is_err() checks to exact InvalidTransaction/InvalidContainerSignature/SymmetricEncryption/Json checks, 0/0/0 scan, 1127 passed |
+| `tests/core_logic/privacy_modes.rs` | P3 | 10 | 0/0/0 | 🟢 Verified | `d36c410` | Batch 30: eliminated all 8 set_signature_bypass(true) & InsufficientFundsInChain escapes via signed create_custom_standard & Transaction::create, added explicit anonymous sender tests for Public/Flexible, 14/14 mutants caught on validate_privacy_mode, 0/0/0 scan |
+| `tests/core_019_layer2_anchor.rs` | P3 | 2 | 0/0/0 | 🟢 Verified | `d36c410` | Batch 30: tightened all 7 bare .is_err() checks (exact hex error messages, InvalidVoucherHash, InvalidTransaction prev_hash, MismatchedVoucherIdInSignature with forged init tx), 0/0/0 scan, 1127 passed |
+| `tests/audit_wave1_regressions.rs` | P3 | 7 | 0/0/0 | 🟢 Verified | `d36c410` | Batch 30: tightened K1 DuplicateIdentityDetected, K9 Authentication failed, H7 SecurityViolation checks & extracted helpers for K1 & H12 (<150L) keeping all assertions, 0/0/0 scan, 1127 passed |
 | `tests/architecture/cloning_protection.rs` | P3 | 2 | 0/3/0 | ⚪ Pending | — | — |
 | `bindings/wasm/src/lib.rs` | P3 | 4 | 0/2/1 | ⚪ Pending | — | — |
 | `src/models/voucher.rs` | P3 | 4 | 0/2/0 | ⚪ Pending | — | — |
