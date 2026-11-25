@@ -1,8 +1,8 @@
 # Test Audit State
 
 - **Repository:** `/home/basti/Coding/humoco/human-money-core`
-- **Updated at HEAD:** `0ff60df`
-- **Total Test Files:** 173 | **Total Test Functions:** 1128
+- **Updated at HEAD:** `9223699`
+- **Total Test Files:** 173 | **Total Test Functions:** 1129
 
 | Test File | Prio | Tests | Scan (C/H/M) | Status | Verified SHA | Proof / Notes |
 |---|---|---:|---|---|---|---|
@@ -100,9 +100,6 @@
 | `tests/wallet_api/conflict_detection.rs` | P1 | 18 | 0/0/0 | 🟢 Verified | `568074c` | Batch 16: removed dead code, replaced disjunctive cross-source check with strict verifiable assertion + anonymous proof_id determinism/sensitivity checks, 0/0/0 scan, mutants: 8/8 caught in conflict_manager::{encrypt,decrypt}_transaction_timestamp |
 | `tests/wallet_api/conflict_management.rs` | P1 | 6 | 0/0/0 | 🟢 Verified | `568074c` | Batch 16: exact WalletError::InvariantViolation & KnownOffender(proof_id) assertions + extracted insert_witness_proof helper, 0/0/0 scan, mutants: 6/6 caught in wallet::conflicts::proofs |
 | `tests/wallet_api/signature_workflows.rs` | P1 | 20 | 0/0/0 | 🟢 Verified | `992d107` | Batch 5: removed all 20 set_signature_bypass calls, extracted guarantor helper (<160L), removed dbg!/dead code, added tampered baseline, 0/0/0 scan, 9/9 caught (remove_signature) |
-| `tests/wallet_api/state_management.rs` | P2 | 8 | 0/8/2 | ⚪ Pending | — | — |
-| `tests/wallet_api/transactionality.rs` | P2 | 7 | 0/8/5 | ⚪ Pending | — | — |
-| `tests/wallet_api/hostile_bundles.rs` | P2 | 6 | 0/7/1 | ⚪ Pending | — | — |
 | `src/services/mnemonic.rs` | P2 | 10 | 0/4/0 | ⚪ Pending | — | — |
 | `src/services/utils.rs` | P2 | 4 | 0/4/0 | ⚪ Pending | — | — |
 | `tests/app_service/integration_tests.rs` | P2 | 5 | 0/4/0 | ⚪ Pending | — | — |
@@ -148,10 +145,13 @@
 | `tests/wallet_api/endorsed_vouchers.rs` | P2 | 3 | 0/0/0 | ⚪ Pending | — | — |
 | `tests/wallet_api/event_sourcing.rs` | P2 | 5 | 0/0/0 | ⚪ Pending | — | — |
 | `tests/wallet_api/general_workflows.rs` | P2 | 19 | 0/0/0 | 🟢 Verified | `0ff60df` | Batch 22: fixed wrong-gate mnemonic word ("hello" -> "notabipword"), removed set_signature_bypass via create_custom_standard & valid Voucher baseline, tightened 12 bare is_err calls to exact Error/VoucherCoreError variants, 0/0/0 scan, 4/4 caught (generate_mnemonic, validate_mnemonic, recover_wallet_and_set_new_password) |
+| `tests/wallet_api/hostile_bundles.rs` | P2 | 7 | 0/0/0 | 🟢 Verified | `9223699` | Batch 23: added smuggled wrong-recipient anonymous voucher test catching step3 mutants, RAII SignatureBypassGuard, fixed split-math t_id & exact InsufficientFundsInChain/InvalidTransaction/BundleRecipientMismatch/BundleAlreadyProcessed/TransactionFingerprintAlreadyKnown, extracted helper (<160L), 0/0/0 scan, 6/6 viable mutants caught (pipeline step1/step3, list_conflicts) |
 | `tests/wallet_api/lifecycle_and_data.rs` | P2 | 21 | 0/0/0 | 🟢 Verified | `0f46149` | Batch 21: replaced wall-clock sleep with expire_session_cache_for_test & exact AppError/StorageError/Error assertions (SessionExpired/SessionNotActive), 0/0/0 scan, 9/9 mutants caught across lifecycle/storage_ops |
 | `tests/wallet_api/maintenance.rs` | P2 | 1 | 0/0/0 | ⚪ Pending | — | — |
 | `tests/wallet_api/mod.rs` | P2 | 0 | 0/0/0 | ⚪ Pending | — | — |
 | `tests/wallet_api/proof_persistence.rs` | P2 | 1 | 0/0/0 | ⚪ Pending | — | — |
+| `tests/wallet_api/state_management.rs` | P2 | 8 | 0/0/0 | 🟢 Verified | `9223699` | Batch 23: removed all 6 set_signature_bypass calls (added change_ephemeral_pub_hash on V4 split), tightened WalletLocked/AuthenticationFailed/LockFailed(PID: 1) checks & extracted transfer helper (<160L), 0/0/0 scan, mutants verified |
+| `tests/wallet_api/transactionality.rs` | P2 | 7 | 0/0/0 | 🟢 Verified | `9223699` | Batch 23: eliminated leaky V3 bypass via authentic V4 Transaction::create double-spend bundles, extracted helpers (<160L), removed dead bindings & exact StorageError::AuthenticationFailed/StandardNotFound/StandardUuidMismatch checks, 0/0/0 scan, mutants verified |
 | `tests/wallet_cli_e2e.rs` | P2 | 4 | 0/0/2 | ⚪ Pending | — | — |
 | `tests/architecture/resilience_and_gossip.rs` | P3 | 9 | 2/0/0 | ⚪ Pending | — | — |
 | `tests/s06_f10_signing_request_bundle.rs` | P3 | 3 | 0/10/1 | ⚪ Pending | — | — |
