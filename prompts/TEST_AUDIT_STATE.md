@@ -1,7 +1,7 @@
 # Test Audit State
 
 - **Repository:** `/home/basti/Coding/humoco/human-money-core`
-- **Updated at HEAD:** `3a0e931`
+- **Updated at HEAD:** `07131d7`
 - **Total Test Files:** 173 | **Total Test Functions:** 1126
 
 | Test File | Prio | Tests | Scan (C/H/M) | Status | Verified SHA | Proof / Notes |
@@ -100,9 +100,6 @@
 | `tests/wallet_api/conflict_detection.rs` | P1 | 18 | 0/0/0 | 🟢 Verified | `568074c` | Batch 16: removed dead code, replaced disjunctive cross-source check with strict verifiable assertion + anonymous proof_id determinism/sensitivity checks, 0/0/0 scan, mutants: 8/8 caught in conflict_manager::{encrypt,decrypt}_transaction_timestamp |
 | `tests/wallet_api/conflict_management.rs` | P1 | 6 | 0/0/0 | 🟢 Verified | `568074c` | Batch 16: exact WalletError::InvariantViolation & KnownOffender(proof_id) assertions + extracted insert_witness_proof helper, 0/0/0 scan, mutants: 6/6 caught in wallet::conflicts::proofs |
 | `tests/wallet_api/signature_workflows.rs` | P1 | 20 | 0/0/0 | 🟢 Verified | `992d107` | Batch 5: removed all 20 set_signature_bypass calls, extracted guarantor helper (<160L), removed dbg!/dead code, added tampered baseline, 0/0/0 scan, 9/9 caught (remove_signature) |
-| `tests/core_logic/lifecycle.rs` | P2 | 19 | 2/6/0 | ⚪ Pending | — | — |
-| `src/services/bundle_processor.rs` | P2 | 11 | 1/7/0 | ⚪ Pending | — | — |
-| `tests/services/bypass.rs` | P2 | 2 | 1/4/0 | ⚪ Pending | — | — |
 | `tests/wallet_api/lifecycle_and_data.rs` | P2 | 21 | 0/23/0 | ⚪ Pending | — | — |
 | `src/app_service/storage_ops.rs` | P2 | 16 | 0/15/9 | ⚪ Pending | — | — |
 | `tests/wallet_api/general_workflows.rs` | P2 | 19 | 0/13/0 | ⚪ Pending | — | — |
@@ -137,6 +134,7 @@
 | `src/bin/wallet_cli/context.rs` | P2 | 1 | 0/0/0 | ⚪ Pending | — | — |
 | `src/models/profile.rs` | P2 | 1 | 0/0/0 | ⚪ Pending | — | — |
 | `src/models/wallet_event.rs` | P2 | 1 | 0/0/0 | ⚪ Pending | — | — |
+| `src/services/bundle_processor.rs` | P2 | 11 | 0/0/0 | 🟢 Verified | `07131d7` | Batch 20: added MAX_WOT_SYNC/MAX_CONTACT_CARD bounds & container/card tamper baselines, exact InvalidBundleSignature/InvalidTransaction msgs, removed if-let skip, 0/0/0 scan, 2/2 caught (open_and_verify_bundle[357:22], verify_bundle_signature) |
 | `src/services/latency_router.rs` | P2 | 20 | 0/0/0 | ⚪ Pending | — | — |
 | `src/storage/event_store.rs` | P2 | 1 | 0/0/0 | ⚪ Pending | — | — |
 | `src/storage/key_manager.rs` | P2 | 0 | 0/0/0 | ⚪ Pending | — | — |
@@ -144,8 +142,10 @@
 | `src/wallet/mod.rs` | P2 | 0 | 0/0/0 | ⚪ Pending | — | — |
 | `src/wallet/types.rs` | P2 | 1 | 0/0/0 | ⚪ Pending | — | — |
 | `tests/app_service/mod.rs` | P2 | 0 | 0/0/0 | ⚪ Pending | — | — |
+| `tests/core_logic/lifecycle.rs` | P2 | 19 | 0/0/0 | 🟢 Verified | `07131d7` | Batch 20: rescued wrong-gate creator.phone CEL placebo + baseline, RAII SignatureBypassGuard & MockTimeGuard, spendable_balance=60 baseline, removed silent if-lets/bare is_err, 0/0/0 scan, 2/2 caught (validate_voucher_against_standard, spendable_balance) |
 | `tests/persistence/event_chunking.rs` | P2 | 1 | 0/0/0 | ⚪ Pending | — | — |
 | `tests/persistence/event_log.rs` | P2 | 2 | 0/0/0 | ⚪ Pending | — | — |
+| `tests/services/bypass.rs` | P2 | 2 | 0/0/0 | 🟢 Verified | `07131d7` | Batch 20: added RAII SignatureBypassGuard, valid baseline, exact SignatureDecodeError & non-signature InitAmountMismatch assertions, 0/0/0 scan, 1/1 caught (validate_voucher_against_standard) |
 | `tests/services/mod.rs` | P2 | 0 | 0/0/0 | ⚪ Pending | — | — |
 | `tests/wallet_api/endorsed_vouchers.rs` | P2 | 3 | 0/0/0 | ⚪ Pending | — | — |
 | `tests/wallet_api/event_sourcing.rs` | P2 | 5 | 0/0/0 | ⚪ Pending | — | — |
