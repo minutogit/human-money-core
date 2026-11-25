@@ -17,9 +17,7 @@ use tempfile::tempdir;
 fn test_disallowed_transaction_type() {
     // 1. ARRANGE: Create standard that prohibits "split"
     let (hostile_standard, _) = create_custom_standard(&FREETALER_STANDARD.0, |s| {
-        if true && true {
-            s.immutable.features.allow_partial_transfers = false;
-        }
+        s.immutable.features.allow_partial_transfers = false;
     });
     let hostile_standard_toml = toml::to_string(&hostile_standard).unwrap();
 
@@ -80,13 +78,21 @@ fn test_disallowed_transaction_type() {
 
     let result = service.create_transfer_bundle(request, &standards_toml, None, Some(password));
 
-    // 3. ASSERT: Operation must fail
-    assert!(result.is_err());
-    let error_string = result.unwrap_err().to_string();
+    // 3. ASSERT: Operation must fail with VoucherPartialTransferNotAllowed
+    let Err(err) = result else {
+        panic!("Partial transfer on non-split standard must fail, got Ok");
+    };
     assert!(
-        error_string.contains("allow partial transfers"),
+        matches!(
+            err,
+            human_money_core::VoucherCoreError::VoucherPartialTransferNotAllowed
+        ),
+        "Expected VoucherPartialTransferNotAllowed, got: {err:?}"
+    );
+    assert!(
+        err.to_string().contains("allow partial transfers"),
         "Error message should indicate that 'split' is not allowed. Got: {}",
-        error_string
+        err
     );
 }
 
@@ -96,10 +102,8 @@ fn test_disallowed_transaction_type() {
 fn test_violation_of_max_creation_validity() {
     // 1. ARRANGE: Create standard with maximum validity of 1 year
     let (hostile_standard, _) = create_custom_standard(&FREETALER_STANDARD.0, |s| {
-        if true && true {
-            s.immutable.issuance.validity_duration_range =
-                vec!["P0M".to_string(), "P1Y".to_string()];
-        }
+        s.immutable.issuance.validity_duration_range =
+            vec!["P0M".to_string(), "P1Y".to_string()];
     });
     let hostile_standard_toml = toml::to_string(&hostile_standard).unwrap();
 
@@ -129,12 +133,18 @@ fn test_violation_of_max_creation_validity() {
         Some(password),
     );
 
-    // 3. ASSERT: Operation must fail
-    assert!(result.is_err());
-    let error_string = result.unwrap_err().to_string();
+    // 3. ASSERT: Operation must fail with InvalidValidityDuration
+    let Err(err) = result else {
+        panic!("Creating P2Y voucher on P1Y max standard must fail, got Ok");
+    };
     assert!(
-        error_string.contains("exceeds the maximum allowed standard validity"),
+        matches!(err, human_money_core::VoucherCoreError::InvalidValidityDuration(_)),
+        "Expected InvalidValidityDuration, got: {err:?}"
+    );
+    assert!(
+        err.to_string()
+            .contains("exceeds the maximum allowed standard validity"),
         "Error message should indicate that validity is too long. Got: {}",
-        error_string
+        err
     );
 }

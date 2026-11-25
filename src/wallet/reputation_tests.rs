@@ -403,15 +403,13 @@ mod tests {
             })
             .collect();
 
-        let result = wallet.process_received_fingerprints(&header, &[v1], &[], &q_pairs);
-        assert!(
-            result.is_err(),
-            "Must reject bundle with excessive quarantine pairs"
-        );
-        assert!(matches!(
-            result.unwrap_err(),
-            VoucherCoreError::Validation(ValidationError::SecurityViolation(_))
-        ));
+        let Err(VoucherCoreError::Validation(ValidationError::SecurityViolation(msg))) =
+            wallet.process_received_fingerprints(&header, &[v1], &[], &q_pairs)
+        else {
+            panic!("Must reject bundle with excessive quarantine pairs with SecurityViolation");
+        };
+        assert!(msg.contains("quarantine pairs (4)"));
+        assert!(msg.contains("3 pairs per voucher (3)"));
     }
 
     #[test]
@@ -720,18 +718,22 @@ mod tests {
             "tx_scale_extra",
             0,
         ));
-        let err = create_and_encrypt_bundle(
-            alice,
-            vouchers_32.clone(),
-            &bob.user_id,
-            None,
-            fps_321,
-            q_pairs_96,
-            None,
-        );
+        let Err(VoucherCoreError::Validation(ValidationError::InvalidTransaction(msg))) =
+            create_and_encrypt_bundle(
+                alice,
+                vouchers_32.clone(),
+                &bob.user_id,
+                None,
+                fps_321,
+                q_pairs_96,
+                None,
+            )
+        else {
+            panic!("Bundle with 321 fingerprints for 32 vouchers must fail InvalidTransaction");
+        };
         assert!(
-            err.is_err(),
-            "Bundle with 321 fingerprints for 32 vouchers must be rejected"
+            msg.contains("321 exceeds maximum allowed (10 per voucher: 320)"),
+            "unexpected error message: {msg}"
         );
     }
 

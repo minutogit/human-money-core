@@ -1,40 +1,73 @@
 // tests/wallet_api/future_dates.rs
 
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
+use human_money_core::error::ValidationError;
 use human_money_core::test_utils::{
     ACTORS, MINUTO_STANDARD, add_voucher_to_wallet, setup_in_memory_wallet,
 };
 use human_money_core::{VoucherCoreError, services::utils::set_mock_time};
 
-#[test]
-fn test_future_dated_vouchers() {
-    let alice = &ACTORS.alice;
-    let bob = &ACTORS.bob;
-    let (standard, _) = (&MINUTO_STANDARD.0, &MINUTO_STANDARD.1);
+struct MockTimeGuard;
+impl MockTimeGuard {
+    fn new(dt: DateTime<Utc>) -> Self {
+        let guard = Self;
+        guard.set(dt);
+        guard
+    }
 
-    // Set a baseline "now"
+    fn set(&self, dt: DateTime<Utc>) {
+        set_mock_time(Some(dt.to_rfc3339_opts(SecondsFormat::Micros, true)));
+    }
+}
+impl Drop for MockTimeGuard {
+    fn drop(&mut self) {
+        set_mock_time(None);
+    }
+}
+
+fn setup_wallets_with_base_time() -> (
+    DateTime<Utc>,
+    MockTimeGuard,
+    human_money_core::wallet::Wallet,
+    human_money_core::wallet::Wallet,
+    std::collections::HashMap<
+        String,
+        human_money_core::models::voucher_standard_definition::VoucherStandardDefinition,
+    >,
+) {
     let now_dt = DateTime::parse_from_rfc3339("2025-01-01T12:00:00Z")
         .unwrap()
         .with_timezone(&Utc);
-    set_mock_time(Some(now_dt.to_rfc3339_opts(SecondsFormat::Micros, true)));
+    let guard = MockTimeGuard::new(now_dt);
+    let alice_wallet = setup_in_memory_wallet(&ACTORS.alice.identity);
+    let bob_wallet = setup_in_memory_wallet(&ACTORS.bob.identity);
+    let mut standards = std::collections::HashMap::new();
+    standards.insert(
+        MINUTO_STANDARD.0.immutable.identity.uuid.clone(),
+        MINUTO_STANDARD.0.clone(),
+    );
+    (now_dt, guard, alice_wallet, bob_wallet, standards)
+}
 
-    let mut alice_wallet = setup_in_memory_wallet(&alice.identity);
-    let mut bob_wallet = setup_in_memory_wallet(&bob.identity);
+#[test]
+fn test_future_dated_voucher_soft_accept_and_lock() {
+    let alice = &ACTORS.alice;
+    let bob = &ACTORS.bob;
+    let standard = &MINUTO_STANDARD.0;
+    let (now_dt, mock_guard, mut alice_wallet, mut bob_wallet, standards) =
+        setup_wallets_with_base_time();
 
-    // 1. Create a voucher for Alice
+    // 1. Create a voucher for Alice and send 1h in the future
     let voucher_id =
         add_voucher_to_wallet(&mut alice_wallet, &alice.identity, "100", standard, true).unwrap();
-
-    // 2. Mock time into the future for Alice to create a transfer
-    // We mock time to 1 hour in the future relative to our current "now"
     let future_dt = now_dt + Duration::hours(1);
     let future_str = future_dt.to_rfc3339_opts(SecondsFormat::Micros, true);
-    set_mock_time(Some(future_str.clone()));
+    mock_guard.set(future_dt);
 
     let request = human_money_core::wallet::MultiTransferRequest {
         recipient_id: bob.identity.user_id.clone(),
         sources: vec![human_money_core::wallet::SourceTransfer {
-            local_instance_id: voucher_id.clone(),
+            local_instance_id: voucher_id,
             amount_to_send: "100".to_string(),
         }],
         notes: None,
@@ -43,19 +76,12 @@ fn test_future_dated_vouchers() {
         wot_sync_json: None,
         contact_card_json: None,
     };
-
-    let mut standards = std::collections::HashMap::new();
-    standards.insert(standard.immutable.identity.uuid.clone(), standard.clone());
-
     let bundle_result = alice_wallet
         .execute_multi_transfer_and_bundle(&alice.identity, &standards, request, None)
         .unwrap();
 
-    // 3. Reset time back to original "now" for Bob
-    set_mock_time(Some(now_dt.to_rfc3339_opts(SecondsFormat::Micros, true)));
-
-    // 4. Bob tries to receive the bundle (1 hour in the future, within 2h grace period)
-    // This should SUCCESS (Soft Accept)
+    // 2. Bob receives at baseline now (within 2h grace period -> Soft Accept)
+    mock_guard.set(now_dt);
     bob_wallet
         .process_encrypted_transaction_bundle(
             &bob.identity,
@@ -65,8 +91,7 @@ fn test_future_dated_vouchers() {
         )
         .expect("Soft accept should allow 1 hour future-dated bundle");
 
-    // 5. Bob tries to SPEND the voucher immediately (it's still in the future for him)
-    // This should FAIL with VoucherLockedUntil
+    // 3. Spending immediately must fail with VoucherLockedUntil
     let spend_request = human_money_core::wallet::MultiTransferRequest {
         recipient_id: alice.identity.user_id.clone(),
         sources: vec![human_money_core::wallet::SourceTransfer {
@@ -89,42 +114,34 @@ fn test_future_dated_vouchers() {
         None,
     );
 
-    assert!(
-        matches!(
-            spend_result,
-            Err(VoucherCoreError::VoucherLockedUntil { .. })
-        ),
-        "Spend should fail because last tx is in the future"
-    );
+    let Err(VoucherCoreError::VoucherLockedUntil { until: locked_until, now: lock_now, wait_duration }) =
+        spend_result
+    else {
+        panic!("Spend must fail with VoucherLockedUntil, got: {spend_result:?}");
+    };
+    assert!(!lock_now.is_empty());
+    assert_eq!(locked_until, future_str, "lock boundary must match tx timestamp");
+    assert!(wait_duration.contains("1h 0m 0s"));
 
-    if let Err(VoucherCoreError::VoucherLockedUntil {
-        until,
-        now: _,
-        wait_duration,
-    }) = spend_result
-    {
-        assert_eq!(until, future_str);
-        assert!(wait_duration.contains("1h 0m 0s"));
-    }
-
-    // 6. Advance Bob's time to the future (past the lock)
-    let even_further_dt = future_dt + Duration::minutes(1);
-    set_mock_time(Some(
-        even_further_dt.to_rfc3339_opts(SecondsFormat::Micros, true),
-    ));
-
-    // Now spend should succeed
+    // 4. Advance Bob's time past lock -> spend succeeds
+    mock_guard.set(future_dt + Duration::minutes(1));
     bob_wallet
         .execute_multi_transfer_and_bundle(&bob.identity, &standards, spend_request, None)
         .expect("Spend should succeed now that time has passed");
 
-    // 7. Test HARD REJECT
-    // Reset time for Alice to create a "far future" voucher
-    set_mock_time(Some(now_dt.to_rfc3339_opts(SecondsFormat::Micros, true)));
+    drop(mock_guard);
+}
+
+#[test]
+fn test_future_dated_voucher_hard_reject_beyond_grace() {
+    let alice = &ACTORS.alice;
+    let bob = &ACTORS.bob;
+    let standard = &MINUTO_STANDARD.0;
+    let (now_dt, mock_guard, mut alice_wallet, mut bob_wallet, standards) =
+        setup_wallets_with_base_time();
+
     let far_future_dt = now_dt + Duration::hours(5);
-    set_mock_time(Some(
-        far_future_dt.to_rfc3339_opts(SecondsFormat::Micros, true),
-    ));
+    mock_guard.set(far_future_dt);
 
     let voucher_id_2 =
         add_voucher_to_wallet(&mut alice_wallet, &alice.identity, "50", standard, true).unwrap();
@@ -132,7 +149,7 @@ fn test_future_dated_vouchers() {
     let request_2 = human_money_core::wallet::MultiTransferRequest {
         recipient_id: bob.identity.user_id.clone(),
         sources: vec![human_money_core::wallet::SourceTransfer {
-            local_instance_id: voucher_id_2.clone(),
+            local_instance_id: voucher_id_2,
             amount_to_send: "50".to_string(),
         }],
         notes: None,
@@ -142,17 +159,14 @@ fn test_future_dated_vouchers() {
         contact_card_json: None,
     };
 
-    let even_further_far_future_dt = far_future_dt + Duration::minutes(1);
-    set_mock_time(Some(
-        even_further_far_future_dt.to_rfc3339_opts(SecondsFormat::Micros, true),
-    ));
+    mock_guard.set(far_future_dt + Duration::minutes(1));
 
     let bundle_result_2 = alice_wallet
         .execute_multi_transfer_and_bundle(&alice.identity, &standards, request_2, None)
         .unwrap();
 
-    // Bob tries to receive (Reset to now)
-    set_mock_time(Some(now_dt.to_rfc3339_opts(SecondsFormat::Micros, true)));
+    // Bob tries to receive at baseline now -> 5h 1m in future -> FutureTimestampRejected
+    mock_guard.set(now_dt);
     let receive_result_2 = bob_wallet.process_encrypted_transaction_bundle(
         &bob.identity,
         &bundle_result_2.bundle_bytes,
@@ -160,23 +174,14 @@ fn test_future_dated_vouchers() {
         &standards,
     );
 
-    assert!(
-        receive_result_2.is_err(),
-        "Hard reject should trigger for 5 hours future-dated bundle"
-    );
-    let err = receive_result_2.err().unwrap();
-    let err_msg = format!("{:?}", err);
+    let Err(VoucherCoreError::Validation(ValidationError::FutureTimestampRejected {
+        wait_duration,
+        ..
+    })) = receive_result_2
+    else {
+        panic!("Hard reject must yield FutureTimestampRejected, got: {receive_result_2:?}");
+    };
+    assert_eq!(wait_duration, "5h 1m 0s");
 
-    assert!(
-        err_msg.contains("FutureTimestampRejected"),
-        "Error should be FutureTimestampRejected"
-    );
-    assert!(
-        err_msg.contains("5h 1m 0s"),
-        "Error message should show wait duration (17:01:00 - 12:00:00 = 5h 1m). Got: {}",
-        err_msg
-    );
-
-    // Cleanup mock time
-    set_mock_time(None);
+    drop(mock_guard);
 }
