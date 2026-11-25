@@ -24,11 +24,7 @@ fn test_proof_is_created_even_when_transaction_missing_from_store() {
         (v, key)
     };
 
-    // 2. Create TWO conflicting transfers from Alice to others
-    let _bob = &ACTORS.bob;
-    let _charlie = &ACTORS.charlie;
-
-    // 6. Now simulate a Watchtower receiving both vouchers.
+    // 2. Simulate a Watchtower receiving two conflicting transfers from Alice.
     let watchtower = &ACTORS.issuer;
     let mut watchtower_wallet = setup_in_memory_wallet(&watchtower.identity);
 
@@ -113,11 +109,20 @@ fn test_proof_is_created_even_when_transaction_missing_from_store() {
         )
         .unwrap();
 
-    // 6. ASSERT: Watchtower should have a conflict proof!
+    // 6. ASSERT: Watchtower should have persisted exactly 1 signed ProofOfDoubleSpend.
     let conflicts = watchtower_wallet.list_conflicts();
-
-    assert!(
-        !conflicts.is_empty(),
-        "A ProofOfDoubleSpend should have been created for the conflict"
+    assert_eq!(
+        conflicts.len(),
+        1,
+        "Expected exactly 1 persisted ProofOfDoubleSpend, got: {:?}",
+        conflicts
     );
+    let expected_offender_did = alice
+        .identity
+        .user_id
+        .split('@')
+        .nth(1)
+        .expect("actor user_id must contain did:key suffix");
+    assert_eq!(conflicts[0].offender_id, expected_offender_did);
+    assert!(!conflicts[0].proof_id.is_empty());
 }

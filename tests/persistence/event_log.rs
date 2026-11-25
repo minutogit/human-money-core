@@ -57,18 +57,15 @@ fn test_voucher_creation_emits_event() {
 
     assert!(!events.is_empty(), "Event history should not be empty");
 
-    let creation_event = events.iter().find(|e| {
+    let Some(event) = events.iter().find(|e| {
         matches!(
             e.event_type,
             human_money_core::models::wallet_event::WalletEventType::VoucherCreated
         )
-    });
-    assert!(
-        creation_event.is_some(),
-        "VoucherCreated event should be present"
-    );
-
-    let event = creation_event.unwrap();
+    }) else {
+        panic!("VoucherCreated event should be present, got: {events:?}");
+    };
+    assert!(!event.event_id.is_empty());
     assert_eq!(event.bff_data.amount, "100");
     // format_bff_name will add "TEST-" prefix
     assert_eq!(event.bff_data.display_currency, "TEST-Minuto");
@@ -157,28 +154,25 @@ fn test_status_transition_emits_event() {
         .get_event_history(0, 50, Some("password123"))
         .expect("Failed to get event history");
 
-    let quarantined_event = events.iter().find(|e| {
+    let Some(quarantined_event) = events.iter().find(|e| {
         matches!(
             e.event_type,
             human_money_core::models::wallet_event::WalletEventType::VoucherQuarantined
         )
-    });
-    let activated_event = events.iter().find(|e| {
+    }) else {
+        panic!("VoucherQuarantined event should be present, got: {events:?}");
+    };
+    let Some(activated_event) = events.iter().find(|e| {
         matches!(
             e.event_type,
             human_money_core::models::wallet_event::WalletEventType::VoucherActivated
         )
-    });
+    }) else {
+        panic!("VoucherActivated event should be present, got: {events:?}");
+    };
 
-    assert!(
-        quarantined_event.is_some(),
-        "VoucherQuarantined event should be present"
-    );
-    assert!(
-        activated_event.is_some(),
-        "VoucherActivated event should be present"
-    );
-
-    assert_eq!(quarantined_event.unwrap().bff_data.amount, "50");
-    assert_eq!(activated_event.unwrap().bff_data.amount, "50");
+    assert_eq!(quarantined_event.bff_data.amount, "50");
+    assert_eq!(activated_event.bff_data.amount, "50");
+    assert_eq!(quarantined_event.local_instance_id, local_id);
+    assert_eq!(activated_event.local_instance_id, local_id);
 }
