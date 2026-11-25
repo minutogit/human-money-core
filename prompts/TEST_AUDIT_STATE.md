@@ -158,12 +158,12 @@
 | `tests/core_logic/privacy_modes.rs` | P3 | 10 | 0/0/0 | 🟢 Verified | `d36c410` | Batch 30: eliminated all 8 set_signature_bypass(true) & InsufficientFundsInChain escapes via signed create_custom_standard & Transaction::create, added explicit anonymous sender tests for Public/Flexible, 14/14 mutants caught on validate_privacy_mode, 0/0/0 scan |
 | `tests/core_019_layer2_anchor.rs` | P3 | 2 | 0/0/0 | 🟢 Verified | `d36c410` | Batch 30: tightened all 7 bare .is_err() checks (exact hex error messages, InvalidVoucherHash, InvalidTransaction prev_hash, MismatchedVoucherIdInSignature with forged init tx), 0/0/0 scan, 1127 passed |
 | `tests/audit_wave1_regressions.rs` | P3 | 7 | 0/0/0 | 🟢 Verified | `d36c410` | Batch 30: tightened K1 DuplicateIdentityDetected, K9 Authentication failed, H7 SecurityViolation checks & extracted helpers for K1 & H12 (<150L) keeping all assertions, 0/0/0 scan, 1127 passed |
-| `tests/architecture/cloning_protection.rs` | P3 | 2 | 0/3/0 | ⚪ Pending | — | — |
-| `bindings/wasm/src/lib.rs` | P3 | 4 | 0/2/1 | ⚪ Pending | — | — |
-| `src/models/voucher.rs` | P3 | 4 | 0/2/0 | ⚪ Pending | — | — |
-| `tests/architecture/rollback_guard_tests.rs` | P3 | 2 | 0/2/2 | ⚪ Pending | — | — |
-| `tests/core_logic/privacy_traceability.rs` | P3 | 7 | 0/2/0 | ⚪ Pending | — | — |
-| `tests/core_logic/math.rs` | P3 | 2 | 0/1/1 | ⚪ Pending | — | — |
+| `tests/architecture/cloning_protection.rs` | P3 | 2 | 0/0/0 | 🟢 Verified | `218bae7` | Batch 31: tightened all 3 bare .is_err() checks in cloning/migration tests to exact AppError::DeviceMismatch + bound/attempted device ID checks, 0/0/0 scan, 1129 passed |
+| `bindings/wasm/src/lib.rs` | P3 | 4 | 0/0/0 | 🟢 Verified | `218bae7` | Batch 31: tightened safe_validate_cel syntax/empty errors & diag.logic_hash exact immutable hash equality inside mod tests, 0/0/0 scan, 4/4 WASM offline tests passed |
+| `src/models/voucher.rs` | P3 | 4 | 0/0/0 | 🟢 Verified | `218bae7` | Batch 31: tightened validate_precision bare .is_err() checks inside mod tests to exact AmountPrecisionExceeded(2,3) & AmountConversion, 4/4 mutants caught on validate_precision, 0/0/0 scan |
+| `tests/architecture/rollback_guard_tests.rs` | P3 | 2 | 0/0/0 | 🟢 Verified | `218bae7` | Batch 31: fixed ignored login & wrong folder in test_fork_lock_prevents_state_changes (asserting WalletLockedDueToFork on both live receive_bundle & reload login) and replaced fake-data placeholder in test_zone_2_soft_rejection_and_override with end-to-end Zone-2 backdated bundle reject/override, 0/0/0 scan |
+| `tests/core_logic/privacy_traceability.rs` | P3 | 7 | 0/0/0 | 🟢 Verified | `218bae7` | Batch 31: eliminated set_signature_bypass(true) in test_receive_private_bundle_with_spoofed_identity via signed tx + resign_transaction_ext, tightened exact MismatchedPrivacySenderId & WalletError::InvariantViolation assertions, 0/0/0 scan |
+| `tests/core_logic/math.rs` | P3 | 4 | 0/0/0 | 🟢 Verified | `218bae7` | Batch 31: split 299L test_chained_transaction_math_and_scaling cleanly into 3 focused <120L tests keeping all balance/precision assertions & tightened bare .is_err() to AmountPrecisionExceeded(4,5), 0/0/0 scan |
 | `scripts/retest_missed.sh` | P3 | 0 | 0/0/0 | ⚪ Pending | — | — |
 | `scripts/run_mutation_tests.sh` | P3 | 0 | 0/0/0 | ⚪ Pending | — | — |
 | `sign_test_standards.sh` | P3 | 0 | 0/0/0 | ⚪ Pending | — | — |
