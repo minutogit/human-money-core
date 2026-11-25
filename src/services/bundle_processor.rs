@@ -509,17 +509,24 @@ mod tests {
         )
         .unwrap();
 
+        container
+            .verify_container_signature(&id1.user_id)
+            .expect("valid container signature baseline must pass");
+
         // Mutate signature
         let mut sig_bytes = decode_base64(&container.signature).unwrap();
         sig_bytes[0] ^= 0xFF; // Flip bits
         container.signature = encode_base64(&sig_bytes);
 
-        let result = container.verify_container_signature(&id1.user_id);
-        assert!(result.is_err());
-        assert!(matches!(
-            result.unwrap_err(),
-            VoucherCoreError::Validation(ValidationError::InvalidContainerSignature)
-        ));
+        let err = container.verify_container_signature(&id1.user_id);
+        assert!(
+            matches!(
+                err,
+                Err(VoucherCoreError::Validation(ValidationError::InvalidContainerSignature))
+            ),
+            "Expected InvalidContainerSignature, got {:?}",
+            err
+        );
     }
 
     #[test]
@@ -550,12 +557,15 @@ mod tests {
         let signature = sign_ed25519(&sign_key, b"different_data");
         bundle.sender_signature = bs58::encode(signature.to_bytes()).into_string();
 
-        let result = verify_bundle_signature(&bundle);
-        assert!(result.is_err());
-        assert!(matches!(
-            result.unwrap_err(),
-            VoucherCoreError::Validation(ValidationError::InvalidBundleSignature)
-        ));
+        let err = verify_bundle_signature(&bundle);
+        assert!(
+            matches!(
+                err,
+                Err(VoucherCoreError::Validation(ValidationError::InvalidBundleSignature))
+            ),
+            "Expected InvalidBundleSignature, got {:?}",
+            err
+        );
     }
 
     #[test]
@@ -629,10 +639,12 @@ mod tests {
         };
 
         let (_, _, _, _, mut stealth_voucher, _) = crate::test_utils::setup_voucher_with_one_tx();
-        if let Some(last_tx) = stealth_voucher.transactions.last_mut() {
-            last_tx.recipient_id = crate::models::voucher::ANONYMOUS_ID.to_string();
-            last_tx.sender_id = None;
-        }
+        let last_tx = stealth_voucher
+            .transactions
+            .last_mut()
+            .expect("voucher must have a transaction");
+        last_tx.recipient_id = crate::models::voucher::ANONYMOUS_ID.to_string();
+        last_tx.sender_id = None;
 
         let wot_sync_payload = r#"{"stealth_sync":true}"#.to_string();
 
@@ -687,10 +699,32 @@ mod tests {
             has_bip39_passphrase: false,
         };
 
+        // 0. Exact MAX_WOT_SYNC_BYTES boundary must succeed at creation and receive
+        let boundary_wot = "x".repeat(MAX_WOT_SYNC_BYTES);
+        let (ok_bytes, _) = create_and_encrypt_bundle_with_causal_outputs_and_wot(
+            &alice,
+            vec![],
+            &bob.user_id,
+            None,
+            vec![],
+            vec![],
+            None,
+            Default::default(),
+            Some(boundary_wot),
+            None,
+        )
+        .expect("MAX_WOT_SYNC_BYTES boundary must succeed");
+        let opened_boundary = open_and_verify_bundle(&bob, &ok_bytes)
+            .expect("MAX_WOT_SYNC_BYTES bundle must open cleanly");
+        assert_eq!(
+            opened_boundary.wot_sync_json.as_deref().map(str::len),
+            Some(MAX_WOT_SYNC_BYTES)
+        );
+
         let oversized_wot = "x".repeat(MAX_WOT_SYNC_BYTES + 1);
 
         // 1. Rejected at creation
-        let result = create_and_encrypt_bundle_with_causal_outputs_and_wot(
+        let create_err = create_and_encrypt_bundle_with_causal_outputs_and_wot(
             &alice,
             vec![],
             &bob.user_id,
@@ -702,11 +736,15 @@ mod tests {
             Some(oversized_wot.clone()),
             None,
         );
-        assert!(result.is_err());
-        assert!(matches!(
-            result.unwrap_err(),
-            VoucherCoreError::Validation(ValidationError::InvalidTransaction(_))
-        ));
+        assert!(
+            matches!(
+                create_err,
+                Err(VoucherCoreError::Validation(ValidationError::InvalidTransaction(ref msg)))
+                    if msg.contains("wot_sync_json exceeds maximum allowed size")
+            ),
+            "Expected oversized wot_sync error on create, got {:?}",
+            create_err
+        );
 
         // 2. Rejected at receive / open_and_verify_bundle
         let mut bundle = TransactionBundle {
@@ -742,12 +780,16 @@ mod tests {
         .unwrap();
         let container_bytes = serde_json::to_vec(&container).unwrap();
 
-        let open_result = open_and_verify_bundle(&bob, &container_bytes);
-        assert!(open_result.is_err());
-        assert!(matches!(
-            open_result.unwrap_err(),
-            VoucherCoreError::Validation(ValidationError::InvalidTransaction(_))
-        ));
+        let open_err = open_and_verify_bundle(&bob, &container_bytes);
+        assert!(
+            matches!(
+                open_err,
+                Err(VoucherCoreError::Validation(ValidationError::InvalidTransaction(ref msg)))
+                    if msg.contains("wot_sync_json exceeds maximum allowed size")
+            ),
+            "Expected oversized wot_sync error on open, got {:?}",
+            open_err
+        );
     }
 
     #[test]
@@ -828,9 +870,31 @@ mod tests {
             has_bip39_passphrase: false,
         };
 
+        // Exact MAX_CONTACT_CARD_JSON_BYTES boundary must succeed at creation and receive
+        let boundary_card = "c".repeat(MAX_CONTACT_CARD_JSON_BYTES);
+        let (ok_bytes, _) = create_and_encrypt_bundle_with_causal_outputs_and_wot(
+            &alice,
+            vec![],
+            &bob.user_id,
+            None,
+            vec![],
+            vec![],
+            None,
+            Default::default(),
+            None,
+            Some(boundary_card),
+        )
+        .expect("MAX_CONTACT_CARD_JSON_BYTES boundary must succeed");
+        let opened_boundary = open_and_verify_bundle(&bob, &ok_bytes)
+            .expect("MAX_CONTACT_CARD_JSON_BYTES bundle must open cleanly");
+        assert_eq!(
+            opened_boundary.contact_card_json.as_deref().map(str::len),
+            Some(MAX_CONTACT_CARD_JSON_BYTES)
+        );
+
         let oversized_card = "c".repeat(MAX_CONTACT_CARD_JSON_BYTES + 1);
 
-        let result = create_and_encrypt_bundle_with_causal_outputs_and_wot(
+        let create_err = create_and_encrypt_bundle_with_causal_outputs_and_wot(
             &alice,
             vec![],
             &bob.user_id,
@@ -842,11 +906,15 @@ mod tests {
             None,
             Some(oversized_card),
         );
-        assert!(result.is_err());
-        assert!(matches!(
-            result.unwrap_err(),
-            VoucherCoreError::Validation(ValidationError::InvalidTransaction(_))
-        ));
+        assert!(
+            matches!(
+                create_err,
+                Err(VoucherCoreError::Validation(ValidationError::InvalidTransaction(ref msg)))
+                    if msg.contains("contact_card_json exceeds maximum allowed size")
+            ),
+            "Expected oversized contact_card error on create, got {:?}",
+            create_err
+        );
     }
 
     #[test]
@@ -1005,6 +1073,22 @@ mod tests {
         let sig = sign_ed25519(&alice.signing_key, bundle.bundle_id.as_bytes());
         bundle.sender_signature = bs58::encode(sig.to_bytes()).into_string();
 
+        // 0. Positive baseline: unmodified signed bundle opens cleanly with exact card payload
+        let valid_bytes = serde_json::to_vec(&bundle).unwrap();
+        let valid_container = SecureContainer::seal(
+            &alice,
+            &ContainerConfig::TargetDid(bob.user_id.clone(), PrivacyMode::TrialDecryption),
+            &valid_bytes,
+            PayloadType::TransactionBundle,
+        )
+        .unwrap();
+        let opened_valid = open_and_verify_bundle(&bob, &serde_json::to_vec(&valid_container).unwrap())
+            .expect("Unmodified bundle with contact_card_json must verify");
+        assert_eq!(
+            opened_valid.contact_card_json.as_deref(),
+            Some(r#"{"name":"Alice Smith"}"#)
+        );
+
         // 1. Tamper by changing payload content
         let mut tampered_bundle = bundle.clone();
         tampered_bundle.contact_card_json = Some(r#"{"name":"Eve Smith"}"#.to_string());
@@ -1017,10 +1101,10 @@ mod tests {
         )
         .unwrap();
         let res = open_and_verify_bundle(&bob, &serde_json::to_vec(&container).unwrap());
-        assert!(
-            res.is_err(),
-            "Tampered contact_card_json must fail verification"
-        );
+        assert!(matches!(
+            res,
+            Err(VoucherCoreError::Validation(ValidationError::InvalidBundleSignature))
+        ));
 
         // 2. Tamper by clearing payload (Some -> None)
         let mut tampered_bundle2 = bundle.clone();
@@ -1034,9 +1118,9 @@ mod tests {
         )
         .unwrap();
         let res2 = open_and_verify_bundle(&bob, &serde_json::to_vec(&container2).unwrap());
-        assert!(
-            res2.is_err(),
-            "Removing contact_card_json must fail verification"
-        );
+        assert!(matches!(
+            res2,
+            Err(VoucherCoreError::Validation(ValidationError::InvalidBundleSignature))
+        ));
     }
 }

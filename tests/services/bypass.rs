@@ -1,95 +1,91 @@
+use human_money_core::VoucherCoreError;
+use human_money_core::error::ValidationError;
 use human_money_core::services::voucher_validation::validate_voucher_against_standard;
 use human_money_core::test_utils::setup_voucher_with_one_tx;
 
+struct SignatureBypassGuard;
+
+impl SignatureBypassGuard {
+    fn run<T>(f: impl FnOnce() -> T) -> T {
+        let _guard = Self;
+        human_money_core::set_signature_bypass(true);
+        f()
+    }
+}
+
+impl Drop for SignatureBypassGuard {
+    fn drop(&mut self) {
+        human_money_core::set_signature_bypass(false);
+    }
+}
+
 #[test]
 fn test_signature_bypass_mechanism() {
-    // 1. SETUP: Create a valid voucher
     let (standard, _hash, _creator, _recipient, mut voucher, _secrets) =
         setup_voucher_with_one_tx();
 
-    // We invalidate the signature by overwriting it with garbage.
-    // Normally, this would IMMEDIATELY cause a validation error.
-    if let Some(sig) = voucher.signatures.get_mut(0) {
-        sig.signature = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz123456789".to_string();
-    }
+    assert!(
+        matches!(validate_voucher_against_standard(&voucher, standard), Ok(())),
+        "Baseline valid voucher must pass before signature corruption"
+    );
 
-    // ---------------------------------------------------------
-    // STEP 1: Without bypass (Expected: ERROR)
-    // ---------------------------------------------------------
-    println!("Step 1: Testing validation without bypass (should fail)...");
+    // Overwrite signature with syntactically invalid Base58 length (fails decode_bs58_fixed)
+    let sig = voucher
+        .signatures
+        .first_mut()
+        .expect("voucher must have creator signature");
+    sig.signature = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz123456789".to_string();
 
-    // Ensure bypass is off (default)
+    // STEP 1: Without bypass (Expected: SignatureDecodeError)
     human_money_core::set_signature_bypass(false);
-
     let result_fail = validate_voucher_against_standard(&voucher, standard);
     assert!(
-        result_fail.is_err(),
-        "Validierung sollte fehlschlagen, da Signatur defekt ist!"
+        matches!(
+            result_fail,
+            Err(VoucherCoreError::Validation(ValidationError::SignatureDecodeError(_)))
+        ),
+        "Expected SignatureDecodeError without bypass, got {:?}",
+        result_fail
     );
-    println!("-> Success: Validation failed as expected.");
 
-    // ---------------------------------------------------------
-    // STEP 2: With bypass (Expected: SUCCESS)
-    // ---------------------------------------------------------
-    println!("Step 2: Testing validation WITH bypass (should succeed)...");
-
-    // Enable bypass
-    human_money_core::set_signature_bypass(true);
-
-    // The exact same validation should now succeed
-    let result_ok = validate_voucher_against_standard(&voucher, standard);
+    // STEP 2: With RAII-scoped bypass (Expected: Ok)
+    let result_ok = SignatureBypassGuard::run(|| validate_voucher_against_standard(&voucher, standard));
     assert!(
-        result_ok.is_ok(),
-        "Validierung sollte trotz defekter Signatur erfolgreich sein, da Bypass aktiv ist! Fehler war: {:?}",
-        result_ok.err()
+        matches!(result_ok, Ok(())),
+        "Validation should succeed while bypass is active, got {:?}",
+        result_ok
     );
-    println!("-> Success: Validation passed with bypass.");
 
-    // ---------------------------------------------------------
-    // STEP 3: Disable bypass (Expected: ERROR)
-    // ---------------------------------------------------------
-    println!("Step 3: Testing validation after disabling bypass (should fail again)...");
-
-    // Turn bypass back off
-    human_money_core::set_signature_bypass(false);
-
+    // STEP 3: Bypass automatically restored to off by Drop (Expected: SignatureDecodeError again)
     let result_fail_again = validate_voucher_against_standard(&voucher, standard);
     assert!(
-        result_fail_again.is_err(),
-        "Bypass sollte wieder inaktiv sein!"
+        matches!(
+            result_fail_again,
+            Err(VoucherCoreError::Validation(ValidationError::SignatureDecodeError(_)))
+        ),
+        "Bypass must be inactive after guard drop, got {:?}",
+        result_fail_again
     );
-    println!("-> Success: Validation failed again as expected.");
 }
 
 #[test]
 fn test_logic_modification_with_bypass() {
-    // This test demonstrates the actual purpose:
-    // We manipulate data (logic), which invalidates the signature,
-    // but want to test whether the logic (e.g. invalid amount) is still checked?
-    // NO: Here we only test that we can pass structurally valid but signature-invalid
-    // objects through.
-
-    human_money_core::set_signature_bypass(true);
-
     let (standard, _hash, _creator, _recipient, mut voucher, _secrets) =
         setup_voucher_with_one_tx();
 
-    // We change content (e.g. Transaction Amount) without re-signing.
-    // This invalidates the hash -> signature no longer matches the content.
-    // With bypass, this should be ignored.
+    // Mutate init transaction amount without recomputing t_id or signatures:
+    // without bypass this would fail at signature/t_id check; with bypass active
+    // structural amount verification still rejects with InitAmountMismatch.
     voucher.transactions[0].amount = "999999.0".to_string();
 
-    let result = validate_voucher_against_standard(&voucher, standard);
-
-    // NOTE: Whether this is OK or ERR depends on whether validate_voucher
-    // also checks business rules (e.g. does amount fit history?).
-    // But it must NOT fail with "SignatureInvalid".
-    if let Err(e) = &result {
-        let err_msg = format!("{:?}", e);
-        assert!(
-            !err_msg.contains("Signature"),
-            "Fehler darf kein Signaturfehler sein! Erhalten: {}",
-            err_msg
-        );
-    }
+    let result = SignatureBypassGuard::run(|| validate_voucher_against_standard(&voucher, standard));
+    assert!(
+        matches!(
+            result,
+            Err(VoucherCoreError::Validation(ValidationError::InitAmountMismatch { ref found, .. }))
+                if found == "999999.0"
+        ),
+        "Expected non-signature InitAmountMismatch under bypass, got {:?}",
+        result
+    );
 }

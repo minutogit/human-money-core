@@ -49,6 +49,38 @@ use human_money_core::{
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 
+struct SignatureBypassGuard;
+
+impl SignatureBypassGuard {
+    fn run<T>(f: impl FnOnce() -> T) -> T {
+        let _guard = Self;
+        human_money_core::set_signature_bypass(true);
+        f()
+    }
+}
+
+impl Drop for SignatureBypassGuard {
+    fn drop(&mut self) {
+        human_money_core::set_signature_bypass(false);
+    }
+}
+
+struct MockTimeGuard;
+
+impl MockTimeGuard {
+    fn run<T>(ts: &str, f: impl FnOnce() -> T) -> T {
+        let _guard = Self;
+        human_money_core::utils::set_mock_time(Some(ts.to_string()));
+        f()
+    }
+}
+
+impl Drop for MockTimeGuard {
+    fn drop(&mut self) {
+        human_money_core::utils::set_mock_time(None);
+    }
+}
+
 // --- HELPER FUNCTIONS AND TEST DATA ---
 
 #[test]
@@ -208,86 +240,87 @@ fn test_validation_fails_on_invalid_signature() {
         .unwrap();
     creator_sig.signature = "invalid_signature_string_12345".to_string();
 
-    // 3. Validation should fail
-    let validation_result = validate_voucher_against_standard(&voucher, minuto_standard);
-    assert!(validation_result.is_err());
-    // We expect an error decoding the signature since it is not valid Base58.
-    assert!(matches!(
-        validation_result.unwrap_err(),
-        VoucherCoreError::Validation(ValidationError::SignatureDecodeError(_))
-    ));
+    // 3. Validation must fail with SignatureDecodeError (invalid Base58)
+    let err = validate_voucher_against_standard(&voucher, minuto_standard);
+    assert!(
+        matches!(
+            err,
+            Err(VoucherCoreError::Validation(ValidationError::SignatureDecodeError(_)))
+        ),
+        "Expected SignatureDecodeError, got {:?}",
+        err
+    );
 }
 
 #[test]
 fn test_validation_fails_on_missing_required_field() {
     let identity = &ACTORS.issuer;
-    let creator = PublicProfile {
-        id: Some(identity.user_id.clone()),
-        ..Default::default()
-    };
-    let voucher_data = human_money_core::test_utils::create_minuto_voucher_data(creator);
-
-    let (minuto_standard, _standard_hash) = (&MINUTO_STANDARD.0, &MINUTO_STANDARD.1);
-
-    // 2. Tamper with the standard at runtime to add a custom rule
-    // that enforces the presence of the optional field `creator.phone`.
-    let mut standard = minuto_standard.clone();
-
-    standard.immutable.custom_rules.insert(
-        "creator_phone_required".to_string(),
-        human_money_core::models::voucher_standard_definition::DynamicRule {
-            message: "Missing creator phone".to_string(),
-            expression: "has(Voucher.creator_profile.phone)".to_string(),
-        },
-    );
-
-    // 3. The hash of the modified standard must be recalculated and used for
-    // voucher creation to avoid a `StandardHashMismatch`.
-    let mut standard_to_hash = standard.clone();
-    standard_to_hash.signature = None;
-    let new_hash = get_hash(to_canonical_json(&standard_to_hash.immutable).unwrap());
-
-    let mut voucher = human_money_core::test_utils::create_voucher_for_manipulation(
-        voucher_data,
-        &standard,
-        &new_hash,
-        &identity.signing_key,
-    );
-
-    // Add valid guarantors so validation does not fail on count
-    // before the content rule is even evaluated.
     let g1 = &ACTORS.guarantor1;
     let g2 = &ACTORS.guarantor2;
-    voucher
-        .signatures
-        .push(human_money_core::test_utils::create_guarantor_signature(
-            &voucher,
-            g1,
-            "G1",
-            "guarantor",
-            "1",
-        ));
-    voucher
-        .signatures
-        .push(human_money_core::test_utils::create_guarantor_signature(
-            &voucher,
-            g2,
-            "G2",
-            "guarantor",
-            "2",
-        ));
 
-    let validation_result = validate_voucher_against_standard(&voucher, &standard);
-    println!(
-        "[DEBUG] test_validation_fails_on_missing_required_field actual result: {:?}",
-        validation_result
+    let (standard, standard_hash) = create_custom_standard(&MINUTO_STANDARD.0, |s| {
+        s.immutable.custom_rules.insert(
+            "creator_phone_required".to_string(),
+            human_money_core::models::voucher_standard_definition::DynamicRule {
+                message: "Missing creator phone".to_string(),
+                expression: "has(Voucher.creator.phone)".to_string(),
+            },
+        );
+    });
+
+    let build_voucher_with_guarantors = |phone: Option<&str>| {
+        let mut creator = PublicProfile {
+            id: Some(identity.user_id.clone()),
+            ..Default::default()
+        };
+        creator.phone = phone.map(str::to_string);
+        let voucher_data = human_money_core::test_utils::create_minuto_voucher_data(creator);
+        let mut voucher = human_money_core::test_utils::create_voucher_for_manipulation(
+            voucher_data,
+            &standard,
+            &standard_hash,
+            &identity.signing_key,
+        );
+        voucher
+            .signatures
+            .push(human_money_core::test_utils::create_guarantor_signature(
+                &voucher,
+                g1,
+                "G1",
+                "guarantor",
+                "1",
+            ));
+        voucher
+            .signatures
+            .push(human_money_core::test_utils::create_guarantor_signature(
+                &voucher,
+                g2,
+                "G2",
+                "guarantor",
+                "2",
+            ));
+        voucher
+    };
+
+    // Positive baseline: creator with phone passes validation against the signed standard
+    let voucher_with_phone = build_voucher_with_guarantors(Some("+49123456"));
+    assert!(
+        matches!(validate_voucher_against_standard(&voucher_with_phone, &standard), Ok(())),
+        "Baseline voucher with creator_profile.phone must validate"
     );
-    assert!(validation_result.is_err());
+
+    // Negative check: omitting creator_profile.phone triggers the exact CEL BusinessRuleViolated gate
+    let voucher_missing_phone = build_voucher_with_guarantors(None);
+    let missing_phone_res = validate_voucher_against_standard(&voucher_missing_phone, &standard);
+    assert!(matches!(
+        missing_phone_res,
+        Err(VoucherCoreError::Validation(ValidationError::BusinessRuleViolated(ref msg)))
+            if msg == "Missing creator phone"
+    ));
 }
 
 #[test]
 fn test_validation_fails_on_inconsistent_unit() {
-    // Create an initially valid voucher according to the FreeTaler standard.
     let identity = &ACTORS.issuer;
     let creator = PublicProfile {
         id: Some(identity.user_id.clone()),
@@ -295,68 +328,53 @@ fn test_validation_fails_on_inconsistent_unit() {
     };
     let voucher_data = human_money_core::test_utils::create_minuto_voucher_data(creator);
 
-    let mut standard_obj = FREETALER_STANDARD.0.clone();
-    standard_obj.immutable.features.privacy_mode =
-        human_money_core::models::voucher_standard_definition::PrivacyMode::Public;
-    let mut standard_to_hash = standard_obj.clone();
-    standard_to_hash.signature = None;
-    let standard_hash_val = human_money_core::services::crypto::get_hash(
-        human_money_core::services::utils::to_canonical_json(&standard_to_hash.immutable).unwrap(),
-    );
-    let freetaler_standard = &standard_obj;
-    let standard_hash = &standard_hash_val;
+    let (freetaler_standard, standard_hash) = create_custom_standard(&FREETALER_STANDARD.0, |s| {
+        s.immutable.features.privacy_mode =
+            human_money_core::models::voucher_standard_definition::PrivacyMode::Public;
+    });
 
-    // CORRECTION: The test must modify the standard BEFORE voucher creation
-    // to avoid hash errors.
-    let mut standard_with_rule = freetaler_standard.clone();
-
-    standard_with_rule.immutable.custom_rules.insert(
-        "fixed_unit".to_string(),
-        human_money_core::models::voucher_standard_definition::DynamicRule {
-            message: "nominal_value.unit incorrect".to_string(),
-            expression: format!(
-                "Voucher.nominal_value.unit == '{}'",
-                freetaler_standard.immutable.blueprint.unit
-            ),
-        },
-    );
-
-    // Calculate hash of modified standard.
-    let mut standard_to_hash = standard_with_rule.clone();
-    standard_to_hash.signature = None;
-    let new_hash = get_hash(to_canonical_json(&standard_to_hash.immutable).unwrap());
+    let expected_unit = freetaler_standard.immutable.blueprint.unit.clone();
+    let (standard_with_rule, new_hash) = create_custom_standard(&freetaler_standard, |s| {
+        s.immutable.custom_rules.insert(
+            "fixed_unit".to_string(),
+            human_money_core::models::voucher_standard_definition::DynamicRule {
+                message: "nominal_value.unit incorrect".to_string(),
+                expression: format!("Voucher.nominal_value.unit == '{}'", expected_unit),
+            },
+        );
+    });
 
     // Create voucher with ORIGINAL standard which sets a correct unit.
     let mut voucher = human_money_core::models::voucher::Voucher::create_with_key(
         voucher_data,
-        freetaler_standard,
-        standard_hash,
+        &freetaler_standard,
+        &standard_hash,
         &identity.signing_key,
     )
     .unwrap();
 
     // Tamper with the unit AFTER creation to produce an inconsistent state.
     voucher.nominal_value.unit = "EUR".to_string();
-    // IMPORTANT: Update the hash in the voucher so validation does not fail on hash mismatch.
     voucher.voucher_standard.standard_definition_hash = new_hash;
 
-    // Thanks to signature bypass we no longer need tedious re-signing of creator_sig.
-    // We only need to ensure voucher_id (hash of master data) is consistent.
+    // Recompute voucher_id so validation reaches NominalUnitMismatch under RAII signature bypass.
     let mut voucher_to_hash = voucher.clone();
     voucher_to_hash.voucher_id = "".to_string();
     voucher_to_hash.transactions.clear();
     voucher_to_hash.signatures.clear();
-    let new_voucher_hash = crypto::get_hash(to_canonical_json(&voucher_to_hash).unwrap());
-    voucher.voucher_id = new_voucher_hash;
+    voucher.voucher_id = crypto::get_hash(to_canonical_json(&voucher_to_hash).unwrap());
 
-    human_money_core::set_signature_bypass(true);
-    let validation_result = validate_voucher_against_standard(&voucher, &standard_with_rule);
-    human_money_core::set_signature_bypass(false);
-    assert!(validation_result.is_err());
-    assert!(matches!(
-        validation_result.unwrap_err(),
-        VoucherCoreError::Validation(ValidationError::NominalUnitMismatch { expected, found }) if expected == "Taler" && found == "EUR"
-    ));
+    let unit_err =
+        SignatureBypassGuard::run(|| validate_voucher_against_standard(&voucher, &standard_with_rule));
+    assert!(
+        matches!(
+            unit_err,
+            Err(VoucherCoreError::Validation(ValidationError::NominalUnitMismatch { ref expected, ref found }))
+                if expected == "Taler" && found == "EUR"
+        ),
+        "Expected NominalUnitMismatch(Taler, EUR), got {:?}",
+        unit_err
+    );
 }
 
 #[test]
@@ -381,21 +399,20 @@ fn test_validation_fails_on_guarantor_count() {
     // The voucher now has 0 guarantors (gender: 1, gender: 2).
     voucher.signatures.retain(|s| s.role == "creator");
 
-    let validation_result = validate_voucher_against_standard(&voucher, minuto_standard);
-    assert!(validation_result.is_err());
-    match validation_result.unwrap_err() {
-        // CORRECTION: Expect the correct error from CEL evaluation.
-        VoucherCoreError::Validation(ValidationError::BusinessRuleViolated(msg))
-            if msg.contains("männlicher")
-                || msg.contains("weibliche")
-                || msg.contains("Bürg")
-                || msg.contains("guarantor")
-                || msg.contains("required") => {} // Correct
-        e => panic!(
-            "Expected BusinessRuleViolated error for gender validation, but got {:?}",
-            e
+    let count_err = validate_voucher_against_standard(&voucher, minuto_standard);
+    assert!(
+        matches!(
+            count_err,
+            Err(VoucherCoreError::Validation(ValidationError::BusinessRuleViolated(ref msg)))
+                if msg.contains("männlicher")
+                    || msg.contains("weibliche")
+                    || msg.contains("Bürg")
+                    || msg.contains("guarantor")
+                    || msg.contains("required")
         ),
-    }
+        "Expected BusinessRuleViolated error for gender validation, got {:?}",
+        count_err
+    );
 }
 
 // --- NEW TESTS FOR CANONICAL SERIALIZATION ---
@@ -412,21 +429,23 @@ fn test_canonical_json_is_deterministic_and_sorted() {
 
     let (minuto_standard, standard_hash) = (&MINUTO_STANDARD.0, &MINUTO_STANDARD.1);
 
-    // We insert a tiny pause to ensure timestamps
-    // and thus hashes are definitely distinct.
-    let voucher1 = self::test_utils::create_voucher_for_manipulation(
-        data1,
-        minuto_standard,
-        standard_hash,
-        &identity.signing_key,
-    );
-    std::thread::sleep(std::time::Duration::from_micros(10));
-    let voucher2 = self::test_utils::create_voucher_for_manipulation(
-        data2,
-        minuto_standard,
-        standard_hash,
-        &identity.signing_key,
-    );
+    // Deterministic mock timestamps guarantee distinct vouchers with zero wall-clock sleep.
+    let voucher1 = MockTimeGuard::run("2026-01-01T10:00:00Z", || {
+        self::test_utils::create_voucher_for_manipulation(
+            data1,
+            minuto_standard,
+            standard_hash,
+            &identity.signing_key,
+        )
+    });
+    let voucher2 = MockTimeGuard::run("2026-01-01T10:00:01Z", || {
+        self::test_utils::create_voucher_for_manipulation(
+            data2,
+            minuto_standard,
+            standard_hash,
+            &identity.signing_key,
+        )
+    });
 
     // Verify that vouchers are NOT identical, as their timestamps
     // and derived fields (IDs, signatures) must differ.
@@ -860,15 +879,11 @@ fn test_validation_fails_on_tampered_guarantor_signature() {
         .find(|s| s.role == "guarantor")
         .unwrap();
     let original_signature_id = guarantor_sig.signature_id.clone();
-    if let Some(ref mut details) = guarantor_sig.details {
-        details.first_name = Some("Tampered".to_string());
-    } else {
-        // If there are no details, we create them
-        guarantor_sig.details = Some(human_money_core::models::profile::PublicProfile {
-            first_name: Some("Tampered".to_string()),
-            ..Default::default()
-        });
-    }
+    let details = guarantor_sig
+        .details
+        .as_mut()
+        .expect("guarantor signature must carry details");
+    details.first_name = Some("Tampered".to_string());
 
     // 3. Validation must now fail because the hash of the data no longer matches signature_id.
     let validation_result = validate_voucher_against_standard(&voucher, minuto_standard);
@@ -1278,10 +1293,18 @@ fn test_spendable_balance_fail_closed_zero_on_malformed_amount() {
         &alice.signing_key,
     );
 
+    // Positive baseline before corruption
+    assert_eq!(
+        voucher.spendable_balance(None, Some(alice)),
+        rust_decimal::Decimal::from(60)
+    );
+
     // Corrupt the amount string of the init transaction
-    if let Some(tx) = voucher.transactions.first_mut() {
-        tx.amount = "not_a_valid_decimal".to_string();
-    }
+    voucher
+        .transactions
+        .first_mut()
+        .expect("voucher must have init transaction")
+        .amount = "not_a_valid_decimal".to_string();
 
     // Unparseable amount must fail-closed cleanly as Decimal::ZERO (not Decimal::MIN or panic)
     assert_eq!(
