@@ -1656,5 +1656,7 @@ mod tests {
     fn s06_f5_profile_and_mnemonic_payloads_zeroize_on_drop() {
         assert_zeroize_on_drop::<ProfilePayload>();
         assert_zeroize_on_drop::<MnemonicVaultPayload>();
+        assert!(std::mem::needs_drop::<ProfilePayload>());
+        assert!(std::mem::needs_drop::<MnemonicVaultPayload>());
     }
 }

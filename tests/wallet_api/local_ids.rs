@@ -168,11 +168,11 @@ fn test_error_when_user_has_no_balance_or_history() {
 
     let charlie = &ACTORS.charlie;
 
-    let result = Wallet::calculate_local_instance_id(&voucher, &charlie.user_id);
-
-    assert!(result.is_err());
-    assert!(matches!(
-        result.unwrap_err(),
-        VoucherCoreError::VoucherOwnershipNotFound(_)
-    ));
+    let Err(VoucherCoreError::VoucherOwnershipNotFound(msg)) =
+        Wallet::calculate_local_instance_id(&voucher, &charlie.user_id)
+    else {
+        panic!("expected VoucherOwnershipNotFound for Charlie who has no history");
+    };
+    assert!(msg.contains(&charlie.user_id), "missing user_id in: {msg}");
+    assert!(msg.contains(&voucher.voucher_id), "missing voucher_id in: {msg}");
 }

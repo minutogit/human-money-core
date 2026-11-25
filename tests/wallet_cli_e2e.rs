@@ -117,6 +117,139 @@ impl CliRunner {
         );
         parsed["error"].clone()
     }
+
+    fn create_simple_profile(&self, name: &str, gender: &str) {
+        self.run_ok(&[
+            "profile",
+            "create",
+            "--name",
+            name,
+            "--first-name",
+            name,
+            "--gender",
+            gender,
+        ]);
+    }
+
+    fn create_guarantor_profile(
+        &self,
+        name: &str,
+        first_name: &str,
+        last_name: &str,
+        gender: &str,
+        email: &str,
+        street: &str,
+        house_number: &str,
+    ) {
+        self.run_ok(&[
+            "profile",
+            "create",
+            "--name",
+            name,
+            "--first-name",
+            first_name,
+            "--last-name",
+            last_name,
+            "--gender",
+            gender,
+            "--email",
+            email,
+        ]);
+        self.run_ok(&[
+            "profile",
+            "update",
+            "--profile",
+            name,
+            "--street",
+            street,
+            "--house-number",
+            house_number,
+            "--zip-code",
+            "10115",
+            "--city",
+            "Berlin",
+            "--country",
+            "DE",
+        ]);
+    }
+
+    fn endorse_and_attach_guarantor(
+        &self,
+        tmp_dir: &Path,
+        creator: &str,
+        local_id: &str,
+        guarantor: &str,
+        tag: &str,
+    ) -> serde_json::Value {
+        let req_path = tmp_dir.join(format!("sign_req_{tag}.humoco"));
+        let resp_path = tmp_dir.join(format!("sign_resp_{tag}.humoco"));
+        self.run_ok(&[
+            "sign",
+            "request",
+            "--profile",
+            creator,
+            "--voucher",
+            local_id,
+            "--target",
+            guarantor,
+            "--out",
+            req_path.to_str().unwrap(),
+        ]);
+        self.run_ok(&[
+            "sign",
+            "endorse",
+            "--profile",
+            guarantor,
+            "--in",
+            req_path.to_str().unwrap(),
+            "--role",
+            "guarantor",
+            "--out",
+            resp_path.to_str().unwrap(),
+        ]);
+        self.run_ok(&[
+            "sign",
+            "attach",
+            "--profile",
+            creator,
+            "--in",
+            resp_path.to_str().unwrap(),
+            "--standard",
+            "minuto",
+        ])
+    }
+
+    fn send_and_receive(
+        &self,
+        bundle_path: &Path,
+        sender: &str,
+        recipient: &str,
+        standard: &str,
+        amount: &str,
+    ) {
+        self.run_ok(&[
+            "tx",
+            "send",
+            "--profile",
+            sender,
+            "--to",
+            recipient,
+            "--standard",
+            standard,
+            "--amount",
+            amount,
+            "--out",
+            bundle_path.to_str().unwrap(),
+        ]);
+        self.run_ok(&[
+            "tx",
+            "receive",
+            "--profile",
+            recipient,
+            "--in",
+            bundle_path.to_str().unwrap(),
+        ]);
+    }
 }
 
 /// 1. Profile lifecycle, BIP-39 mnemonic generation/validation, WalletSeal device binding,
@@ -190,94 +323,27 @@ fn test_cli_minuto_guarantor_signing_and_split_transfer() {
     let tmp = TempDir::new().expect("create temp dir");
     let cli = CliRunner::new(tmp.path().to_path_buf());
 
-    // 1. Create profiles:
-    // Creator (male = 1)
-    cli.run_ok(&[
-        "profile",
-        "create",
-        "--name",
-        "Creator",
-        "--first-name",
-        "Creator",
-        "--gender",
-        "1",
-    ]);
-
-    // GuarantorM (male = 1, satisfying CEL rule `gender_balance_male`)
-    cli.run_ok(&[
-        "profile",
-        "create",
-        "--name",
+    // 1. Create profiles satisfying CEL gender balance rules
+    cli.create_simple_profile("Creator", "1");
+    cli.create_guarantor_profile(
         "GuarantorM",
-        "--first-name",
         "Max",
-        "--last-name",
         "M",
-        "--gender",
         "1",
-        "--email",
         "max@example.org",
-    ]);
-    cli.run_ok(&[
-        "profile",
-        "update",
-        "--profile",
-        "GuarantorM",
-        "--street",
         "Hauptstr",
-        "--house-number",
         "1",
-        "--zip-code",
-        "10115",
-        "--city",
-        "Berlin",
-        "--country",
-        "DE",
-    ]);
-
-    // GuarantorF (female = 2, satisfying CEL rule `gender_balance_female`)
-    cli.run_ok(&[
-        "profile",
-        "create",
-        "--name",
+    );
+    cli.create_guarantor_profile(
         "GuarantorF",
-        "--first-name",
         "Erika",
-        "--last-name",
         "F",
-        "--gender",
         "2",
-        "--email",
         "erika@example.org",
-    ]);
-    cli.run_ok(&[
-        "profile",
-        "update",
-        "--profile",
-        "GuarantorF",
-        "--street",
         "Nebenstr",
-        "--house-number",
         "2",
-        "--zip-code",
-        "10115",
-        "--city",
-        "Berlin",
-        "--country",
-        "DE",
-    ]);
-
-    // Bob (recipient)
-    cli.run_ok(&[
-        "profile",
-        "create",
-        "--name",
-        "Bob",
-        "--first-name",
-        "Bob",
-        "--gender",
-        "1",
-    ]);
+    );
+    cli.create_simple_profile("Bob", "1");
 
     // 2. Create Minuto voucher (60 Minuto, validity P3Y)
     let voucher_data = cli.run_ok(&[
@@ -305,45 +371,7 @@ fn test_cli_minuto_guarantor_signing_and_split_transfer() {
     );
 
     // 3. Guarantor 1 (GuarantorM) endorsement roundtrip
-    let req_m = tmp.path().join("sign_req_m.humoco");
-    let resp_m = tmp.path().join("sign_resp_m.humoco");
-
-    cli.run_ok(&[
-        "sign",
-        "request",
-        "--profile",
-        "Creator",
-        "--voucher",
-        &local_id,
-        "--target",
-        "GuarantorM",
-        "--out",
-        req_m.to_str().unwrap(),
-    ]);
-
-    cli.run_ok(&[
-        "sign",
-        "endorse",
-        "--profile",
-        "GuarantorM",
-        "--in",
-        req_m.to_str().unwrap(),
-        "--role",
-        "guarantor",
-        "--out",
-        resp_m.to_str().unwrap(),
-    ]);
-
-    let attach_m = cli.run_ok(&[
-        "sign",
-        "attach",
-        "--profile",
-        "Creator",
-        "--in",
-        resp_m.to_str().unwrap(),
-        "--standard",
-        "minuto",
-    ]);
+    let attach_m = cli.endorse_and_attach_guarantor(tmp.path(), "Creator", &local_id, "GuarantorM", "m");
 
     // Voucher still lacks female guarantor endorsement -> still Incomplete
     assert!(
@@ -353,45 +381,7 @@ fn test_cli_minuto_guarantor_signing_and_split_transfer() {
     );
 
     // 4. Guarantor 2 (GuarantorF) endorsement roundtrip
-    let req_f = tmp.path().join("sign_req_f.humoco");
-    let resp_f = tmp.path().join("sign_resp_f.humoco");
-
-    cli.run_ok(&[
-        "sign",
-        "request",
-        "--profile",
-        "Creator",
-        "--voucher",
-        &local_id,
-        "--target",
-        "GuarantorF",
-        "--out",
-        req_f.to_str().unwrap(),
-    ]);
-
-    cli.run_ok(&[
-        "sign",
-        "endorse",
-        "--profile",
-        "GuarantorF",
-        "--in",
-        req_f.to_str().unwrap(),
-        "--role",
-        "guarantor",
-        "--out",
-        resp_f.to_str().unwrap(),
-    ]);
-
-    let attach_f = cli.run_ok(&[
-        "sign",
-        "attach",
-        "--profile",
-        "Creator",
-        "--in",
-        resp_f.to_str().unwrap(),
-        "--standard",
-        "minuto",
-    ]);
+    let attach_f = cli.endorse_and_attach_guarantor(tmp.path(), "Creator", &local_id, "GuarantorF", "f");
 
     // Both CEL requirements met -> status transitions to Active!
     assert_eq!(
@@ -399,32 +389,9 @@ fn test_cli_minuto_guarantor_signing_and_split_transfer() {
         "Expected status to transition to Active after both signatures"
     );
 
-    // 5. Creator sends split transfer of 25 Minuto to Bob
+    // 5. Creator sends split transfer of 25 Minuto to Bob and Bob receives it
     let split_bundle = tmp.path().join("split.humoco");
-    cli.run_ok(&[
-        "tx",
-        "send",
-        "--profile",
-        "Creator",
-        "--to",
-        "Bob",
-        "--standard",
-        "minuto",
-        "--amount",
-        "25",
-        "--out",
-        split_bundle.to_str().unwrap(),
-    ]);
-
-    // Bob receives the transfer bundle
-    cli.run_ok(&[
-        "tx",
-        "receive",
-        "--profile",
-        "Bob",
-        "--in",
-        split_bundle.to_str().unwrap(),
-    ]);
+    cli.send_and_receive(&split_bundle, "Creator", "Bob", "minuto", "25");
 
     // 6. Verify Creator balance is 35 and Bob balance is 25
     let creator_balance = cli.run_ok(&["balance", "--profile", "Creator"]);
@@ -451,16 +418,7 @@ fn test_cli_snapshot_offline_double_spend_and_conflict_commands() {
 
     // 1. Create Alice, Bob, Charlie, Dave
     for name in &["Alice", "Bob", "Charlie", "Dave"] {
-        cli.run_ok(&[
-            "profile",
-            "create",
-            "--name",
-            name,
-            "--first-name",
-            name,
-            "--gender",
-            "1",
-        ]);
+        cli.create_simple_profile(name, "1");
     }
 
     // 2. Alice creates a FreeTaler voucher (50.00, immediately Active)
@@ -480,28 +438,7 @@ fn test_cli_snapshot_offline_double_spend_and_conflict_commands() {
 
     // Alice transfers 50.00 to Bob
     let ab_bundle = tmp.path().join("ab.humoco");
-    cli.run_ok(&[
-        "tx",
-        "send",
-        "--profile",
-        "Alice",
-        "--to",
-        "Bob",
-        "--standard",
-        "freetaler",
-        "--amount",
-        "50.00",
-        "--out",
-        ab_bundle.to_str().unwrap(),
-    ]);
-    cli.run_ok(&[
-        "tx",
-        "receive",
-        "--profile",
-        "Bob",
-        "--in",
-        ab_bundle.to_str().unwrap(),
-    ]);
+    cli.send_and_receive(&ab_bundle, "Alice", "Bob", "freetaler", "50.00");
 
     // Confirm Bob has 50.00 active balance
     let bob_bal1 = cli.run_ok(&["balance", "--profile", "Bob"]);
@@ -519,28 +456,7 @@ fn test_cli_snapshot_offline_double_spend_and_conflict_commands() {
 
     // 4. Branch 1: Bob sends 50.00 to Charlie
     let tx1_path = tmp.path().join("tx1.humoco");
-    cli.run_ok(&[
-        "tx",
-        "send",
-        "--profile",
-        "Bob",
-        "--to",
-        "Charlie",
-        "--standard",
-        "freetaler",
-        "--amount",
-        "50.00",
-        "--out",
-        tx1_path.to_str().unwrap(),
-    ]);
-    cli.run_ok(&[
-        "tx",
-        "receive",
-        "--profile",
-        "Charlie",
-        "--in",
-        tx1_path.to_str().unwrap(),
-    ]);
+    cli.send_and_receive(&tx1_path, "Bob", "Charlie", "freetaler", "50.00");
 
     let charlie_bal1 = cli.run_ok(&["balance", "--profile", "Charlie"]);
     assert_eq!(charlie_bal1[0]["total_amount"], "50.00");
@@ -577,85 +493,38 @@ fn test_cli_snapshot_offline_double_spend_and_conflict_commands() {
     ]);
 
     // Charlie receives tx2 -> must detect colliding spends from the same fork point
-    let recv2 = cli.run_ok(&[
-        "tx",
-        "receive",
-        "--profile",
-        "Charlie",
-        "--in",
-        tx2_path.to_str().unwrap(),
-    ]);
-
+    let recv2 = cli.run_ok(&["tx", "receive", "--profile", "Charlie", "--in", tx2_path.to_str().unwrap()]);
     let verifiable_conflicts = &recv2["check_result"]["verifiable_conflicts"];
-    assert!(
-        !verifiable_conflicts.as_object().unwrap().is_empty(),
-        "Charlie must detect verifiable double-spend conflicts upon receiving colliding tx2"
-    );
+    assert!(!verifiable_conflicts.as_object().unwrap().is_empty(), "Charlie must detect verifiable double-spend conflicts upon receiving colliding tx2");
 
     // 7. Inspect Charlie's conflict list and conflict details
     let conflicts = cli.run_ok(&["conflict", "list", "--profile", "Charlie"]);
     let conflict_list = conflicts.as_array().expect("array of conflicts");
-    assert!(
-        !conflict_list.is_empty(),
-        "Charlie must have recorded the conflict in the conflict store"
-    );
+    assert!(!conflict_list.is_empty(), "Charlie must have recorded the conflict in the conflict store");
 
-    let proof_id = conflict_list[0]["proof_id"]
-        .as_str()
-        .expect("proof_id string")
-        .to_string();
-
+    let proof_id = conflict_list[0]["proof_id"].as_str().expect("proof_id string").to_string();
     let proof_show = cli.run_ok(&["conflict", "show", "--profile", "Charlie", &proof_id]);
     assert_eq!(proof_show["proof_id"], proof_id);
-    assert_eq!(
-        proof_show["conflicting_transactions"]
-            .as_array()
-            .unwrap()
-            .len(),
-        2
-    );
+    assert_eq!(proof_show["conflicting_transactions"].as_array().unwrap().len(), 2);
 
     // 8. Verify Bob's reputation from Charlie's perspective
     let rep_bob = cli.run_ok(&["conflict", "reputation", "--profile", "Charlie", "Bob"]);
-    assert!(
-        rep_bob["trust_status"].get("KnownOffender").is_some(),
-        "Bob must be identified as KnownOffender: {:?}",
-        rep_bob["trust_status"]
-    );
+    assert!(rep_bob["trust_status"].get("KnownOffender").is_some(), "Bob must be identified as KnownOffender: {:?}", rep_bob["trust_status"]);
 
     // 9. Export proof from Charlie to a file
     let proof_file = tmp.path().join("exported_proof.json");
-    let export_res = cli.run_ok(&[
-        "conflict",
-        "export",
-        "--profile",
-        "Charlie",
-        &proof_id,
-        "--out",
-        proof_file.to_str().unwrap(),
-    ]);
+    let export_res = cli.run_ok(&["conflict", "export", "--profile", "Charlie", &proof_id, "--out", proof_file.to_str().unwrap()]);
     assert_eq!(export_res["proof_id"], proof_id);
     assert!(proof_file.exists());
 
     // 10. Import proof into Alice's wallet
-    let import_res = cli.run_ok(&[
-        "conflict",
-        "import",
-        "--profile",
-        "Alice",
-        "--in",
-        proof_file.to_str().unwrap(),
-    ]);
+    let import_res = cli.run_ok(&["conflict", "import", "--profile", "Alice", "--in", proof_file.to_str().unwrap()]);
     assert_eq!(import_res["imported"], true);
 
     // Alice now sees the conflict in her conflict list
     let alice_conflicts = cli.run_ok(&["conflict", "list", "--profile", "Alice"]);
     assert!(
-        alice_conflicts
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|c| c["proof_id"] == proof_id),
+        alice_conflicts.as_array().unwrap().iter().any(|c| c["proof_id"] == proof_id),
         "Alice must now have imported proof {}",
         proof_id
     );

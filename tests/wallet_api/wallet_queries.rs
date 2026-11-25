@@ -245,11 +245,15 @@ fn test_get_voucher_details_not_found() {
     let identity = &ACTORS.alice;
     let wallet = setup_in_memory_wallet(identity);
 
-    let result = wallet.get_voucher_details("non-existent");
-    assert!(result.is_err());
-    let err_msg = result.unwrap_err().to_string();
+    let Err(err) = wallet.get_voucher_details("non-existent") else {
+        panic!("get_voucher_details must fail for unknown local_instance_id");
+    };
+    assert!(matches!(
+        err,
+        human_money_core::VoucherCoreError::VoucherNotFound(ref id) if id == "non-existent"
+    ));
     assert!(
-        err_msg.contains("fully spent, deleted, or transferred"),
-        "Error message should be descriptive"
+        err.to_string().contains("fully spent, deleted, or transferred"),
+        "Error message should be descriptive, got: {err}"
     );
 }

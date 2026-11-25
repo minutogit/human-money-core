@@ -955,8 +955,16 @@ fn test_wallet_lock_guard_concurrent_same_process_rejected() {
     // Concurrent attempt within same process MUST be rejected by process lock table
     let guard2_res = WalletLockGuard::new(&storage);
     assert!(
-        guard2_res.is_err(),
-        "Concurrent guard acquisition in same process must be rejected"
+        matches!(
+            guard2_res,
+            Err(human_money_core::StorageError::LockFailed(ref msg))
+                if msg.contains("Wallet is already in use by another operation in this process")
+        ),
+        "Concurrent guard acquisition in same process must yield LockFailed, got: {}",
+        match &guard2_res {
+            Ok(_) => "Ok(guard)".to_string(),
+            Err(e) => e.to_string(),
+        }
     );
 
     // Drop first guard

@@ -30,19 +30,13 @@ mod internal_logic {
         dummy_voucher.transactions.push(tx);
 
         // rederive_secret_seed is pub(super)
-        let result = wallet.rederive_secret_seed(&dummy_voucher, identity);
-
-        // Must fail since neither init nor split.
-        assert!(
-            result.is_err(),
-            "rederive_secret_seed should fail for a non-init, non-split transfer if logic is &&"
-        );
-        assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .contains("No valid ownership strategy found")
-        );
+        let Err(crate::Error::Wallet(crate::error::WalletError::SeedDerivationFailed { reason })) =
+            wallet.rederive_secret_seed(&dummy_voucher, identity)
+        else {
+            panic!("rederive_secret_seed should fail for a non-init, non-split transfer");
+        };
+        assert!(reason.contains("No valid ownership strategy found"));
+        assert!(reason.contains("neither Change nor Receiver hash matches"));
     }
 
     /// **Test: resolve_conflict_offline (Earliest Wins - pub(super))**
