@@ -1,4 +1,6 @@
+use human_money_core::Error;
 use human_money_core::app_service::AppService;
+use human_money_core::error::AppError;
 use human_money_core::test_utils::ACTORS;
 use tempfile::tempdir;
 
@@ -37,16 +39,16 @@ fn test_wallet_cloning_protection_and_handover() {
     let mut service_b = AppService::new(dir.path()).unwrap();
     let login_result = service_b.login(&folder_name, password, false, instance_b.clone());
 
+    let Err(Error::App(AppError::DeviceMismatch { message })) = login_result else {
+        panic!("Login on device B must fail with DeviceMismatch, got {login_result:?}");
+    };
     assert!(
-        login_result.is_err(),
-        "Login on device B should fail due to device mismatch"
+        message.contains("Device Mismatch"),
+        "Error message should mention device mismatch: {message}"
     );
     assert!(
-        login_result
-            .unwrap_err()
-            .to_string()
-            .contains("Device Mismatch"),
-        "Error message should mention device mismatch"
+        message.contains("device-a") && message.contains("device-b"),
+        "Error message should name bound and attempted devices: {message}"
     );
 
     // 3. Force handover to device B
@@ -65,16 +67,16 @@ fn test_wallet_cloning_protection_and_handover() {
     let mut service_a_again = AppService::new(dir.path()).unwrap();
     let login_a_result = service_a_again.login(&folder_name, password, false, instance_a.clone());
 
+    let Err(Error::App(AppError::DeviceMismatch { message: msg_a })) = login_a_result else {
+        panic!("Login on device A must fail with DeviceMismatch after handover, got {login_a_result:?}");
+    };
     assert!(
-        login_a_result.is_err(),
-        "Login on device A should now fail because it's bound to B"
+        msg_a.contains("Device Mismatch"),
+        "Error message should mention device mismatch: {msg_a}"
     );
     assert!(
-        login_a_result
-            .unwrap_err()
-            .to_string()
-            .contains("Device Mismatch"),
-        "Error message should mention device mismatch"
+        msg_a.contains("device-b") && msg_a.contains("device-a"),
+        "Error message should name handed-over and stale devices: {msg_a}"
     );
 }
 
@@ -133,15 +135,15 @@ fn test_legacy_wallet_migration() {
     // 2. Zero-Compat Fail-Closed: Wallets without instance_id must NOT be silently migrated;
     // they are strictly rejected with DeviceMismatch.
     let login_result = service_new.login(&folder_name, password, false, instance_new);
+    let Err(Error::App(AppError::DeviceMismatch { message })) = login_result else {
+        panic!("Login on wallet with empty instance_id must fail with DeviceMismatch, got {login_result:?}");
+    };
     assert!(
-        login_result.is_err(),
-        "Login on wallet with empty instance_id must fail closed"
+        message.contains("Device Mismatch"),
+        "Error message should mention device mismatch: {message}"
     );
     assert!(
-        login_result
-            .unwrap_err()
-            .to_string()
-            .contains("Device Mismatch"),
-        "Error message should mention device mismatch"
+        message.contains("''") && message.contains("device-new"),
+        "Error message should identify empty bound instance_id and attempted device: {message}"
     );
 }

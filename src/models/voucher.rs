@@ -1690,7 +1690,19 @@ mod tests {
         assert!(val_def.validate_precision(&dec!(50.00)).is_ok());
         assert!(val_def.validate_precision(&dec!(50.5)).is_ok());
         assert!(val_def.validate_precision(&dec!(50)).is_ok());
-        assert!(val_def.validate_precision(&dec!(50.001)).is_err());
+        let err_precision = val_def
+            .validate_precision(&dec!(50.001))
+            .expect_err("3 decimal places must fail against 2-decimal ValueDefinition");
+        assert!(
+            matches!(
+                err_precision,
+                VoucherCoreError::AmountPrecisionExceeded {
+                    allowed: 2,
+                    found: 3
+                }
+            ),
+            "Expected AmountPrecisionExceeded(2, 3), got {err_precision:?}"
+        );
 
         // Malformed definition amount fails closed (H-02-01)
         let malformed_val_def = ValueDefinition {
@@ -1699,7 +1711,13 @@ mod tests {
             abbreviation: None,
             description: None,
         };
-        assert!(malformed_val_def.validate_precision(&dec!(50.00)).is_err());
+        let err_malformed = malformed_val_def
+            .validate_precision(&dec!(50.00))
+            .expect_err("malformed ValueDefinition amount must fail closed");
+        assert!(
+            matches!(err_malformed, VoucherCoreError::AmountConversion(ref msg) if !msg.is_empty()),
+            "Expected AmountConversion error, got {err_malformed:?}"
+        );
 
         // Formatting checks
         assert_eq!(val_def.format_amount(&dec!(50)), "50.00");

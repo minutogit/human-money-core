@@ -1,5 +1,6 @@
 #[cfg(test)]
 mod tests {
+    use human_money_core::error::{Error, ValidationError, WalletError};
     use human_money_core::models::voucher::{RecipientPayload, Transaction};
     use human_money_core::services::crypto::{encrypt_recipient_payload, get_hash};
     use human_money_core::services::utils::to_canonical_json;
@@ -80,7 +81,7 @@ mod tests {
 
     #[test]
     fn test_receive_private_bundle_with_spoofed_identity() {
-        human_money_core::set_signature_bypass(true);
+        human_money_core::set_signature_bypass(false);
 
         let alice = &ACTORS.alice;
         let bob = &ACTORS.bob;
@@ -102,47 +103,67 @@ mod tests {
             .get(&alice_local_id)
             .unwrap()
             .voucher
-            .clone();
+            .to_owned();
+
+        let holder_key = derive_holder_key(&voucher, &alice.identity.signing_key);
+        let (mut voucher_spoofed, _) = Transaction::create(
+            &voucher,
+            &MINUTO_STANDARD.0,
+            &alice.identity.user_id,
+            &alice.identity.signing_key,
+            &holder_key,
+            &bob.identity.user_id,
+            "100",
+            Some(true),
+        )
+        .unwrap();
 
         let mut payload = RecipientPayload::default();
         payload.sender_permanent_did = mallory_id.to_string(); // SPOOFED!
-        payload.target_prefix = bob.identity.user_id.clone();
+        payload.target_prefix = bob.identity.user_id.to_owned();
         payload.timestamp = 0;
         payload.next_key_seed = bs58::encode([0u8; 32]).into_string();
-
-        let guard = encrypt_recipient_payload(
+        let spoofed_guard = encrypt_recipient_payload(
             &serde_json::to_vec(&payload).unwrap(),
             &bob.identity.public_key,
             &bob.identity.user_id,
         )
         .unwrap();
 
-        let holder_key = derive_holder_key(&voucher, &alice.identity.signing_key);
-        let public_key_b58 = bs58::encode(holder_key.verifying_key().to_bytes()).into_string();
-
-        let mut tx = Transaction {
-            t_id: "".to_string(),
-            t_type: "transfer".to_string(),
-            t_time: human_money_core::services::utils::get_current_timestamp(),
-            prev_hash: get_hash(to_canonical_json(voucher.transactions.last().unwrap()).unwrap()),
-            receiver_ephemeral_pub_hash: None,
-            sender_id: None, // Private
-            sender_identity_signature: None,
-            recipient_id: human_money_core::models::voucher::ANONYMOUS_ID.to_string(),
-            amount: "100".to_string(),
-            sender_remaining_amount: None,
-            sender_ephemeral_pub: Some(public_key_b58), // Reveal the key to pass fund check!
-            change_ephemeral_pub_hash: None,
-            privacy_guard: Some(guard),
-            trap_data: None,
-            layer2_signature: None,
-            deletable_at: None,
-        };
-
-        tx.t_id = get_hash(to_canonical_json(&tx).unwrap());
-
-        let mut voucher_spoofed = voucher.clone();
-        voucher_spoofed.transactions.push(tx);
+        let mut tx = voucher_spoofed.transactions[1].to_owned();
+        tx.privacy_guard = Some(spoofed_guard);
+        let ds_tag_str = tx.trap_data.as_ref().unwrap().ds_tag.to_owned();
+        let eph_pub_32 = holder_key.verifying_key().to_bytes();
+        let guard_hash = human_money_core::services::l2_gateway::privacy_guard_commitment(
+            tx.privacy_guard.as_deref(),
+        );
+        let mut tx_for_id = tx.to_owned();
+        tx_for_id.trap_data = None;
+        tx_for_id.privacy_guard = None;
+        tx_for_id.t_id.clear();
+        tx_for_id.layer2_signature = None;
+        tx_for_id.sender_identity_signature = None;
+        let new_tx_id = get_hash(to_canonical_json(&tx_for_id).unwrap());
+        let input_seed = holder_key.input_seed().unwrap();
+        let (new_trap, _) = human_money_core::services::trap_manager::generate_sst_trap(
+            &alice.identity.signing_key,
+            &ds_tag_str,
+            &eph_pub_32,
+            &new_tx_id,
+            &guard_hash,
+            &input_seed,
+        )
+        .unwrap();
+        tx.trap_data = Some(new_trap);
+        let l2_v_id =
+            human_money_core::services::l2_gateway::extract_layer2_voucher_id(&voucher_spoofed)
+                .unwrap();
+        voucher_spoofed.transactions[1] = human_money_core::test_utils::resign_transaction_ext(
+            tx,
+            &alice.identity.signing_key,
+            &l2_v_id,
+            Some(&holder_key),
+        );
 
         let (bundle_bytes, _) =
             human_money_core::services::bundle_processor::create_and_encrypt_bundle(
@@ -159,8 +180,8 @@ mod tests {
         let mut bob_wallet = setup_in_memory_wallet(&bob.identity);
         let mut standards = HashMap::new();
         standards.insert(
-            MINUTO_STANDARD.0.immutable.identity.uuid.clone(),
-            MINUTO_STANDARD.0.clone(),
+            MINUTO_STANDARD.0.immutable.identity.uuid.to_owned(),
+            MINUTO_STANDARD.0.to_owned(),
         );
 
         let receive_result = bob_wallet.process_encrypted_transaction_bundle(
@@ -170,16 +191,17 @@ mod tests {
             &standards,
         );
 
-        human_money_core::set_signature_bypass(false);
-
-        assert!(receive_result.is_err());
-        let err_msg = receive_result.unwrap_err().to_string();
-        assert!(
-            err_msg.contains("Privacy Guard Integrity")
-                || err_msg.contains("MismatchedPrivacySenderId"),
-            "Error was: {}",
-            err_msg
-        );
+        let Err(Error::Validation(ValidationError::MismatchedPrivacySenderId {
+            declared,
+            actual,
+        })) = receive_result
+        else {
+            panic!(
+                "Spoofed privacy guard sender must fail with MismatchedPrivacySenderId, got {receive_result:?}"
+            );
+        };
+        assert_eq!(declared, mallory_id);
+        assert_eq!(actual, alice.identity.user_id);
     }
 
     #[test]
@@ -482,13 +504,11 @@ mod tests {
             request,
             None,
         );
-        assert!(result.is_err());
-        assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .contains("Cannot use privacy mode on a public standard")
-        );
+        let Err(Error::Wallet(WalletError::InvariantViolation { message })) = result else {
+            panic!("Privacy mode on a public standard must fail with WalletError::InvariantViolation, got {result:?}");
+        };
+        assert!(message.contains("Cannot use privacy mode on a public standard"), "Unexpected error message: {message}");
+        assert_eq!(alice_wallet.list_vouchers(Some(&alice.identity), None, None, None).len(), 1, "Rejected transfer must leave Alice's voucher untouched");
     }
 
     #[test]

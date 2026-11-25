@@ -491,8 +491,17 @@ mod tests {
     #[test]
     fn test_cel_validation() {
         assert!(safe_validate_cel("1 + 1 == 2").is_ok());
-        assert!(safe_validate_cel("invalid (( expression").is_err());
-        assert!(safe_validate_cel("").is_err());
+        let err_syntax =
+            safe_validate_cel("invalid (( expression").expect_err("malformed CEL must fail");
+        assert!(
+            err_syntax.contains("CEL syntax error:"),
+            "unexpected syntax error message: {err_syntax}"
+        );
+        let err_empty = safe_validate_cel("").expect_err("empty CEL must fail");
+        assert!(
+            err_empty.contains("CEL expression cannot be empty"),
+            "unexpected empty CEL error message: {err_empty}"
+        );
     }
 
     #[test]
@@ -557,8 +566,10 @@ de = "Fussnote"
 "#;
         let diag_json = parse_and_diagnose_standard(toml_sample).unwrap();
         let diag: StandardDiagnosticResult = serde_json::from_str(&diag_json).unwrap();
+        let parsed: VoucherStandardDefinition = toml::from_str(toml_sample).unwrap();
+        let expected_hash = get_hash(to_canonical_json(&parsed.immutable).unwrap().as_bytes());
         assert!(diag.valid);
-        assert!(diag.logic_hash.is_some());
+        assert_eq!(diag.logic_hash.as_deref(), Some(expected_hash.as_str()));
         assert_eq!(diag.cel_diagnostics.len(), 1);
         assert!(diag.cel_diagnostics[0].valid);
         assert_eq!(diag.summary.unwrap().name, "Minuto Regional");
