@@ -419,15 +419,66 @@ mod tests {
         let impact = evaluate_signature_impact(&voucher, &standard, "guarantor", &profile).unwrap();
 
         assert!(impact.is_allowed_role);
+        assert!(impact.fatal_conflicts.is_empty());
+        assert!(impact.gentle_hints.is_empty());
+        assert_eq!(impact.resolved_rules.len(), 2);
         assert!(
-            !impact
-                .fatal_conflicts
+            impact
+                .resolved_rules
                 .contains(&"A female profile is required.".to_string())
         );
         assert!(
             impact
                 .resolved_rules
-                .contains(&"A female profile is required.".to_string())
+                .contains(&"Coordinates must be Berlin.".to_string())
+        );
+    }
+
+    #[test]
+    fn test_evaluate_signature_impact_disallowed_role_and_exact_hints() {
+        let standard = create_test_standard();
+        let voucher = create_test_voucher();
+        let profile = PublicProfile {
+            gender: Some("Other".to_string()),
+            coordinates: Some("Munich".to_string()),
+            ..Default::default()
+        };
+
+        let impact =
+            evaluate_signature_impact(&voucher, &standard, "auditor", &profile).unwrap();
+
+        assert!(!impact.is_allowed_role);
+        assert!(impact.fatal_conflicts.is_empty());
+        assert!(impact.resolved_rules.is_empty());
+        assert_eq!(impact.gentle_hints.len(), 2);
+        assert!(
+            impact
+                .gentle_hints
+                .contains(&"Note: An open rule checks for your gender".to_string())
+        );
+        assert!(
+            impact
+                .gentle_hints
+                .contains(&"Note: An open rule checks for your coordinates".to_string())
+        );
+
+        // Partial profile: resolves `gender` rule, leaving only `coordinates` open so hints stay scoped
+        let partial_profile = PublicProfile {
+            gender: Some("Female".to_string()),
+            coordinates: Some("Munich".to_string()),
+            ..Default::default()
+        };
+        let partial_impact =
+            evaluate_signature_impact(&voucher, &standard, "guarantor", &partial_profile).unwrap();
+        assert!(partial_impact.is_allowed_role);
+        assert!(partial_impact.fatal_conflicts.is_empty());
+        assert_eq!(
+            partial_impact.resolved_rules,
+            vec!["A female profile is required.".to_string()]
+        );
+        assert_eq!(
+            partial_impact.gentle_hints,
+            vec!["Note: An open rule checks for your coordinates".to_string()]
         );
     }
 }

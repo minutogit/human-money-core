@@ -314,8 +314,12 @@ mod tests {
 
     #[test]
     fn test_get_short_hash_from_user_id() {
+        use sha3::Digest;
+
         let short_hash = get_short_hash_from_user_id("test_user");
-        assert_eq!(short_hash.len(), 4);
+        let digest = sha3::Sha3_256::digest(b"test_user");
+        assert_eq!(short_hash, <[u8; 4]>::try_from(&digest[28..32]).unwrap());
+        assert_ne!(short_hash, get_short_hash_from_user_id("other_user"));
     }
 
     #[test]

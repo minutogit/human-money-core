@@ -243,8 +243,32 @@ mod tests {
             .update(&identity, &get_hash("state_2"), "device_a")
             .unwrap();
         let report_outdated = record
-            .verify(&seal_2, item_hashes, &identity.user_id)
+            .verify(&seal_2, item_hashes.clone(), &identity.user_id)
             .unwrap();
         assert_eq!(report_outdated, IntegrityReport::IntegrityOutdated);
+
+        // 6. Wrong signer identity and tampered payload must both yield InvalidSignature
+        let (wrong_pub, _) =
+            crate::services::crypto::generate_ed25519_keypair_for_tests(Some("wrong-signer"));
+        let wrong_user_id = crate::services::crypto::create_user_id(&wrong_pub, None).unwrap();
+        let report_wrong_signer = record
+            .verify(&seal, item_hashes.clone(), &wrong_user_id)
+            .unwrap();
+        assert_eq!(report_wrong_signer, IntegrityReport::InvalidSignature);
+
+        let mut tampered_payload = record.clone();
+        tampered_payload.payload.timestamp = "1970-01-01T00:00:00.000000Z".to_string();
+        let report_tampered = tampered_payload
+            .verify(&seal, item_hashes.clone(), &identity.user_id)
+            .unwrap();
+        assert_eq!(report_tampered, IntegrityReport::InvalidSignature);
+
+        // 7. Malformed Base58 signature must surface Bs58Decode without silent fallback
+        let mut malformed_sig = record.clone();
+        malformed_sig.signature = "0OIl".to_string();
+        assert!(matches!(
+            malformed_sig.verify(&seal, item_hashes, &identity.user_id),
+            Err(VoucherCoreError::Bs58Decode(_))
+        ));
     }
 }

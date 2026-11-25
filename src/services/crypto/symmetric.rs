@@ -286,5 +286,48 @@ mod tests {
         let decrypted = decrypt_data_with_aad(&key, &nonce, &ciphertext, &tag, aad).unwrap();
 
         assert_eq!(decrypted, plaintext);
+
+        let mut wrong_key = key;
+        wrong_key[0] ^= 0x01;
+        assert!(matches!(
+            decrypt_data_with_aad(&wrong_key, &nonce, &ciphertext, &tag, aad),
+            Err(SymmetricEncryptionError::DecryptionFailed)
+        ));
+
+        assert!(matches!(
+            decrypt_data_with_aad(&key, &nonce, &ciphertext, &tag, b"Wrong AAD"),
+            Err(SymmetricEncryptionError::DecryptionFailed)
+        ));
+
+        let mut tampered_ciphertext = ciphertext.clone();
+        tampered_ciphertext[0] ^= 0x01;
+        assert!(matches!(
+            decrypt_data_with_aad(&key, &nonce, &tampered_ciphertext, &tag, aad),
+            Err(SymmetricEncryptionError::DecryptionFailed)
+        ));
+
+        let mut tampered_tag = tag.clone();
+        tampered_tag[0] ^= 0x01;
+        assert!(matches!(
+            decrypt_data_with_aad(&key, &nonce, &ciphertext, &tampered_tag, aad),
+            Err(SymmetricEncryptionError::DecryptionFailed)
+        ));
+
+        let mut tampered_nonce = nonce.clone();
+        tampered_nonce[0] ^= 0x01;
+        assert!(matches!(
+            decrypt_data_with_aad(&key, &tampered_nonce, &ciphertext, &tag, aad),
+            Err(SymmetricEncryptionError::DecryptionFailed)
+        ));
+
+        assert!(matches!(
+            decrypt_data_with_aad(&key, &[0u8; 11], &ciphertext, &tag, aad),
+            Err(SymmetricEncryptionError::InvalidLength(msg)) if msg.contains("Nonce")
+        ));
+
+        assert!(matches!(
+            decrypt_data_with_aad(&key, &nonce, &ciphertext, &[0u8; 15], aad),
+            Err(SymmetricEncryptionError::InvalidLength(msg)) if msg.contains("Tag")
+        ));
     }
 }

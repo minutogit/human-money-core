@@ -434,8 +434,19 @@ mod tests {
         let mid = valid_id.len() / 2;
         let wrapped = format!("{}\n{}", &valid_id[..mid], &valid_id[mid..]);
         assert!(validate_user_id(&wrapped));
-        // get_pubkey should also work with whitespace
-        assert!(get_pubkey_from_user_id(&format!("{} \t\n", valid_id)).is_ok());
+        // get_pubkey should also work with whitespace and return the exact key
+        let decoded = get_pubkey_from_user_id(&format!("{} \t\n", valid_id))
+            .expect("whitespace-padded user_id must decode");
+        assert_eq!(decoded, pub_key);
+
+        // Enforce exact MAX_USER_ID_INPUT_BYTES (512) boundary
+        let pad_len = MAX_USER_ID_INPUT_BYTES - valid_id.len();
+        let at_limit = format!("{}{}", " ".repeat(pad_len), valid_id);
+        let over_limit = format!(" {}", at_limit);
+        assert_eq!(at_limit.len(), MAX_USER_ID_INPUT_BYTES);
+        assert_eq!(over_limit.len(), MAX_USER_ID_INPUT_BYTES + 1);
+        assert!(validate_user_id(&at_limit));
+        assert!(!validate_user_id(&over_limit));
     }
 
     #[test]
@@ -444,7 +455,9 @@ mod tests {
         let valid_id = create_user_id(&pub_key, Some("test-prefix")).unwrap();
 
         assert!(validate_user_id(&format!("  {} ", valid_id)));
-        assert!(get_pubkey_from_user_id(&format!("{}\t", valid_id)).is_ok());
+        let decoded = get_pubkey_from_user_id(&format!("{}\t", valid_id))
+            .expect("prefixed whitespace user_id must decode");
+        assert_eq!(decoded, pub_key);
     }
 
     #[test]
@@ -519,7 +532,8 @@ mod tests {
         let non_canonical = format!("did:key:z1{}", &root_a["did:key:z".len()..]);
         assert!(matches!(
             ValidatedUserId::parse(&non_canonical),
-            Err(GetPubkeyError::InvalidMulticodec | GetPubkeyError::NonCanonicalEncoding)
+            Err(GetPubkeyError::InvalidMulticodec)
         ));
+        assert!(!validate_user_id(&non_canonical));
     }
 }

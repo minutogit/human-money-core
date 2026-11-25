@@ -472,7 +472,58 @@ mod tests {
         assert!(!yellow_yes.can_release_goods_automatically);
 
         let offline_yes = CheckoutReleaseVerdict::new(L2ProcessingOutcome::OfflineOnly, true);
+        assert!(!offline_yes.can_release_goods_automatically);
+        assert!(offline_yes.requires_merchant_approval);
         assert!(offline_yes.is_goods_release_authorized);
+        assert_eq!(
+            offline_yes.merchant_warning.as_deref(),
+            Some("Offline-only voucher (N = 0). Goods release requires explicit personal trust approval.")
+        );
+
+        let confirmed = CheckoutReleaseVerdict::new(
+            L2ProcessingOutcome::Confirmed {
+                quorum_certificates: vec![],
+            },
+            true,
+        );
+        assert!(!confirmed.can_release_goods_automatically);
+        assert!(confirmed.requires_merchant_approval);
+        assert!(!confirmed.is_goods_release_authorized);
+        assert!(
+            confirmed
+                .merchant_warning
+                .as_deref()
+                .is_some_and(|w| w.contains("durable purchase binding"))
+        );
+
+        let bound_confirmed = confirmed.with_durable_purchase_binding(
+            crate::models::layer2_api::DurablePurchaseBinding::backend_verified(),
+        );
+        assert!(bound_confirmed.can_release_goods_automatically);
+        assert!(!bound_confirmed.requires_merchant_approval);
+        assert!(bound_confirmed.is_goods_release_authorized);
+        assert_eq!(bound_confirmed.merchant_warning, None);
+
+        let bound_offline = CheckoutReleaseVerdict::new(L2ProcessingOutcome::OfflineOnly, false)
+            .with_durable_purchase_binding(
+                crate::models::layer2_api::DurablePurchaseBinding::backend_verified(),
+            );
+        assert!(!bound_offline.can_release_goods_automatically);
+        assert!(bound_offline.requires_merchant_approval);
+        assert!(!bound_offline.is_goods_release_authorized);
+
+        let bound_quarantined = CheckoutReleaseVerdict::new(
+            L2ProcessingOutcome::Quarantined {
+                reason: "double-spend".to_string(),
+            },
+            true,
+        )
+        .with_durable_purchase_binding(
+            crate::models::layer2_api::DurablePurchaseBinding::backend_verified(),
+        );
+        assert!(!bound_quarantined.can_release_goods_automatically);
+        assert!(!bound_quarantined.requires_merchant_approval);
+        assert!(!bound_quarantined.is_goods_release_authorized);
     }
 
     #[test]

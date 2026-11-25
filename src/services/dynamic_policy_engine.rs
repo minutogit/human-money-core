@@ -1593,5 +1593,26 @@ mod tests {
             ),
             Ok(false) // Fails correctly because 3 > 2
         );
+
+        assert!(matches!(
+            DynamicPolicyEngine::evaluate_rule(
+                "Voucher.nominal_value. == 'Minuto'",
+                &voucher_json
+            ),
+            Err(PolicyEngineError::CompilationError(_))
+        ));
+
+        assert!(matches!(
+            DynamicPolicyEngine::evaluate_rule("Voucher.nominal_value.amount", &voucher_json),
+            Err(PolicyEngineError::TypeMismatch(_))
+        ));
+
+        assert!(matches!(
+            DynamicPolicyEngine::evaluate_rule(
+                "Voucher.nonexistent_field == 'Minuto'",
+                &voucher_json
+            ),
+            Err(PolicyEngineError::EvaluationError(_))
+        ));
     }
 }
