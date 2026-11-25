@@ -851,6 +851,10 @@ mod tests {
             ARM_BARRIERS.store(true, std::sync::atomic::Ordering::SeqCst);
         }
         let mut service = open(base, &folder);
+        assert!(
+            service.is_wallet_unlocked(),
+            "opened wallet must be unlocked in subprocess"
+        );
         if mode == "recover" {
             return;
         }
@@ -878,6 +882,10 @@ mod tests {
             .create_new_voucher(&standard, data, Some(PASSWORD))
             .expect("create");
         service.logout();
+        assert!(
+            !service.is_wallet_unlocked(),
+            "wallet must be locked after logout in subprocess"
+        );
     }
 
     #[test]
@@ -948,18 +956,21 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let folder = fixture(dir.path());
         let storage = FileStorage::new(dir.path().join(folder));
-        let _guard = crate::storage::WalletLockGuard::new(&storage).expect("guard");
+        let guard = crate::storage::WalletLockGuard::new(&storage).expect("guard");
         let before_generation = storage.read_generation().expect("generation");
         let path = storage.user_storage_path.join("generic_large.enc");
         fs::File::create(&path)
             .expect("file")
             .set_len(MAX_FILE_BYTES as u64 + 1)
             .expect("length");
-        assert!(
-            storage
-                .begin_wallet_transaction(&AuthMethod::Password(PASSWORD))
-                .is_err()
-        );
+        match storage.begin_wallet_transaction(&AuthMethod::Password(PASSWORD)) {
+            Err(StorageError::StateConflict(msg)) => assert!(
+                msg.contains("exceeds transaction size limit"),
+                "expected oversized snapshot StateConflict, got: {msg}"
+            ),
+            Err(other) => panic!("expected oversized snapshot StateConflict, got: {other:?}"),
+            Ok(_) => panic!("oversized snapshot must be rejected before starting tx"),
+        }
         assert!(!storage.user_storage_path.join(JOURNAL).exists());
         assert_eq!(
             storage.read_generation().expect("generation"),
@@ -969,6 +980,7 @@ mod tests {
             fs::metadata(path).expect("metadata").len(),
             MAX_FILE_BYTES as u64 + 1
         );
+        drop(guard);
     }
 
     #[cfg(target_os = "linux")]
@@ -978,7 +990,13 @@ mod tests {
         let storage = FileStorage::new(dir.path());
         // procfs permits opening its directory but rejects fsync with EINVAL.
         // This exercises the real syscall error, not a mocked return value.
-        assert!(storage.sync_directory(Path::new("/proc")).is_err());
+        let sync_err = storage
+            .sync_directory(Path::new("/proc"))
+            .expect_err("procfs directory fsync must fail");
+        assert!(
+            matches!(sync_err, StorageError::Io(ref msg) if msg.to_lowercase().contains("invalid") || msg.contains("22")),
+            "expected Io(EINVAL) from procfs fsync, got: {sync_err:?}"
+        );
     }
 
     #[test]
@@ -990,17 +1008,21 @@ mod tests {
         let journal = fs::read(storage.user_storage_path.join(JOURNAL)).expect("journal");
         let before = snapshot(&storage);
         let guard = crate::storage::WalletLockGuard::new(&storage).expect("guard");
+        let wrong_auth_err = storage
+            .recover_wallet_transaction(&AuthMethod::Password("wrong"))
+            .expect_err("wrong password must fail recovery authentication");
         assert!(
-            storage
-                .recover_wallet_transaction(&AuthMethod::Password("wrong"))
-                .is_err()
+            matches!(wrong_auth_err, StorageError::AuthenticationFailed),
+            "expected AuthenticationFailed for wrong password, got: {wrong_auth_err:?}"
         );
         assert_eq!(snapshot(&storage), before);
         fs::write(storage.user_storage_path.join(JOURNAL), b"{broken}").expect("corrupt");
+        let corrupt_err = storage
+            .recover_wallet_transaction(&AuthMethod::Password(PASSWORD))
+            .expect_err("corrupt journal must fail decoding");
         assert!(
-            storage
-                .recover_wallet_transaction(&AuthMethod::Password(PASSWORD))
-                .is_err()
+            matches!(corrupt_err, StorageError::InvalidFormat(ref msg) if !msg.is_empty()),
+            "expected InvalidFormat for corrupt journal, got: {corrupt_err:?}"
         );
         assert_eq!(snapshot(&storage), before);
         fs::write(storage.user_storage_path.join(JOURNAL), &journal).expect("restore journal");
@@ -1015,13 +1037,17 @@ mod tests {
         fs::write(foreign.path().join(JOURNAL), journal).expect("foreign journal");
         let foreign_storage = FileStorage::new(foreign.path());
         let foreign_before = snapshot(&foreign_storage);
-        let _guard = crate::storage::WalletLockGuard::new(&foreign_storage).expect("foreign guard");
+        let foreign_guard =
+            crate::storage::WalletLockGuard::new(&foreign_storage).expect("foreign guard");
+        let foreign_err = foreign_storage
+            .recover_wallet_transaction(&AuthMethod::Password(PASSWORD))
+            .expect_err("foreign wallet path must reject journal");
         assert!(
-            foreign_storage
-                .recover_wallet_transaction(&AuthMethod::Password(PASSWORD))
-                .is_err()
+            matches!(foreign_err, StorageError::StateConflict(ref msg) if msg.contains("foreign or invalid undo journal")),
+            "expected foreign journal StateConflict, got: {foreign_err:?}"
         );
         assert_eq!(snapshot(&foreign_storage), foreign_before);
+        drop(foreign_guard);
     }
 
     #[test]
@@ -1138,7 +1164,7 @@ mod tests {
         // 2. Simulate a newer fork-lock write under the lock, advancing generation and commit marker
         let auth = AuthMethod::Password(PASSWORD);
         {
-            let _guard = crate::storage::WalletLockGuard::new(&storage).expect("guard");
+            let guard = crate::storage::WalletLockGuard::new(&storage).expect("guard");
             let mut record = storage.load_seal(&auth).expect("load seal").unwrap();
             record.lock_reason = Some(crate::models::seal::SealLockReason::ForkDetected);
             storage.save_seal(&auth, &record).expect("save seal");
@@ -1149,6 +1175,7 @@ mod tests {
             storage
                 .record_commit_marker(&auth, new_gen)
                 .expect("record commit marker");
+            drop(guard);
         }
 
         // 3. Inject the authentic stale undo journal from before the fork-lock
@@ -1157,12 +1184,12 @@ mod tests {
         // 4. Attempt recovery using the storage directly under the lock
         let guard = crate::storage::WalletLockGuard::new(&storage).expect("guard");
         let auth = AuthMethod::Password(PASSWORD);
-        let recovery_res = storage.recover_wallet_transaction(&auth);
-
-        // Must be rejected!
+        let recovery_err = storage
+            .recover_wallet_transaction(&auth)
+            .expect_err("Recovery must reject stale journal over fork lock");
         assert!(
-            recovery_res.is_err(),
-            "Recovery must reject stale journal over fork lock"
+            matches!(recovery_err, StorageError::StateConflict(ref msg) if msg.contains("refusing to restore unlocked seal over active fork lock")),
+            "expected stale-journal fork-lock rejection, got: {recovery_err:?}"
         );
         drop(guard);
 
@@ -1172,11 +1199,12 @@ mod tests {
 
         // 6. Login with stale journal present fails during recovery check
         let mut service_with_stale = AppService::new(dir.path()).expect("service");
-        let login_with_stale =
-            service_with_stale.login(&folder, PASSWORD, false, "test-id".to_owned());
+        let login_stale_err = service_with_stale
+            .login(&folder, PASSWORD, false, "test-id".to_owned())
+            .expect_err("Login must fail with stale journal");
         assert!(
-            login_with_stale.is_err(),
-            "Login must fail with stale journal"
+            matches!(login_stale_err, crate::Error::Storage(StorageError::StateConflict(ref msg)) if msg.contains("refusing to restore unlocked seal over active fork lock")),
+            "expected fork-lock Storage::StateConflict on login, got: {login_stale_err:?}"
         );
 
         // Clean up the rejected stale journal to test normal login with the locked seal
@@ -1221,10 +1249,11 @@ mod tests {
         fs::write(&unknown_tmp, b"other tmp").expect("write unknown tmp");
 
         // Acquire lock and run recovery
-        let _guard = crate::storage::WalletLockGuard::new(&storage).expect("guard");
+        let guard = crate::storage::WalletLockGuard::new(&storage).expect("guard");
         let auth = AuthMethod::Password(PASSWORD);
         let recovered = storage.recover_wallet_transaction(&auth).expect("recover");
         assert!(!recovered, "no completed journal to recover");
+        drop(guard);
 
         // Recognized temp files must be removed
         assert!(!journal_tmp.exists(), "journal tmp must be cleaned");
@@ -1243,7 +1272,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let folder = fixture(dir.path());
         let storage = FileStorage::new(dir.path().join(&folder));
-        let _guard = crate::storage::WalletLockGuard::new(&storage).expect("guard");
+        let guard = crate::storage::WalletLockGuard::new(&storage).expect("guard");
         let auth = AuthMethod::Password(PASSWORD);
         let key = storage.get_master_key_from_auth(&auth).expect("key");
 
@@ -1264,9 +1293,12 @@ mod tests {
             key: key.clone(),
             undo: bad_undo,
         };
+        let validate_err = tx
+            .validate(&storage)
+            .expect_err("Undo::validate must reject temp-file names in undo.files");
         assert!(
-            tx.validate(&storage).is_err(),
-            "Undo::validate must reject temp-file names in undo.files"
+            matches!(validate_err, StorageError::StateConflict(ref msg) if msg.contains("invalid undo entry")),
+            "expected invalid undo entry StateConflict, got: {validate_err:?}"
         );
 
         // 2. Rollback refusing to proceed if current seal is locked and undo.files lacks seal.enc
@@ -1282,11 +1314,15 @@ mod tests {
         storage_mut
             .save_seal(&auth, &seal_rec)
             .expect("save locked seal");
+        let recover_err = tx
+            .recover(&storage_mut)
+            .expect_err("rollback must fail closed when active locked seal is absent from undo.files");
         assert!(
-            tx.recover(&storage_mut).is_err(),
-            "rollback must fail closed when active locked seal is absent from undo.files"
+            matches!(recover_err, StorageError::StateConflict(ref msg) if msg.contains("refusing rollback that would remove an active locked seal")),
+            "expected missing locked seal rollback rejection, got: {recover_err:?}"
         );
-        let _ = tx.remove_journal(&storage_mut);
+        tx.remove_journal(&storage_mut)
+            .expect("cleanup rejected rollback journal");
 
         // 3. Committed fork-lock transaction cleans up journal even though current seal is locked & undo seal was unlocked
         seal_rec.lock_reason = None;
@@ -1320,5 +1356,6 @@ mod tests {
             "committed journal recovery must succeed cleanly"
         );
         assert!(!storage_mut.user_storage_path.join(JOURNAL).exists());
+        drop(guard);
     }
 }

@@ -66,11 +66,12 @@ fn api_app_service_full_lifecycle() {
 
     // --- 3. Logout and login for Alice ---
     service_alice.logout();
+    let locked_wallet_err = service_alice
+        .with_wallet(|w| w.get_user_id().to_string())
+        .expect_err("Service should be locked after logout");
     assert!(
-        service_alice
-            .with_wallet(|w| w.get_user_id().to_string())
-            .is_err(),
-        "Service should be locked after logout"
+        matches!(locked_wallet_err, human_money_core::Error::WalletLocked),
+        "Expected Error::WalletLocked after logout, got: {locked_wallet_err:?}"
     );
     service_alice
         .login(
@@ -191,32 +192,34 @@ fn api_app_service_lifecycle_with_passphrase() {
     service.logout();
 
     // --- 3. Recovery without passphrase (must fail) ---
-    let recovery_result = service.recover_wallet_and_set_new_password(
-        &profile_info.folder_name,
-        &actor_with_passphrase.mnemonic,
-        None, // <- Missing passphrase
-        "any-new-password",
-        MnemonicLanguage::English,
-        "test-id".to_string(),
-    );
-
+    let recovery_err = service
+        .recover_wallet_and_set_new_password(
+            &profile_info.folder_name,
+            &actor_with_passphrase.mnemonic,
+            None, // <- Missing passphrase
+            "any-new-password",
+            MnemonicLanguage::English,
+            "test-id".to_string(),
+        )
+        .expect_err("Recovery with mnemonic only (when passphrase was used for creation) should fail.");
     assert!(
-        recovery_result.is_err(),
-        "Recovery with mnemonic only (when passphrase was used for creation) should fail."
+        matches!(recovery_err, human_money_core::Error::Crypto(_)),
+        "Expected Crypto recovery failure without passphrase, got: {recovery_err:?}"
     );
     assert!(
-        recovery_result
-            .unwrap_err()
+        recovery_err
             .to_string()
             .to_lowercase()
-            .contains("recovery failed")
+            .contains("recovery failed"),
+        "Unexpected recovery error message: {recovery_err}"
     );
 
+    let locked_after_recovery_err = service
+        .with_wallet(|w| w.get_user_id().to_string())
+        .expect_err("Service should remain locked after failed recovery");
     assert!(
-        service
-            .with_wallet(|w| w.get_user_id().to_string())
-            .is_err(),
-        "Service should remain locked after failed recovery"
+        matches!(locked_after_recovery_err, human_money_core::Error::WalletLocked),
+        "Expected WalletLocked after failed recovery, got: {locked_after_recovery_err:?}"
     );
 }
 
@@ -235,23 +238,31 @@ fn api_app_service_mnemonic_helpers() {
         12,
         "Mnemonic should have 12 words"
     );
+    let invalid_count_err = AppService::generate_mnemonic(11, MnemonicLanguage::English)
+        .expect_err("Should fail with invalid word count");
     assert!(
-        AppService::generate_mnemonic(11, MnemonicLanguage::English).is_err(),
-        "Should fail with invalid word count"
+        matches!(invalid_count_err, human_money_core::Error::Crypto(ref msg) if msg.contains("Invalid entropy length")),
+        "Expected Invalid entropy length Crypto error, got: {invalid_count_err:?}"
     );
     assert!(
         AppService::validate_mnemonic(&mnemonic, MnemonicLanguage::English).is_ok(),
         "A freshly generated mnemonic should be valid"
     );
-    let invalid_word_mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon hello";
+    let invalid_word_mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon notabipword";
+    let invalid_word_err =
+        AppService::validate_mnemonic(invalid_word_mnemonic, MnemonicLanguage::English)
+            .expect_err("Should fail with an invalid word");
     assert!(
-        AppService::validate_mnemonic(invalid_word_mnemonic, MnemonicLanguage::English).is_err(),
-        "Should fail with an invalid word"
+        matches!(invalid_word_err, human_money_core::Error::Crypto(ref msg) if msg.to_lowercase().contains("unknown word")),
+        "Expected unknown word Crypto error, got: {invalid_word_err:?}"
     );
     let bad_checksum_mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon";
+    let bad_checksum_err =
+        AppService::validate_mnemonic(bad_checksum_mnemonic, MnemonicLanguage::English)
+            .expect_err("Should fail with a bad checksum");
     assert!(
-        AppService::validate_mnemonic(bad_checksum_mnemonic, MnemonicLanguage::English).is_err(),
-        "Should fail with a bad checksum"
+        matches!(bad_checksum_err, human_money_core::Error::Crypto(ref msg) if msg.to_lowercase().contains("checksum")),
+        "Expected checksum Crypto error, got: {bad_checksum_err:?}"
     );
 }
 
@@ -279,23 +290,26 @@ fn api_app_service_password_recovery() {
 
     // --- 3. Recovery with wrong mnemonic (must fail) ---
     let wrong_mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon"; // Bad checksum
+    let wrong_recovery_err = service
+        .recover_wallet_and_set_new_password(
+            &profile_info.folder_name,
+            wrong_mnemonic,
+            None,
+            new_password,
+            MnemonicLanguage::English,
+            "test-id".to_string(),
+        )
+        .expect_err("Recovery with wrong mnemonic must fail");
     assert!(
-        service
-            .recover_wallet_and_set_new_password(
-                &profile_info.folder_name,
-                wrong_mnemonic,
-                None,
-                new_password,
-                MnemonicLanguage::English,
-                "test-id".to_string(),
-            )
-            .is_err()
+        matches!(wrong_recovery_err, human_money_core::Error::Crypto(ref msg) if msg.contains("Recovery failed")),
+        "Expected Recovery failed Crypto error, got: {wrong_recovery_err:?}"
     );
+    let still_locked_err = service
+        .with_wallet(|w| w.get_user_id().to_string())
+        .expect_err("Service should remain locked after failed recovery");
     assert!(
-        service
-            .with_wallet(|w| w.get_user_id().to_string())
-            .is_err(),
-        "Service should remain locked after failed recovery"
+        matches!(still_locked_err, human_money_core::Error::WalletLocked),
+        "Expected WalletLocked after failed recovery, got: {still_locked_err:?}"
     );
 
     // --- 4. Recovery with correct mnemonic (must succeed) ---
@@ -315,16 +329,17 @@ fn api_app_service_password_recovery() {
     );
 
     service.logout();
+    let old_pw_err = service
+        .login(
+            &profile_info.folder_name,
+            initial_password,
+            false,
+            "test-id".to_string(),
+        )
+        .expect_err("Login with old password should fail after recovery");
     assert!(
-        service
-            .login(
-                &profile_info.folder_name,
-                initial_password,
-                false,
-                "test-id".to_string()
-            )
-            .is_err(),
-        "Login with old password should fail after recovery"
+        matches!(old_pw_err, human_money_core::Error::Crypto(ref msg) if msg.contains("Login failed")),
+        "Expected Login failed Crypto error for old password, got: {old_pw_err:?}"
     );
     assert!(
         service
@@ -359,17 +374,19 @@ fn api_app_service_password_recovery_with_passphrase() {
     service.logout();
 
     // 2. Recovery WITHOUT passphrase (must fail)
-    let recovery_fail = service.recover_wallet_and_set_new_password(
-        &profile_info.folder_name,
-        &actor.mnemonic,
-        None,
-        new_password,
-        MnemonicLanguage::English,
-        "test-id".to_string(),
-    );
+    let recovery_fail_err = service
+        .recover_wallet_and_set_new_password(
+            &profile_info.folder_name,
+            &actor.mnemonic,
+            None,
+            new_password,
+            MnemonicLanguage::English,
+            "test-id".to_string(),
+        )
+        .expect_err("Recovery without the correct passphrase should fail");
     assert!(
-        recovery_fail.is_err(),
-        "Recovery without the correct passphrase should fail"
+        matches!(recovery_fail_err, human_money_core::Error::Crypto(ref msg) if msg.contains("Recovery failed")),
+        "Expected Recovery failed Crypto error without passphrase, got: {recovery_fail_err:?}"
     );
 
     // 3. Recovery WITH correct passphrase (must succeed)
@@ -962,12 +979,15 @@ fn api_wallet_rejects_invalid_bundle() {
     let bob_wallet = setup_in_memory_wallet(&bob.identity);
 
     let toml_str = include_str!("../test_data/standards/standard_content_rules.toml");
-    let mut standard: VoucherStandardDefinition = toml::from_str(toml_str).unwrap();
-    standard.immutable.blueprint.unit = "EUR".to_string();
-    standard.mutable.i18n.descriptions =
-        std::collections::HashMap::from([("en".to_string(), "INV-123456".to_string())]);
+    let base_standard: VoucherStandardDefinition = toml::from_str(toml_str).unwrap();
+    let (standard, standard_hash) =
+        human_money_core::test_utils::create_custom_standard(&base_standard, |s| {
+            s.immutable.blueprint.unit = "EUR".to_string();
+            s.mutable.i18n.descriptions =
+                std::collections::HashMap::from([("en".to_string(), "INV-123456".to_string())]);
+        });
 
-    let voucher_data = NewVoucherData {
+    let valid_voucher_data = NewVoucherData {
         creator_profile: PublicProfile {
             id: Some(alice.identity.user_id.clone()),
             first_name: Some("Alice".to_string()),
@@ -981,51 +1001,44 @@ fn api_wallet_rejects_invalid_bundle() {
         ..Default::default()
     };
 
-    let standard_hash = human_money_core::services::crypto::get_hash(
-        human_money_core::services::utils::to_canonical_json(&standard.immutable).unwrap(),
-    );
-    let mut voucher = human_money_core::models::voucher::Voucher::create_with_key(
-        voucher_data,
+    let valid_voucher = human_money_core::models::voucher::Voucher::create_with_key(
+        valid_voucher_data,
+        &standard,
+        &standard_hash,
+        &alice.identity.signing_key,
+    )
+    .unwrap();
+    human_money_core::services::voucher_validation::validate_voucher_against_standard(
+        &valid_voucher,
+        &standard,
+    )
+    .expect("unmodified voucher baseline must validate");
+
+    let invalid_voucher_data = NewVoucherData {
+        creator_profile: PublicProfile {
+            id: Some(alice.identity.user_id.to_owned()),
+            first_name: Some("123-bad-name".to_string()), // Violates regex
+            ..Default::default()
+        },
+        nominal_value: ValueDefinition {
+            amount: "50.00".to_string(),
+            ..Default::default()
+        },
+        validity_duration: Some("P1Y".to_string()),
+        ..Default::default()
+    };
+    let invalid_voucher = human_money_core::models::voucher::Voucher::create_with_key(
+        invalid_voucher_data,
         &standard,
         &standard_hash,
         &alice.identity.signing_key,
     )
     .unwrap();
 
-    voucher.creator_profile.first_name = Some("123-bad-name".to_string()); // Violates regex
-
-    // UPDATE VOUCHER HASH (prevents premature abort by InvalidVoucherHash check)
-    let voucher_nonce = voucher.voucher_nonce.clone();
-    let mut voucher_to_hash = voucher.clone();
-    voucher_to_hash.voucher_id = "".to_string();
-    voucher_to_hash.transactions.clear();
-    voucher_to_hash.signatures.clear();
-    voucher.voucher_id = human_money_core::services::crypto::get_hash(
-        human_money_core::services::utils::to_canonical_json(&voucher_to_hash).unwrap(),
-    );
-    if !voucher.transactions.is_empty() {
-        let v_id_bytes = bs58::decode(&voucher.voucher_id).into_vec().unwrap();
-        let v_nonce_bytes = bs58::decode(&voucher_nonce).into_vec().unwrap();
-        voucher.transactions[0].prev_hash =
-            human_money_core::services::crypto::get_hash_from_slices(&[
-                &v_id_bytes,
-                &v_nonce_bytes,
-            ]);
-        // Also update tx hash so it is valid
-        let mut tx_to_hash = voucher.transactions[0].clone();
-        tx_to_hash.t_id = "".to_string();
-        tx_to_hash.sender_identity_signature = None;
-        tx_to_hash.layer2_signature = None;
-        voucher.transactions[0].t_id = human_money_core::services::crypto::get_hash(
-            human_money_core::services::utils::to_canonical_json(&tx_to_hash).unwrap(),
-        );
-    }
-
-    human_money_core::set_signature_bypass(true);
     let (bundle_bytes, _header) = alice_wallet
         .create_and_encrypt_transaction_bundle(
             &alice.identity,
-            vec![voucher.clone()],
+            vec![invalid_voucher],
             &bob.identity.user_id,
             None,
             Vec::new(),
@@ -1041,17 +1054,19 @@ fn api_wallet_rejects_invalid_bundle() {
     .unwrap();
     let received_voucher = decrypted_bundle.vouchers.first().unwrap();
 
-    let validation_result =
+    let validation_err =
         human_money_core::services::voucher_validation::validate_voucher_against_standard(
             received_voucher,
             &standard,
-        );
-
-    human_money_core::set_signature_bypass(false);
-
+        )
+        .expect_err("Validation of the manipulated voucher must fail");
     assert!(
-        validation_result.is_err(),
-        "Validation of the manipulated voucher should fail"
+        matches!(
+            validation_err,
+            VoucherCoreError::Validation(human_money_core::ValidationError::BusinessRuleViolated(ref msg))
+                if msg.contains("First name matching failed")
+        ),
+        "Expected BusinessRuleViolated for invalid creator first_name, got: {validation_err:?}"
     );
 
     assert!(
@@ -1425,18 +1440,21 @@ fn test_app_service_transfer_with_oversized_contact_card_fails_creation() {
         freetaler_standard_toml,
     );
 
-    let result =
-        service_alice.create_transfer_bundle(request, &standards_toml, None, Some("password"));
-    assert!(
-        result.is_err(),
-        "Oversized contact card must fail on creation"
-    );
-    assert!(matches!(
-        result.unwrap_err(),
-        human_money_core::Error::Validation(human_money_core::ValidationError::InvalidTransaction(
-            _
-        ))
-    ));
+    match service_alice.create_transfer_bundle(request, &standards_toml, None, Some("password")) {
+        Err(human_money_core::Error::Validation(
+            human_money_core::ValidationError::InvalidTransaction(msg),
+        )) => {
+            assert!(
+                msg.to_lowercase().contains("contact"),
+                "Expected contact card size error message, got: {msg}"
+            );
+            assert!(
+                !msg.is_empty(),
+                "Expected non-empty InvalidTransaction error message"
+            );
+        }
+        other => panic!("Expected InvalidTransaction for oversized contact card, got: {other:?}"),
+    }
 }
 
 #[test]

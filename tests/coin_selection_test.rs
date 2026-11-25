@@ -85,7 +85,6 @@ fn insert_active(
 
 #[test]
 fn test_bumerang_priority_dominates() {
-    human_money_core::set_signature_bypass(true);
     let alice = &ACTORS.alice.identity;
     let bob_id = ACTORS.bob.identity.user_id.clone();
     let charlie_id = ACTORS.charlie.identity.user_id.clone();
@@ -129,7 +128,6 @@ fn test_bumerang_priority_dominates() {
 
 #[test]
 fn test_unsigned_sender_id_does_not_get_boomerang_priority() {
-    human_money_core::set_signature_bypass(true);
     let alice = &ACTORS.alice.identity;
     let bob_id = ACTORS.bob.identity.user_id.clone();
     let charlie_id = ACTORS.charlie.identity.user_id.clone();
@@ -163,7 +161,6 @@ fn test_unsigned_sender_id_does_not_get_boomerang_priority() {
 
 #[test]
 fn test_exact_match_single_avoids_split() {
-    human_money_core::set_signature_bypass(true);
     let alice = &ACTORS.alice.identity;
     let bob_id = ACTORS.bob.identity.user_id.clone();
     let mut wallet = setup_in_memory_wallet(alice);
@@ -200,7 +197,6 @@ fn test_exact_match_single_avoids_split() {
 
 #[test]
 fn test_subset_sum_preferred_over_greedy_split() {
-    human_money_core::set_signature_bypass(true);
     let alice = &ACTORS.alice.identity;
     let bob_id = ACTORS.bob.identity.user_id.clone();
     let mut wallet = setup_in_memory_wallet(alice);
@@ -268,7 +264,6 @@ fn test_subset_sum_preferred_over_greedy_split() {
 
 #[test]
 fn test_greedy_split_when_no_exact_available() {
-    human_money_core::set_signature_bypass(true);
     let alice = &ACTORS.alice.identity;
     let bob_id = ACTORS.bob.identity.user_id.clone();
     let mut wallet = setup_in_memory_wallet(alice);
@@ -310,7 +305,6 @@ fn test_greedy_split_when_no_exact_available() {
 
 #[test]
 fn test_relative_fefo_older_scores_higher() {
-    human_money_core::set_signature_bypass(true);
     let alice = &ACTORS.alice.identity;
     let bob_id = ACTORS.bob.identity.user_id.clone();
     let mut wallet = setup_in_memory_wallet(alice);
@@ -384,12 +378,14 @@ fn test_scoring_breakdown_components() {
         score_other > score_eigen - bd_eigen.s_chain,
         "eigen penalty dominates"
     );
-    let _ = (score_eigen, score_other);
+    assert!(
+        score_other > score_eigen,
+        "eigen penalty must lower total score even with chain bonus"
+    );
 }
 
 #[test]
 fn test_deterministic_ranking_tie_break() {
-    human_money_core::set_signature_bypass(true);
     let alice = &ACTORS.alice.identity;
     let bob_id = ACTORS.bob.identity.user_id.clone();
     let mut wallet = setup_in_memory_wallet(alice);
@@ -427,7 +423,6 @@ fn test_deterministic_ranking_tie_break() {
 
 #[test]
 fn test_wallet_rank_and_prepare_integration() {
-    human_money_core::set_signature_bypass(true);
     let alice = &ACTORS.alice.identity;
     let bob_id = ACTORS.bob.identity.user_id.clone();
     let mut wallet = setup_in_memory_wallet(alice);
@@ -458,7 +453,6 @@ fn test_wallet_rank_and_prepare_integration() {
 
 #[test]
 fn test_wallet_rank_and_prepare_with_wot_facade() {
-    human_money_core::set_signature_bypass(true);
     let alice = &ACTORS.alice.identity;
     let bob_id = ACTORS.bob.identity.user_id.clone();
     let mut wallet = setup_in_memory_wallet(alice);
