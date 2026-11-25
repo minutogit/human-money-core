@@ -20,6 +20,77 @@ use tempfile::tempdir;
 
 const PASSWORD: &str = "test-password-123";
 
+struct SignatureBypassGuard;
+
+impl SignatureBypassGuard {
+    fn run<F, R>(f: F) -> R
+    where
+        F: FnOnce() -> R,
+    {
+        let _guard = Self;
+        human_money_core::set_signature_bypass(true);
+        f()
+    }
+}
+
+impl Drop for SignatureBypassGuard {
+    fn drop(&mut self) {
+        human_money_core::set_signature_bypass(false);
+    }
+}
+
+fn create_and_send_voucher_bundle(
+    sender: &mut AppService,
+    standards_map: &HashMap<String, String>,
+    standard_toml: &str,
+    recipient_id: &str,
+    amount_to_send: &str,
+    notes: Option<&str>,
+    password: &str,
+) -> Vec<u8> {
+    let sender_id = sender.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    sender
+        .create_new_voucher(
+            standard_toml,
+            NewVoucherData {
+                creator_profile: PublicProfile {
+                    id: Some(sender_id),
+                    ..Default::default()
+                },
+                nominal_value: ValueDefinition {
+                    amount: "100".to_string(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            Some(password),
+        )
+        .unwrap();
+    let local_id = sender
+        .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
+        .unwrap()
+        .first()
+        .expect("Wallet should have one voucher summary after creation")
+        .local_instance_id
+        .clone();
+    let transfer_request = MultiTransferRequest {
+        recipient_id: recipient_id.to_string(),
+        sources: vec![SourceTransfer {
+            local_instance_id: local_id,
+            amount_to_send: amount_to_send.to_string(),
+        }],
+        notes: notes.map(str::to_string),
+        sender_profile_name: None,
+        use_privacy_mode: None,
+        wot_sync_json: None,
+        contact_card_json: None,
+    };
+    sender
+        .create_transfer_bundle(transfer_request, standards_map, None, Some(password))
+        .unwrap()
+        .bundle_bytes
+}
+
 fn setup_test_environment(
     dir: &tempfile::TempDir,
 ) -> ((AppService, UserIdentity), (AppService, String)) {
@@ -139,12 +210,18 @@ fn test_rejection_of_broken_transaction_chain() {
     let mut broken_tx = valid_tx;
     broken_tx.prev_hash = "garbage_hash_value_that_breaks_the_chain".to_string();
 
-    // 3. IMPORTANT: Thanks to signature bypass, we no longer need to calculate
-    //    a cryptographic signature. We only need to update t_id so structural
-    //    integrity checks (t_id == hash(content)) pass.
+    // 3. Recompute t_id cleanly (excluding trap_data, privacy_guard, and signatures)
+    //    so structural hashing passes and validation reaches the broken prev_hash check.
+    let stored_trap = broken_tx.trap_data.take();
+    let stored_guard = broken_tx.privacy_guard.take();
+    broken_tx.t_id = String::new();
+    broken_tx.sender_identity_signature = None;
+    broken_tx.layer2_signature = None;
     broken_tx.t_id = human_money_core::crypto::get_hash(
         human_money_core::to_canonical_json(&broken_tx).unwrap(),
     );
+    broken_tx.trap_data = stored_trap;
+    broken_tx.privacy_guard = stored_guard;
 
     // Add the broken, but structurally consistent transaction
     voucher.transactions.push(broken_tx);
@@ -158,20 +235,20 @@ fn test_rejection_of_broken_transaction_chain() {
     );
 
     // 2. ACT
-    human_money_core::set_signature_bypass(true);
-    let result =
-        service_recipient.receive_bundle(&bundle, &standards_map, None, Some(PASSWORD), false);
-    human_money_core::set_signature_bypass(false);
+    let err = SignatureBypassGuard::run(|| {
+        service_recipient.receive_bundle(&bundle, &standards_map, None, Some(PASSWORD), false)
+    })
+    .expect_err("Broken prev_hash transaction chain must be rejected");
 
-    // 3. ASSERT
-    assert!(result.is_err());
-    let err_str = result.unwrap_err().to_string();
-    assert!(
-        err_str.contains("Transaction chain broken")
-            || err_str.contains("prev_hash does not match"),
-        "Error should complain about broken chain. Got: {}",
-        err_str
-    );
+    // Assert exact broken-chain validation error
+    let chain_err_msg = match &err {
+        human_money_core::Error::Validation(
+            human_money_core::ValidationError::InvalidTransaction(msg),
+        ) => msg.as_str(),
+        other => panic!("Expected ValidationError::InvalidTransaction for broken chain, got: {other:?}"),
+    };
+    assert!(chain_err_msg.contains("Transaction chain broken"));
+    assert!(chain_err_msg.contains("prev_hash does not match"));
     assert!(
         service_recipient
             .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
@@ -200,7 +277,7 @@ fn test_rejection_of_inconsistent_split_math() {
     // Create a voucher with 100 (via the public API)
     let mut voucher = service_sender
         .create_new_voucher(
-            &freetaler_toml, // Create a voucher with 100
+            &freetaler_toml,
             NewVoucherData {
                 creator_profile: PublicProfile {
                     id: Some(
@@ -220,62 +297,59 @@ fn test_rejection_of_inconsistent_split_math() {
         )
         .unwrap();
 
-    let prev_tx_hash = human_money_core::services::crypto::get_hash(
-        human_money_core::services::utils::to_canonical_json(voucher.transactions.last().unwrap())
-            .unwrap(),
-    );
-
-    // Create a split transaction: Send 30, keep 80. (30 + 80 != 100 -> ERROR)
-    let mut tx2 = voucher.transactions[0].clone();
-    tx2.prev_hash = prev_tx_hash;
-    tx2.t_type = "split".to_string();
-    tx2.recipient_id = human_money_core::models::voucher::ANONYMOUS_ID.to_string();
-    tx2.amount = "30.00".to_string();
-    tx2.sender_remaining_amount = Some("80.00".to_string()); // Wrong remaining amount
-
-    // NEW: Attach a valid Privacy Guard so ingest check passes
-    let mut payload = human_money_core::models::voucher::RecipientPayload::default();
-    payload.sender_permanent_did = identity_sender.user_id.clone();
-    payload.target_prefix = id_recipient.split(':').next().unwrap_or("").to_string();
-    payload.timestamp = 1625097600;
-    payload.next_key_seed = "test".to_string();
-    let payload_bytes = serde_json::to_vec(&payload).unwrap();
-    let recipient_pubkey =
-        human_money_core::services::crypto::get_pubkey_from_user_id(&id_recipient).unwrap();
-    tx2.privacy_guard = Some(
-        human_money_core::services::crypto::encrypt_recipient_payload(
-            &payload_bytes,
-            &recipient_pubkey,
-            &id_recipient,
-        )
-        .unwrap(),
-    );
-
-    // 3. IMPORTANT: Thanks to signature bypass, we only update t_id.
-    tx2.t_id =
-        human_money_core::crypto::get_hash(human_money_core::to_canonical_json(&tx2).unwrap());
-    voucher.transactions.push(tx2);
+    // Build a genuine 30/70 split first, then tamper only sender_remaining_amount to 80 (30 + 80 != 100).
+    let mut split_tx = human_money_core::models::voucher::Transaction::create(
+        &voucher,
+        &FREETALER_STANDARD.0,
+        &identity_sender.user_id,
+        &identity_sender.signing_key,
+        human_money_core::test_utils::derive_holder_key(&voucher, &identity_sender.signing_key),
+        &id_recipient,
+        "30.00",
+        None,
+    )
+    .unwrap()
+    .0
+    .transactions
+    .pop()
+    .unwrap();
+    split_tx.sender_remaining_amount = Some("80.00".to_string());
+    let stored_trap = split_tx.trap_data.take();
+    let stored_guard = split_tx.privacy_guard.take();
+    split_tx.t_id = String::new();
+    split_tx.sender_identity_signature = None;
+    split_tx.layer2_signature = None;
+    split_tx.t_id =
+        human_money_core::crypto::get_hash(human_money_core::to_canonical_json(&split_tx).unwrap());
+    split_tx.trap_data = stored_trap;
+    split_tx.privacy_guard = stored_guard;
+    voucher.transactions.push(split_tx);
 
     let bundle = create_test_bundle(&identity_sender, vec![voucher], &id_recipient, None).unwrap();
 
     // 2. ACT
-    human_money_core::set_signature_bypass(true);
-    let result =
-        service_recipient.receive_bundle(&bundle, &standards_map, None, Some("pwd"), false);
-    human_money_core::set_signature_bypass(false);
+    let err = SignatureBypassGuard::run(|| {
+        service_recipient.receive_bundle(&bundle, &standards_map, None, Some("pwd"), false)
+    })
+    .expect_err("Split with 30.00 + 80.00 != 100.00 must be rejected");
 
-    // 3. ASSERT
-    // NOTE: This uncovers a gap in the current validation logic.
-    // `voucher_validation.rs` only checks `InsufficientFunds`, but not whether the sum
-    // of a split is correct. The test will therefore currently erroneously PASS.
-    // An ideal error would be `InvalidSplitBalance`. We check for a generic error.
-    assert!(
-        result.is_err(),
-        "Receive bundle should have failed due to bad math. This might indicate a validation logic gap if it passes."
-    );
-
-    // Once validation is hardened, specific error message can be checked.
-    // assert!(result.unwrap_err().contains("InvalidSplitBalance"));
+    // Assert exact inconsistent-split validation error (30 + 80 = 110 != 100)
+    let (needed, available) = match &err {
+        human_money_core::Error::Validation(
+            human_money_core::ValidationError::InsufficientFundsInChain {
+                needed, available, ..
+            },
+        ) => (needed.as_str(), available.as_str()),
+        other => {
+            panic!("Expected ValidationError::InsufficientFundsInChain, got: {other:?}")
+        }
+    };
+    assert_eq!(needed, "110.00");
+    assert_eq!(available, "100.00");
+    let remaining_vouchers = service_recipient
+        .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
+        .unwrap();
+    assert!(remaining_vouchers.is_empty(), "Recipient wallet must remain empty");
 }
 
 /// Test 2.3: A bundle created for another recipient (Bob)
@@ -358,15 +432,16 @@ fn test_rejection_of_self_received_bundle() {
         false,
     );
 
-    // 3. ASSERT
-    assert!(result_self_receive.is_err());
-    let err_str = result_self_receive.unwrap_err().to_string();
-    assert!(
-        err_str.contains("Bundle has already been processed")
-            || err_str.contains("Bundle Recipient Mismatch"),
-        "Error should be Replay Check or Recipient Mismatch. Got: {}",
-        err_str
-    );
+    // Assert exact self-ingest error
+    let self_err = result_self_receive.expect_err("Sender must not ingest bundle meant for Bob");
+    let (expected_rcpt, found_rcpt) = match &self_err {
+        human_money_core::Error::BundleRecipientMismatch { expected, found } => {
+            (expected.as_str(), found.as_str())
+        }
+        other => panic!("Expected BundleRecipientMismatch on sender self-ingest, got: {other:?}"),
+    };
+    assert_eq!(found_rcpt, id_recipient);
+    assert!(expected_rcpt.starts_with("al:"), "Expected sender prefix 'al:', got: {expected_rcpt}");
 
     // Ensure that the original voucher (now with remaining amount)
     // remained in 'Active' status and no new voucher was created.
@@ -478,13 +553,17 @@ fn test_rejection_of_identical_bundle_replay() {
     let result_second =
         service_recipient.receive_bundle(&bundle_bytes, &standards_map, None, Some("pwd"), false);
 
-    // 5. ASSERT (Second Receive)
-    assert!(result_second.is_err());
-    let err_str = result_second.unwrap_err().to_string();
+    // Assert exact identical-bundle replay error
+    let replay_err = result_second.expect_err("Replaying identical bundle must fail");
+    let replay_bundle_id = match &replay_err {
+        human_money_core::Error::BundleAlreadyProcessed { bundle_id } => bundle_id.as_str(),
+        other => panic!("Expected BundleAlreadyProcessed on replay, got: {other:?}"),
+    };
+    assert!(!replay_bundle_id.is_empty());
     assert!(
-        err_str.contains("Bundle has already been processed"),
-        "Error should be BundleAlreadyProcessed. Got: {}",
-        err_str
+        replay_err
+            .to_string()
+            .contains("Bundle has already been processed")
     );
     // Wallet state must not have changed
     assert_eq!(
@@ -581,13 +660,19 @@ fn test_rejection_of_voucher_replay_in_new_bundle() {
     let result_second =
         service_recipient.receive_bundle(&bundle_2_bytes, &standards_map, None, Some("pwd"), false);
 
-    // 4. ASSERT (Second Receive)
-    assert!(result_second.is_err());
-    let err_str = result_second.unwrap_err().to_string();
+    // Assert exact fingerprint-replay error
+    let fp_replay_err = result_second.expect_err("Voucher replay in new bundle must fail");
+    let fp_hash = match &fp_replay_err {
+        human_money_core::Error::TransactionFingerprintAlreadyKnown { fingerprint_hash } => {
+            fingerprint_hash.as_str()
+        }
+        other => panic!("Expected TransactionFingerprintAlreadyKnown, got: {other:?}"),
+    };
+    assert!(!fp_hash.is_empty());
     assert!(
-        err_str.contains("Transaction fingerprint is already known"),
-        "Error should be TransactionFingerprintAlreadyKnown. Got: {}",
-        err_str
+        fp_replay_err
+            .to_string()
+            .contains("Transaction fingerprint is already known")
     );
     assert_eq!(
         service_recipient
@@ -672,53 +757,15 @@ fn test_rejection_of_bundle_for_different_prefix_same_identity() {
     assert!(id_recipient_mobil.starts_with("is:")); // Prefix of ACTORS.issuer
 
     // --- Sender creates voucher and bundle for "Mobile" ---
-    let _ = service_sender
-        .create_new_voucher(
-            &freetaler_toml,
-            NewVoucherData {
-                creator_profile: PublicProfile {
-                    id: Some(
-                        service_sender
-                            .with_wallet(|w| w.get_user_id().to_string())
-                            .unwrap(),
-                    ),
-                    ..Default::default()
-                },
-                nominal_value: ValueDefinition {
-                    amount: "100".to_string(),
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
-            Some("pwd"),
-        )
-        .unwrap();
-    let local_id_sender = service_sender
-        .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
-        .unwrap()
-        .first()
-        .unwrap()
-        .local_instance_id
-        .clone();
-
-    // Bundle is explicitly sent to the "Mobile" address
-    let transfer_request = MultiTransferRequest {
-        recipient_id: id_recipient_mobil.clone(),
-        sources: vec![SourceTransfer {
-            local_instance_id: local_id_sender,
-            amount_to_send: "50".to_string(),
-        }],
-        notes: Some("For Bob's mobile".to_string()),
-        sender_profile_name: None,
-        use_privacy_mode: None,
-        wot_sync_json: None,
-        contact_card_json: None,
-    };
-
-    let bundle_result = service_sender
-        .create_transfer_bundle(transfer_request, &standards_map, None, Some("pwd"))
-        .unwrap();
-    let bundle_bytes_for_mobil = bundle_result.bundle_bytes;
+    let bundle_bytes_for_mobil = create_and_send_voucher_bundle(
+        &mut service_sender,
+        &standards_map,
+        &freetaler_toml,
+        &id_recipient_mobil,
+        "50",
+        Some("For Bob's mobile"),
+        "pwd",
+    );
 
     // 2. ACT
     // The "PC" wallet attempts to ingest the bundle intended for "Mobile".
@@ -730,17 +777,21 @@ fn test_rejection_of_bundle_for_different_prefix_same_identity() {
         false,
     );
 
-    // 3. ASSERT (PC Wallet)
-    assert!(result_pc_receive.is_err());
-    let err_str = result_pc_receive.unwrap_err().to_string();
+    // Assert PC wallet rejects bundle with exact recipient mismatch
+    // With PrivacyMode::TrialDecryption the container is opened successfully
+    // (since public keys match), but Layer 3 bundle validation
+    // fails because recipient_id does not match the wallet User ID.
+    let mismatch_err = result_pc_receive.expect_err("PC wallet must reject Mobile-addressed bundle");
+    let (expected_rcpt, found_rcpt) = match &mismatch_err {
+        human_money_core::Error::BundleRecipientMismatch { expected, found } => {
+            (expected.as_str(), found.as_str())
+        }
+        other => panic!("Expected BundleRecipientMismatch for wrong prefix, got: {other:?}"),
+    };
+    assert!(!expected_rcpt.is_empty(), "Expected non-empty expected recipient");
     assert!(
-        // With PrivacyMode::TrialDecryption the container is opened successfully
-        // (since public keys match), but Layer 3 bundle validation
-        // fails because recipient_id does not match the wallet User ID.
-        err_str.contains("Bundle Recipient Mismatch")
-            || err_str.contains("not intended for this wallet"),
-        "Error must indicate recipient mismatch. Got: {}",
-        err_str
+        !found_rcpt.is_empty() && expected_rcpt != found_rcpt,
+        "Expected distinct expected/found recipients, got expected={expected_rcpt}, found={found_rcpt}"
     );
     // The PC wallet must remain empty
     assert!(
@@ -766,5 +817,79 @@ fn test_rejection_of_bundle_for_different_prefix_same_identity() {
             .unwrap()
             .len(),
         1
+    );
+}
+
+#[test]
+fn test_rejection_of_anonymous_voucher_smuggled_for_wrong_recipient() {
+    let dir_sender = tempdir().unwrap();
+    let dir_recipient = tempdir().unwrap();
+    let (mut service_sender, identity_sender, mut service_recipient, id_recipient) =
+        setup_sender_recipient(&dir_sender, &dir_recipient);
+    let freetaler_toml =
+        generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+    let standards_map = HashMap::from([(
+        FREETALER_STANDARD.0.immutable.identity.uuid.to_owned(),
+        freetaler_toml.to_owned(),
+    )]);
+
+    let voucher = service_sender
+        .create_new_voucher(
+            &freetaler_toml,
+            NewVoucherData {
+                creator_profile: PublicProfile {
+                    id: Some(identity_sender.user_id.to_owned()),
+                    ..Default::default()
+                },
+                nominal_value: ValueDefinition {
+                    amount: "100".to_string(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            Some("pwd"),
+        )
+        .unwrap();
+
+    // Create a genuine V4 anonymous-recipient transfer intended for Charlie
+    let (voucher_for_charlie, _) = human_money_core::models::voucher::Transaction::create(
+        &voucher,
+        &FREETALER_STANDARD.0,
+        &identity_sender.user_id,
+        &identity_sender.signing_key,
+        human_money_core::test_utils::derive_holder_key(&voucher, &identity_sender.signing_key),
+        &ACTORS.charlie.user_id,
+        "50.00",
+        None,
+    )
+    .unwrap();
+
+    // Smuggle the Charlie-bound anonymous voucher inside a bundle addressed to Recipient1
+    let smuggled_bundle = create_test_bundle(
+        &identity_sender,
+        vec![voucher_for_charlie],
+        &id_recipient,
+        None,
+    )
+    .unwrap();
+
+    let err = service_recipient
+        .receive_bundle(&smuggled_bundle, &standards_map, None, Some("pwd"), false)
+        .expect_err("Smuggled voucher encrypted for Charlie must be rejected by Recipient1");
+    let (expected_rcpt, found_rcpt) = match &err {
+        human_money_core::Error::BundleRecipientMismatch { expected, found } => {
+            (expected.as_str(), found.as_str())
+        }
+        other => panic!(
+            "Expected BundleRecipientMismatch for smuggled anonymous voucher, got: {other:?}"
+        ),
+    };
+    assert_eq!(expected_rcpt, id_recipient);
+    assert_eq!(found_rcpt, "anonymous_but_payload_decryption_failed");
+    assert!(
+        service_recipient
+            .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
+            .unwrap()
+            .is_empty()
     );
 }

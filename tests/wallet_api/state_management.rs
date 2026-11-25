@@ -152,32 +152,26 @@ fn api_app_service_conflict_api_fails_when_locked() {
     let fake_proof_id = "proof-123";
     let password = "dummy_password";
 
-    let res_list = service.list_conflicts();
-    assert!(res_list.is_err());
-    assert!(
-        res_list
-            .unwrap_err()
-            .to_string()
-            .contains("Wallet is locked")
-    );
+    let res_list = service
+        .list_conflicts()
+        .expect_err("list_conflicts must fail when wallet is locked");
+    let res_list_ok = matches!(res_list, human_money_core::Error::WalletLocked);
+    assert!(res_list_ok, "Expected WalletLocked for list_conflicts, got: {res_list:?}");
+    assert!(res_list.to_string().contains("Wallet is locked"));
 
-    let res_get = service.get_proof_of_double_spend(fake_proof_id);
-    assert!(res_get.is_err());
-    assert!(
-        res_get
-            .unwrap_err()
-            .to_string()
-            .contains("Wallet is locked")
-    );
+    let res_get = service
+        .get_proof_of_double_spend(fake_proof_id)
+        .expect_err("get_proof_of_double_spend must fail when wallet is locked");
+    let res_get_ok = matches!(res_get, human_money_core::Error::WalletLocked);
+    assert!(res_get_ok, "Expected WalletLocked for get_proof_of_double_spend, got: {res_get:?}");
+    assert!(res_get.to_string().contains("Wallet is locked"));
 
-    let res_create = service.create_resolution_endorsement(fake_proof_id, None, Some(password));
-    assert!(res_create.is_err());
-    assert!(
-        res_create
-            .unwrap_err()
-            .to_string()
-            .contains("Wallet is locked")
-    );
+    let res_create = service
+        .create_resolution_endorsement(fake_proof_id, None, Some(password))
+        .expect_err("create_resolution_endorsement must fail when wallet is locked");
+    let res_create_ok = matches!(res_create, human_money_core::Error::WalletLocked);
+    assert!(res_create_ok, "Expected WalletLocked for create_resolution_endorsement, got: {res_create:?}");
+    assert!(res_create.to_string().contains("Wallet is locked"));
 
     let dummy_endorsement = ResolutionEndorsement {
         endorsement_id: "".to_string(),
@@ -187,14 +181,12 @@ fn api_app_service_conflict_api_fails_when_locked() {
         resolution_timestamp: Utc::now().to_rfc3339(),
         notes: None,
     };
-    let res_import = service.import_resolution_endorsement(dummy_endorsement, Some(password));
-    assert!(res_import.is_err());
-    assert!(
-        res_import
-            .unwrap_err()
-            .to_string()
-            .contains("Wallet is locked")
-    );
+    let res_import = service
+        .import_resolution_endorsement(dummy_endorsement, Some(password))
+        .expect_err("import_resolution_endorsement must fail when wallet is locked");
+    let res_import_ok = matches!(res_import, human_money_core::Error::WalletLocked);
+    assert!(res_import_ok, "Expected WalletLocked for import_resolution_endorsement, got: {res_import:?}");
+    assert!(res_import.to_string().contains("Wallet is locked"));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -234,6 +226,11 @@ fn build_test_v4_spend_tx(
         sender_remaining_amount,
         receiver_ephemeral_pub_hash,
         sender_ephemeral_pub: Some(holder_pub),
+        change_ephemeral_pub_hash: if t_type == "split" {
+            Some(crypto::get_hash(b"test-change-ephemeral-pub"))
+        } else {
+            None
+        },
         ..Default::default()
     };
     new_tx.t_id = crypto::get_hash(utils::to_canonical_json(&new_tx).unwrap());
@@ -390,11 +387,9 @@ fn api_wallet_reactive_double_spend_earliest_wins() {
             .unwrap();
 
     // --- 4. David receives the later bundle first (Charlie) ---
-    human_money_core::set_signature_bypass(true);
     service_david
         .receive_bundle(&bundle_charlie, &standards_map, None, Some("pwd"), false)
         .unwrap();
-    human_money_core::set_signature_bypass(false);
     let summaries_before = service_david
         .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
         .unwrap();
@@ -403,11 +398,9 @@ fn api_wallet_reactive_double_spend_earliest_wins() {
     let charlie_instance_id = summaries_before[0].local_instance_id.clone();
 
     // --- 5. David receives the earlier bundle (Bob), which triggers the conflict ---
-    human_money_core::set_signature_bypass(true);
     service_david
         .receive_bundle(&bundle_bob, &standards_map, None, Some("pwd"), false)
         .unwrap();
-    human_money_core::set_signature_bypass(false);
 
     // --- 6. Assertions ---
     let summaries_after = service_david
@@ -543,14 +536,12 @@ fn api_wallet_reactive_double_spend_identical_timestamps() {
     );
 
     // --- 3. David receives both bundles ---
-    human_money_core::set_signature_bypass(true);
     service_david
         .receive_bundle(&bundle_a, &standards_map, None, Some("pwd"), false)
         .unwrap();
     service_david
         .receive_bundle(&bundle_b, &standards_map, None, Some("pwd"), false)
         .unwrap();
-    human_money_core::set_signature_bypass(false);
 
     // --- 4. Assertions ---
     let summaries_after = service_david
@@ -579,6 +570,100 @@ fn api_wallet_reactive_double_spend_identical_timestamps() {
     );
 }
 
+fn create_bob_return_transfer_bundle(
+    recipient_id: &str,
+    freetaler_toml: &str,
+    freetaler_uuid: &str,
+) -> Vec<u8> {
+    let dir_bob = tempdir().unwrap();
+    let bob = &ACTORS.bob;
+    let (mut service_bob, _) =
+        test_utils::setup_service_with_profile(dir_bob.path(), bob, "Bob", "pwd");
+    service_bob.unlock_session("pwd", 60).unwrap();
+    let id_bob = service_bob
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
+    service_bob
+        .create_new_voucher(
+            freetaler_toml,
+            NewVoucherData {
+                creator_profile: PublicProfile {
+                    id: Some(id_bob),
+                    ..Default::default()
+                },
+                nominal_value: ValueDefinition {
+                    amount: "1".to_string(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            Some("pwd"),
+        )
+        .unwrap();
+    let local_id = service_bob
+        .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
+        .unwrap()[0]
+        .local_instance_id
+        .clone();
+
+    let request = human_money_core::wallet::MultiTransferRequest {
+        recipient_id: recipient_id.to_string(),
+        sources: vec![human_money_core::wallet::SourceTransfer {
+            local_instance_id: local_id,
+            amount_to_send: "1".to_string(),
+        }],
+        notes: None,
+        sender_profile_name: None,
+        use_privacy_mode: None,
+        wot_sync_json: None,
+        contact_card_json: None,
+    };
+
+    let mut standards_toml = HashMap::new();
+    standards_toml.insert(freetaler_uuid.to_string(), freetaler_toml.to_string());
+
+    let human_money_core::wallet::CreateBundleResult { bundle_bytes, .. } = service_bob
+        .create_transfer_bundle(request, &standards_toml, None, Some("pwd"))
+        .unwrap();
+    bundle_bytes
+}
+
+fn send_active_voucher_amount(
+    sender: &mut AppService,
+    recipient_id: &str,
+    amount_to_send: &str,
+    expected_voucher_amount: &str,
+    freetaler_uuid: &str,
+    freetaler_toml: &str,
+    password: &str,
+) -> Result<(), human_money_core::Error> {
+    let summaries = sender
+        .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
+        .unwrap();
+    let local_id = summaries
+        .iter()
+        .find(|s| s.current_amount == expected_voucher_amount && s.status == VoucherStatus::Active)
+        .expect("Expected active voucher for transfer not found")
+        .local_instance_id
+        .to_owned();
+    let request = human_money_core::wallet::MultiTransferRequest {
+        recipient_id: recipient_id.to_string(),
+        sources: vec![human_money_core::wallet::SourceTransfer {
+            local_instance_id: local_id,
+            amount_to_send: amount_to_send.to_string(),
+        }],
+        notes: None,
+        sender_profile_name: None,
+        use_privacy_mode: None,
+        wot_sync_json: None,
+        contact_card_json: None,
+    };
+    let standards_toml = HashMap::from([(freetaler_uuid.to_string(), freetaler_toml.to_string())]);
+    sender
+        .create_transfer_bundle(request, &standards_toml, None, Some(password))
+        .map(|_| ())
+}
+
 /// Test 2.1: Ensures that the entire state of a wallet can be saved
 /// and restored without loss of fidelity.
 #[test]
@@ -589,12 +674,8 @@ fn api_wallet_save_and_load_fidelity() {
     let password = "a-very-secure-password";
     let freetaler_toml =
         generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
-    let (freetaler_standard, _) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
-    let mut standards_map = HashMap::new();
-    standards_map.insert(
-        freetaler_standard.immutable.identity.uuid.clone(),
-        freetaler_toml.clone(),
-    );
+    let freetaler_uuid = &FREETALER_STANDARD.0.immutable.identity.uuid;
+    let standards_map = HashMap::from([(freetaler_uuid.to_owned(), freetaler_toml.to_owned())]);
 
     // --- 2. Put Wallet A into a complex state ---
     {
@@ -609,7 +690,7 @@ fn api_wallet_save_and_load_fidelity() {
                 &freetaler_toml,
                 NewVoucherData {
                     creator_profile: PublicProfile {
-                        id: Some(id_a.clone()),
+                        id: Some(id_a.to_owned()),
                         ..Default::default()
                     },
                     nominal_value: ValueDefinition {
@@ -625,94 +706,20 @@ fn api_wallet_save_and_load_fidelity() {
             .unwrap();
 
         // --- Step A: Partial transfer (Split) ---
-        let summary = service_a
-            .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
-            .unwrap();
-        let silver_voucher_id_10oz = summary
-            .iter()
-            .find(|s| s.current_amount == "10.00" && s.status == VoucherStatus::Active)
-            .expect("FreeTaler voucher summary not found")
-            .local_instance_id
-            .clone();
-
-        let request = human_money_core::wallet::MultiTransferRequest {
-            recipient_id: ACTORS.bob.identity.user_id.clone(),
-            sources: vec![human_money_core::wallet::SourceTransfer {
-                local_instance_id: silver_voucher_id_10oz.clone(),
-                amount_to_send: "3".to_string(),
-            }],
-            notes: None,
-            sender_profile_name: None,
-            use_privacy_mode: None,
-            wot_sync_json: None,
-            contact_card_json: None,
-        };
-        let mut standards_toml = std::collections::HashMap::new();
-        standards_toml.insert(
-            freetaler_standard.immutable.identity.uuid.clone(),
-            freetaler_toml.clone(),
-        );
-        service_a
-            .create_transfer_bundle(request, &standards_toml, None, Some(password))
-            .unwrap();
+        send_active_voucher_amount(
+            &mut service_a,
+            &ACTORS.bob.identity.user_id,
+            "3",
+            "10.00",
+            freetaler_uuid,
+            &freetaler_toml,
+            password,
+        )
+        .expect("Step A partial transfer must succeed");
 
         // Generate bundle metadata via receive
-        let transfer_back_bundle = {
-            let dir_bob = tempdir().unwrap();
-            let bob = &ACTORS.bob;
-            let (mut service_bob, _) =
-                test_utils::setup_service_with_profile(dir_bob.path(), bob, "Bob", "pwd");
-            service_bob.unlock_session("pwd", 60).unwrap();
-            let id_bob = service_bob
-                .with_wallet(|w| w.get_user_id().to_string())
-                .unwrap();
-            service_bob
-                .create_new_voucher(
-                    &freetaler_toml,
-                    NewVoucherData {
-                        creator_profile: PublicProfile {
-                            id: Some(id_bob),
-                            ..Default::default()
-                        },
-                        nominal_value: ValueDefinition {
-                            amount: "1".to_string(),
-                            ..Default::default()
-                        },
-                        ..Default::default()
-                    },
-                    Some("pwd"),
-                )
-                .unwrap();
-            let local_id = service_bob
-                .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
-                .unwrap()[0]
-                .local_instance_id
-                .clone();
-
-            let request = human_money_core::wallet::MultiTransferRequest {
-                recipient_id: id_a.clone(),
-                sources: vec![human_money_core::wallet::SourceTransfer {
-                    local_instance_id: local_id.clone(),
-                    amount_to_send: "1".to_string(),
-                }],
-                notes: None,
-                sender_profile_name: None,
-                use_privacy_mode: None,
-                wot_sync_json: None,
-                contact_card_json: None,
-            };
-
-            let mut standards_toml = std::collections::HashMap::new();
-            standards_toml.insert(
-                freetaler_standard.immutable.identity.uuid.clone(),
-                freetaler_toml.clone(),
-            );
-
-            let human_money_core::wallet::CreateBundleResult { bundle_bytes, .. } = service_bob
-                .create_transfer_bundle(request, &standards_toml, None, Some("pwd"))
-                .unwrap();
-            bundle_bytes
-        };
+        let transfer_back_bundle =
+            create_bob_return_transfer_bundle(&id_a, &freetaler_toml, freetaler_uuid);
         service_a
             .receive_bundle(
                 &transfer_back_bundle,
@@ -724,35 +731,16 @@ fn api_wallet_save_and_load_fidelity() {
             .unwrap();
 
         // --- Step B: Full transfer ---
-        let summary_before_full_transfer = service_a
-            .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
-            .unwrap();
-        let silver_voucher_id_7oz = summary_before_full_transfer
-            .iter()
-            .find(|s| s.current_amount == "7.00" && s.status == VoucherStatus::Active)
-            .expect("7oz silver voucher for full transfer not found")
-            .local_instance_id
-            .clone();
-        let request = human_money_core::wallet::MultiTransferRequest {
-            recipient_id: ACTORS.charlie.identity.user_id.clone(),
-            sources: vec![human_money_core::wallet::SourceTransfer {
-                local_instance_id: silver_voucher_id_7oz.clone(),
-                amount_to_send: "7".to_string(),
-            }],
-            notes: None,
-            sender_profile_name: None,
-            use_privacy_mode: None,
-            wot_sync_json: None,
-            contact_card_json: None,
-        };
-        let mut standards_toml = std::collections::HashMap::new();
-        standards_toml.insert(
-            freetaler_standard.immutable.identity.uuid.clone(),
-            freetaler_toml.clone(),
-        );
-        service_a
-            .create_transfer_bundle(request, &standards_toml, None, Some(password))
-            .unwrap();
+        send_active_voucher_amount(
+            &mut service_a,
+            &ACTORS.charlie.identity.user_id,
+            "7",
+            "7.00",
+            freetaler_uuid,
+            &freetaler_toml,
+            password,
+        )
+        .expect("Step B full transfer must succeed");
     } // service_a goes out of scope
 
     // --- 3. Load Wallet B from the same directory ---
@@ -902,16 +890,17 @@ fn test_create_voucher_is_transactional_on_save_failure() {
     };
 
     // 2. ACT 1: Attempt to create with wrong password
-    let creation_result_fail = app_service.create_new_voucher(
-        &standard_toml,
-        voucher_data.clone(),
-        Some("WRONG_PASSWORD"),
-    );
+    let creation_err = app_service
+        .create_new_voucher(&standard_toml, voucher_data.to_owned(), Some("WRONG_PASSWORD"))
+        .expect_err("Creation with wrong password must fail");
 
     // 3. ASSERT 1
     assert!(
-        creation_result_fail.is_err(),
-        "Creation with wrong password should fail"
+        matches!(
+            creation_err,
+            human_money_core::Error::Storage(human_money_core::StorageError::AuthenticationFailed)
+        ),
+        "Expected StorageError::AuthenticationFailed on wrong password, got: {creation_err:?}"
     );
     // Rejecting a wrong step-up password pre-flight leaves both the live session and disk untouched.
     let live_after_fail = app_service
@@ -1080,16 +1069,20 @@ fn test_concurrent_app_service_causes_stale_state_double_spend() {
         contact_card_json: None,
     };
 
-    let result_stale =
-        app_stale.create_transfer_bundle(request_charlie, &standards_map, None, Some(password));
+    let stale_err = app_stale
+        .create_transfer_bundle(request_charlie, &standards_map, None, Some(password))
+        .expect_err("Stale instance must fail under external lock");
 
     // Clean up fake lock
-    let _ = std::fs::remove_file(lock_path);
+    std::fs::remove_file(&lock_path).expect("cleanup fake lock file");
 
     // --- 5. Verify vulnerability mitigation ---
-    // This should now fail with "Wallet is locked" or a similar IO error.
     assert!(
-        result_stale.is_err(),
-        "REGRESSION TEST FAILED: The 'stale' instance was incorrectly able to create a transfer (double spend). The wallet MUST prevent this with an error (e.g. file lock, stale state error)."
+        matches!(
+            stale_err,
+            human_money_core::Error::Storage(human_money_core::StorageError::LockFailed(ref msg))
+                if msg.contains("PID: 1")
+        ),
+        "Expected StorageError::LockFailed for PID 1, got: {stale_err:?}"
     );
 }
