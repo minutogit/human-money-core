@@ -350,19 +350,24 @@ impl FileStorage {
         self.write_atomic(MARKER, &bytes)
     }
 
-    /// Pre-checks companion blob names, encrypted per-file bounds (`<= MAX_FILE_BYTES`),
+    /// Pre-checks companion writes and deletes, encrypted per-file bounds (`<= MAX_FILE_BYTES`),
     /// and projected post-commit managed storage footprint (`<= MAX_JOURNAL_BYTES / 4`)
     /// BEFORE any wallet mutation hits disk.
-    pub(crate) fn precheck_companion_blobs(
+    ///
+    /// Deletions are subtracted from `managed_sizes` before writes are added so users can delete
+    /// or replace large sealed blobs even when the profile is close to the 16 MiB snapshot cap.
+    pub(crate) fn precheck_companion_changes(
         &self,
-        _blobs: &[(String, Vec<u8>)],
+        _writes: &[(String, Vec<u8>)],
+        _deletes: &[String],
     ) -> Result<(), StorageError> {
         #[cfg(target_arch = "wasm32")]
         return Ok(());
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let blobs = _blobs;
-            if blobs.is_empty() {
+            let writes = _writes;
+            let deletes = _deletes;
+            if writes.is_empty() && deletes.is_empty() {
                 return Ok(());
             }
             let mut managed_sizes: BTreeMap<String, usize> = BTreeMap::new();
@@ -378,7 +383,11 @@ impl FileStorage {
                 }
                 managed_sizes.insert(name, len);
             }
-            for (name, bytes) in blobs {
+            for name in deletes {
+                Self::validate_data_block_name(name)?;
+                managed_sizes.remove(&format!("generic_{name}.enc"));
+            }
+            for (name, bytes) in writes {
                 Self::validate_data_block_name(name)?;
                 let enc_len = bytes
                     .len()
@@ -788,7 +797,6 @@ mod tests {
         list_managed(storage)
             .expect("paths")
             .into_iter()
-            .filter(|p| !p.starts_with("generic___storage_session_anchor"))
             .map(|p| {
                 let b = fs::read(storage.user_storage_path.join(&p)).expect("bytes");
                 (p, b)
@@ -1314,9 +1322,9 @@ mod tests {
         storage_mut
             .save_seal(&auth, &seal_rec)
             .expect("save locked seal");
-        let recover_err = tx
-            .recover(&storage_mut)
-            .expect_err("rollback must fail closed when active locked seal is absent from undo.files");
+        let recover_err = tx.recover(&storage_mut).expect_err(
+            "rollback must fail closed when active locked seal is absent from undo.files",
+        );
         assert!(
             matches!(recover_err, StorageError::StateConflict(ref msg) if msg.contains("refusing rollback that would remove an active locked seal")),
             "expected missing locked seal rollback rejection, got: {recover_err:?}"

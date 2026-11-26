@@ -1017,7 +1017,9 @@ fn sa05_08_legacy_v2_fingerprint_data_must_not_be_silently_degraded() {
     // never silent degradation, never lossy write-back.
     match storage.load_own_fingerprints(&auth) {
         Err(StorageError::InvalidFormat(_)) => {}
-        Err(other) => panic!("Expected StorageError::InvalidFormat for legacy payload, got {other:?}"),
+        Err(other) => {
+            panic!("Expected StorageError::InvalidFormat for legacy payload, got {other:?}")
+        }
         Ok(own) => {
             for fingerprint in own.history.values().flatten() {
                 let shards_missing = fingerprint.trap_r.is_empty() || fingerprint.trap_s.is_empty();
@@ -1311,7 +1313,12 @@ fn sa05_11_arbitrary_data_read_paths_must_enforce_name_sanitization() {
 
     // DOCUMENTED CONVENTION (control, passes today): the WRITE side validates
     // names before any path construction.
-    let save_reject = storage.save_arbitrary_data(&auth, "../outside", b"x");
+    let save_reject = storage.save_blob(
+        human_money_core::StorageTier::Sealed,
+        &auth,
+        "../outside",
+        b"x",
+    );
     assert!(
         matches!(
             save_reject,
@@ -1319,7 +1326,7 @@ fn sa05_11_arbitrary_data_read_paths_must_enforce_name_sanitization() {
                 | Err(StorageError::InvalidItemName { .. })
                 | Err(StorageError::InvariantViolation { .. })
         ),
-        "test setup: save_arbitrary_data must reject traversal names (existing convention)"
+        "test setup: save_blob must reject traversal names (existing convention)"
     );
 
     // SECURE INVARIANT (Soll-Verhalten): the hash path must obey the SAME
@@ -1344,13 +1351,13 @@ fn sa05_11_arbitrary_data_read_paths_must_enforce_name_sanitization() {
     // CONSISTENCY (Soll): the READ side must apply the SAME validation class
     // as the write side — NotFound would leak path-resolution semantics rather
     // than rejecting the hostile name itself.
-    match storage.load_arbitrary_data(&auth, "../outside") {
+    match storage.load_blob(human_money_core::StorageTier::Sealed, &auth, "../outside") {
         Err(StorageError::InvalidDataBlockName { .. })
         | Err(StorageError::InvalidItemName { .. })
         | Err(StorageError::InvariantViolation { .. }) => {}
         other => panic!(
-            "HMSEC-SA05-11 VIOLATION: load_arbitrary_data does not enforce the name \
-             validation that save_arbitrary_data applies (sanitize-on-write-only \
+            "HMSEC-SA05-11 VIOLATION: load_blob does not enforce the name \
+             validation that save_blob applies (sanitize-on-write-only \
              asymmetry). Expected Err(InvalidDataBlockName) for '../outside', got {:?} \
              (CWE-22/CWE-23).",
             other.map(|bytes| format!("Ok(<{} bytes>)", bytes.len()))

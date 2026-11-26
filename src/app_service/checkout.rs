@@ -695,10 +695,11 @@ impl AppService {
                     Ok(companions) if companions.is_empty() => {
                         TransactionOutcome::Commit((true, eval_outcome))
                     }
-                    Ok(companions) => TransactionOutcome::CommitWithCompanionBlobs(
-                        (true, eval_outcome),
-                        companions,
-                    ),
+                    Ok(companions) => TransactionOutcome::CommitWithCompanionChanges {
+                        value: (true, eval_outcome),
+                        writes: companions,
+                        deletes: Vec::new(),
+                    },
                     Err(e) => TransactionOutcome::Rollback(e),
                 }
             })?;
@@ -1045,7 +1046,10 @@ mod tests {
         ) {
             Err(Error::Validation(crate::error::ValidationError::SecurityViolation(ref msg)))
                 if msg.contains("trusted server") => {}
-            other => panic!("Expected SecurityViolation trusted server check, got: {:?}", other),
+            other => panic!(
+                "Expected SecurityViolation trusted server check, got: {:?}",
+                other
+            ),
         }
 
         // s1 + s2 (both Guarantor-nominated) -> Green, atomically commits & lifts Z01!
@@ -1450,8 +1454,11 @@ mod tests {
                 .unwrap()
         );
         assert!(matches!(
-            fix.receiver
-                .load_encrypted_data("recv_hist", Some(fix.receiver_pw)),
+            fix.receiver.load_blob(
+                crate::StorageTier::Sealed,
+                "recv_hist",
+                Some(fix.receiver_pw)
+            ),
             Err(Error::Storage(crate::StorageError::NotFound))
         ));
 
@@ -1489,7 +1496,11 @@ mod tests {
         ));
         assert_eq!(
             fix.receiver
-                .load_encrypted_data("recv_hist", Some(fix.receiver_pw))
+                .load_blob(
+                    crate::StorageTier::Sealed,
+                    "recv_hist",
+                    Some(fix.receiver_pw)
+                )
                 .unwrap(),
             proc.header.bundle_id.as_bytes()
         );

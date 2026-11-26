@@ -116,12 +116,21 @@ mod tests {
         let data_name = "user_settings";
         let original_data = b"some secret application data".to_vec();
         service
-            .save_encrypted_data(data_name, &original_data, Some(PASSWORD))
+            .save_blob(
+                human_money_core::StorageTier::Sealed,
+                data_name,
+                &original_data,
+                Some(PASSWORD),
+            )
             .expect("Saving data should succeed");
 
         // 3. Load data (with Mode B)
         let loaded_data = service
-            .load_encrypted_data(data_name, Some(PASSWORD))
+            .load_blob(
+                human_money_core::StorageTier::Sealed,
+                data_name,
+                Some(PASSWORD),
+            )
             .expect("Loading data should succeed");
 
         // 4. Assert: Loaded data must match original data
@@ -145,10 +154,24 @@ mod tests {
         service.logout();
 
         // 3. Attempt to save and load (with Mode A or B - all must fail with WalletLocked)
-        let save_none = service.save_encrypted_data("any_data", &[1, 2, 3], None);
-        let load_none = service.load_encrypted_data("any_data", None);
-        let save_pw = service.save_encrypted_data("any_data", &[1, 2, 3], Some(PASSWORD));
-        let load_pw = service.load_encrypted_data("any_data", Some(PASSWORD));
+        let save_none = service.save_blob(
+            human_money_core::StorageTier::Sealed,
+            "any_data",
+            &[1, 2, 3],
+            None,
+        );
+        let load_none = service.load_blob(human_money_core::StorageTier::Sealed, "any_data", None);
+        let save_pw = service.save_blob(
+            human_money_core::StorageTier::Sealed,
+            "any_data",
+            &[1, 2, 3],
+            Some(PASSWORD),
+        );
+        let load_pw = service.load_blob(
+            human_money_core::StorageTier::Sealed,
+            "any_data",
+            Some(PASSWORD),
+        );
 
         assert!(matches!(save_none, Err(Error::WalletLocked)));
         assert!(matches!(load_none, Err(Error::WalletLocked)));
@@ -174,18 +197,32 @@ mod tests {
         let original_data = b"some config".to_vec();
         // Save with Mode A (Some(PASSWORD))
         service
-            .save_encrypted_data(data_name, &original_data, Some(PASSWORD))
+            .save_blob(
+                human_money_core::StorageTier::Sealed,
+                data_name,
+                &original_data,
+                Some(PASSWORD),
+            )
             .expect("Saving data with correct password should work");
 
         // 2. Assert: Attempting to load with wrong password (Mode A) fails
-        let load_res = service.load_encrypted_data(data_name, Some(WRONG_PASSWORD));
+        let load_res = service.load_blob(
+            human_money_core::StorageTier::Sealed,
+            data_name,
+            Some(WRONG_PASSWORD),
+        );
         assert!(matches!(
             load_res,
             Err(Error::Storage(StorageError::AuthenticationFailed))
         ));
 
         // 3. Assert: Attempting to write with wrong password (Mode A) fails
-        let save_res = service.save_encrypted_data("other_data", &[0], Some(WRONG_PASSWORD));
+        let save_res = service.save_blob(
+            human_money_core::StorageTier::Sealed,
+            "other_data",
+            &[0],
+            Some(WRONG_PASSWORD),
+        );
         assert!(matches!(
             save_res,
             Err(Error::Storage(StorageError::AuthenticationFailed))
@@ -270,8 +307,13 @@ mod tests {
             false,
             "test-id".to_string(),
         );
-        assert!(matches!(login_err, Err(Error::Crypto(ref msg)) if msg.contains("Login failed (check password)")));
-        assert!(matches!(service.with_wallet(|w| w.get_user_id().to_string()), Err(Error::WalletLocked)));
+        assert!(
+            matches!(login_err, Err(Error::Crypto(ref msg)) if msg.contains("Login failed (check password)"))
+        );
+        assert!(matches!(
+            service.with_wallet(|w| w.get_user_id().to_string()),
+            Err(Error::WalletLocked)
+        ));
     }
 
     /// **Test 6: test_recovery_preserves_wallet_data()** (Adapted for Mode B)
@@ -433,7 +475,10 @@ mod tests {
             None,
             Some(WRONG_PASSWORD),
         );
-        assert!(matches!(auth_err, Err(Error::Storage(StorageError::AuthenticationFailed))));
+        assert!(matches!(
+            auth_err,
+            Err(Error::Storage(StorageError::AuthenticationFailed))
+        ));
     }
 
     /// --- 5.3 Mode B: "Remember password" (Argument `None` + Active Session) ---
@@ -454,7 +499,8 @@ mod tests {
             signed_standard,
         );
 
-        let transfer_err = service.create_transfer_bundle(request, &standard_definitions, None, None);
+        let transfer_err =
+            service.create_transfer_bundle(request, &standard_definitions, None, None);
         assert!(matches!(
             transfer_err,
             Err(Error::App(AppError::SessionNotActive { ref reason }))
@@ -497,7 +543,8 @@ mod tests {
             signed_standard,
         );
 
-        let expired_err = service.create_transfer_bundle(request, &standard_definitions, None, None);
+        let expired_err =
+            service.create_transfer_bundle(request, &standard_definitions, None, None);
         assert!(matches!(
             expired_err,
             Err(Error::App(AppError::SessionExpired { ref reason }))
@@ -552,7 +599,7 @@ mod tests {
         ));
 
         // 3. Subsequent access without password fails with SessionNotActive (cache cleared)
-        let load_err = service.load_encrypted_data("test_data", None);
+        let load_err = service.load_blob(human_money_core::StorageTier::Sealed, "test_data", None);
         assert!(matches!(
             load_err,
             Err(Error::SessionNotActive(ref msg)) if msg.contains("Password required")
@@ -565,12 +612,17 @@ mod tests {
 
         service.unlock_session(PASSWORD, 60).unwrap();
         service
-            .save_encrypted_data("pre_logout", b"data", None)
+            .save_blob(
+                human_money_core::StorageTier::Sealed,
+                "pre_logout",
+                b"data",
+                None,
+            )
             .expect("Session should work");
 
         service.logout();
 
-        let load_err = service.load_encrypted_data("pre_logout", None);
+        let load_err = service.load_blob(human_money_core::StorageTier::Sealed, "pre_logout", None);
         assert!(matches!(load_err, Err(Error::WalletLocked)));
     }
 
@@ -580,15 +632,22 @@ mod tests {
         let (mut service, _profile) =
             test_utils::setup_service_with_profile(dir.path(), &ACTORS.test_user, "Test", PASSWORD);
         service.unlock_session(PASSWORD, 3).unwrap();
-        service.save_encrypted_data("test1", b"data", None).unwrap();
+        service
+            .save_blob(
+                human_money_core::StorageTier::Sealed,
+                "test1",
+                b"data",
+                None,
+            )
+            .unwrap();
         let loaded = service
-            .load_encrypted_data("test1", None)
+            .load_blob(human_money_core::StorageTier::Sealed, "test1", None)
             .expect("Active session must allow load after save");
         assert_eq!(loaded, b"data");
 
         service.expire_session_cache_for_test();
         assert!(matches!(
-            service.load_encrypted_data("test1", None),
+            service.load_blob(human_money_core::StorageTier::Sealed, "test1", None),
             Err(Error::SessionExpired(ref msg)) if msg.contains("Session timed out.")
         ));
     }

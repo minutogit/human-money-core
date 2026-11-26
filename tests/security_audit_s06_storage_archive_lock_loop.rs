@@ -286,7 +286,7 @@ fn s06_f6_storage_and_archive_reject_symlinks_oversized_and_bad_block_names() {
     for bad_name in [long_name.as_str(), "bad\0name", "bad\x07name"] {
         assert!(
             matches!(
-                storage.save_arbitrary_data(&auth, bad_name, b"x"),
+                storage.save_blob(human_money_core::StorageTier::Sealed, &auth, bad_name, b"x"),
                 Err(StorageError::InvalidDataBlockName { .. })
             ),
             "bad block name {bad_name:?} must be rejected"
@@ -323,8 +323,7 @@ fn s06_f6_storage_and_archive_reject_symlinks_oversized_and_bad_block_names() {
         !storage.has_secondary_slot(),
         "oversized .secondary_auth.json must fail to load"
     );
-    fs::remove_file(&sec_path)
-        .expect("cleanup must remove oversized .secondary_auth.json fixture");
+    fs::remove_file(&sec_path).expect("cleanup must remove oversized .secondary_auth.json fixture");
 
     // 5. Unix permissions (0o600 / 0o700) and symlink rejection
     #[cfg(unix)]
@@ -501,22 +500,66 @@ fn s06_q1_per_file_hkdf_subkeys_reject_cross_file_ciphertext_swaps() {
         "copying vouchers.enc over proofs.enc must fail per-file subkey decryption, got: {proofs_err:?}"
     );
 
-    // 2. Local sidecar swap (`.local_alpha.enc` copied over `.local_beta.enc`) must also fail.
+    // 2. Cross-tier & same-tier file transplants must fail per-file subkey decryption (`AuthenticationFailed`).
     storage
-        .save_local_sidecar_data(&auth, "alpha", b"alpha-secret")
+        .save_blob(
+            human_money_core::StorageTier::DeviceState,
+            &auth,
+            "alpha",
+            b"alpha-secret",
+        )
         .unwrap();
     storage
-        .save_local_sidecar_data(&auth, "beta", b"beta-secret")
+        .save_blob(
+            human_money_core::StorageTier::DeviceState,
+            &auth,
+            "beta",
+            b"beta-secret",
+        )
         .unwrap();
-    let alpha_bytes = fs::read(storage.user_storage_path.join(".local_alpha.enc")).unwrap();
+    storage
+        .save_blob(
+            human_money_core::StorageTier::Cache,
+            &auth,
+            "alpha",
+            b"cache-alpha",
+        )
+        .unwrap();
+    let dev_alpha_bytes = fs::read(storage.user_storage_path.join("device/alpha.enc")).unwrap();
     fs::write(
-        storage.user_storage_path.join(".local_beta.enc"),
-        alpha_bytes,
+        storage.user_storage_path.join("device/beta.enc"),
+        &dev_alpha_bytes,
     )
     .unwrap();
-    let sidecar_err = storage.load_local_sidecar_data(&auth, "beta");
     assert!(
-        matches!(sidecar_err, Err(StorageError::AuthenticationFailed)),
-        "swapping local sidecar ciphertexts must fail per-file subkey decryption with AuthenticationFailed, got: {sidecar_err:?}"
+        matches!(
+            storage.load_blob(human_money_core::StorageTier::DeviceState, &auth, "beta"),
+            Err(StorageError::AuthenticationFailed)
+        ),
+        "swapping DeviceState ciphertexts must fail with AuthenticationFailed"
+    );
+    fs::write(
+        storage.user_storage_path.join("cache/alpha.enc"),
+        &dev_alpha_bytes,
+    )
+    .unwrap();
+    assert!(
+        matches!(
+            storage.load_blob(human_money_core::StorageTier::Cache, &auth, "alpha"),
+            Err(StorageError::AuthenticationFailed)
+        ),
+        "cross-tier transplant device/ -> cache/ must fail with AuthenticationFailed"
+    );
+    fs::write(
+        storage.user_storage_path.join("generic_alpha.enc"),
+        &dev_alpha_bytes,
+    )
+    .unwrap();
+    assert!(
+        matches!(
+            storage.load_blob(human_money_core::StorageTier::Sealed, &auth, "alpha"),
+            Err(StorageError::AuthenticationFailed)
+        ),
+        "cross-tier transplant device/ -> generic_* must fail with AuthenticationFailed"
     );
 }

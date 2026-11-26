@@ -201,7 +201,9 @@ fn test_k1_attach_signature_rejects_circulated_and_never_quarantines_active() {
     assert!(
         matches!(
             res_alice,
-            Err(Error::Validation(ValidationError::DuplicateIdentityDetected { .. }))
+            Err(Error::Validation(
+                ValidationError::DuplicateIdentityDetected { .. }
+            ))
         ),
         "Duplicate identity guarantor signature on Active Freetaler voucher must be rejected with DuplicateIdentityDetected, got {res_alice:?}"
     );
@@ -546,15 +548,27 @@ fn test_k9_lock_lifecycle_drop_same_profile_relogin_and_handover() {
         "FileStorage::drop must unlink .wallet.lock on drop"
     );
 
-    // Handover to new device must acquire lock cleanly AND write __storage_session_anchor.
+    // Handover to new device must acquire lock cleanly AND preserve seal + device/cache access.
     let mut app2 = AppService::new(dir.path()).unwrap();
     app2.handover_to_this_device(&folder_a, PW, "dev-2".into())
         .unwrap();
     assert!(lock_a.exists(), "handover must hold live .wallet.lock");
+    assert!(app2.get_current_seal().unwrap().is_some());
+    app2.save_blob(
+        human_money_core::StorageTier::DeviceState,
+        "handover_check",
+        b"ok",
+        Some(PW),
+    )
+    .unwrap();
     assert_eq!(
-        app2.load_encrypted_data("__storage_session_anchor", Some(PW))
-            .unwrap(),
-        b"init"
+        app2.load_blob(
+            human_money_core::StorageTier::DeviceState,
+            "handover_check",
+            Some(PW),
+        )
+        .unwrap(),
+        b"ok"
     );
     let err_wrong_pw = app2.handover_to_this_device(&folder_a, "wrong-password", "dev-3".into());
     assert!(
@@ -645,12 +659,8 @@ fn test_h7_register_l2_anchor_template_rejects_foreign_and_duplicate_tickets() {
 
     let mut with_rogue = tickets.clone();
     with_rogue[0] = rogue_ticket;
-    let err_rogue = app.register_l2_anchor_template_with_nonce(
-        manifest.to_owned(),
-        with_rogue,
-        None,
-        Some(PW),
-    );
+    let err_rogue =
+        app.register_l2_anchor_template_with_nonce(manifest.to_owned(), with_rogue, None, Some(PW));
     assert!(
         matches!(
             err_rogue,
@@ -982,7 +992,11 @@ fn test_h12_complete_checkout_with_companions_honors_force_accept_tolerance_bund
     assert!(completion.verdict.is_goods_release_authorized);
     assert_eq!(
         restored
-            .load_encrypted_data("tx_history", Some(PW))
+            .load_blob(
+                human_money_core::StorageTier::Sealed,
+                "tx_history",
+                Some(PW)
+            )
             .unwrap(),
         b"hist-ok"
     );

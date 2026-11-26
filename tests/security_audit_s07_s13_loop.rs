@@ -52,7 +52,10 @@ fn s07_f3_reconcile_rollback_without_seal_produces_consistent_seal() {
 
     svc.reconcile_rollback_with_diagnostics(&[], Some(7), Some(PW))
         .expect("reconcile without existing seal.enc should succeed");
-    assert!(seal_path.exists(), "reconcile rollback must recreate seal.enc");
+    assert!(
+        seal_path.exists(),
+        "reconcile rollback must recreate seal.enc"
+    );
     svc.logout();
 
     let login_res = svc.login(&prof.folder_name, PW, false, "test-id".to_string());
@@ -369,16 +372,55 @@ mod s07_s13_open_points_regressions {
         let locked_cleanup = svc.cleanup_terminal_intents(10, 100, None).unwrap_err();
         assert!(matches!(locked_cleanup, Error::WalletLocked));
 
-        // ReceiveOnly allows seal sync, lock persistence & intent cleanup/receipts, rejects sidecar writes
+        // ReceiveOnly allows seal sync, lock persistence, intent cleanup, and non-delete tier writes,
+        // while rejecting ALL deletion operations (delete_blob, commit_sealed_changes with deletes, clear_cache).
         svc.login_with_secondary(&prof.folder_name, "sec-recv", false, "test-id".into())
             .unwrap();
-        let sidecar_err = svc
-            .save_local_sidecar_data("sidecar", b"payload", Some("sec-recv"))
-            .unwrap_err();
-        assert!(matches!(
-            sidecar_err,
-            Error::App(AppError::InsufficientAccessMode { .. })
-        ));
+        svc.save_blob(
+            human_money_core::StorageTier::DeviceState,
+            "known_lock_heads",
+            b"payload",
+            Some("sec-recv"),
+        )
+        .expect("ReceiveOnly must allow DeviceState writes (e.g. known_lock_heads)");
+        svc.save_blob(
+            human_money_core::StorageTier::Cache,
+            "post_poll_cache",
+            b"cache-payload",
+            Some("sec-recv"),
+        )
+        .expect("ReceiveOnly must allow Cache writes (e.g. post_poll_cache)");
+        svc.commit_sealed_changes(&[("sealed_recv", b"ok")], &[], Some("sec-recv"))
+            .expect("ReceiveOnly must allow commit_sealed_changes without deletions");
+
+        for del_err in [
+            svc.delete_blob(
+                human_money_core::StorageTier::Cache,
+                "post_poll_cache",
+                Some("sec-recv"),
+            )
+            .unwrap_err(),
+            svc.delete_blob(
+                human_money_core::StorageTier::DeviceState,
+                "known_lock_heads",
+                Some("sec-recv"),
+            )
+            .unwrap_err(),
+            svc.delete_blob(
+                human_money_core::StorageTier::Sealed,
+                "sealed_recv",
+                Some("sec-recv"),
+            )
+            .unwrap_err(),
+            svc.commit_sealed_changes(&[], &["sealed_recv"], Some("sec-recv"))
+                .unwrap_err(),
+            svc.clear_cache(Some("sec-recv")).unwrap_err(),
+        ] {
+            assert!(
+                matches!(del_err, Error::App(AppError::InsufficientAccessMode { .. })),
+                "ReceiveOnly must reject all deletions with InsufficientAccessMode, got: {del_err:?}"
+            );
+        }
         assert!(
             svc.cleanup_terminal_intents(10, 100, Some("sec-recv"))
                 .is_ok()
@@ -687,9 +729,11 @@ mod s07_s13_open_points_regressions {
                 &anchor_id,
                 &crypto::decode_bs58_fixed::<32>(&init.t_id, "id").unwrap(),
             );
-            let gen_pub =
-                crypto::decode_bs58_fixed::<32>(init.sender_ephemeral_pub.as_deref().unwrap(), "gp")
-                    .unwrap();
+            let gen_pub = crypto::decode_bs58_fixed::<32>(
+                init.sender_ephemeral_pub.as_deref().unwrap(),
+                "gp",
+            )
+            .unwrap();
             alice
                 .register_l2_root_mig_sig(
                     &init.t_id,
@@ -751,11 +795,9 @@ mod s07_s13_open_points_regressions {
         let (redeemed_v, causal, bob_identity_clone) = fx
             .bob
             .with_wallet_and_identity(|w, bob_identity| {
-                let opened_bob = bundle_processor::open_and_verify_bundle(
-                    bob_identity,
-                    &fx.to_bob_bytes,
-                )
-                .unwrap();
+                let opened_bob =
+                    bundle_processor::open_and_verify_bundle(bob_identity, &fx.to_bob_bytes)
+                        .unwrap();
                 let bob_voucher = &opened_bob.vouchers[0];
                 let bob_eph = w.rederive_secret_seed(bob_voucher, bob_identity).unwrap();
                 let (redeemed_v, _) = bob_voucher
@@ -795,7 +837,11 @@ mod s07_s13_open_points_regressions {
             .alice
             .begin_checkout_purchase("p-redeem", &redeem_bytes, now, Some(PW))
             .unwrap();
-        let trusted: Vec<LockPubKey> = fx.keys.iter().map(|k| k.verifying_key().to_bytes()).collect();
+        let trusted: Vec<LockPubKey> = fx
+            .keys
+            .iter()
+            .map(|k| k.verifying_key().to_bytes())
+            .collect();
         let receipts: Vec<LockReceipt> = [0usize, 1]
             .iter()
             .map(|&i| {
@@ -924,11 +970,9 @@ mod s07_s13_open_points_regressions {
         let (redeemed_v, bob_identity_clone) = MockTimeGuard::run(later_ts, || {
             fx.bob
                 .with_wallet_and_identity(|w, bob_identity| {
-                    let opened_bob = bundle_processor::open_and_verify_bundle(
-                        bob_identity,
-                        &fx.to_bob_bytes,
-                    )
-                    .unwrap();
+                    let opened_bob =
+                        bundle_processor::open_and_verify_bundle(bob_identity, &fx.to_bob_bytes)
+                            .unwrap();
                     let bob_voucher = &opened_bob.vouchers[0];
                     let bob_eph = w.rederive_secret_seed(bob_voucher, bob_identity).unwrap();
                     let (redeemed_v, _) = bob_voucher

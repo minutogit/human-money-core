@@ -248,13 +248,6 @@ impl AppService {
             storage.save_integrity(&initial_integrity)?;
             // --- WALLET SEAL END ---
 
-            // Initialize the "session anchor" (excluded from WalletSeal/StorageIntegrityRecord).
-            storage.save_arbitrary_data(
-                &AuthMethod::Password(password),
-                "__storage_session_anchor",
-                b"init",
-            )?;
-
             // Add the new profile to the index file
             profiles.push(ProfileInfo {
                 profile_name: profile_name.to_string(),
@@ -405,11 +398,6 @@ impl AppService {
             session_cache: None,
             base_access_mode: AccessMode::Full,
         });
-
-        // BUG-FIX: Initialize the "session anchor". (See create_profile)
-        // This ensures that Mode A / Mode B operations work after a
-        // login.
-        let _ = self.save_encrypted_data("__storage_session_anchor", b"init", Some(password));
 
         Ok(())
     }
@@ -847,9 +835,6 @@ impl AppService {
             base_access_mode: granted_mode,
         });
 
-        let _ =
-            self.save_encrypted_data("__storage_session_anchor", b"init", Some(secondary_secret));
-
         Ok(granted_mode)
     }
 
@@ -1061,8 +1046,6 @@ impl AppService {
             base_access_mode: AccessMode::Full,
         });
 
-        let _ = self.save_encrypted_data("__storage_session_anchor", b"init", Some(password));
-
         Ok(())
     }
 
@@ -1270,7 +1253,11 @@ impl AppService {
             if companion_blobs.is_empty() {
                 TransactionOutcome::Commit(())
             } else {
-                TransactionOutcome::CommitWithCompanionBlobs((), companion_blobs)
+                TransactionOutcome::CommitWithCompanionChanges {
+                    value: (),
+                    writes: companion_blobs,
+                    deletes: Vec::new(),
+                }
             }
         })
     }
@@ -1401,7 +1388,7 @@ mod tests {
         backdate_session(&mut app, Duration::from_secs(2));
         assert!(app.is_session_active());
         assert!(matches!(
-            app.load_encrypted_data("missing_key", None),
+            app.load_blob(crate::StorageTier::Sealed, "missing_key", None),
             Err(Error::Storage(crate::storage::StorageError::NotFound))
         ));
 
@@ -1413,7 +1400,7 @@ mod tests {
             Err(Error::SessionExpired(ref msg)) if msg == "Session expired."
         ));
         assert!(matches!(
-            app.load_encrypted_data("missing_key", None),
+            app.load_blob(crate::StorageTier::Sealed, "missing_key", None),
             Err(Error::SessionNotActive(_))
         ));
     }
@@ -1427,7 +1414,7 @@ mod tests {
 
         backdate_session(&mut app, Duration::from_secs(2));
         let backdated_1 = current_session_activity(&app);
-        app.save_encrypted_data("k", b"v", None)
+        app.save_blob(crate::StorageTier::Sealed, "k", b"v", None)
             .expect("save within 3s window must succeed");
         assert!(current_session_activity(&app) > backdated_1);
         assert!(app.is_session_active());
@@ -1435,6 +1422,10 @@ mod tests {
         // Advancing another 2s (4s total) stays valid thanks to save sliding the window
         backdate_session(&mut app, Duration::from_secs(2));
         assert!(app.is_session_active());
-        assert_eq!(app.load_encrypted_data("k", None).unwrap(), b"v");
+        assert_eq!(
+            app.load_blob(crate::StorageTier::Sealed, "k", None)
+                .unwrap(),
+            b"v"
+        );
     }
 }

@@ -895,8 +895,13 @@ mod tests {
     #[test]
     fn differential_inventory_reuses_unchanged_files_and_deletes_removed_blobs() {
         let (_dir, mut app) = setup();
-        app.save_encrypted_data("backup-test", b"one", Some("1234"))
-            .unwrap();
+        app.save_blob(
+            crate::StorageTier::Sealed,
+            "backup-test",
+            b"one",
+            Some("1234"),
+        )
+        .unwrap();
         let first = app
             .create_differential_backup(None, BackupProtection::MnemonicOnly, Some("1234"))
             .unwrap();
@@ -904,10 +909,8 @@ mod tests {
             .inspect_backup(&first.encrypted_manifest_bytes, &mnemonic())
             .unwrap()
             .manifest;
-        if let AppState::Unlocked { storage, .. } = &app.state {
-            fs::remove_file(storage.user_storage_path.join("generic_backup-test.enc")).unwrap();
-        }
-        app.repair_integrity(Some("1234")).unwrap();
+        app.delete_blob(crate::StorageTier::Sealed, "backup-test", Some("1234"))
+            .unwrap();
         let next = app
             .create_differential_backup(
                 Some(&first.encrypted_manifest_bytes),
@@ -915,7 +918,10 @@ mod tests {
                 Some("1234"),
             )
             .unwrap();
-        assert!(next.put_blobs.is_empty());
+        // Only seal.enc changed after delete_blob(Sealed); all 7 L1 core files stayed byte-identical.
+        assert_eq!(next.put_blobs.len(), 1);
+        let seal_blob_id = next.put_blobs.keys().next().unwrap().clone();
+        assert_eq!(next.summary.changed_blobs, 1);
         assert_eq!(
             next.delete_blobs,
             vec![
@@ -926,6 +932,18 @@ mod tests {
                     .0
                     .clone()
             ]
+        );
+        // Verify the only uploaded blob is indeed seal.enc
+        let next_manifest = app
+            .inspect_backup(&next.encrypted_manifest_bytes, &mnemonic())
+            .unwrap()
+            .manifest;
+        assert_eq!(
+            next_manifest
+                .blob_map
+                .get(&seal_blob_id)
+                .map(String::as_str),
+            Some("seal.enc")
         );
     }
     #[test]
@@ -992,7 +1010,7 @@ mod tests {
     }
 
     #[test]
-    fn local_sidecar_is_isolated_from_seal_integrity_and_backups() {
+    fn device_state_and_cache_are_isolated_from_seal_integrity_and_backups() {
         let (_dir, mut app) = setup();
         let before_nonce = match &app.state {
             AppState::Unlocked { storage, .. } => {
@@ -1007,10 +1025,22 @@ mod tests {
             _ => panic!("expected unlocked"),
         };
 
-        app.save_local_sidecar_data("sync_meta", br#"{"seq":7}"#, Some("1234"))
-            .unwrap();
+        app.save_blob(
+            crate::StorageTier::DeviceState,
+            "sync_meta",
+            br#"{"seq":7}"#,
+            Some("1234"),
+        )
+        .unwrap();
+        app.save_blob(
+            crate::StorageTier::Cache,
+            "market_card_store",
+            br#"{"cards":{}}"#,
+            Some("1234"),
+        )
+        .unwrap();
         let loaded = app
-            .load_local_sidecar_data("sync_meta", Some("1234"))
+            .load_blob(crate::StorageTier::DeviceState, "sync_meta", Some("1234"))
             .unwrap();
         assert_eq!(loaded, br#"{"seq":7}"#);
 
@@ -1028,7 +1058,7 @@ mod tests {
         };
         assert_eq!(
             before_nonce, after_nonce,
-            "local sidecar write must not increment WalletSeal tx_nonce"
+            "DeviceState/Cache writes must not increment WalletSeal tx_nonce"
         );
         assert_eq!(
             app.check_integrity(Some("1234")).unwrap(),
@@ -1050,8 +1080,74 @@ mod tests {
                 .manifest
                 .blob_map
                 .values()
-                .any(|p| p.contains("sync_meta")),
-            "local sidecar must never be exported inside backups"
+                .any(|p| p.contains("sync_meta") || p.contains("market_card_store")),
+            "DeviceState and Cache must never be exported inside backups"
+        );
+    }
+
+    #[test]
+    fn commit_companion_only_preserves_l1_core_hashes_and_minimizes_differential_backup() {
+        let (_dir, mut app) = setup();
+        let folder = app.list_profiles().unwrap()[0].folder_name.clone();
+        let base_backup = app
+            .create_differential_backup(None, BackupProtection::MnemonicOnly, Some("1234"))
+            .unwrap();
+
+        let l1_files = [
+            "profile.enc",
+            "vouchers.enc",
+            "bundles.meta.enc",
+            "known_fingerprints.enc",
+            "own_fingerprints.enc",
+            "proofs.enc",
+            "active_gossip.enc",
+        ];
+        let hash_l1 = |folder_path: &std::path::Path| -> Vec<Option<String>> {
+            l1_files
+                .iter()
+                .map(|name| {
+                    let p = folder_path.join(name);
+                    fs::read(p).ok().map(|bytes| crypto::get_hash(&bytes))
+                })
+                .collect()
+        };
+        let profile_dir = app.base_storage_path.join(&folder);
+        let hashes_before = hash_l1(&profile_dir);
+
+        app.save_blob(
+            crate::StorageTier::Sealed,
+            "address_book",
+            br#"{"contacts":{"a":"b"}}"#,
+            Some("1234"),
+        )
+        .unwrap();
+
+        let hashes_after = hash_l1(&profile_dir);
+        assert_eq!(
+            hashes_before, hashes_after,
+            "CommitCompanionOnly must keep all 7 L1 core files byte-identical"
+        );
+
+        let diff = app
+            .create_differential_backup(
+                Some(&base_backup.encrypted_manifest_bytes),
+                BackupProtection::MnemonicOnly,
+                Some("1234"),
+            )
+            .unwrap();
+        let manifest = app
+            .inspect_backup(&diff.encrypted_manifest_bytes, &mnemonic())
+            .unwrap()
+            .manifest;
+        let uploaded_paths: std::collections::BTreeSet<&str> = diff
+            .put_blobs
+            .keys()
+            .map(|blob| manifest.blob_map[blob].as_str())
+            .collect();
+        assert_eq!(
+            uploaded_paths,
+            std::collections::BTreeSet::from(["generic_address_book.enc", "seal.enc"]),
+            "differential backup after CommitCompanionOnly must upload only changed companion + seal.enc"
         );
     }
 
@@ -1083,8 +1179,13 @@ mod tests {
 
         // Advance `app` by 4 steps -> gap > 1
         for i in 0..4 {
-            app.save_encrypted_data(&format!("step_{i}"), b"v", Some("1234"))
-                .unwrap();
+            app.save_blob(
+                crate::StorageTier::Sealed,
+                &format!("step_{i}"),
+                b"v",
+                Some("1234"),
+            )
+            .unwrap();
         }
         let newer_backup = app
             .create_differential_backup(None, BackupProtection::MnemonicOnly, Some("1234"))
@@ -1115,7 +1216,12 @@ mod tests {
 
         // Divergent mutation on stale copy -> ForkDetected
         stale_app
-            .save_encrypted_data("fork_step", b"diverge", Some("1234"))
+            .save_blob(
+                crate::StorageTier::Sealed,
+                "fork_step",
+                b"diverge",
+                Some("1234"),
+            )
             .unwrap();
         assert_eq!(
             stale_app

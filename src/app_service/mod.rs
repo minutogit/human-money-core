@@ -79,6 +79,7 @@ pub mod storage_ops;
 pub mod transactions;
 
 pub use crate::models::l2_intent::IntentTerminalResolution;
+pub use crate::storage::{StorageBlobEntry, StorageTier, StorageUsageSummary};
 pub use checkout::{CheckoutCompletion, CheckoutPurchase};
 
 /// Represents the publicly visible information of a profile.
@@ -157,9 +158,21 @@ pub(super) enum TransactionOutcome<T, E> {
     /// the cryptographic seal is updated, the main memory state is updated, and the successful
     /// value `T` is returned.
     Commit(T),
-    /// Commits both the wallet state and a set of named companion encrypted blobs (`generic_<name>.enc`)
+    /// Commits both the wallet state and a changeset of sealed companion blobs (`generic_<name>.enc`)
     /// within the same undo-journaled transaction and seal update.
-    CommitWithCompanionBlobs(T, Vec<(String, Vec<u8>)>),
+    CommitWithCompanionChanges {
+        value: T,
+        writes: Vec<(String, Vec<u8>)>,
+        deletes: Vec<String>,
+    },
+    /// Commits ONLY sealed companion blob writes/deletes (`generic_<name>.enc`), advancing the
+    /// generation counter and updating `WalletSeal` / `StorageIntegrityRecord` without re-encrypting
+    /// the 7 unchanged L1 wallet files.
+    CommitCompanionOnly {
+        value: T,
+        writes: Vec<(String, Vec<u8>)>,
+        deletes: Vec<String>,
+    },
     /// Indicates an error occurred, but the modified wallet state must still be persisted.
     /// This is used for self-healing, garbage-collection, or database maintenance tasks
     /// where an error needs to be reported to the caller, but the structural updates (e.g., fixing integrity

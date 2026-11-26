@@ -111,5 +111,5 @@ pub enum AuthMethod<'a> {
     RecoveryIdentity(&'a UserIdentity),
 }
 
-pub use file_storage::FileStorage;
+pub use file_storage::{FileStorage, StorageBlobEntry, StorageTier, StorageUsageSummary};
 pub use lock::WalletLockGuard;

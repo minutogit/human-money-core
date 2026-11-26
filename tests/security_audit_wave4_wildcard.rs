@@ -775,8 +775,12 @@ fn w4_wc_004_swallowed_seal_failure_in_persisting_commands_must_keep_integrity_c
 
     // Persisting command OUTSIDE the transactional discipline -> now routed transactionally,
     // so injected seal I/O failure MUST surface as StorageError::Io and roll back atomically.
-    let outcome =
-        service.save_encrypted_data("wave4_audit_settings", b"top-secret", Some(PASSWORD));
+    let outcome = service.save_blob(
+        human_money_core::StorageTier::Sealed,
+        "wave4_audit_settings",
+        b"top-secret",
+        Some(PASSWORD),
+    );
     match outcome {
         Err(VoucherCoreError::Storage(StorageError::Io(_))) => {}
         other => panic!(
@@ -806,10 +810,14 @@ fn w4_wc_004_swallowed_seal_failure_in_persisting_commands_must_keep_integrity_c
             report,
             human_money_core::models::storage_integrity::IntegrityReport::Valid
         ),
-        "AUDIT-W4-WC-004 VIOLATION: integrity degraded after failed save_encrypted_data: {:?}",
+        "AUDIT-W4-WC-004 VIOLATION: integrity degraded after failed save_blob(Sealed): {:?}",
         report
     );
-    match service.load_encrypted_data("wave4_audit_settings", Some(PASSWORD)) {
+    match service.load_blob(
+        human_money_core::StorageTier::Sealed,
+        "wave4_audit_settings",
+        Some(PASSWORD),
+    ) {
         Err(VoucherCoreError::Storage(StorageError::NotFound)) => {}
         other => panic!(
             "AUDIT-W4-WC-004: rolled-back block must return StorageError::NotFound, got: {:?}",

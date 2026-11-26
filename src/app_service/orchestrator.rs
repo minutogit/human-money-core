@@ -296,14 +296,37 @@ impl TransactionOrchestrator {
         };
         let mut temp_wallet = current_wallet.clone();
         let outcome = f(&mut temp_wallet, &identity, &mut storage, &auth);
-        let (result, needs_commit, companion_blobs) = match outcome {
-            TransactionOutcome::Commit(value) => (Ok(value), true, Vec::new()),
-            TransactionOutcome::CommitWithCompanionBlobs(value, blobs) => (Ok(value), true, blobs),
-            TransactionOutcome::CommitAndReturnError(error) => (Err(error), true, Vec::new()),
-            TransactionOutcome::Abort(value) => (Ok(value), false, Vec::new()),
-            TransactionOutcome::Rollback(error) => (Err(error), false, Vec::new()),
+        enum CommitMode {
+            FullWallet,
+            CompanionOnly,
+        }
+        let (result, commit_mode, companion_writes, companion_deletes) = match outcome {
+            TransactionOutcome::Commit(value) => (
+                Ok(value),
+                Some(CommitMode::FullWallet),
+                Vec::new(),
+                Vec::new(),
+            ),
+            TransactionOutcome::CommitWithCompanionChanges {
+                value,
+                writes,
+                deletes,
+            } => (Ok(value), Some(CommitMode::FullWallet), writes, deletes),
+            TransactionOutcome::CommitCompanionOnly {
+                value,
+                writes,
+                deletes,
+            } => (Ok(value), Some(CommitMode::CompanionOnly), writes, deletes),
+            TransactionOutcome::CommitAndReturnError(error) => (
+                Err(error),
+                Some(CommitMode::FullWallet),
+                Vec::new(),
+                Vec::new(),
+            ),
+            TransactionOutcome::Abort(value) => (Ok(value), None, Vec::new(), Vec::new()),
+            TransactionOutcome::Rollback(error) => (Err(error), None, Vec::new(), Vec::new()),
         };
-        if !needs_commit {
+        let Some(commit_mode) = commit_mode else {
             // Failure keeps the session locked if durable restoration fails.
             transaction.abort(&storage)?;
             service.state = AppState::Unlocked {
@@ -314,12 +337,23 @@ impl TransactionOrchestrator {
                 base_access_mode,
             };
             return result;
-        }
+        };
         let persistence = (|| -> Result<(), crate::Error> {
-            storage.precheck_companion_blobs(&companion_blobs)?;
-            storage.commit_wallet_atomic(&mut temp_wallet, &identity, &auth)?;
-            for (name, bytes) in &companion_blobs {
-                storage.save_arbitrary_data(&auth, name, bytes)?;
+            storage.precheck_companion_changes(&companion_writes, &companion_deletes)?;
+            match commit_mode {
+                CommitMode::FullWallet => {
+                    storage.commit_wallet_atomic(&mut temp_wallet, &identity, &auth)?;
+                }
+                CommitMode::CompanionOnly => {
+                    let next_gen = storage.advance_generation(temp_wallet.loaded_generation)?;
+                    temp_wallet.loaded_generation = next_gen;
+                }
+            }
+            for name in &companion_deletes {
+                storage.delete_blob(crate::storage::StorageTier::Sealed, name)?;
+            }
+            for (name, bytes) in &companion_writes {
+                storage.save_blob(crate::storage::StorageTier::Sealed, &auth, name, bytes)?;
             }
             SealService::persist_seal_for_wallet_state(
                 &mut storage,
@@ -765,7 +799,12 @@ mod tests {
         std::fs::write(&seal_path, b"corrupted-seal-bytes").unwrap();
 
         let err = service
-            .save_encrypted_data("h9_test_key", b"value", Some(pw))
+            .save_blob(
+                crate::StorageTier::Sealed,
+                "h9_test_key",
+                b"value",
+                Some(pw),
+            )
             .unwrap_err();
         assert!(
             matches!(
@@ -781,11 +820,16 @@ mod tests {
         // Restore valid seal bytes and confirm session remains usable without re-login.
         std::fs::write(&seal_path, &original_seal).unwrap();
         service
-            .save_encrypted_data("h9_test_key", b"value", Some(pw))
+            .save_blob(
+                crate::StorageTier::Sealed,
+                "h9_test_key",
+                b"value",
+                Some(pw),
+            )
             .unwrap();
         assert_eq!(
             service
-                .load_encrypted_data("h9_test_key", Some(pw))
+                .load_blob(crate::StorageTier::Sealed, "h9_test_key", Some(pw))
                 .unwrap(),
             b"value"
         );

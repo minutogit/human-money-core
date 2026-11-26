@@ -568,7 +568,11 @@ impl AppService {
             ) {
                 Ok(res) => match build_companions(&res, temp_wallet) {
                     Ok(companions) if companions.is_empty() => TransactionOutcome::Commit(res),
-                    Ok(companions) => TransactionOutcome::CommitWithCompanionBlobs(res, companions),
+                    Ok(companions) => TransactionOutcome::CommitWithCompanionChanges {
+                        value: res,
+                        writes: companions,
+                        deletes: Vec::new(),
+                    },
                     Err(e) => TransactionOutcome::Rollback(e),
                 },
                 Err(Error::DoubleSpendAttemptBlocked { local_instance_id }) => {
@@ -626,9 +630,11 @@ impl AppService {
                         Ok(companions) if companions.is_empty() => {
                             TransactionOutcome::Commit(create_result)
                         }
-                        Ok(companions) => {
-                            TransactionOutcome::CommitWithCompanionBlobs(create_result, companions)
-                        }
+                        Ok(companions) => TransactionOutcome::CommitWithCompanionChanges {
+                            value: create_result,
+                            writes: companions,
+                            deletes: Vec::new(),
+                        },
                         Err(e) => TransactionOutcome::Rollback(e),
                     },
                     // --- SELF-HEALING ---
@@ -778,9 +784,11 @@ impl AppService {
 
             match build_companions(&proc_result, temp_wallet) {
                 Ok(companions) if companions.is_empty() => TransactionOutcome::Commit(proc_result),
-                Ok(companions) => {
-                    TransactionOutcome::CommitWithCompanionBlobs(proc_result, companions)
-                }
+                Ok(companions) => TransactionOutcome::CommitWithCompanionChanges {
+                    value: proc_result,
+                    writes: companions,
+                    deletes: Vec::new(),
+                },
                 Err(e) => TransactionOutcome::Rollback(e),
             }
         })
@@ -1071,9 +1079,11 @@ impl AppService {
                 Ok(companions) if companions.is_empty() => {
                     TransactionOutcome::Commit(updated_instance_id)
                 }
-                Ok(companions) => {
-                    TransactionOutcome::CommitWithCompanionBlobs(updated_instance_id, companions)
-                }
+                Ok(companions) => TransactionOutcome::CommitWithCompanionChanges {
+                    value: updated_instance_id,
+                    writes: companions,
+                    deletes: Vec::new(),
+                },
                 Err(e) => TransactionOutcome::Rollback(e),
             }
         })

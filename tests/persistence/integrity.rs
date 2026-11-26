@@ -77,7 +77,10 @@ fn test_wallet_integrity_manipulated_item() {
     .unwrap();
 
     // Positive baseline: initially valid
-    assert_eq!(app.check_integrity(Some(password)).unwrap(), IntegrityReport::Valid);
+    assert_eq!(
+        app.check_integrity(Some(password)).unwrap(),
+        IntegrityReport::Valid
+    );
 
     // 1. Fetch info to locate path
     let profiles = app.list_profiles().unwrap();
@@ -123,7 +126,10 @@ fn test_wallet_integrity_unknown_item() {
     .unwrap();
 
     // Positive baseline: initially valid
-    assert_eq!(app.check_integrity(Some(password)).unwrap(), IntegrityReport::Valid);
+    assert_eq!(
+        app.check_integrity(Some(password)).unwrap(),
+        IntegrityReport::Valid
+    );
 
     // 1. Fetch info to locate path
     let profiles = app.list_profiles().unwrap();
@@ -168,7 +174,10 @@ fn test_wallet_integrity_missing_digest() {
     .unwrap();
 
     // Positive baseline: initially valid
-    assert_eq!(app.check_integrity(Some(password)).unwrap(), IntegrityReport::Valid);
+    assert_eq!(
+        app.check_integrity(Some(password)).unwrap(),
+        IntegrityReport::Valid
+    );
 
     // 1. Fetch info to locate path
     let profiles = app.list_profiles().unwrap();
@@ -209,7 +218,10 @@ fn test_wallet_integrity_invalid_signature() {
     .unwrap();
 
     // Positive baseline: initially valid
-    assert_eq!(app.check_integrity(Some(password)).unwrap(), IntegrityReport::Valid);
+    assert_eq!(
+        app.check_integrity(Some(password)).unwrap(),
+        IntegrityReport::Valid
+    );
 
     // 1. Fetch info to locate path
     let profiles = app.list_profiles().unwrap();
@@ -260,7 +272,10 @@ fn test_wallet_integrity_repair() {
     .unwrap();
 
     // Positive baseline: initially valid
-    assert_eq!(app.check_integrity(Some(password)).unwrap(), IntegrityReport::Valid);
+    assert_eq!(
+        app.check_integrity(Some(password)).unwrap(),
+        IntegrityReport::Valid
+    );
 
     let profiles = app.list_profiles().unwrap();
     let folder_name = &profiles[0].folder_name;
@@ -382,8 +397,8 @@ fn test_wallet_integrity_missing_bundles_meta_after_restart() {
 }
 
 #[test]
-fn test_storage_integrity_after_save_encrypted_data() {
-    // Invariant: save_encrypted_data("settings", ...) must seal generic_settings.enc into
+fn test_storage_integrity_after_save_sealed_blob() {
+    // Invariant: save_blob(StorageTier::Sealed, "settings", ...) must seal generic_settings.enc into
     // storage_integrity.json so check_integrity stays Valid when untouched and flags
     // ManipulatedItems(["generic_settings.enc"]) if modified on disk.
     let dir = tempdir().unwrap();
@@ -415,9 +430,14 @@ fn test_storage_integrity_after_save_encrypted_data() {
         "Initially, integrity should be valid"
     );
 
-    // 2. Save some arbitrary data (e.g., settings -> generic_settings.enc)
-    app.save_encrypted_data("settings", b"{\"theme\": \"dark\"}", Some(password))
-        .unwrap();
+    // 2. Save sealed blob (e.g., settings -> generic_settings.enc)
+    app.save_blob(
+        human_money_core::StorageTier::Sealed,
+        "settings",
+        b"{\"theme\": \"dark\"}",
+        Some(password),
+    )
+    .unwrap();
 
     // 3. Check integrity again (positive baseline)
     let report = app
@@ -426,7 +446,7 @@ fn test_storage_integrity_after_save_encrypted_data() {
     assert_eq!(
         report,
         IntegrityReport::Valid,
-        "Integrity should remain valid after save_encrypted_data"
+        "Integrity should remain valid after save_blob(Sealed)"
     );
 
     // 4. Tamper with generic_settings.enc to prove it is actively covered by the signed digest
@@ -436,7 +456,7 @@ fn test_storage_integrity_after_save_encrypted_data() {
         .join("generic_settings.enc");
     assert!(
         settings_file.exists(),
-        "generic_settings.enc must exist after save_encrypted_data"
+        "generic_settings.enc must exist after save_blob(Sealed)"
     );
     fs::write(&settings_file, b"tampered-settings").unwrap();
     let report = app.check_integrity(Some(password)).unwrap();

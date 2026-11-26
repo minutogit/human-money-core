@@ -39,8 +39,15 @@ fn setup_flexible_freetaler() -> (VoucherStandardDefinition, String) {
     (flexible_standard, flexible_toml)
 }
 
-fn create_simple_voucher(service: &mut AppService, standard_toml: &str, amount: &str, pw: &str) -> String {
-    let user_id = service.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+fn create_simple_voucher(
+    service: &mut AppService,
+    standard_toml: &str,
+    amount: &str,
+    pw: &str,
+) -> String {
+    let user_id = service
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
     service
         .create_new_voucher(
             standard_toml,
@@ -73,7 +80,11 @@ fn relogin_clean(service: &mut AppService, password: &str) {
         .unwrap();
 }
 
-fn build_request(recipient_id: &str, local_id: &str, amount: &str) -> human_money_core::wallet::MultiTransferRequest {
+fn build_request(
+    recipient_id: &str,
+    local_id: &str,
+    amount: &str,
+) -> human_money_core::wallet::MultiTransferRequest {
     human_money_core::wallet::MultiTransferRequest {
         recipient_id: recipient_id.to_string(),
         sources: vec![human_money_core::wallet::SourceTransfer {
@@ -108,7 +119,9 @@ fn create_detached_sig_for_voucher(
     let (_, signer_identity_ref) = service_signer.get_unlocked_mut_for_test();
     let signer_identity = signer_identity_ref.to_owned();
     let request_container: SecureContainer = serde_json::from_slice(&bundle_req).unwrap();
-    let payload = request_container.open(Some(&signer_identity), None).unwrap();
+    let payload = request_container
+        .open(Some(&signer_identity), None)
+        .unwrap();
     let req_bundle: human_money_core::SigningRequestBundle =
         serde_json::from_slice(&payload).unwrap();
     service_signer
@@ -169,7 +182,9 @@ fn test_transfer_bundle_is_transactional_on_save_failure() {
     let recipient = &ACTORS.recipient1;
     let (service_recipient, _) =
         test_utils::setup_service_with_profile(dir.path(), recipient, "Recipient", "pwd");
-    let rcpt_id = service_recipient.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let rcpt_id = service_recipient
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
 
     let mut standards_toml = HashMap::new();
     standards_toml.insert(flex_standard.immutable.identity.uuid.to_owned(), flex_toml);
@@ -188,7 +203,10 @@ fn test_transfer_bundle_is_transactional_on_save_failure() {
         Error::Storage(StorageError::AuthenticationFailed) => fail_err.to_string(),
         other => panic!("Expected StorageError::AuthenticationFailed, got: {other:?}"),
     };
-    assert!(fail_msg.contains("Authentication failed"), "Unexpected auth msg: {fail_msg}");
+    assert!(
+        fail_msg.contains("Authentication failed"),
+        "Unexpected auth msg: {fail_msg}"
+    );
     assert!(!fail_msg.is_empty());
 
     // Rejecting a wrong step-up password pre-flight leaves both the live wallet and disk untouched.
@@ -238,7 +256,11 @@ fn test_transfer_bundle_is_transactional_on_save_failure() {
     assert_eq!(summaries_comp_after.len(), 1);
     assert_eq!(summaries_comp_after[0].current_amount, "100.00");
     assert!(matches!(
-        service.load_encrypted_data("outgoing_bundles", Some(correct_password)),
+        service.load_blob(
+            human_money_core::StorageTier::Sealed,
+            "outgoing_bundles",
+            Some(correct_password),
+        ),
         Err(Error::Storage(StorageError::NotFound))
     ));
 }
@@ -263,9 +285,12 @@ fn test_receive_bundle_is_transactional_on_save_failure() {
     );
 
     let (flex_standard, flex_toml) = setup_flexible_freetaler();
-    let rcpt_id = service_recipient.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let rcpt_id = service_recipient
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
     let voucher_id = create_simple_voucher(&mut service_sender, &flex_toml, "100", "pwd");
-    let standards_map = HashMap::from([(flex_standard.immutable.identity.uuid.to_owned(), flex_toml)]);
+    let standards_map =
+        HashMap::from([(flex_standard.immutable.identity.uuid.to_owned(), flex_toml)]);
     let send_req = build_request(&rcpt_id, &voucher_id, "100");
     let bundle = service_sender
         .create_transfer_bundle(send_req, &standards_map, None, Some("pwd"))
@@ -286,7 +311,10 @@ fn test_receive_bundle_is_transactional_on_save_failure() {
         Error::Storage(StorageError::AuthenticationFailed) => receive_err.to_string(),
         other => panic!("Expected StorageError::AuthenticationFailed, got: {other:?}"),
     };
-    assert!(receive_msg.contains("Authentication failed"), "Unexpected msg: {receive_msg}");
+    assert!(
+        receive_msg.contains("Authentication failed"),
+        "Unexpected msg: {receive_msg}"
+    );
     assert!(!receive_msg.is_empty());
 
     // H9: Pre-mutation auth failure preserves live unlocked wallet and leaves both RAM & disk untouched.
@@ -425,7 +453,10 @@ fn test_attach_signature_is_transactional_on_save_failure() {
 
     // 3. ASSERT: Operation fails, state remains unchanged.
     assert!(
-        matches!(attach_err, Error::Storage(StorageError::AuthenticationFailed)),
+        matches!(
+            attach_err,
+            Error::Storage(StorageError::AuthenticationFailed)
+        ),
         "Expected StorageError::AuthenticationFailed on wrong password, got: {attach_err:?}"
     );
 
@@ -487,10 +518,9 @@ fn test_import_endorsement_is_transactional_on_save_failure() {
             },
         );
     }
-    // FIX: `wallet.save` is not directly usable. Perform another `AppService` action
-    // to save the state (including the manually added proof). (Mode A)
+    // Flush the manually mutated in-memory wallet (`proof_store`) via a FullWallet seal update.
     service_reporter
-        .save_encrypted_data("dummy", b"data", Some(correct_password))
+        .update_seal_after_state_change(Some(correct_password))
         .unwrap();
 
     let conflicts_before = service_reporter.list_conflicts().unwrap();
@@ -523,7 +553,10 @@ fn test_import_endorsement_is_transactional_on_save_failure() {
 
     // 3. ASSERT: Operation fails, conflict remains untouched.
     assert!(
-        matches!(import_err, Error::Storage(StorageError::AuthenticationFailed)),
+        matches!(
+            import_err,
+            Error::Storage(StorageError::AuthenticationFailed)
+        ),
         "Expected StorageError::AuthenticationFailed on wrong password, got: {import_err:?}"
     );
 

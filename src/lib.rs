@@ -82,7 +82,7 @@ pub use wallet::instance::{ValidationFailureReason, VoucherInstance, VoucherStat
 
 // Wallet & Storage Facades
 pub use services::mnemonic::MnemonicLanguage;
-pub use storage::file_storage::FileStorage;
+pub use storage::file_storage::{FileStorage, StorageBlobEntry, StorageTier, StorageUsageSummary};
 pub use storage::{AccessMode, AuthMethod, SecondaryScope, StorageError};
 pub use wallet::{L2TransferMode, Wallet};
 

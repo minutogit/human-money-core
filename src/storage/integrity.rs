@@ -46,7 +46,7 @@ pub(crate) fn validate_item_name(name: &str) -> Result<(), StorageError> {
 /// error mapping.
 pub(crate) fn get_item_hash(storage: &FileStorage, name: &str) -> Result<String, StorageError> {
     // Boundary discipline (HMSEC-SA05-11): reject hostile names before any
-    // path construction. Unlike `save_arbitrary_data` (flat files), this
+    // path construction. Unlike flat `validate_data_block_name` names, this
     // method legitimately accepts wallet-relative sub-path names
     // ("events/YYYY_MM.json.enc"), so validation is component-based:
     // absolute paths must not REPLACE the wallet base and ".." components
@@ -99,11 +99,6 @@ pub(crate) fn get_all_item_hashes(
 
         // Ignore hidden files (e.g. .lock)
         if name_str.starts_with('.') {
-            continue;
-        }
-
-        // Ignore the session anchor (new and old, to avoid privacy leaks in integrity reports)
-        if name_str.starts_with("generic___storage_session_anchor") {
             continue;
         }
 

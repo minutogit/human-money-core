@@ -530,11 +530,17 @@ fn test_save_and_load_arbitrary_data() {
     // 3. Save the data
     println!("--> Saving blobs to storage...");
     storage
-        .save_arbitrary_data(&AuthMethod::Password(password), blob_name1, &simple_data)
+        .save_blob(
+            human_money_core::StorageTier::Sealed,
+            &AuthMethod::Password(password),
+            blob_name1,
+            &simple_data,
+        )
         .expect("Saving simple blob should succeed");
 
     storage
-        .save_arbitrary_data(
+        .save_blob(
+            human_money_core::StorageTier::Sealed,
             &AuthMethod::Password(password),
             blob_name2,
             &complex_data_bytes,
@@ -564,12 +570,20 @@ fn test_save_and_load_arbitrary_data() {
 
     // 4. Load and verify
     let loaded_simple_data = storage
-        .load_arbitrary_data(&AuthMethod::Password(password), blob_name1)
+        .load_blob(
+            human_money_core::StorageTier::Sealed,
+            &AuthMethod::Password(password),
+            blob_name1,
+        )
         .expect("Loading simple blob should succeed");
     assert_eq!(simple_data, loaded_simple_data);
 
     let loaded_complex_data_bytes = storage
-        .load_arbitrary_data(&AuthMethod::Password(password), blob_name2)
+        .load_blob(
+            human_money_core::StorageTier::Sealed,
+            &AuthMethod::Password(password),
+            blob_name2,
+        )
         .expect("Loading complex blob should succeed");
     let loaded_complex_data: AppSettings =
         bincode::deserialize(&loaded_complex_data_bytes).unwrap();
@@ -577,17 +591,26 @@ fn test_save_and_load_arbitrary_data() {
 
     // 5. Error cases
     // Wrong password
-    let res = storage.load_arbitrary_data(&AuthMethod::Password("wrong-pass"), blob_name1);
+    let res = storage.load_blob(
+        human_money_core::StorageTier::Sealed,
+        &AuthMethod::Password("wrong-pass"),
+        blob_name1,
+    );
     assert!(matches!(res, Err(StorageError::AuthenticationFailed)));
 
     // Non-existent data
-    let res = storage.load_arbitrary_data(&AuthMethod::Password(password), "non-existent-blob");
+    let res = storage.load_blob(
+        human_money_core::StorageTier::Sealed,
+        &AuthMethod::Password(password),
+        "non-existent-blob",
+    );
     assert!(matches!(res, Err(StorageError::NotFound)));
 
     // 6. Test overwriting
     let new_simple_data = b"this is updated data".to_vec();
     storage
-        .save_arbitrary_data(
+        .save_blob(
+            human_money_core::StorageTier::Sealed,
             &AuthMethod::Password(password),
             blob_name1,
             &new_simple_data,
@@ -595,7 +618,11 @@ fn test_save_and_load_arbitrary_data() {
         .expect("Overwriting blob should succeed");
 
     let reloaded_data = storage
-        .load_arbitrary_data(&AuthMethod::Password(password), blob_name1)
+        .load_blob(
+            human_money_core::StorageTier::Sealed,
+            &AuthMethod::Password(password),
+            blob_name1,
+        )
         .expect("Loading overwritten blob should succeed");
     assert_eq!(new_simple_data, reloaded_data);
     assert_ne!(simple_data, reloaded_data);
@@ -644,8 +671,12 @@ fn test_storage_reentrancy_same_process() {
     // 4. ACT: Attempt to save data.
     // This internally calls lock(). If the re-entrancy fix is missing, it would see the lock file,
     // read the PID, and throw LockFailed because it "thinks" it is blocked.
-    let res =
-        storage2.save_arbitrary_data(&AuthMethod::Password(password), "reentrancy_blob", b"data");
+    let res = storage2.save_blob(
+        human_money_core::StorageTier::Sealed,
+        &AuthMethod::Password(password),
+        "reentrancy_blob",
+        b"data",
+    );
 
     // 5. ASSERT
     assert!(
@@ -712,8 +743,13 @@ fn test_lock_file_is_deleted_after_unlock() {
 
     // Perform a write operation – this internally calls lock() and unlock().
     storage
-        .save_arbitrary_data(&AuthMethod::Password(password), "lock_test", b"payload")
-        .expect("save_arbitrary_data should succeed");
+        .save_blob(
+            human_money_core::StorageTier::Sealed,
+            &AuthMethod::Password(password),
+            "lock_test",
+            b"payload",
+        )
+        .expect("save_blob should succeed");
 
     // After writing, the lock file MUST have been removed.
     assert!(

@@ -51,10 +51,45 @@ pub(crate) const OWN_FINGERPRINTS_FILE_NAME: &str = "own_fingerprints.enc";
 pub(crate) const ACTIVE_GOSSIP_FILE_NAME: &str = "active_gossip.enc";
 pub(crate) const SEAL_FILE_NAME: &str = "seal.enc";
 pub(crate) const EVENTS_DIR_NAME: &str = "events";
+pub(crate) const DEVICE_DIR_NAME: &str = "device";
+pub(crate) const CACHE_DIR_NAME: &str = "cache";
 pub(crate) const MAX_STORAGE_FILE_BYTES: usize = 16 * 1024 * 1024;
 pub(crate) const AEAD_OVERHEAD_BYTES: usize = 28;
 const MAX_GENERATION_FILE_BYTES: usize = 64;
 const MAX_SECONDARY_AUTH_FILE_BYTES: usize = 64 * 1024;
+
+/// Explicit storage tier governing encryption domain, seal/backup inclusion, and clearability.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StorageTier {
+    /// Sealed (`generic_<name>.enc`): covered by `WalletSeal`, `StorageIntegrityRecord`,
+    /// undo journal (16 MiB budget), and 3-way backups.
+    Sealed,
+    /// Device-local protected operational state (`device/<name>.enc`):
+    /// AEAD-encrypted, excluded from seal/backup, NEVER deleted by cache clearing.
+    DeviceState,
+    /// Device-local, discardable cache (`cache/<name>.enc`):
+    /// AEAD-encrypted, excluded from seal/backup, 100% safe to wipe.
+    Cache,
+}
+
+/// Metadata entry returned by `list_blobs` for a single tier file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StorageBlobEntry {
+    pub name: String,
+    pub size_bytes: u64,
+    pub modified_at_secs: u64,
+}
+
+/// Aggregate disk footprint per storage tier for a profile directory.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StorageUsageSummary {
+    pub sealed_bytes: u64,
+    pub sealed_file_count: usize,
+    pub device_state_bytes: u64,
+    pub device_state_file_count: usize,
+    pub cache_bytes: u64,
+    pub cache_file_count: usize,
+}
 
 #[cfg(any(test, feature = "test-utils"))]
 static WRITE_FAULT_ONCE: std::sync::Mutex<Option<(std::thread::ThreadId, String)>> =
@@ -1336,48 +1371,286 @@ impl FileStorage {
         crypto::decrypt_data(&subkey, &ciphertext).map_err(|_| StorageError::AuthenticationFailed)
     }
 
-    /// Stores an arbitrary, named data block encrypted.
-    pub fn save_arbitrary_data(
+    pub(crate) fn tier_relative_path(
+        tier: StorageTier,
+        name: &str,
+    ) -> Result<String, StorageError> {
+        Self::validate_data_block_name(name)?;
+        Ok(match tier {
+            StorageTier::Sealed => format!("generic_{name}.enc"),
+            StorageTier::DeviceState => format!("{DEVICE_DIR_NAME}/{name}.enc"),
+            StorageTier::Cache => format!("{CACHE_DIR_NAME}/{name}.enc"),
+        })
+    }
+
+    pub(crate) fn ensure_safe_tier_dir(&self, tier: StorageTier) -> Result<(), StorageError> {
+        match fs::symlink_metadata(&self.user_storage_path) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                    return Err(StorageError::IntegrityViolation(format!(
+                        "Profile directory {} is a symlink or non-directory",
+                        self.user_storage_path.display()
+                    )));
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(StorageError::from(err)),
+        }
+        let sub_dir = match tier {
+            StorageTier::Sealed => return Ok(()),
+            StorageTier::DeviceState => self.user_storage_path.join(DEVICE_DIR_NAME),
+            StorageTier::Cache => self.user_storage_path.join(CACHE_DIR_NAME),
+        };
+        match fs::symlink_metadata(&sub_dir) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                    return Err(StorageError::IntegrityViolation(format!(
+                        "Storage tier path {} is a symlink or non-directory",
+                        sub_dir.display()
+                    )));
+                }
+                Ok(())
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(StorageError::from(err)),
+        }
+    }
+
+    /// Stores an encrypted named blob in the specified [`StorageTier`].
+    pub fn save_blob(
         &mut self,
+        tier: StorageTier,
         auth: &AuthMethod,
         name: &str,
         data: &[u8],
     ) -> Result<(), StorageError> {
-        Self::validate_data_block_name(name)?;
-        self.save_encrypted_blob_at(auth, &format!("generic_{}.enc", name), data)
+        let rel_path = Self::tier_relative_path(tier, name)?;
+        self.ensure_safe_tier_dir(tier)?;
+        let dest = self.user_storage_path.join(&rel_path);
+        match fs::symlink_metadata(&dest) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                    return Err(StorageError::IntegrityViolation(format!(
+                        "Refusing non-regular file or symlink at {}",
+                        dest.display()
+                    )));
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(StorageError::from(err)),
+        }
+        self.save_encrypted_blob_at(auth, &rel_path, data)
     }
 
-    /// Loads any named and encrypted data block.
-    pub fn load_arbitrary_data(
+    /// Loads and decrypts a named blob from the specified [`StorageTier`].
+    pub fn load_blob(
         &self,
+        tier: StorageTier,
         auth: &AuthMethod,
         name: &str,
     ) -> Result<Vec<u8>, StorageError> {
-        Self::validate_data_block_name(name)?;
-        self.load_encrypted_blob_at(auth, &format!("generic_{}.enc", name))
+        let rel_path = Self::tier_relative_path(tier, name)?;
+        self.ensure_safe_tier_dir(tier)?;
+        self.load_encrypted_blob_at(auth, &rel_path)
     }
 
-    /// Stores a device-local encrypted sidecar dotfile (`.local_<name>.enc`).
-    ///
-    /// Excluded from `StorageIntegrityRecord`, `WalletSeal`, and portable backups.
-    pub fn save_local_sidecar_data(
-        &mut self,
-        auth: &AuthMethod,
-        name: &str,
-        data: &[u8],
-    ) -> Result<(), StorageError> {
-        Self::validate_data_block_name(name)?;
-        self.save_encrypted_blob_at(auth, &format!(".local_{}.enc", name), data)
+    /// Deletes a named blob from the specified [`StorageTier`], returning `true` if it existed.
+    pub fn delete_blob(&mut self, tier: StorageTier, name: &str) -> Result<bool, StorageError> {
+        let rel_path = Self::tier_relative_path(tier, name)?;
+        self.ensure_safe_tier_dir(tier)?;
+        let path = self.user_storage_path.join(&rel_path);
+        match fs::symlink_metadata(&path) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                    return Err(StorageError::IntegrityViolation(format!(
+                        "Refusing non-regular file or symlink at {}",
+                        path.display()
+                    )));
+                }
+                self.remove_durable(&rel_path)?;
+                Ok(true)
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(err) => Err(StorageError::from(err)),
+        }
     }
 
-    /// Loads a device-local encrypted sidecar dotfile (`.local_<name>.enc`).
-    pub fn load_local_sidecar_data(
-        &self,
-        auth: &AuthMethod,
-        name: &str,
-    ) -> Result<Vec<u8>, StorageError> {
-        Self::validate_data_block_name(name)?;
-        self.load_encrypted_blob_at(auth, &format!(".local_{}.enc", name))
+    /// Lists all named blobs stored in the specified [`StorageTier`], sorted by logical name.
+    pub fn list_blobs(&self, tier: StorageTier) -> Result<Vec<StorageBlobEntry>, StorageError> {
+        self.ensure_safe_tier_dir(tier)?;
+        let dir = match tier {
+            StorageTier::Sealed => self.user_storage_path.clone(),
+            StorageTier::DeviceState => self.user_storage_path.join(DEVICE_DIR_NAME),
+            StorageTier::Cache => self.user_storage_path.join(CACHE_DIR_NAME),
+        };
+        let entries = match fs::read_dir(&dir) {
+            Ok(e) => e,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(err) => return Err(StorageError::from(err)),
+        };
+
+        let mut out = Vec::new();
+        for entry in entries {
+            let entry = entry?;
+            let path = entry.path();
+            let meta = fs::symlink_metadata(&path)?;
+            if meta.file_type().is_symlink() {
+                return Err(StorageError::IntegrityViolation(format!(
+                    "Refusing symlink inside storage tier at {}",
+                    path.display()
+                )));
+            }
+            if !meta.file_type().is_file() {
+                if tier == StorageTier::Sealed {
+                    continue;
+                }
+                return Err(StorageError::IntegrityViolation(format!(
+                    "Refusing non-regular entry inside storage tier at {}",
+                    path.display()
+                )));
+            }
+            let Some(fname) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if fname.starts_with('.')
+                || crate::storage::wallet_transaction::is_recognized_temp_file(&fname)
+                || fname.contains(".tmp.")
+            {
+                continue;
+            }
+            let logical_opt = match tier {
+                StorageTier::Sealed => fname
+                    .strip_prefix("generic_")
+                    .and_then(|s| s.strip_suffix(".enc")),
+                StorageTier::DeviceState | StorageTier::Cache => fname.strip_suffix(".enc"),
+            };
+            let Some(logical) = logical_opt else {
+                continue;
+            };
+            if Self::validate_data_block_name(logical).is_err() {
+                continue;
+            }
+            let modified_at_secs = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            out.push(StorageBlobEntry {
+                name: logical.to_string(),
+                size_bytes: meta.len(),
+                modified_at_secs,
+            });
+        }
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(out)
+    }
+
+    /// Removes all files inside `<profile>/cache/`, leaving `device/` and `Sealed` files untouched.
+    pub fn clear_cache_dir(&mut self) -> Result<usize, StorageError> {
+        self.ensure_safe_tier_dir(StorageTier::Cache)?;
+        let cache_dir = self.user_storage_path.join(CACHE_DIR_NAME);
+        let entries = match fs::read_dir(&cache_dir) {
+            Ok(e) => e,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(err) => return Err(StorageError::from(err)),
+        };
+
+        let mut removed = 0usize;
+        for entry in entries {
+            let entry = entry?;
+            let path = entry.path();
+            let meta = fs::symlink_metadata(&path)?;
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err(StorageError::IntegrityViolation(format!(
+                    "Refusing symlink or non-regular entry in cache at {}",
+                    path.display()
+                )));
+            }
+            fs::remove_file(&path)?;
+            removed += 1;
+        }
+        self.sync_directory(&cache_dir)?;
+        Ok(removed)
+    }
+
+    /// Computes disk footprint across `Sealed` (including L1 files, `events/`, `seal.enc`,
+    /// `storage_integrity.json`, and `generic_*.enc`), `DeviceState` (`device/`), and `Cache` (`cache/`).
+    pub fn compute_storage_usage_summary(&self) -> Result<StorageUsageSummary, StorageError> {
+        self.ensure_safe_tier_dir(StorageTier::Sealed)?;
+        let mut summary = StorageUsageSummary::default();
+
+        match fs::read_dir(&self.user_storage_path) {
+            Ok(entries) => {
+                for entry in entries {
+                    let entry = entry?;
+                    let path = entry.path();
+                    let meta = fs::symlink_metadata(&path)?;
+                    if meta.file_type().is_symlink() {
+                        return Err(StorageError::IntegrityViolation(format!(
+                            "Refusing symlink inside profile directory at {}",
+                            path.display()
+                        )));
+                    }
+                    if !meta.file_type().is_file() {
+                        continue;
+                    }
+                    let name = entry.file_name();
+                    let name_str = name.to_string_lossy();
+                    if name_str.starts_with('.')
+                        || crate::storage::wallet_transaction::is_recognized_temp_file(&name_str)
+                    {
+                        continue;
+                    }
+                    summary.sealed_bytes = summary.sealed_bytes.saturating_add(meta.len());
+                    summary.sealed_file_count = summary.sealed_file_count.saturating_add(1);
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(summary),
+            Err(err) => return Err(StorageError::from(err)),
+        }
+
+        let events_dir = self.user_storage_path.join(EVENTS_DIR_NAME);
+        match fs::symlink_metadata(&events_dir) {
+            Ok(dir_meta) => {
+                if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+                    return Err(StorageError::IntegrityViolation(
+                        "events path must be a regular directory".to_string(),
+                    ));
+                }
+                for entry in fs::read_dir(&events_dir)? {
+                    let entry = entry?;
+                    let path = entry.path();
+                    let meta = fs::symlink_metadata(&path)?;
+                    if meta.file_type().is_symlink() {
+                        return Err(StorageError::IntegrityViolation(format!(
+                            "Refusing symlink inside events directory at {}",
+                            path.display()
+                        )));
+                    }
+                    if meta.file_type().is_file()
+                        && entry.file_name().to_string_lossy().ends_with(".json.enc")
+                    {
+                        summary.sealed_bytes = summary.sealed_bytes.saturating_add(meta.len());
+                        summary.sealed_file_count = summary.sealed_file_count.saturating_add(1);
+                    }
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(StorageError::from(err)),
+        }
+
+        for entry in self.list_blobs(StorageTier::DeviceState)? {
+            summary.device_state_bytes =
+                summary.device_state_bytes.saturating_add(entry.size_bytes);
+            summary.device_state_file_count = summary.device_state_file_count.saturating_add(1);
+        }
+        for entry in self.list_blobs(StorageTier::Cache)? {
+            summary.cache_bytes = summary.cache_bytes.saturating_add(entry.size_bytes);
+            summary.cache_file_count = summary.cache_file_count.saturating_add(1);
+        }
+
+        Ok(summary)
     }
 
     pub fn test_session_key(&self, session_key: &[u8; 32]) -> Result<(), StorageError> {
