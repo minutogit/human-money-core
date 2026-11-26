@@ -573,7 +573,7 @@ mod tests {
 
         let bundle_res = service.create_transfer_bundle(request, &standard_definitions, None, None);
         assert!(
-            matches!(bundle_res, Ok(_)),
+            bundle_res.is_ok(),
             "Session must allow transfer after refresh_session_activity: {:?}",
             bundle_res.err()
         );

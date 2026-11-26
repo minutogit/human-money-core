@@ -223,17 +223,18 @@ Methods for handling double-spend conflicts.
 
 ---
 
-### 7. Encrypted Data Storage
+### 7. Tiered Encrypted Data Storage
 
-Securely save and load arbitrary application data (like contact lists or settings) using the wallet's encryption.
+Securely save, load, and delete arbitrary application data using AEAD-encrypted storage tiers (`StorageTier::{Sealed, DeviceState, Cache}`):
 
-#### `pub fn save_encrypted_data(...) -> Result<(), String>`
-* **Description:** Encrypts and saves a byte slice under a specific name.
-* **Auth:** Requires `password: Option<&str>`.
+#### `pub fn save_blob(&mut self, tier: StorageTier, name: &str, data: &[u8], password: Option<&str>) -> Result<(), AppError>`
+* **Description:** Encrypts and saves a byte slice in the given storage tier (`Sealed` is included in `WalletSeal` and backups; `DeviceState` and `Cache` are local-only).
 
-#### `pub fn load_encrypted_data(...) -> Result<Vec<u8>, String>`
-* **Description:** Loads and decrypts a previously saved byte slice.
-* **Auth:** Requires `password: Option<&str>`.
+#### `pub fn load_blob(&self, tier: StorageTier, name: &str, password: Option<&str>) -> Result<Vec<u8>, AppError>`
+* **Description:** Loads and decrypts a previously saved byte slice from the specified tier.
+
+#### `pub fn delete_blob(&mut self, tier: StorageTier, name: &str, password: Option<&str>) -> Result<(), AppError>` / `clear_cache` / `get_storage_usage_summary`
+* **Description:** Deletes a blob (requires `AccessMode::DailyPay`), clears `StorageTier::Cache` safely without touching `DeviceState` or `Sealed`, or summarizes per-tier storage usage.
 
 ---
 

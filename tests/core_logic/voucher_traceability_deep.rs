@@ -6,6 +6,7 @@ mod tests {
     use human_money_core::wallet::types::{MultiTransferRequest, SourceTransfer};
     use std::collections::HashMap;
 
+    #[allow(clippy::too_many_arguments)]
     fn send_and_receive(
         sender: &mut human_money_core::wallet::Wallet,
         sender_id: &human_money_core::models::profile::UserIdentity,

@@ -181,7 +181,7 @@ mod tests {
             &stds,
         );
         // Verify fingerprint collision, stored soft proof, and anti-framing attribution
-        let collision_seen = u4.with_wallet(|w| has_gossip_collision(w)).unwrap();
+        let collision_seen = u4.with_wallet(has_gossip_collision).unwrap();
         let conflict_rows = u4.list_conflicts().unwrap();
         assert!(
             collision_seen,

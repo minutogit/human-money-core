@@ -24,7 +24,7 @@ fn verify_phase1_identity_and_did(phase1: &Value) -> Result<Vec<u8>> {
         Mnemonic::parse_in_normalized(Language::English, string_at(identity, "mnemonic")?)?;
     let bip39_seed = mnemonic.to_seed("");
     assert_eq!(
-        hex::encode(&bip39_seed),
+        hex::encode(bip39_seed),
         string_at(identity, "bip39_seed_hex")?
     );
 
