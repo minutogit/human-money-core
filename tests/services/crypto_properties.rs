@@ -200,8 +200,8 @@ fn test_recipient_payload_decryption_requires_minimum_byte_length() {
 
     for short_len in [43usize, 20, 21, 0] {
         let short_payload = vec![0u8; short_len];
-        let err = decrypt_recipient_payload(&encode_base64(&short_payload), &sk, "test-id")
-            .unwrap_err();
+        let err =
+            decrypt_recipient_payload(&encode_base64(&short_payload), &sk, "test-id").unwrap_err();
         assert!(
             matches!(
                 err,
@@ -217,8 +217,8 @@ fn test_recipient_payload_decryption_requires_minimum_byte_length() {
     let mut min_len_payload = Vec::with_capacity(44);
     min_len_payload.extend_from_slice(eph_pk.as_bytes());
     min_len_payload.extend_from_slice(&[0u8; 12]);
-    let err_44 = decrypt_recipient_payload(&encode_base64(&min_len_payload), &sk, "test-id")
-        .unwrap_err();
+    let err_44 =
+        decrypt_recipient_payload(&encode_base64(&min_len_payload), &sk, "test-id").unwrap_err();
     assert!(
         matches!(
             err_44,

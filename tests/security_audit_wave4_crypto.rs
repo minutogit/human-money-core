@@ -98,6 +98,7 @@
 //! ```
 
 use hkdf::Hkdf;
+use human_money_core::VoucherCoreError;
 use human_money_core::models::profile::UserIdentity;
 use human_money_core::models::secure_container::{
     ContainerConfig, EncryptionType, JweRecipient, PayloadType, PrivacyMode, SecureContainer,
@@ -107,7 +108,6 @@ use human_money_core::services::crypto::symmetric::{encrypt_data, encrypt_data_w
 use human_money_core::services::crypto::{
     create_user_id, encode_base64, generate_ed25519_keypair_for_tests, get_hash, sign_ed25519,
 };
-use human_money_core::VoucherCoreError;
 use human_money_core::to_canonical_json;
 use sha2::Sha256;
 use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret};

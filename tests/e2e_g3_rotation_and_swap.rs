@@ -38,7 +38,7 @@ use human_money_core::services::l2_rotation::{
     evaluate_guarantor_veto_reason, sign_migration_veto,
 };
 use human_money_core::services::utils::current_unix_timestamp_ms;
-use human_money_core::test_utils::{self, ACTORS, FREETALER_STANDARD, TestUser};
+use human_money_core::test_utils::{self, ACTORS, REGULAR_TEST_STANDARD, TestUser};
 use human_money_core::wallet::instance::VoucherStatus;
 use human_money_core::wallet::types::{MultiTransferRequest, SourceTransfer};
 use sha2::{Digest, Sha256};
@@ -457,10 +457,12 @@ creator_inactivity_secs = {creator_inactivity_secs}
 }
 
 fn freetaler_map() -> HashMap<String, String> {
-    let toml =
-        test_utils::generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+    let toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
     let mut map = HashMap::new();
-    map.insert(FREETALER_STANDARD.0.immutable.identity.uuid.clone(), toml);
+    map.insert(
+        REGULAR_TEST_STANDARD.0.immutable.identity.uuid.clone(),
+        toml,
+    );
     map
 }
 
@@ -721,7 +723,10 @@ async fn register_anchor_template(
     let anchor_id = manifest.rev1_anchor_id().unwrap();
     let mut tickets = Vec::with_capacity(servers.len());
     for srv in servers {
-        tickets.push(srv.acquire_ticket(anchor_id, manifest.retain_until_quarter).await);
+        tickets.push(
+            srv.acquire_ticket(anchor_id, manifest.retain_until_quarter)
+                .await,
+        );
     }
     issuer
         .register_l2_anchor_template_with_nonce(manifest.clone(), tickets, Some(nonce), Some(pw))
@@ -861,6 +866,7 @@ async fn rotate_creator_servers(
     execute_live_rotation(anchor_id, prev, &proposal, old_live, &map, &[]).await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn confirm_checkout_and_collect_qcs(
     merchant: &mut AppService,
     pos_id: &str,
@@ -870,7 +876,10 @@ async fn confirm_checkout_and_collect_qcs(
     now_ms: u64,
     threshold: u8,
     pw: &str,
-) -> (Vec<(ServerEntry, SyncLockBatchRequest)>, Vec<QuorumCertificate>) {
+) -> (
+    Vec<(ServerEntry, SyncLockBatchRequest)>,
+    Vec<QuorumCertificate>,
+) {
     let client = reqwest::Client::new();
     let (ctx, reqs) = merchant
         .prepare_checkout_requests(pos_id, bundle, POW_BITS, now_ms, &HashMap::new(), Some(pw))
@@ -1884,11 +1893,14 @@ async fn g3_07_long_term_drawer_find_across_three_revisions_rev1_to_rev4_reaches
     transfer_and_receive(&mut alice, &mut bob, &voucher_id, "75.00", &standards, pw);
 
     // Rev 1 [s1, s2] -> Rev 2 [s2, s3] -> Rev 3 [s3, s4] -> Rev 4 [s4, s5]
-    let rev2 = rotate_creator_servers(anchor_id, &rev1, &[&s1, &s2], &[&s2, &s3], &creator_mig_sk).await;
+    let rev2 =
+        rotate_creator_servers(anchor_id, &rev1, &[&s1, &s2], &[&s2, &s3], &creator_mig_sk).await;
     s1.stop();
-    let rev3 = rotate_creator_servers(anchor_id, &rev2, &[&s2, &s3], &[&s3, &s4], &creator_mig_sk).await;
+    let rev3 =
+        rotate_creator_servers(anchor_id, &rev2, &[&s2, &s3], &[&s3, &s4], &creator_mig_sk).await;
     s2.stop();
-    let rev4 = rotate_creator_servers(anchor_id, &rev3, &[&s3, &s4], &[&s4, &s5], &creator_mig_sk).await;
+    let rev4 =
+        rotate_creator_servers(anchor_id, &rev3, &[&s3, &s4], &[&s4, &s5], &creator_mig_sk).await;
     s3.stop();
 
     // Verify only s4/s5 remain active and Rev 4 is served at /anchors/<id>.bin

@@ -12,7 +12,7 @@ use human_money_core::{
         voucher::{Transaction, ValueDefinition},
     },
     services::crypto,
-    test_utils::{self, ACTORS, FREETALER_STANDARD, generate_signed_standard_toml},
+    test_utils::{self, ACTORS, REGULAR_TEST_STANDARD},
 };
 
 use chrono::{Duration, Utc};
@@ -111,14 +111,17 @@ fn setup_alice_and_bob_with_bob_voucher() -> (
         test_utils::setup_service_with_profile(dir_bob.path(), bob, "Bob", "pwd");
     service_alice.unlock_session("pwd", 60).unwrap();
     service_bob.unlock_session("pwd", 60).unwrap();
-    let id_alice = service_alice.with_wallet(|w| w.get_user_id().to_string()).unwrap();
-    let id_bob = service_bob.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let id_alice = service_alice
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
+    let id_bob = service_bob
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
 
-    let freetaler_toml =
-        generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+    let freetaler_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
     let mut standards_map = HashMap::new();
     standards_map.insert(
-        FREETALER_STANDARD.0.immutable.identity.uuid.clone(),
+        REGULAR_TEST_STANDARD.0.immutable.identity.uuid.clone(),
         freetaler_toml.clone(),
     );
 
@@ -147,7 +150,13 @@ fn setup_alice_and_bob_with_bob_voucher() -> (
         .clone();
     let voucher_base = {
         let (wallet_bob, _) = service_bob.get_unlocked_mut_for_test();
-        wallet_bob.voucher_store.vouchers.get(&bob_v_id).unwrap().voucher.clone()
+        wallet_bob
+            .voucher_store
+            .vouchers
+            .get(&bob_v_id)
+            .unwrap()
+            .voucher
+            .clone()
     };
 
     (
@@ -203,9 +212,8 @@ fn test_integration_detects_victim_role() {
         .with_wallet(|w| w.get_user_id().to_string())
         .unwrap();
 
-    let freetaler_toml =
-        generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
-    let (standard, _) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
+    let freetaler_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
+    let (standard, _) = (&REGULAR_TEST_STANDARD.0, &REGULAR_TEST_STANDARD.1);
     let mut standards_map = HashMap::new();
     standards_map.insert(
         standard.immutable.identity.uuid.clone(),

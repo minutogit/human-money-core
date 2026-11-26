@@ -47,7 +47,7 @@ use human_money_core::services::crypto::ed25519_pk_to_curve_point;
 use human_money_core::services::trap_manager::{extract_sst_identity, generate_sst_trap};
 use human_money_core::services::voucher_validation::validate_voucher_against_standard;
 use human_money_core::test_utils::{
-    ACTORS, FREETALER_STANDARD, add_voucher_to_wallet, create_custom_standard, derive_holder_key,
+    ACTORS, REGULAR_TEST_STANDARD, add_voucher_to_wallet, create_custom_standard, derive_holder_key,
 };
 use human_money_core::{Transaction, UserIdentity, Voucher, VoucherStatus};
 
@@ -136,7 +136,7 @@ impl MockTimeGuard {
 #[test]
 fn audit_1_stealth_framing_is_rejected_by_proof_verification_gate() {
     // Stealth variant of the FreeTaler standard.
-    let (standard, standard_hash) = create_custom_standard(&FREETALER_STANDARD.0, |s| {
+    let (standard, standard_hash) = create_custom_standard(&REGULAR_TEST_STANDARD.0, |s| {
         s.immutable.features.privacy_mode = PrivacyMode::Stealth;
     });
 
@@ -279,7 +279,7 @@ fn audit_1_stealth_framing_is_rejected_by_proof_verification_gate() {
 // gate above catches the frame attempt).
 #[test]
 fn audit_2_public_mode_rejects_tampered_trap_shards_control() {
-    let (standard, standard_hash) = create_custom_standard(&FREETALER_STANDARD.0, |s| {
+    let (standard, standard_hash) = create_custom_standard(&REGULAR_TEST_STANDARD.0, |s| {
         s.immutable.features.privacy_mode = PrivacyMode::Public;
     });
 
@@ -329,7 +329,7 @@ fn audit_2_public_mode_rejects_tampered_trap_shards_control() {
 // shard values (replay) are rejected by an explicit degenerate-case guard.
 #[test]
 fn audit_3_time_shifted_double_spends_are_now_fully_attributable() {
-    let (standard, standard_hash) = create_custom_standard(&FREETALER_STANDARD.0, |s| {
+    let (standard, standard_hash) = create_custom_standard(&REGULAR_TEST_STANDARD.0, |s| {
         s.immutable.features.privacy_mode = PrivacyMode::Public;
     });
 
@@ -533,7 +533,7 @@ fn audit_5_forged_proof_import_is_rejected_and_victim_stays_active() {
         &mut wallet,
         &ACTORS.alice.identity,
         "50.00",
-        &FREETALER_STANDARD.0,
+        &REGULAR_TEST_STANDARD.0,
         true,
     )
     .unwrap();
@@ -611,7 +611,7 @@ fn audit_5_forged_proof_import_is_rejected_and_victim_stays_active() {
 fn audit_6_genuine_signed_proof_still_quarantines_the_loser() {
     use human_money_core::wallet::instance::VoucherInstance;
 
-    let (standard, standard_hash) = create_custom_standard(&FREETALER_STANDARD.0, |s| {
+    let (standard, standard_hash) = create_custom_standard(&REGULAR_TEST_STANDARD.0, |s| {
         s.immutable.features.privacy_mode = PrivacyMode::Public;
     });
 

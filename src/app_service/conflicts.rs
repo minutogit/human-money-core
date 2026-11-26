@@ -477,7 +477,9 @@ mod tests {
         assert!(offline_yes.is_goods_release_authorized);
         assert_eq!(
             offline_yes.merchant_warning.as_deref(),
-            Some("Offline-only voucher (N = 0). Goods release requires explicit personal trust approval.")
+            Some(
+                "Offline-only voucher (N = 0). Goods release requires explicit personal trust approval."
+            )
         );
 
         let confirmed = CheckoutReleaseVerdict::new(

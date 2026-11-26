@@ -428,7 +428,7 @@ fn execute_step(
                 nominal_value: ValueDefinition {
                     unit: verified_standard.immutable.blueprint.unit.clone(),
                     amount,
-                    abbreviation: Some(verified_standard.immutable.identity.abbreviation.clone()),
+                    abbreviation: Some(verified_standard.display_abbreviation().to_string()),
                     description,
                 },
                 collateral: None,

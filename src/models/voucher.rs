@@ -16,6 +16,9 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 
 pub use crate::wallet::instance::VoucherInstance;
 
+/// Default L2 history retention duration appended after `valid_until` when setting `init.deletable_at`.
+pub const DEFAULT_L2_HISTORY_RETENTION: &str = "P3M";
+
 /// Helper structure bundling all necessary data for creating a new voucher.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 pub struct NewVoucherData {
@@ -397,6 +400,15 @@ impl Voucher {
                 "immutable.blueprint.unit cannot be empty".to_string(),
             ));
         }
+        if verified_standard.immutable.features.test_only && !data.non_redeemable_test_voucher {
+            return Err(
+                crate::error::ValidationError::TestVoucherRequiredForStandard {
+                    standard_name: verified_standard.immutable.identity.name.clone(),
+                    uuid: verified_standard.immutable.identity.uuid.clone(),
+                }
+                .into(),
+            );
+        }
 
         let creation_date_str = crate::services::utils::get_current_timestamp();
         let mut nonce_bytes = [0u8; 16];
@@ -497,20 +509,17 @@ impl Voucher {
 
         if final_nominal_value.abbreviation.is_none() {
             final_nominal_value.abbreviation =
-                Some(verified_standard.immutable.identity.abbreviation.clone());
+                Some(verified_standard.display_abbreviation().to_string());
         }
 
-        let final_collateral = data.collateral.map(|user_collateral| {
-            let col_type_str =
-                serde_json::to_value(&verified_standard.immutable.blueprint.collateral_type)
-                    .ok()
-                    .and_then(|v| v.as_str().map(|s| s.to_string()));
-
-            Collateral {
-                value: user_collateral.value,
-                collateral_type: col_type_str,
-                redeem_condition: None,
-            }
+        let final_collateral = data.collateral.map(|user_collateral| Collateral {
+            value: user_collateral.value,
+            collateral_type: verified_standard
+                .immutable
+                .blueprint
+                .collateral_type
+                .clone(),
+            redeem_condition: None,
         });
 
         let voucher_standard = VoucherStandard {
@@ -574,25 +583,13 @@ impl Voucher {
             privacy_guard: None,
             trap_data: None,
             layer2_signature: None,
-            deletable_at: {
-                let retention_period = verified_standard
-                    .mutable
-                    .app_config
-                    .server_history_retention
-                    .as_ref();
-
-                if let Some(duration) = retention_period {
-                    Some(
-                        crate::services::utils::add_iso8601_duration(
-                            final_valid_until_dt,
-                            duration,
-                        )?
-                        .to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
-                    )
-                } else {
-                    Some(temp_voucher.valid_until.clone())
-                }
-            },
+            deletable_at: Some(
+                crate::services::utils::add_iso8601_duration(
+                    final_valid_until_dt,
+                    DEFAULT_L2_HISTORY_RETENTION,
+                )?
+                .to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
+            ),
             change_ephemeral_pub_hash: None,
             sender_identity_signature: None,
         };
@@ -1674,7 +1671,6 @@ mod tests {
     use super::*;
     use crate::models::profile::PublicProfile;
     use crate::test_utils::ACTORS;
-    use crate::test_utils::standards::FREETALER_STANDARD;
     use rust_decimal_macros::dec;
 
     #[test]
@@ -1737,7 +1733,7 @@ mod tests {
     fn test_voucher_create_balance_and_transaction_flow() {
         let alice = &ACTORS.alice.identity;
         let bob = &ACTORS.bob.identity;
-        let (standard, standard_hash) = &*FREETALER_STANDARD;
+        let (standard, standard_hash) = &*crate::test_utils::REGULAR_TEST_STANDARD;
 
         let data = NewVoucherData {
             validity_duration: Some("P4Y".to_string()),
@@ -1790,5 +1786,134 @@ mod tests {
         sec.zeroize();
         assert!(sec.recipient_seed.is_empty());
         assert!(sec.change_seed.as_ref().is_none_or(String::is_empty));
+    }
+
+    #[test]
+    fn test_default_l2_history_retention_sets_deletable_at_valid_until_plus_p3m() {
+        let alice = &ACTORS.alice.identity;
+        let (standard, standard_hash) = &*crate::test_utils::REGULAR_TEST_STANDARD;
+        let data = NewVoucherData {
+            validity_duration: Some("P1Y".to_string()),
+            non_redeemable_test_voucher: false,
+            nominal_value: ValueDefinition {
+                unit: standard.immutable.blueprint.unit.clone(),
+                amount: "10.00".to_string(),
+                ..Default::default()
+            },
+            creator_profile: PublicProfile {
+                id: Some(alice.user_id.clone()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let voucher = Voucher::create(alice, standard, standard_hash, data)
+            .expect("voucher creation must succeed");
+        let valid_until_dt = chrono::DateTime::parse_from_rfc3339(&voucher.valid_until)
+            .expect("valid_until must be RFC3339")
+            .with_timezone(&chrono::Utc);
+        let expected_deletable = crate::services::utils::add_iso8601_duration(
+            valid_until_dt,
+            crate::DEFAULT_L2_HISTORY_RETENTION,
+        )
+        .expect("P3M duration addition must succeed");
+        let actual_deletable = voucher.transactions[0]
+            .deletable_at
+            .as_deref()
+            .expect("init.deletable_at must be set");
+        let actual_dt = chrono::DateTime::parse_from_rfc3339(actual_deletable)
+            .expect("deletable_at must be RFC3339")
+            .with_timezone(&chrono::Utc);
+        assert_eq!(actual_dt, expected_deletable);
+    }
+
+    #[test]
+    fn test_open_collateral_type_omitted_and_custom_string_propagated_and_validated() {
+        let alice = &ACTORS.alice.identity;
+        let (no_col_std, no_col_hash) = crate::test_utils::create_custom_standard(
+            &crate::test_utils::REGULAR_TEST_STANDARD.0,
+            |s| {
+                s.immutable.blueprint.collateral_type = None;
+            },
+        );
+        no_col_std
+            .validate_invariants()
+            .expect("standard without collateral_type must validate");
+        let no_col_voucher = Voucher::create(
+            alice,
+            &no_col_std,
+            &no_col_hash,
+            NewVoucherData {
+                validity_duration: Some("P1Y".to_string()),
+                nominal_value: ValueDefinition {
+                    unit: no_col_std.immutable.blueprint.unit.clone(),
+                    amount: "25.00".to_string(),
+                    ..Default::default()
+                },
+                creator_profile: PublicProfile {
+                    id: Some(alice.user_id.clone()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        )
+        .expect("voucher without collateral_type must succeed");
+        assert!(no_col_voucher.collateral.is_none());
+
+        let (silver_std, silver_hash) = crate::test_utils::create_custom_standard(
+            &crate::test_utils::REGULAR_TEST_STANDARD.0,
+            |s| {
+                s.immutable.blueprint.collateral_type = Some("physical_asset:silver".to_string());
+                s.immutable.custom_rules.insert(
+                    "silver_backing".to_string(),
+                    crate::models::voucher_standard_definition::DynamicRule {
+                        expression: "Voucher.collateral.type == 'physical_asset:silver'"
+                            .to_string(),
+                        message: "Silver collateral required".to_string(),
+                    },
+                );
+            },
+        );
+        silver_std
+            .validate_invariants()
+            .expect("custom collateral_type must validate");
+        let silver_voucher = Voucher::create(
+            alice,
+            &silver_std,
+            &silver_hash,
+            NewVoucherData {
+                validity_duration: Some("P1Y".to_string()),
+                nominal_value: ValueDefinition {
+                    unit: silver_std.immutable.blueprint.unit.clone(),
+                    amount: "25.00".to_string(),
+                    ..Default::default()
+                },
+                collateral: Some(Collateral {
+                    value: ValueDefinition {
+                        unit: "g".to_string(),
+                        amount: "10".to_string(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+                creator_profile: PublicProfile {
+                    id: Some(alice.user_id.clone()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        )
+        .expect("silver voucher creation must succeed");
+        assert_eq!(
+            silver_voucher
+                .collateral
+                .as_ref()
+                .and_then(|c| c.collateral_type.as_deref()),
+            Some("physical_asset:silver")
+        );
+        crate::services::voucher_validation::validate_voucher_against_standard(
+            &silver_voucher,
+            &silver_std,
+        )
+        .expect("silver voucher must satisfy CEL rule");
     }
 }

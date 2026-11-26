@@ -9,10 +9,7 @@ use human_money_core::{
     NewVoucherData, UserIdentity,
     app_service::AppService,
     models::{profile::PublicProfile, voucher::ValueDefinition},
-    test_utils::{
-        ACTORS, FREETALER_STANDARD, create_test_bundle, generate_signed_standard_toml,
-        setup_service_with_profile,
-    },
+    test_utils::{ACTORS, REGULAR_TEST_STANDARD, create_test_bundle, setup_service_with_profile},
     wallet::{MultiTransferRequest, SourceTransfer, instance::VoucherStatus},
 };
 use std::collections::HashMap;
@@ -164,7 +161,7 @@ fn test_rejection_of_broken_transaction_chain() {
     let dir = tempdir().unwrap();
     let ((mut service_sender, identity_sender), (mut service_recipient, id_recipient)) =
         setup_test_environment(&dir);
-    let freetaler_toml = toml::to_string(&FREETALER_STANDARD.0).unwrap(); // Already signed from lazy_static
+    let freetaler_toml = toml::to_string(&REGULAR_TEST_STANDARD.0).unwrap(); // Already signed from lazy_static
     let mut voucher = service_sender
         .create_new_voucher(
             &freetaler_toml,
@@ -192,7 +189,7 @@ fn test_rejection_of_broken_transaction_chain() {
     //    We must use the `VoucherStandardDefinition` object (not the TOML string).
     let valid_tx = human_money_core::models::voucher::Transaction::create(
         &voucher,
-        &FREETALER_STANDARD.0, // Object from test_utils
+        &REGULAR_TEST_STANDARD.0, // Object from test_utils
         &identity_sender.user_id,
         &identity_sender.signing_key,
         human_money_core::test_utils::derive_holder_key(&voucher, &identity_sender.signing_key), // Init -> Tx1
@@ -230,7 +227,7 @@ fn test_rejection_of_broken_transaction_chain() {
 
     let mut standards_map = HashMap::new();
     standards_map.insert(
-        FREETALER_STANDARD.0.immutable.identity.uuid.clone(),
+        REGULAR_TEST_STANDARD.0.immutable.identity.uuid.clone(),
         freetaler_toml.clone(),
     );
 
@@ -245,7 +242,9 @@ fn test_rejection_of_broken_transaction_chain() {
         human_money_core::Error::Validation(
             human_money_core::ValidationError::InvalidTransaction(msg),
         ) => msg.as_str(),
-        other => panic!("Expected ValidationError::InvalidTransaction for broken chain, got: {other:?}"),
+        other => {
+            panic!("Expected ValidationError::InvalidTransaction for broken chain, got: {other:?}")
+        }
     };
     assert!(chain_err_msg.contains("Transaction chain broken"));
     assert!(chain_err_msg.contains("prev_hash does not match"));
@@ -266,11 +265,10 @@ fn test_rejection_of_inconsistent_split_math() {
     let dir_recipient = tempdir().unwrap();
     let (mut service_sender, identity_sender, mut service_recipient, id_recipient) =
         setup_sender_recipient(&dir_sender, &dir_recipient);
-    let freetaler_toml =
-        generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+    let freetaler_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
     let mut standards_map = HashMap::new();
     standards_map.insert(
-        FREETALER_STANDARD.0.immutable.identity.uuid.clone(),
+        REGULAR_TEST_STANDARD.0.immutable.identity.uuid.clone(),
         freetaler_toml.clone(),
     );
 
@@ -300,7 +298,7 @@ fn test_rejection_of_inconsistent_split_math() {
     // Build a genuine 30/70 split first, then tamper only sender_remaining_amount to 80 (30 + 80 != 100).
     let mut split_tx = human_money_core::models::voucher::Transaction::create(
         &voucher,
-        &FREETALER_STANDARD.0,
+        &REGULAR_TEST_STANDARD.0,
         &identity_sender.user_id,
         &identity_sender.signing_key,
         human_money_core::test_utils::derive_holder_key(&voucher, &identity_sender.signing_key),
@@ -349,7 +347,10 @@ fn test_rejection_of_inconsistent_split_math() {
     let remaining_vouchers = service_recipient
         .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
         .unwrap();
-    assert!(remaining_vouchers.is_empty(), "Recipient wallet must remain empty");
+    assert!(
+        remaining_vouchers.is_empty(),
+        "Recipient wallet must remain empty"
+    );
 }
 
 /// Test 2.3: A bundle created for another recipient (Bob)
@@ -362,11 +363,10 @@ fn test_rejection_of_self_received_bundle() {
     let (mut service_sender, _, mut service_recipient, id_recipient) =
         setup_sender_recipient(&dir_sender, &dir_recipient);
 
-    let freetaler_toml =
-        generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+    let freetaler_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
     let mut standards_map = HashMap::new();
     standards_map.insert(
-        FREETALER_STANDARD.0.immutable.identity.uuid.clone(),
+        REGULAR_TEST_STANDARD.0.immutable.identity.uuid.clone(),
         freetaler_toml.clone(),
     );
 
@@ -441,7 +441,10 @@ fn test_rejection_of_self_received_bundle() {
         other => panic!("Expected BundleRecipientMismatch on sender self-ingest, got: {other:?}"),
     };
     assert_eq!(found_rcpt, id_recipient);
-    assert!(expected_rcpt.starts_with("al:"), "Expected sender prefix 'al:', got: {expected_rcpt}");
+    assert!(
+        expected_rcpt.starts_with("al:"),
+        "Expected sender prefix 'al:', got: {expected_rcpt}"
+    );
 
     // Ensure that the original voucher (now with remaining amount)
     // remained in 'Active' status and no new voucher was created.
@@ -480,11 +483,10 @@ fn test_rejection_of_identical_bundle_replay() {
     let (mut service_sender, _, mut service_recipient, id_recipient) =
         setup_sender_recipient(&dir_sender, &dir_recipient);
 
-    let freetaler_toml =
-        generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+    let freetaler_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
     let mut standards_map = HashMap::new();
     standards_map.insert(
-        FREETALER_STANDARD.0.immutable.identity.uuid.clone(),
+        REGULAR_TEST_STANDARD.0.immutable.identity.uuid.clone(),
         freetaler_toml.clone(),
     );
 
@@ -585,11 +587,10 @@ fn test_rejection_of_voucher_replay_in_new_bundle() {
     let (mut service_sender, identity_sender, mut service_recipient, id_recipient) =
         setup_sender_recipient(&dir_sender, &dir_recipient);
 
-    let freetaler_toml =
-        generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+    let freetaler_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
     let mut standards_map = HashMap::new();
     standards_map.insert(
-        FREETALER_STANDARD.0.immutable.identity.uuid.clone(),
+        REGULAR_TEST_STANDARD.0.immutable.identity.uuid.clone(),
         freetaler_toml.clone(),
     );
 
@@ -617,7 +618,7 @@ fn test_rejection_of_voucher_replay_in_new_bundle() {
         .unwrap();
     let (voucher_a_sent, _) = human_money_core::models::voucher::Transaction::create(
         &voucher_a,
-        &FREETALER_STANDARD.0,
+        &REGULAR_TEST_STANDARD.0,
         &identity_sender.user_id,
         &identity_sender.signing_key,
         human_money_core::test_utils::derive_holder_key(&voucher_a, &identity_sender.signing_key), // Init -> Tx 1
@@ -689,11 +690,10 @@ fn test_rejection_of_voucher_replay_in_new_bundle() {
 #[test]
 fn test_rejection_of_bundle_for_different_prefix_same_identity() {
     // 1. ARRANGE
-    let freetaler_toml =
-        generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+    let freetaler_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
     let mut standards_map = HashMap::new();
     standards_map.insert(
-        FREETALER_STANDARD.0.immutable.identity.uuid.clone(),
+        REGULAR_TEST_STANDARD.0.immutable.identity.uuid.clone(),
         freetaler_toml.clone(),
     );
 
@@ -781,14 +781,18 @@ fn test_rejection_of_bundle_for_different_prefix_same_identity() {
     // With PrivacyMode::TrialDecryption the container is opened successfully
     // (since public keys match), but Layer 3 bundle validation
     // fails because recipient_id does not match the wallet User ID.
-    let mismatch_err = result_pc_receive.expect_err("PC wallet must reject Mobile-addressed bundle");
+    let mismatch_err =
+        result_pc_receive.expect_err("PC wallet must reject Mobile-addressed bundle");
     let (expected_rcpt, found_rcpt) = match &mismatch_err {
         human_money_core::Error::BundleRecipientMismatch { expected, found } => {
             (expected.as_str(), found.as_str())
         }
         other => panic!("Expected BundleRecipientMismatch for wrong prefix, got: {other:?}"),
     };
-    assert!(!expected_rcpt.is_empty(), "Expected non-empty expected recipient");
+    assert!(
+        !expected_rcpt.is_empty(),
+        "Expected non-empty expected recipient"
+    );
     assert!(
         !found_rcpt.is_empty() && expected_rcpt != found_rcpt,
         "Expected distinct expected/found recipients, got expected={expected_rcpt}, found={found_rcpt}"
@@ -826,10 +830,9 @@ fn test_rejection_of_anonymous_voucher_smuggled_for_wrong_recipient() {
     let dir_recipient = tempdir().unwrap();
     let (mut service_sender, identity_sender, mut service_recipient, id_recipient) =
         setup_sender_recipient(&dir_sender, &dir_recipient);
-    let freetaler_toml =
-        generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+    let freetaler_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
     let standards_map = HashMap::from([(
-        FREETALER_STANDARD.0.immutable.identity.uuid.to_owned(),
+        REGULAR_TEST_STANDARD.0.immutable.identity.uuid.to_owned(),
         freetaler_toml.to_owned(),
     )]);
 
@@ -854,7 +857,7 @@ fn test_rejection_of_anonymous_voucher_smuggled_for_wrong_recipient() {
     // Create a genuine V4 anonymous-recipient transfer intended for Charlie
     let (voucher_for_charlie, _) = human_money_core::models::voucher::Transaction::create(
         &voucher,
-        &FREETALER_STANDARD.0,
+        &REGULAR_TEST_STANDARD.0,
         &identity_sender.user_id,
         &identity_sender.signing_key,
         human_money_core::test_utils::derive_holder_key(&voucher, &identity_sender.signing_key),

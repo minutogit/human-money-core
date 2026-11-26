@@ -13,12 +13,16 @@ use std::collections::HashMap;
 /// Internal helper function to format names for the user interface (BFF pattern).
 /// Ensures that test vouchers receive a consistent "TEST-" prefix.
 pub(crate) fn format_bff_name(raw_name: &str, is_test: bool) -> String {
-    if is_test && !raw_name.starts_with("TEST-") {
+    let already_test_prefixed = raw_name
+        .trim_start()
+        .to_ascii_uppercase()
+        .starts_with("TEST");
+    if is_test && !already_test_prefixed {
         format!("TEST-{}", raw_name)
     } else {
-        if !is_test && raw_name.starts_with("TEST-") {
+        if !is_test && already_test_prefixed {
             log::warn!(
-                "format_bff_name: name '{}' has TEST- prefix but is_test=false. \
+                "format_bff_name: name '{}' has TEST prefix but is_test=false. \
                  Possible data inconsistency in voucher standard definition.",
                 raw_name
             );
@@ -354,7 +358,15 @@ pub struct VoucherDetails {
 
 #[cfg(test)]
 mod tests {
-    use super::TransferSummary;
+    use super::{TransferSummary, format_bff_name};
+
+    #[test]
+    fn test_format_bff_name_normalizes_test_prefix_without_double_prefix() {
+        assert_eq!(format_bff_name("FreeTaler", true), "TEST-FreeTaler");
+        assert_eq!(format_bff_name("TEST-FreeTaler", true), "TEST-FreeTaler");
+        assert_eq!(format_bff_name("  test foo", true), "  test foo");
+        assert_eq!(format_bff_name("Minuto", false), "Minuto");
+    }
 
     #[test]
     fn test_h9_transfer_summary_add_voucher_entry_exact_decimals_and_counts() {

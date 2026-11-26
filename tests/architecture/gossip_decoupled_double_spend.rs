@@ -34,7 +34,7 @@ mod tests {
     use human_money_core::app_service::AppService;
     use human_money_core::models::profile::PublicProfile;
     use human_money_core::models::voucher::ValueDefinition;
-    use human_money_core::test_utils::{self, ACTORS, FREETALER_STANDARD, actors};
+    use human_money_core::test_utils::{self, ACTORS, REGULAR_TEST_STANDARD, actors};
     use human_money_core::wallet::{MultiTransferRequest, SourceTransfer};
     use std::collections::HashMap;
     use tempfile::tempdir;
@@ -47,12 +47,19 @@ mod tests {
         actor: &actors::TestUser,
         name: &str,
         pw: &str,
-    ) -> (AppService, human_money_core::app_service::ProfileInfo, String) {
+    ) -> (
+        AppService,
+        human_money_core::app_service::ProfileInfo,
+        String,
+    ) {
         let (mut svc, profile) = test_utils::setup_service_with_profile(base, actor, name, pw);
         let user_id = svc.with_wallet(|w| w.get_user_id().to_string()).unwrap();
         svc.logout();
         assert!(
-            !base.join(&profile.folder_name).join(".wallet.lock").exists(),
+            !base
+                .join(&profile.folder_name)
+                .join(".wallet.lock")
+                .exists(),
             "logout must remove .wallet.lock cleanly"
         );
         (svc, profile, user_id)
@@ -60,14 +67,14 @@ mod tests {
 
     /// Returns the TOML representation of the FreeTaler standard.
     fn freetaler_toml() -> String {
-        toml::to_string(&FREETALER_STANDARD.0).unwrap()
+        toml::to_string(&REGULAR_TEST_STANDARD.0).unwrap()
     }
 
     /// Returns a `standards` HashMap required for `create_transfer_bundle` and `receive_bundle`.
     fn standards_map() -> HashMap<String, String> {
         let mut m = HashMap::new();
         m.insert(
-            FREETALER_STANDARD.0.immutable.identity.uuid.to_owned(),
+            REGULAR_TEST_STANDARD.0.immutable.identity.uuid.to_owned(),
             freetaler_toml(),
         );
         m
@@ -117,13 +124,19 @@ mod tests {
         let (mut u1, p1, u1_id) = make_user(root_dir, &ACTORS.bob, "User1-Attacker", PASSWORD);
         let (mut u2, p2, u2_id) = make_user(root_dir, &ACTORS.charlie, "User2-LegitRecv", PASSWORD);
         let (mut u3, p3, u3_id) = make_user(root_dir, &ACTORS.david, "User3-ForkRecv", PASSWORD);
-        let actor4 = actors::user_from_mnemonic_fast(&actors::generate_valid_mnemonic(), Some("u4"));
+        let actor4 =
+            actors::user_from_mnemonic_fast(&actors::generate_valid_mnemonic(), Some("u4"));
         let (mut u4, p4, u4_id) = make_user(root_dir, &actor4, "User4-Observer", PASSWORD);
         let stds = standards_map();
         // Step 1: User 0 issues Voucher A and sends to User 1
-        u0.login(&p0.folder_name, PASSWORD, false, "test-id".to_string()).unwrap();
+        u0.login(&p0.folder_name, PASSWORD, false, "test-id".to_string())
+            .unwrap();
         create_voucher_for_user(&mut u0, &u0_id, PASSWORD);
-        let v_a0 = u0.with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None)).unwrap()[0].local_instance_id.to_owned();
+        let v_a0 = u0
+            .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
+            .unwrap()[0]
+            .local_instance_id
+            .to_owned();
         let v_a1 = deliver_stealth(&mut u0, &mut u1, &p1.folder_name, &u1_id, &v_a0, &stds);
         u1.logout();
         // Snapshot User 1 before Step 2 for rollback double-spend
@@ -131,32 +144,70 @@ mod tests {
         let u1_snap = root_dir.join("user1_backup_before_step2");
         copy_dir_recursive(&u1_dir, &u1_snap);
         // Step 2: Legitimate spend User 1 -> User 2
-        u1.login(&p1.folder_name, PASSWORD, false, "test-id".to_string()).unwrap();
+        u1.login(&p1.folder_name, PASSWORD, false, "test-id".to_string())
+            .unwrap();
         deliver_stealth(&mut u1, &mut u2, &p2.folder_name, &u2_id, &v_a1, &stds);
         u2.logout();
         // Step 3: Rollback & Double Spend User 1 -> User 3
         std::fs::remove_dir_all(&u1_dir).unwrap();
         copy_dir_recursive(&u1_snap, &u1_dir);
-        u1.login(&p1.folder_name, PASSWORD, false, "test-id".to_string()).unwrap();
-        let v_a_fork = u1.with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None)).unwrap()[0].local_instance_id.to_owned();
+        u1.login(&p1.folder_name, PASSWORD, false, "test-id".to_string())
+            .unwrap();
+        let v_a_fork = u1
+            .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
+            .unwrap()[0]
+            .local_instance_id
+            .to_owned();
         deliver_stealth(&mut u1, &mut u3, &p3.folder_name, &u3_id, &v_a_fork, &stds);
         u3.logout();
         // Step 4 & 5: Unrelated Vouchers B & C carry A's colliding fingerprints via gossip to User 4
-        issue_own_and_deliver(&mut u2, &p2.folder_name, &u2_id, &mut u4, &p4.folder_name, &u4_id, &stds);
+        issue_own_and_deliver(
+            &mut u2,
+            &p2.folder_name,
+            &u2_id,
+            &mut u4,
+            &p4.folder_name,
+            &u4_id,
+            &stds,
+        );
         u4.logout();
-        issue_own_and_deliver(&mut u3, &p3.folder_name, &u3_id, &mut u4, &p4.folder_name, &u4_id, &stds);
+        issue_own_and_deliver(
+            &mut u3,
+            &p3.folder_name,
+            &u3_id,
+            &mut u4,
+            &p4.folder_name,
+            &u4_id,
+            &stds,
+        );
         // Verify fingerprint collision, stored soft proof, and anti-framing attribution
         let collision_seen = u4.with_wallet(|w| has_gossip_collision(w)).unwrap();
         let conflict_rows = u4.list_conflicts().unwrap();
-        assert!(collision_seen, "User 4 must observe colliding ds_tag via gossip from Vouchers B & C");
-        assert!(!conflict_rows.is_empty(), "list_conflicts() at User 4 must contain the gossip-detected double spend");
+        assert!(
+            collision_seen,
+            "User 4 must observe colliding ds_tag via gossip from Vouchers B & C"
+        );
+        assert!(
+            !conflict_rows.is_empty(),
+            "list_conflicts() at User 4 must contain the gossip-detected double spend"
+        );
         let row = &conflict_rows[0];
-        let proof_doc = u4.get_proof_of_double_spend(&row.proof_id).expect("full proof must be retrievable");
-        let hint_did = proof_doc.suspected_identity.expect("suspected_identity must carry the extraction result");
-        let recovered_pk = human_money_core::services::crypto::get_pubkey_from_user_id(&hint_did).expect("Failed to extract pubkey from suspected_identity");
-        let attacker_pk = human_money_core::services::crypto::get_pubkey_from_user_id(&u1_id).expect("Failed to extract pubkey from user1_id");
+        let proof_doc = u4
+            .get_proof_of_double_spend(&row.proof_id)
+            .expect("full proof must be retrievable");
+        let hint_did = proof_doc
+            .suspected_identity
+            .expect("suspected_identity must carry the extraction result");
+        let recovered_pk = human_money_core::services::crypto::get_pubkey_from_user_id(&hint_did)
+            .expect("Failed to extract pubkey from suspected_identity");
+        let attacker_pk = human_money_core::services::crypto::get_pubkey_from_user_id(&u1_id)
+            .expect("Failed to extract pubkey from user1_id");
         assert_ne!(row.offender_id, "", "offender_id must never be empty");
-        assert_eq!(recovered_pk.as_bytes(), attacker_pk.as_bytes(), "Recovered pubkey in suspected_identity must match User 1");
+        assert_eq!(
+            recovered_pk.as_bytes(),
+            attacker_pk.as_bytes(),
+            "Recovered pubkey in suspected_identity must match User 1"
+        );
         u4.logout();
     }
 
@@ -168,12 +219,37 @@ mod tests {
         local_id: &str,
         standards: &HashMap<String, String>,
     ) -> String {
-        assert!(!local_id.is_empty(), "Voucher local ID must be non-empty before delivery");
-        let req = MultiTransferRequest { recipient_id: recipient_id.to_owned(), sources: vec![SourceTransfer { local_instance_id: local_id.to_owned(), amount_to_send: "100".to_string() }], notes: None, sender_profile_name: None, use_privacy_mode: Some(true), wot_sync_json: None, contact_card_json: None };
-        let bytes = sender.create_transfer_bundle(req, standards, None, Some(PASSWORD)).unwrap().bundle_bytes;
+        assert!(
+            !local_id.is_empty(),
+            "Voucher local ID must be non-empty before delivery"
+        );
+        let req = MultiTransferRequest {
+            recipient_id: recipient_id.to_owned(),
+            sources: vec![SourceTransfer {
+                local_instance_id: local_id.to_owned(),
+                amount_to_send: "100".to_string(),
+            }],
+            notes: None,
+            sender_profile_name: None,
+            use_privacy_mode: Some(true),
+            wot_sync_json: None,
+            contact_card_json: None,
+        };
+        let bytes = sender
+            .create_transfer_bundle(req, standards, None, Some(PASSWORD))
+            .unwrap()
+            .bundle_bytes;
         sender.logout();
-        recipient.login(recipient_folder, PASSWORD, false, "test-id".to_string()).unwrap();
-        recipient.receive_bundle(&bytes, standards, None, Some(PASSWORD), false).unwrap().involved_vouchers.into_iter().next().unwrap()
+        recipient
+            .login(recipient_folder, PASSWORD, false, "test-id".to_string())
+            .unwrap();
+        recipient
+            .receive_bundle(&bytes, standards, None, Some(PASSWORD), false)
+            .unwrap()
+            .involved_vouchers
+            .into_iter()
+            .next()
+            .unwrap()
     }
 
     fn issue_own_and_deliver(
@@ -185,23 +261,51 @@ mod tests {
         recipient_id: &str,
         standards: &HashMap<String, String>,
     ) {
-        sender.login(sender_folder, PASSWORD, false, "test-id".to_string()).unwrap();
+        sender
+            .login(sender_folder, PASSWORD, false, "test-id".to_string())
+            .unwrap();
         create_voucher_for_user(sender, sender_id, PASSWORD);
-        let own_id = sender.with_wallet_and_identity(|w, id| {
-            w.list_vouchers(Some(id), None, None, None).into_iter().find(|s| {
-                let d = w.get_voucher_details(&s.local_instance_id).unwrap();
-                d.voucher.transactions[0].sender_id.as_deref().is_some_and(|sid| sid.contains(sender_id))
-            }).expect("Newly created own voucher not found").local_instance_id
-        }).unwrap();
-        assert!(!own_id.is_empty(), "Newly created own voucher ID must be non-empty");
-        let _ = deliver_stealth(sender, recipient, recipient_folder, recipient_id, &own_id, standards);
+        let own_id = sender
+            .with_wallet_and_identity(|w, id| {
+                w.list_vouchers(Some(id), None, None, None)
+                    .into_iter()
+                    .find(|s| {
+                        let d = w.get_voucher_details(&s.local_instance_id).unwrap();
+                        d.voucher.transactions[0]
+                            .sender_id
+                            .as_deref()
+                            .is_some_and(|sid| sid.contains(sender_id))
+                    })
+                    .expect("Newly created own voucher not found")
+                    .local_instance_id
+            })
+            .unwrap();
+        assert!(
+            !own_id.is_empty(),
+            "Newly created own voucher ID must be non-empty"
+        );
+        let _ = deliver_stealth(
+            sender,
+            recipient,
+            recipient_folder,
+            recipient_id,
+            &own_id,
+            standards,
+        );
     }
 
     fn has_gossip_collision(wallet: &human_money_core::wallet::Wallet) -> bool {
-        let all = wallet.known_fingerprints.local_history.iter().chain(wallet.known_fingerprints.foreign_fingerprints.iter());
+        let all = wallet
+            .known_fingerprints
+            .local_history
+            .iter()
+            .chain(wallet.known_fingerprints.foreign_fingerprints.iter());
         let mut by_tag: HashMap<&str, std::collections::HashSet<&str>> = HashMap::new();
         for (tag, list) in all {
-            by_tag.entry(tag.as_str()).or_default().extend(list.iter().map(|i| i.t_id.as_str()));
+            by_tag
+                .entry(tag.as_str())
+                .or_default()
+                .extend(list.iter().map(|i| i.t_id.as_str()));
         }
         by_tag.values().any(|ids| ids.len() >= 2)
     }

@@ -964,6 +964,7 @@ mod tests {
                     amount: "100".into(),
                     ..Default::default()
                 },
+                non_redeemable_test_voucher: true,
                 layer2_anchor: Some([0xAB; 32]),
                 ..Default::default()
             },

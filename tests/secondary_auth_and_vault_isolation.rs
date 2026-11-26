@@ -162,9 +162,7 @@ fn test_receive_only_and_daily_pay_access_enforcement() {
         .unwrap();
 
     // Alice creates an active test voucher using freetaler_v1 (no external guarantors needed)
-    let freetaler_toml = human_money_core::test_utils::generate_signed_standard_toml(
-        "voucher_standards/freetaler_v1/standard.toml",
-    );
+    let freetaler_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
     let voucher = alice
         .create_new_voucher(
             &freetaler_toml,
@@ -458,9 +456,7 @@ fn test_elevate_session_zero_duration_keeps_base_mode_and_no_ram_entropy() {
     );
 
     // Per-call master password override works for Full-protected operations without mutating mode.
-    let freetaler_toml = human_money_core::test_utils::generate_signed_standard_toml(
-        "voucher_standards/freetaler_v1/standard.toml",
-    );
+    let freetaler_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
     let standards_dir = dir.path().join("voucher_standards");
     let imported_uuid = app
         .import_voucher_standard(

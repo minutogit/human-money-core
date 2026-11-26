@@ -214,9 +214,7 @@ fn audit_00_wildcard_20_torn_binding_write_order_must_be_crash_safe() {
     let vouchers_v1 = fs::read(profile_dir.join("vouchers.enc")).expect("vouchers_v1");
 
     // Trigger a sealed wallet commit via voucher creation.
-    let signed_std = human_money_core::test_utils::generate_signed_standard_toml(
-        "voucher_standards/freetaler_v1/standard.toml",
-    );
+    let signed_std = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
     let data = human_money_core::NewVoucherData {
         creator_profile: human_money_core::models::profile::PublicProfile {
             id: Some(
@@ -239,8 +237,14 @@ fn audit_00_wildcard_20_torn_binding_write_order_must_be_crash_safe() {
 
     let profile_v2 = fs::read(profile_dir.join("profile.enc")).expect("profile_v2");
     let vouchers_v2 = fs::read(profile_dir.join("vouchers.enc")).expect("vouchers_v2");
-    assert_ne!(vouchers_v2, vouchers_v1, "vouchers.enc must change on voucher creation");
-    assert_ne!(profile_v2, profile_v1, "profile.enc must change on voucher creation");
+    assert_ne!(
+        vouchers_v2, vouchers_v1,
+        "vouchers.enc must change on voucher creation"
+    );
+    assert_ne!(
+        profile_v2, profile_v1,
+        "profile.enc must change on voucher creation"
+    );
 
     let vouchers_mtime = fs::metadata(profile_dir.join("vouchers.enc"))
         .expect("vouchers.enc exists")
@@ -326,7 +330,7 @@ fn audit_00_wildcard_21_detached_signature_must_not_attach_to_arbitrary_instance
     use human_money_core::models::voucher::VoucherSignature;
     use human_money_core::services::crypto::{create_user_id, generate_ed25519_keypair_for_tests};
     use human_money_core::services::utils::to_canonical_json;
-    use human_money_core::test_utils::{FREETALER_STANDARD, create_voucher_for_manipulation};
+    use human_money_core::test_utils::{REGULAR_TEST_STANDARD, create_voucher_for_manipulation};
 
     let dir = tempdir().expect("tempdir");
     let (mut service, _profile) =
@@ -349,8 +353,8 @@ fn audit_00_wildcard_21_detached_signature_must_not_attach_to_arbitrary_instance
             validity_duration: Some("P1Y".to_string()),
             ..Default::default()
         },
-        &FREETALER_STANDARD.0,
-        &FREETALER_STANDARD.1,
+        &REGULAR_TEST_STANDARD.0,
+        &REGULAR_TEST_STANDARD.1,
         &ACTORS.bob.identity.signing_key,
     );
     // Directly insert two instances sharing same voucher_id: one Incomplete, one Archived
@@ -427,11 +431,9 @@ fn audit_00_wildcard_21_detached_signature_must_not_attach_to_arbitrary_instance
     let bytes = serde_json::to_vec(&container).unwrap();
 
     // Victim attaches — secure invariant: must land on Incomplete, not Archived
-    let freetaler_toml = human_money_core::test_utils::generate_signed_standard_toml(
-        "voucher_standards/freetaler_v1/standard.toml",
-    );
+    let freetaler_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
     let standards_map = HashMap::from([(
-        human_money_core::test_utils::FREETALER_STANDARD
+        human_money_core::test_utils::REGULAR_TEST_STANDARD
             .0
             .immutable
             .identity
@@ -536,9 +538,9 @@ fn audit_00_wildcard_22_trial_decryption_recipient_loop_must_be_bounded() {
         container.recipients.push(fake_recipient.clone());
     }
     let start = std::time::Instant::now();
-    let err = container
-        .open(Some(&victim_identity), None)
-        .expect_err("container exceeding MAX_RECIPIENT_SLOTS must be rejected before trial decryption");
+    let err = container.open(Some(&victim_identity), None).expect_err(
+        "container exceeding MAX_RECIPIENT_SLOTS must be rejected before trial decryption",
+    );
     let elapsed = start.elapsed();
     assert!(
         matches!(
@@ -627,11 +629,9 @@ fn w23_run_sibling_scenario(
     use human_money_core::wallet::{MultiTransferRequest, SourceTransfer};
 
     let (mut alice_wallet, alice_id) =
-        create_test_wallet(&format!("w23-alice-{tag}"), format!("w23-a-{tag}"))
-            .expect("alice");
+        create_test_wallet(&format!("w23-alice-{tag}"), format!("w23-a-{tag}")).expect("alice");
     let (mut bob_wallet, bob_id) =
-        create_test_wallet(&format!("w23-bob-{tag}"), format!("w23-b-{tag}"))
-            .expect("bob");
+        create_test_wallet(&format!("w23-bob-{tag}"), format!("w23-b-{tag}")).expect("bob");
     let (standard, _) = &*MINUTO_STANDARD;
     let mut defs = HashMap::new();
     defs.insert(
@@ -641,8 +641,7 @@ fn w23_run_sibling_scenario(
 
     let v_target =
         add_voucher_to_wallet(&mut alice_wallet, &alice_id, "100", standard, true).unwrap();
-    let v_trig =
-        add_voucher_to_wallet(&mut alice_wallet, &alice_id, "50", standard, true).unwrap();
+    let v_trig = add_voucher_to_wallet(&mut alice_wallet, &alice_id, "50", standard, true).unwrap();
 
     let eph_sk = derive_holder_key(
         &alice_wallet.voucher_store.vouchers[&v_target].voucher,
@@ -817,7 +816,12 @@ fn audit_00_wildcard_24_future_locked_tip_must_not_grief_recipient() {
         .t_time = future_1h.clone();
 
     let spend_err = SignatureBypassGuard::run(|| {
-        sender_wallet.execute_multi_transfer_and_bundle(&sender_id, &defs, make_req(locked_id), None)
+        sender_wallet.execute_multi_transfer_and_bundle(
+            &sender_id,
+            &defs,
+            make_req(locked_id),
+            None,
+        )
     })
     .expect_err("future-locked tip must block spend");
     assert!(

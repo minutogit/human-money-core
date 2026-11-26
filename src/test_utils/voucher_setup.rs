@@ -22,8 +22,8 @@ pub fn setup_voucher_with_one_tx() -> (
     TransactionSecrets,
 ) {
     let (standard, standard_hash) = (
-        &super::standards::FREETALER_STANDARD.0,
-        &super::standards::FREETALER_STANDARD.1,
+        &super::standards::REGULAR_TEST_STANDARD.0,
+        &super::standards::REGULAR_TEST_STANDARD.1,
     );
     let creator = &ACTORS.alice.identity;
     let recipient = &ACTORS.bob.identity;
@@ -216,7 +216,7 @@ pub fn create_voucher_for_manipulation(
 
     let mut final_nominal_value = data.nominal_value;
     final_nominal_value.unit = standard.immutable.blueprint.unit.clone();
-    final_nominal_value.abbreviation = Some(standard.immutable.identity.abbreviation.clone());
+    final_nominal_value.abbreviation = Some(standard.display_abbreviation().to_string());
 
     let final_collateral = Some(Collateral {
         value: ValueDefinition {
@@ -237,9 +237,7 @@ pub fn create_voucher_for_manipulation(
                 .as_ref()
                 .and_then(|c| c.value.description.clone()),
         },
-        collateral_type: serde_json::to_value(&standard.immutable.blueprint.collateral_type)
-            .ok()
-            .and_then(|v| v.as_str().map(|s| s.to_string())),
+        collateral_type: standard.immutable.blueprint.collateral_type.clone(),
         redeem_condition: None,
     });
 

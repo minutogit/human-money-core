@@ -48,13 +48,15 @@ fn test_mnemonic_entropy_conversion_roundtrip() {
 
     // Error check: Invalid entropy lengths (e.g. 15 bytes, 33 bytes)
     for invalid_len in [15usize, 33] {
-        let en_res = MnemonicProcessor::from_entropy(&vec![0u8; invalid_len], MnemonicLanguage::English);
+        let en_res =
+            MnemonicProcessor::from_entropy(&vec![0u8; invalid_len], MnemonicLanguage::English);
         assert!(
             matches!(en_res, Err(Error::Crypto(ref msg)) if msg.contains("Invalid entropy")),
             "Expected Crypto Invalid entropy error for {invalid_len}B English, got: {:?}",
             en_res
         );
-        let de_res = MnemonicProcessor::from_entropy(&vec![0u8; invalid_len], MnemonicLanguage::German);
+        let de_res =
+            MnemonicProcessor::from_entropy(&vec![0u8; invalid_len], MnemonicLanguage::German);
         assert!(
             matches!(de_res, Err(Error::Crypto(ref msg)) if msg.contains("Invalid entropy length")),
             "Expected Crypto Invalid entropy length error for {invalid_len}B German, got: {:?}",
@@ -78,13 +80,19 @@ fn test_mnemonic_entropy_conversion_roundtrip() {
     let res = MnemonicProcessor::to_entropy(bad_word_german, MnemonicLanguage::German);
     match res {
         Err(Error::Crypto(msg)) => {
-            assert!(msg.contains("Nummer"), "Expected word-index diagnostic, got: {msg}");
+            assert!(
+                msg.contains("Nummer"),
+                "Expected word-index diagnostic, got: {msg}"
+            );
             assert!(
                 !msg.contains("invalidgermanword"),
                 "CWE-209 leak: error echoed invalid word: {msg}"
             );
         }
-        other => panic!("Expected Err(Error::Crypto(_)) for invalid German word, got: {:?}", other),
+        other => panic!(
+            "Expected Err(Error::Crypto(_)) for invalid German word, got: {:?}",
+            other
+        ),
     }
 }
 
@@ -114,8 +122,8 @@ fn test_create_profile_retain_mnemonic_and_password_verified_export() {
     let export_result = app
         .export_mnemonic(password)
         .expect("export_mnemonic must succeed with correct password");
-    let (exported_phrase, exported_lang, has_passphrase) = export_result
-        .expect("export_mnemonic must return Some when retain_mnemonic is true");
+    let (exported_phrase, exported_lang, has_passphrase) =
+        export_result.expect("export_mnemonic must return Some when retain_mnemonic is true");
     assert_eq!(exported_phrase, mnemonic);
     assert_eq!(exported_lang, MnemonicLanguage::English);
     assert!(
@@ -128,7 +136,10 @@ fn test_create_profile_retain_mnemonic_and_password_verified_export() {
     // 2. Wrong password fails
     let wrong_res = app.export_mnemonic("wrong-password");
     assert!(
-        matches!(wrong_res, Err(Error::Storage(StorageError::AuthenticationFailed))),
+        matches!(
+            wrong_res,
+            Err(Error::Storage(StorageError::AuthenticationFailed))
+        ),
         "Expected AuthenticationFailed, got: {:?}",
         wrong_res
     );

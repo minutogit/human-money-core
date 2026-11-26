@@ -25,7 +25,7 @@ use human_money_core::services::l2_rotation::{
 use human_money_core::services::voucher_validation::StandardRegistry;
 use human_money_core::storage::StorageError;
 use human_money_core::test_utils::{
-    self, ACTORS, FREETALER_STANDARD, MINUTO_STANDARD, create_guarantor_signature_data,
+    self, ACTORS, MINUTO_STANDARD, REGULAR_TEST_STANDARD, create_guarantor_signature_data,
 };
 use human_money_core::utils::current_unix_timestamp_ms;
 use human_money_core::wallet::instance::VoucherStatus;
@@ -139,7 +139,7 @@ fn sign_lock_receipt(
 fn build_anchored_voucher_with_two_guarantors(
     layer2_anchor: [u8; 32],
 ) -> (Voucher, crypto::EphemeralKey) {
-    let (std_def, std_hash) = &*FREETALER_STANDARD;
+    let (std_def, std_hash) = &*REGULAR_TEST_STANDARD;
     let creator = &ACTORS.alice.identity;
     let data2 = NewVoucherData {
         creator_profile: PublicProfile {
@@ -150,7 +150,7 @@ fn build_anchored_voucher_with_two_guarantors(
         nominal_value: ValueDefinition {
             unit: std_def.immutable.blueprint.unit.clone(),
             amount: "100.00".to_string(),
-            abbreviation: Some(std_def.immutable.identity.abbreviation.clone()),
+            abbreviation: Some(std_def.display_abbreviation().to_string()),
             description: None,
         },
         validity_duration: Some("P2Y".to_string()),
@@ -426,7 +426,7 @@ fn test_core021_3rev_chain_drawer_voucher_and_monotonic_manifest() {
     );
 
     // Drawer ("Schubladen-Fund") voucher anchored on f.anchor_id with a Rev-1 QC on init.
-    let (std_def, std_hash) = &*FREETALER_STANDARD;
+    let (std_def, std_hash) = &*REGULAR_TEST_STANDARD;
     let creator_id = &ACTORS.alice.identity;
     let data = NewVoucherData {
         creator_profile: PublicProfile {
@@ -436,7 +436,7 @@ fn test_core021_3rev_chain_drawer_voucher_and_monotonic_manifest() {
         nominal_value: ValueDefinition {
             unit: std_def.immutable.blueprint.unit.clone(),
             amount: "50.00".into(),
-            abbreviation: Some(std_def.immutable.identity.abbreviation.clone()),
+            abbreviation: Some(std_def.display_abbreviation().to_string()),
             description: None,
         },
         validity_duration: Some("P1Y".into()),
@@ -586,7 +586,7 @@ fn setup_bob_app_with_anchored_voucher(
     anchor_id: [u8; 32],
     std_map: &HashMap<String, String>,
 ) -> (TempDir, AppService, String) {
-    let (std_def, _) = &*FREETALER_STANDARD;
+    let (std_def, _) = &*REGULAR_TEST_STANDARD;
     let creator = &ACTORS.alice.identity;
     let tmp_bob = TempDir::new().unwrap();
     let mut app_bob = AppService::new(tmp_bob.path()).unwrap();
@@ -658,9 +658,8 @@ fn assert_guarantor_claim_received(
 fn test_core021_tx_claim_partial_split_and_validator_guards() {
     set_signature_bypass(false);
 
-    let (std_def, _) = &*FREETALER_STANDARD;
-    let ft_toml =
-        test_utils::generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+    let (std_def, _) = &*REGULAR_TEST_STANDARD;
+    let ft_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
     let std_map: HashMap<String, String> =
         [(std_def.immutable.identity.uuid.clone(), ft_toml.clone())]
             .into_iter()
@@ -886,12 +885,8 @@ fn checkout_upgrades_incomplete_purchase_manifest_and_completes_on_rev2() {
     let (mut app_merchant, _) =
         test_utils::setup_service_with_profile(tmp_merchant.path(), &ACTORS.bob, "Merchant", "pw");
 
-    let (standard, _) = (*FREETALER_STANDARD).clone();
-    let toml = std::fs::read_to_string(format!(
-        "{}/voucher_standards/freetaler_v1/standard.toml",
-        env!("CARGO_MANIFEST_DIR")
-    ))
-    .unwrap();
+    let (standard, _) = (*REGULAR_TEST_STANDARD).clone();
+    let toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
     let standards: HashMap<String, String> =
         [(standard.immutable.identity.uuid.clone(), toml.clone())]
             .into_iter()
@@ -1170,12 +1165,11 @@ fn make_real_double_spend_proof(
     offender_identity: &human_money_core::UserIdentity,
     offender_mnemonic: &str,
 ) -> human_money_core::models::conflict::ProofOfDoubleSpend {
-    let (_std_def, _) = &*FREETALER_STANDARD;
-    let ft_toml =
-        test_utils::generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+    let (_std_def, _) = &*REGULAR_TEST_STANDARD;
+    let ft_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
     let mut stds = HashMap::new();
     stds.insert(
-        FREETALER_STANDARD.0.immutable.identity.uuid.clone(),
+        REGULAR_TEST_STANDARD.0.immutable.identity.uuid.clone(),
         ft_toml.clone(),
     );
 
@@ -1221,7 +1215,7 @@ fn make_real_double_spend_proof(
     let mut w_alice = test_utils::setup_in_memory_wallet(&ACTORS.alice.identity);
     let (v_for_off, _) = alice_v
         .create_transfer_transaction(
-            &FREETALER_STANDARD.0,
+            &REGULAR_TEST_STANDARD.0,
             &ACTORS.alice.identity.user_id,
             &ACTORS.alice.identity.signing_key,
             alice_sk,
@@ -1339,7 +1333,7 @@ fn detached_signature_requires_full_access_and_rejects_known_offender_creator() 
                 nominal_value: ValueDefinition {
                     unit: minuto_std.immutable.blueprint.unit.clone(),
                     amount: "60".into(),
-                    abbreviation: Some(minuto_std.immutable.identity.abbreviation.clone()),
+                    abbreviation: Some(minuto_std.display_abbreviation().to_string()),
                     description: Some("60 Minuten".into()),
                 },
                 validity_duration: Some("P3Y".into()),

@@ -25,7 +25,10 @@ fn test_signature_bypass_mechanism() {
         setup_voucher_with_one_tx();
 
     assert!(
-        matches!(validate_voucher_against_standard(&voucher, standard), Ok(())),
+        matches!(
+            validate_voucher_against_standard(&voucher, standard),
+            Ok(())
+        ),
         "Baseline valid voucher must pass before signature corruption"
     );
 
@@ -42,14 +45,17 @@ fn test_signature_bypass_mechanism() {
     assert!(
         matches!(
             result_fail,
-            Err(VoucherCoreError::Validation(ValidationError::SignatureDecodeError(_)))
+            Err(VoucherCoreError::Validation(
+                ValidationError::SignatureDecodeError(_)
+            ))
         ),
         "Expected SignatureDecodeError without bypass, got {:?}",
         result_fail
     );
 
     // STEP 2: With RAII-scoped bypass (Expected: Ok)
-    let result_ok = SignatureBypassGuard::run(|| validate_voucher_against_standard(&voucher, standard));
+    let result_ok =
+        SignatureBypassGuard::run(|| validate_voucher_against_standard(&voucher, standard));
     assert!(
         matches!(result_ok, Ok(())),
         "Validation should succeed while bypass is active, got {:?}",
@@ -61,7 +67,9 @@ fn test_signature_bypass_mechanism() {
     assert!(
         matches!(
             result_fail_again,
-            Err(VoucherCoreError::Validation(ValidationError::SignatureDecodeError(_)))
+            Err(VoucherCoreError::Validation(
+                ValidationError::SignatureDecodeError(_)
+            ))
         ),
         "Bypass must be inactive after guard drop, got {:?}",
         result_fail_again
@@ -78,7 +86,8 @@ fn test_logic_modification_with_bypass() {
     // structural amount verification still rejects with InitAmountMismatch.
     voucher.transactions[0].amount = "999999.0".to_string();
 
-    let result = SignatureBypassGuard::run(|| validate_voucher_against_standard(&voucher, standard));
+    let result =
+        SignatureBypassGuard::run(|| validate_voucher_against_standard(&voucher, standard));
     assert!(
         matches!(
             result,

@@ -3,7 +3,9 @@ mod tests {
     use human_money_core::app_service::AppService;
     use human_money_core::models::backup::{BackupProtection, BackupRestoreCredentials};
     use human_money_core::models::profile::PublicProfile;
-    use human_money_core::models::voucher::{NewVoucherData, ValueDefinition, Voucher, VoucherSignature};
+    use human_money_core::models::voucher::{
+        NewVoucherData, ValueDefinition, Voucher, VoucherSignature,
+    };
     use human_money_core::services::bundle_processor::create_and_encrypt_bundle;
     use human_money_core::services::crypto::{
         decode_bs58_fixed, derive_ephemeral_key_pair, get_hash, get_hash_from_slices,
@@ -12,13 +14,12 @@ mod tests {
     use human_money_core::services::utils::to_canonical_json;
     use human_money_core::services::voucher_validation::validate_voucher_against_standard;
     use human_money_core::storage::AuthMethod;
-    use human_money_core::test_utils::{self, ACTORS, FREETALER_STANDARD};
+    use human_money_core::test_utils::{self, ACTORS, REGULAR_TEST_STANDARD};
     use human_money_core::{Error, FileStorage};
     use std::collections::HashMap;
     use tempfile::TempDir;
 
     const PASSWORD: &str = "test-password-123";
-    const FREETALER_PATH: &str = "voucher_standards/freetaler_v1/standard.toml";
 
     #[test]
     fn test_fork_lock_prevents_state_changes() {
@@ -27,15 +28,15 @@ mod tests {
 
         let (mut app, profile) =
             test_utils::setup_service_with_profile(dir.path(), &ACTORS.alice, "Alice", PASSWORD);
-        let freetaler_toml = test_utils::generate_signed_standard_toml(FREETALER_PATH);
+        let freetaler_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
         let standards = HashMap::from([(
-            FREETALER_STANDARD.0.immutable.identity.uuid.to_owned(),
+            REGULAR_TEST_STANDARD.0.immutable.identity.uuid.to_owned(),
             freetaler_toml,
         )]);
 
         // Prepare a valid bundle addressed to Alice before locking the seal
         let alice_id = app.with_wallet(|w| w.get_user_id().to_string()).unwrap();
-        let (standard, standard_hash) = &*FREETALER_STANDARD;
+        let (standard, standard_hash) = &*REGULAR_TEST_STANDARD;
         let voucher = Voucher::create_with_key(
             NewVoucherData {
                 creator_profile: PublicProfile {
@@ -89,15 +90,25 @@ mod tests {
 
         // 1. Even an active session MUST fail state-mutating bundle ingress under ForkDetected
         let live_res = app.receive_bundle(&bundle_bytes, &standards, None, Some(PASSWORD), false);
-        assert!(matches!(live_res, Err(Error::WalletLockedDueToFork)), "Active session under ForkDetected lock must reject receive_bundle with WalletLockedDueToFork, got {live_res:?}");
+        assert!(
+            matches!(live_res, Err(Error::WalletLockedDueToFork)),
+            "Active session under ForkDetected lock must reject receive_bundle with WalletLockedDueToFork, got {live_res:?}"
+        );
         let voucher_count = app.with_wallet(|w| w.voucher_store.vouchers.len()).unwrap();
-        assert_eq!(voucher_count, 0, "Rejected bundle under ForkDetected lock must leave wallet empty");
+        assert_eq!(
+            voucher_count, 0,
+            "Rejected bundle under ForkDetected lock must leave wallet empty"
+        );
 
         // 2. Reloading and logging into the same folder MUST refuse with WalletLockedDueToFork
         drop(app);
         let mut reloaded = AppService::new(dir.path()).unwrap();
-        let login_res = reloaded.login(&profile.folder_name, PASSWORD, false, "test-id".to_string());
-        assert!(matches!(login_res, Err(Error::WalletLockedDueToFork)), "Login with ForkDetected seal must fail with WalletLockedDueToFork, got {login_res:?}");
+        let login_res =
+            reloaded.login(&profile.folder_name, PASSWORD, false, "test-id".to_string());
+        assert!(
+            matches!(login_res, Err(Error::WalletLockedDueToFork)),
+            "Login with ForkDetected seal must fail with WalletLockedDueToFork, got {login_res:?}"
+        );
     }
 
     #[test]
@@ -121,9 +132,9 @@ mod tests {
             )
             .unwrap();
 
-        let freetaler_toml = test_utils::generate_signed_standard_toml(FREETALER_PATH);
+        let freetaler_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
         let standards = HashMap::from([(
-            FREETALER_STANDARD.0.immutable.identity.uuid.to_owned(),
+            REGULAR_TEST_STANDARD.0.immutable.identity.uuid.to_owned(),
             freetaler_toml,
         )]);
         let bundle_bytes = build_backdated_freetaler_bundle(&bob_id);
@@ -143,14 +154,24 @@ mod tests {
         // 1. Without force_accept_tolerance_bundle -> MUST reject with BundleInRecoveryToleranceZone
         let soft_err =
             restored.receive_bundle(&bundle_bytes, &standards, None, Some(PASSWORD), false);
-        assert!(matches!(soft_err, Err(Error::BundleInRecoveryToleranceZone)), "Zone-2 tolerance bundle must soft-reject without override, got {soft_err:?}");
-        let before_count = restored.with_wallet(|w| w.voucher_store.vouchers.len()).unwrap();
-        assert_eq!(before_count, 0, "Soft-rejected tolerance bundle must not credit voucher");
+        assert!(
+            matches!(soft_err, Err(Error::BundleInRecoveryToleranceZone)),
+            "Zone-2 tolerance bundle must soft-reject without override, got {soft_err:?}"
+        );
+        let before_count = restored
+            .with_wallet(|w| w.voucher_store.vouchers.len())
+            .unwrap();
+        assert_eq!(
+            before_count, 0,
+            "Soft-rejected tolerance bundle must not credit voucher"
+        );
 
         // 2. With force_accept_tolerance_bundle = true -> MUST succeed and credit the voucher
         let accepted = restored
             .receive_bundle(&bundle_bytes, &standards, None, Some(PASSWORD), true)
-            .expect("Zone-2 tolerance bundle must succeed when force_accept_tolerance_bundle = true");
+            .expect(
+                "Zone-2 tolerance bundle must succeed when force_accept_tolerance_bundle = true",
+            );
         assert_eq!(accepted.involved_vouchers.len(), 1);
         let (after_count, amount) = restored
             .with_wallet(|w| {
@@ -175,7 +196,7 @@ mod tests {
     }
 
     fn build_backdated_freetaler_bundle(bob_id: &str) -> Vec<u8> {
-        let (standard, standard_hash) = &*FREETALER_STANDARD;
+        let (standard, standard_hash) = &*REGULAR_TEST_STANDARD;
         let t_init = (chrono::Utc::now() - chrono::Duration::hours(3))
             .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
         let t_spend = (chrono::Utc::now() - chrono::Duration::hours(2))

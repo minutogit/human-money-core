@@ -330,9 +330,7 @@ mod security_audit_module_01 {
         ed25519_pk_to_curve_point, get_hash_from_slices, sign_ed25519,
     };
     use human_money_core::services::trap_manager;
-    use human_money_core::test_utils::{
-        ACTORS, FREETALER_STANDARD, generate_signed_standard_toml, setup_service_with_profile,
-    };
+    use human_money_core::test_utils::{ACTORS, REGULAR_TEST_STANDARD, setup_service_with_profile};
     use human_money_core::wallet::{MultiTransferRequest, SourceTransfer};
     use rand::RngCore;
     use rand::rngs::OsRng;
@@ -426,9 +424,8 @@ mod security_audit_module_01 {
     #[test]
     fn f01_gossip_poisoning_must_not_quarantine_local_voucher() {
         let dir = tempdir().unwrap();
-        let standard_toml =
-            generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
-        let (standard_def, _) = &*FREETALER_STANDARD;
+        let standard_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
+        let (standard_def, _) = &*REGULAR_TEST_STANDARD;
 
         let (mut alice, _) = setup_service_with_profile(dir.path(), &ACTORS.alice, "A1", PASSWORD);
         let (mut victim, _) =
@@ -947,8 +944,13 @@ mod security_audit_module_01 {
             ctrl_txs[1].trap_data.as_ref().unwrap(),
         );
         assert_eq!(
-            trap_manager::extract_sst_identity(&fp_ctrl_a.ds_tag, &eph_ctrl, &fp_ctrl_a, &fp_ctrl_b)
-                .expect("control precondition: honestly bound SST shards must reconstruct"),
+            trap_manager::extract_sst_identity(
+                &fp_ctrl_a.ds_tag,
+                &eph_ctrl,
+                &fp_ctrl_a,
+                &fp_ctrl_b
+            )
+            .expect("control precondition: honestly bound SST shards must reconstruct"),
             attacker_point
         );
 
@@ -1112,9 +1114,8 @@ mod security_audit_module_01 {
     #[test]
     fn f08_poison_fingerprint_must_not_persist_local_did_key_offender_claim() {
         let dir = tempdir().unwrap();
-        let standard_toml =
-            generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
-        let (standard_def, _) = &*FREETALER_STANDARD;
+        let standard_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
+        let (standard_def, _) = &*REGULAR_TEST_STANDARD;
 
         let (mut victim, _) =
             setup_service_with_profile(dir.path(), &ACTORS.charlie, "V10", PASSWORD);
@@ -1349,10 +1350,8 @@ mod security_audit_module_01 {
                 ),
                 "whitespace-obfuscated ephemeral offender_id must fail closed, got {ws_res:?}"
             );
-            let anon_res = wallet.import_proof(build_structural_proof(
-                "anonymous ".to_string(),
-                &reporter,
-            ));
+            let anon_res =
+                wallet.import_proof(build_structural_proof("anonymous ".to_string(), &reporter));
             assert!(
                 matches!(
                     anon_res,
@@ -1446,9 +1445,8 @@ mod security_audit_module_01 {
         use human_money_core::services::conflict_manager::verify_fingerprint_signature;
 
         let dir = tempdir().unwrap();
-        let standard_toml =
-            generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
-        let (standard_def, _) = &*FREETALER_STANDARD;
+        let standard_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
+        let (standard_def, _) = &*REGULAR_TEST_STANDARD;
         let standards_map = standards_map_for(standard_def, &standard_toml);
 
         let (_alice, mut victim, id_victim) =
@@ -1677,7 +1675,7 @@ mod security_audit_module_01 {
         // PUBLIC-mode variant of the FreeTaler standard: recipients are plain
         // did:key identities, so incoming transactions are NOT subject to the
         // Layer-0 anonymous privacy-guard decryption requirement.
-        let (public_standard_def, _) = create_custom_standard(&FREETALER_STANDARD.0, |s| {
+        let (public_standard_def, _) = create_custom_standard(&REGULAR_TEST_STANDARD.0, |s| {
             s.immutable.features.privacy_mode = PrivacyMode::Public;
         });
         let public_standard_toml = toml::to_string(&public_standard_def).unwrap();
@@ -2124,9 +2122,8 @@ mod security_audit_module_01 {
     ) {
         use human_money_core::models::profile::PublicProfile;
 
-        let standard_toml =
-            generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
-        let (standard_def, _) = &*FREETALER_STANDARD;
+        let standard_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
+        let (standard_def, _) = &*REGULAR_TEST_STANDARD;
 
         let (mut alice, _) = setup_service_with_profile(dir.path(), &ACTORS.alice, "A", PASSWORD);
         let (mut victim, _) =
@@ -2476,9 +2473,8 @@ mod security_audit_module_01 {
     #[test]
     fn test_synthetic_placeholder_proof_import_structure() {
         let dir = tempdir().unwrap();
-        let standard_toml =
-            generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
-        let (standard_def, _) = &*FREETALER_STANDARD;
+        let standard_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
+        let (standard_def, _) = &*REGULAR_TEST_STANDARD;
         let mut standards_map = HashMap::new();
         standards_map.insert(
             standard_def.immutable.identity.uuid.clone(),
@@ -2628,9 +2624,8 @@ mod security_audit_module_01 {
         use human_money_core::models::profile::PublicProfile;
 
         let dir = tempdir().unwrap();
-        let standard_toml =
-            generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
-        let (standard_def, _) = &*FREETALER_STANDARD;
+        let standard_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
+        let (standard_def, _) = &*REGULAR_TEST_STANDARD;
         let mut standards_map = HashMap::new();
         standards_map.insert(
             standard_def.immutable.identity.uuid.clone(),
@@ -2835,9 +2830,8 @@ mod security_audit_module_01 {
         // End-to-end: a witness wallet receives the two SIGNED gossip
         // fingerprints and auto-attributes the real did:key directly.
         let dir = tempdir().unwrap();
-        let standard_toml =
-            generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
-        let (standard_def, _) = &*FREETALER_STANDARD;
+        let standard_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
+        let (standard_def, _) = &*REGULAR_TEST_STANDARD;
         let mut standards_map = HashMap::new();
         standards_map.insert(
             standard_def.immutable.identity.uuid.clone(),
@@ -3041,7 +3035,8 @@ mod security_audit_module_01 {
                 "trap shard does not match witness",
             ),
         ] {
-            let res = trap_manager::verify_sst_witness(&w, &shard, &p_did, &ds_tag, &eph_bytes, &t, "");
+            let res =
+                trap_manager::verify_sst_witness(&w, &shard, &p_did, &ds_tag, &eph_bytes, &t, "");
             assert!(
                 matches!(res, Err(VoucherCoreError::Crypto(ref m)) if m.contains(expected_msg)),
                 "MUST reject corrupted witness component '{label}' with '{expected_msg}', got {res:?}"

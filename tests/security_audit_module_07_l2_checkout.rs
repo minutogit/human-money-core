@@ -18,7 +18,7 @@ use human_money_core::models::voucher::{NewVoucherData, ValueDefinition};
 use human_money_core::services::l2_gateway::{
     build_hop_lock_entry, evaluate_bundle_checkout, sign_root_mig_auth,
 };
-use human_money_core::test_utils::{self, ACTORS, FREETALER_STANDARD};
+use human_money_core::test_utils::{self, ACTORS, REGULAR_TEST_STANDARD};
 use human_money_core::wallet::instance::VoucherStatus;
 use human_money_core::wallet::types::{MultiTransferRequest, SourceTransfer};
 use humoco_proto::{
@@ -156,11 +156,10 @@ fn setup_pos_fixture(dir: &Path) -> TestPoSFixture {
         .register_l2_anchor_template(manifest.clone(), tickets, Some(sender_pw))
         .unwrap();
 
-    let standard_str =
-        test_utils::generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+    let standard_str = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
     let mut standards = HashMap::new();
     standards.insert(
-        FREETALER_STANDARD.0.immutable.identity.uuid.clone(),
+        REGULAR_TEST_STANDARD.0.immutable.identity.uuid.clone(),
         standard_str.clone(),
     );
 
@@ -287,7 +286,7 @@ fn audit_07_01_backup_restore_queries_outgoing_ds_tag_not_incoming_or_genesis_ta
     let spent = remote
         ._execute_single_transfer(
             identity,
-            &FREETALER_STANDARD.0,
+            &REGULAR_TEST_STANDARD.0,
             &lid,
             &ACTORS.bob.identity.user_id,
             "100.00",

@@ -1222,7 +1222,7 @@ mod tests {
     use super::*;
     use crate::models::profile::PublicProfile;
     use crate::models::voucher::{NewVoucherData, ValueDefinition};
-    use crate::test_utils::{ACTORS, FREETALER_STANDARD};
+    use crate::test_utils::ACTORS;
     use humoco_proto::{AnchorAuthority, encode_quarter, quarter_of_timestamp_ms};
 
     fn sample_manifest_with_keys(
@@ -1366,7 +1366,7 @@ mod tests {
         );
         let anchor_id = manifest.rev1_anchor_id().unwrap();
 
-        let (std_def, std_hash) = (*FREETALER_STANDARD).clone();
+        let (std_def, std_hash) = (*crate::test_utils::REGULAR_TEST_STANDARD).clone();
         let voucher = Voucher::create_with_key(
             NewVoucherData {
                 creator_profile: PublicProfile {

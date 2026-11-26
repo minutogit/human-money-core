@@ -12,7 +12,7 @@ mod tests {
     use human_money_core::app_service::{AppService, ProfileInfo};
     use human_money_core::models::conflict::{DirectEntry, TransactionFingerprint};
     use human_money_core::services::bundle_processor;
-    use human_money_core::test_utils::{self, ACTORS, FREETALER_STANDARD};
+    use human_money_core::test_utils::{self, ACTORS, REGULAR_TEST_STANDARD};
     use std::collections::HashMap;
     use tempfile::{TempDir, tempdir};
 
@@ -49,7 +49,10 @@ mod tests {
         let wallet_path = dir.path().join(&profile.folder_name);
         let lock_file = wallet_path.join(".wallet.lock");
         service.logout();
-        assert!(!lock_file.exists(), "logout must clear .wallet.lock before re-login");
+        assert!(
+            !lock_file.exists(),
+            "logout must clear .wallet.lock before re-login"
+        );
         service
             .login(
                 &profile.folder_name,
@@ -125,7 +128,10 @@ mod tests {
         let wallet_path = dir.path().join(&profile.folder_name);
         let lock_file = wallet_path.join(".wallet.lock");
         service.logout();
-        assert!(!lock_file.exists(), "logout must clear .wallet.lock before re-login");
+        assert!(
+            !lock_file.exists(),
+            "logout must clear .wallet.lock before re-login"
+        );
         service
             .login(
                 &profile.folder_name,
@@ -186,7 +192,10 @@ mod tests {
         let wallet_path = dir.path().join(&profile.folder_name);
         let lock_file = wallet_path.join(".wallet.lock");
         service.logout();
-        assert!(!lock_file.exists(), "logout must clear .wallet.lock before re-login");
+        assert!(
+            !lock_file.exists(),
+            "logout must clear .wallet.lock before re-login"
+        );
         service
             .login(&profile.folder_name, PASSWORD, false, "test-id".to_string())
             .unwrap();
@@ -203,7 +212,7 @@ mod tests {
         };
         service
             .create_new_voucher(
-                &toml::to_string(&FREETALER_STANDARD.0).unwrap(),
+                &toml::to_string(&REGULAR_TEST_STANDARD.0).unwrap(),
                 new_voucher_data,
                 Some(PASSWORD),
             )
@@ -290,7 +299,7 @@ mod tests {
         };
         alice_service
             .create_new_voucher(
-                &toml::to_string(&FREETALER_STANDARD.0).unwrap(),
+                &toml::to_string(&REGULAR_TEST_STANDARD.0).unwrap(),
                 new_voucher_data,
                 Some(PASSWORD),
             )
@@ -321,8 +330,8 @@ mod tests {
 
         let mut standards = HashMap::new();
         standards.insert(
-            FREETALER_STANDARD.0.immutable.identity.uuid.clone(),
-            toml::to_string(&FREETALER_STANDARD.0).unwrap(),
+            REGULAR_TEST_STANDARD.0.immutable.identity.uuid.clone(),
+            toml::to_string(&REGULAR_TEST_STANDARD.0).unwrap(),
         );
 
         bob_service
@@ -437,7 +446,7 @@ mod tests {
         };
         alice_service
             .create_new_voucher(
-                &toml::to_string(&FREETALER_STANDARD.0).unwrap(),
+                &toml::to_string(&REGULAR_TEST_STANDARD.0).unwrap(),
                 new_voucher_data,
                 Some(PASSWORD),
             )
@@ -625,7 +634,7 @@ mod tests {
         };
         alice_service
             .create_new_voucher(
-                &toml::to_string(&FREETALER_STANDARD.0).unwrap(),
+                &toml::to_string(&REGULAR_TEST_STANDARD.0).unwrap(),
                 new_voucher_data,
                 Some(PASSWORD),
             )
@@ -723,7 +732,7 @@ mod tests {
         };
         alice_service
             .create_new_voucher(
-                &toml::to_string(&FREETALER_STANDARD.0).unwrap(),
+                &toml::to_string(&REGULAR_TEST_STANDARD.0).unwrap(),
                 new_voucher_data,
                 Some(PASSWORD),
             )

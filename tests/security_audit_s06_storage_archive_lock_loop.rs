@@ -14,7 +14,7 @@ use human_money_core::storage::event_store::MAX_CHUNK_EVENTS;
 use human_money_core::storage::key_manager::derive_secondary_key_argon2;
 use human_money_core::storage::{AuthMethod, FileStorage, StorageError, WalletLockGuard};
 use human_money_core::test_utils::{
-    ACTORS, FREETALER_STANDARD, setup_service_with_profile, setup_voucher_with_one_tx,
+    ACTORS, REGULAR_TEST_STANDARD, setup_service_with_profile, setup_voucher_with_one_tx,
 };
 use tempfile::tempdir;
 
@@ -360,7 +360,7 @@ fn s06_f6_storage_and_archive_reject_symlinks_oversized_and_bad_block_names() {
         fs::write(&gen_path, &orig_gen).unwrap();
 
         // Archive symlink rejection + 0o600/0o700
-        let (std_def, std_hash) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
+        let (std_def, std_hash) = (&REGULAR_TEST_STANDARD.0, &REGULAR_TEST_STANDARD.1);
         let voucher = Voucher::create_with_key(
             NewVoucherData {
                 validity_duration: Some("P1Y".into()),

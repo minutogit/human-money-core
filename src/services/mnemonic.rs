@@ -637,8 +637,14 @@ mod tests {
         let VoucherCoreError::Crypto(msg) = err else {
             panic!("expected Crypto error for invalid word, got: {err:?}");
         };
-        assert!(msg.contains("Nummer"), "expected positional hint, got: {msg}");
-        assert!(!msg.contains("invalidword"), "must not leak invalid word: {msg}");
+        assert!(
+            msg.contains("Nummer"),
+            "expected positional hint, got: {msg}"
+        );
+        assert!(
+            !msg.contains("invalidword"),
+            "must not leak invalid word: {msg}"
+        );
         assert!(!msg.is_empty());
     }
 

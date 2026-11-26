@@ -444,8 +444,7 @@ mod tests {
             ..Default::default()
         };
 
-        let impact =
-            evaluate_signature_impact(&voucher, &standard, "auditor", &profile).unwrap();
+        let impact = evaluate_signature_impact(&voucher, &standard, "auditor", &profile).unwrap();
 
         assert!(!impact.is_allowed_role);
         assert!(impact.fatal_conflicts.is_empty());

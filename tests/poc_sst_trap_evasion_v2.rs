@@ -407,19 +407,30 @@ fn same_id_signed_metadata_equivocation_survives_proof_import() {
 fn build_foreign_gossip_placeholders(
     victim: &human_money_core::models::profile::UserIdentity,
     ds_tag: &str,
-) -> (Vec<Transaction>, human_money_core::services::crypto::EphemeralKey) {
+) -> (
+    Vec<Transaction>,
+    human_money_core::services::crypto::EphemeralKey,
+) {
     let foreign_seed = [37; 32];
-    let foreign_key =
-        human_money_core::services::crypto::derive_owned_ephemeral_key(&victim.signing_key, &foreign_seed)
-            .unwrap();
+    let foreign_key = human_money_core::services::crypto::derive_owned_ephemeral_key(
+        &victim.signing_key,
+        &foreign_seed,
+    )
+    .unwrap();
     let foreign_eph = foreign_key.verifying_key().to_bytes();
     let txs = [b"foreign A", b"foreign B"]
         .into_iter()
         .map(|id| {
             let id = human_money_core::services::crypto::get_hash(id);
-            let (trap, _) =
-                generate_sst_trap(&victim.signing_key, ds_tag, &foreign_eph, &id, "", &foreign_seed)
-                    .unwrap();
+            let (trap, _) = generate_sst_trap(
+                &victim.signing_key,
+                ds_tag,
+                &foreign_eph,
+                &id,
+                "",
+                &foreign_seed,
+            )
+            .unwrap();
             Transaction {
                 t_id: id,
                 prev_hash: ds_tag.to_string(),
@@ -451,7 +462,9 @@ fn setup_sockpuppet_poisoned_fork(
         l2_gateway,
         voucher_validation::{StandardRegistry, ValidationPipeline},
     };
-    use human_money_core::test_utils::{ACTORS, derive_recipient_holder_key, resign_transaction_ext};
+    use human_money_core::test_utils::{
+        ACTORS, derive_recipient_holder_key, resign_transaction_ext,
+    };
 
     let bob_input = derive_recipient_holder_key(bob, recipient_seed);
     let (honest, _) = base

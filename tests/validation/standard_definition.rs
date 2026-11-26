@@ -12,8 +12,8 @@ use human_money_core::models::voucher_standard_definition::VoucherStandardDefini
 use human_money_core::services::voucher_validation::validate_voucher_against_standard;
 use human_money_core::services::{crypto, utils};
 use human_money_core::test_utils::{
-    ACTORS, FREETALER_STANDARD, MINUTO_STANDARD, TEST_ISSUER, add_voucher_to_wallet,
-    generate_signed_standard_toml, setup_in_memory_wallet,
+    ACTORS, FREETALER_STANDARD, MINUTO_STANDARD, REGULAR_TEST_STANDARD, TEST_ISSUER,
+    add_voucher_to_wallet, generate_signed_standard_toml, setup_in_memory_wallet,
 };
 
 /// Tests parsing and cryptographic verification of standard files.
@@ -173,34 +173,76 @@ mod parsing_and_verification {
     }
 
     #[test]
-    fn test_get_localized_text_when_direct_match_exists_then_returns_it() {
-        let mut texts = std::collections::HashMap::new();
-        texts.insert("de".to_string(), "Hallo".to_string());
-        texts.insert("en".to_string(), "Hello".to_string());
+    fn test_localized_direct_and_subtag_match() {
+        let mut std_def = FREETALER_STANDARD.0.clone();
+        std_def.mutable.i18n.clear();
+        std_def.mutable.i18n.insert(
+            "de".to_string(),
+            human_money_core::LocalizedStandardText {
+                description: "Hallo".to_string(),
+                unit_singular: Some("Taler".to_string()),
+                unit_plural: Some("Taler (PL)".to_string()),
+                ..Default::default()
+            },
+        );
         assert_eq!(
-            VoucherStandardDefinition::get_localized_text(&texts, "de"),
+            std_def.localized("de").map(|t| t.description.as_str()),
             Some("Hallo")
         );
+        assert_eq!(
+            std_def.localized("de-AT").map(|t| t.description.as_str()),
+            Some("Hallo")
+        );
+        assert_eq!(std_def.display_unit("de-AT", false), "Taler");
+        assert_eq!(std_def.display_unit("de", true), "Taler (PL)");
     }
 
     #[test]
-    fn test_get_localized_text_when_no_match_then_falls_back_to_english() {
-        let mut texts = std::collections::HashMap::new();
-        texts.insert("de".to_string(), "Hallo".to_string());
-        texts.insert("en".to_string(), "Hello".to_string());
+    fn test_localized_falls_back_to_english() {
+        let mut std_def = FREETALER_STANDARD.0.clone();
+        std_def.mutable.i18n.clear();
+        std_def.mutable.i18n.insert(
+            "de".to_string(),
+            human_money_core::LocalizedStandardText {
+                description: "Hallo".to_string(),
+                ..Default::default()
+            },
+        );
+        std_def.mutable.i18n.insert(
+            "en".to_string(),
+            human_money_core::LocalizedStandardText {
+                description: "Hello".to_string(),
+                ..Default::default()
+            },
+        );
         assert_eq!(
-            VoucherStandardDefinition::get_localized_text(&texts, "fr"),
+            std_def.localized("ja").map(|t| t.description.as_str()),
             Some("Hello")
         );
+        assert_eq!(std_def.display_unit("ja", false), "Taler");
     }
 
     #[test]
-    fn test_get_localized_text_when_no_english_then_falls_back_to_first() {
-        let mut texts = std::collections::HashMap::new();
-        texts.insert("de".to_string(), "Hallo".to_string());
-        texts.insert("es".to_string(), "Hola".to_string());
+    fn test_localized_falls_back_to_first_available_when_no_english() {
+        let mut std_def = FREETALER_STANDARD.0.clone();
+        std_def.mutable.i18n.clear();
+        std_def.mutable.i18n.insert(
+            "fr".to_string(),
+            human_money_core::LocalizedStandardText {
+                description: "Bonjour".to_string(),
+                unit_singular: Some("Taler FR".to_string()),
+                ..Default::default()
+            },
+        );
+        std_def.mutable.i18n.insert(
+            "de".to_string(),
+            human_money_core::LocalizedStandardText {
+                description: "Hallo".to_string(),
+                ..Default::default()
+            },
+        );
         assert_eq!(
-            VoucherStandardDefinition::get_localized_text(&texts, "fr"),
+            std_def.localized("ja").map(|t| t.description.as_str()),
             Some("Hallo")
         );
     }
@@ -278,19 +320,31 @@ mod integration_with_voucher {
 
     #[test]
     fn test_create_voucher_when_lang_preference_is_set_then_uses_correct_localized_text() {
-        let desc_de = VoucherStandardDefinition::get_localized_text(
-            &MINUTO_STANDARD.0.mutable.i18n.descriptions,
-            "de",
-        )
-        .unwrap_or("");
-        let desc_fr = VoucherStandardDefinition::get_localized_text(
-            &MINUTO_STANDARD.0.mutable.i18n.descriptions,
-            "fr",
-        )
-        .unwrap_or("");
+        let desc_de = MINUTO_STANDARD
+            .0
+            .localized("de-AT")
+            .map(|t| t.description.as_str())
+            .unwrap_or("");
+        let desc_fr = MINUTO_STANDARD
+            .0
+            .localized("fr")
+            .map(|t| t.description.as_str())
+            .unwrap_or("");
+        let desc_fallback = MINUTO_STANDARD
+            .0
+            .localized("ja")
+            .map(|t| t.description.as_str())
+            .unwrap_or("");
 
         assert!(desc_de.contains("Minuten qualitativer Leistung"));
-        assert!(desc_fr.contains("minutes of quality performance"));
+        assert!(desc_fr.contains("minutes de prestation"));
+        assert!(desc_fallback.contains("minutes of quality performance"));
+        assert!(
+            MINUTO_STANDARD
+                .0
+                .resolve_rule_message("gender_balance_male", "de-AT")
+                .is_some_and(|m| m.contains("männlicher"))
+        );
     }
 
     #[test]
@@ -446,7 +500,7 @@ mod specific_parameter_constraints {
     fn test_validity_duration_range_enforcement() {
         // 1. Create a standard with validity_duration_range: 1 year to 3 years
         let (standard, hash) =
-            human_money_core::test_utils::create_custom_standard(&FREETALER_STANDARD.0, |s| {
+            human_money_core::test_utils::create_custom_standard(&REGULAR_TEST_STANDARD.0, |s| {
                 s.immutable.issuance.validity_duration_range =
                     vec!["P1Y".to_string(), "P3Y".to_string()];
             });
@@ -510,7 +564,7 @@ mod specific_parameter_constraints {
     fn test_validity_duration_range_min_enforcement() {
         // 1. Standard with validity_duration_range: 3 years to 5 years, issuance_minimum_validity_duration: 1 year
         let (standard, hash) =
-            human_money_core::test_utils::create_custom_standard(&FREETALER_STANDARD.0, |s| {
+            human_money_core::test_utils::create_custom_standard(&REGULAR_TEST_STANDARD.0, |s| {
                 s.immutable.issuance.validity_duration_range =
                     vec!["P3Y".to_string(), "P5Y".to_string()];
                 s.immutable.issuance.issuance_minimum_validity_duration = "P1Y".to_string();
@@ -599,7 +653,7 @@ mod specific_parameter_constraints {
 
     #[test]
     fn test_nominal_value_unit_mismatch_rejected() {
-        let standard = &FREETALER_STANDARD.0;
+        let standard = &REGULAR_TEST_STANDARD.0;
         let identity = &ACTORS.alice;
         let mut wallet = setup_in_memory_wallet(identity);
         add_voucher_to_wallet(&mut wallet, identity, "100", standard, false).unwrap();
@@ -645,7 +699,7 @@ mod specific_parameter_constraints {
     fn test_allowed_signature_roles_enforcement() {
         // 1. Create a standard that only allows the "Official Approver" role
         let (standard, _hash) =
-            human_money_core::test_utils::create_custom_standard(&FREETALER_STANDARD.0, |s| {
+            human_money_core::test_utils::create_custom_standard(&REGULAR_TEST_STANDARD.0, |s| {
                 s.immutable.issuance.allowed_signature_roles =
                     vec!["Official Approver".to_string()];
             });
@@ -687,40 +741,309 @@ mod specific_parameter_constraints {
     fn test_invalid_enum_parsing() {
         let base_toml = toml::to_string(&FREETALER_STANDARD.0).unwrap();
 
-        // 1. Test invalid primary_redemption_type
+        // 1. Test unknown privacy_mode variant
         let toml_str_1 = base_toml.replace(
-            "primary_redemption_type = \"goods_or_services\"",
-            "primary_redemption_type = \"magic\"",
-        );
-        assert_ne!(toml_str_1, base_toml, "replacement for primary_redemption_type must apply");
-        let result_1 = VoucherStandardDefinition::from_toml(&toml_str_1);
-        assert!(
-            matches!(result_1, Err(VoucherCoreError::Toml(ref e)) if e.to_string().contains("unknown variant") && e.to_string().contains("magic")),
-            "Invalid primary_redemption_type 'magic' should fail TOML enum parsing, got: {result_1:?}"
-        );
-
-        // 2. Test invalid collateral_type
-        let toml_str_2 = base_toml.replace(
-            "collateral_type = \"personal_guarantee\"",
-            "collateral_type = \"gold_bars\"",
-        );
-        assert_ne!(toml_str_2, base_toml, "replacement for collateral_type must apply");
-        let result_2 = VoucherStandardDefinition::from_toml(&toml_str_2);
-        assert!(
-            matches!(result_2, Err(VoucherCoreError::Toml(ref e)) if e.to_string().contains("unknown variant") && e.to_string().contains("gold_bars")),
-            "Invalid collateral_type 'gold_bars' should fail TOML enum parsing, got: {result_2:?}"
-        );
-
-        // 3. Test invalid privacy_mode
-        let toml_str_3 = base_toml.replace(
             "privacy_mode = \"flexible\"",
             "privacy_mode = \"super_secret\"",
         );
-        assert_ne!(toml_str_3, base_toml, "replacement for privacy_mode must apply");
-        let result_3 = VoucherStandardDefinition::from_toml(&toml_str_3);
+        assert_ne!(
+            toml_str_1, base_toml,
+            "replacement for privacy_mode must apply"
+        );
+        let result_1 = VoucherStandardDefinition::from_toml(&toml_str_1);
         assert!(
-            matches!(result_3, Err(VoucherCoreError::Toml(ref e)) if e.to_string().contains("unknown variant") && e.to_string().contains("super_secret")),
-            "Invalid privacy_mode 'super_secret' should fail TOML enum parsing, got: {result_3:?}"
+            matches!(result_1, Err(VoucherCoreError::Toml(ref e)) if e.to_string().contains("unknown variant") && e.to_string().contains("super_secret")),
+            "Invalid privacy_mode 'super_secret' should fail TOML enum parsing, got: {result_1:?}"
+        );
+
+        // 2. Test wrong-case privacy_mode variant (must remain strictly lowercase)
+        let toml_str_2 =
+            base_toml.replace("privacy_mode = \"flexible\"", "privacy_mode = \"PRIVATE\"");
+        assert_ne!(
+            toml_str_2, base_toml,
+            "replacement for privacy_mode case check must apply"
+        );
+        let result_2 = VoucherStandardDefinition::from_toml(&toml_str_2);
+        assert!(
+            matches!(result_2, Err(VoucherCoreError::Toml(ref e)) if e.to_string().contains("unknown variant") && e.to_string().contains("PRIVATE")),
+            "Wrong-case privacy_mode 'PRIVATE' should fail TOML enum parsing, got: {result_2:?}"
+        );
+    }
+
+    #[test]
+    fn test_only_standard_requires_non_redeemable_test_voucher_everywhere() {
+        let creator = &ACTORS.alice.identity;
+        let (ft_std, ft_hash) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
+
+        // 1. Voucher::create_with_key rejects live voucher under test_only=true
+        let err_create = human_money_core::models::voucher::Voucher::create_with_key(
+            NewVoucherData {
+                creator_profile: human_money_core::models::profile::PublicProfile {
+                    id: Some(creator.user_id.clone()),
+                    ..Default::default()
+                },
+                nominal_value: ValueDefinition {
+                    amount: "10.00".to_string(),
+                    ..Default::default()
+                },
+                validity_duration: Some("P1Y".to_string()),
+                non_redeemable_test_voucher: false,
+                ..Default::default()
+            },
+            ft_std,
+            ft_hash,
+            &creator.signing_key,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                err_create,
+                VoucherCoreError::Validation(
+                    ValidationError::TestVoucherRequiredForStandard { .. }
+                )
+            ),
+            "expected TestVoucherRequiredForStandard on create, got: {err_create:?}"
+        );
+
+        // 2. Positive baseline with non_redeemable_test_voucher = true
+        let voucher = human_money_core::models::voucher::Voucher::create_with_key(
+            NewVoucherData {
+                creator_profile: human_money_core::models::profile::PublicProfile {
+                    id: Some(creator.user_id.clone()),
+                    ..Default::default()
+                },
+                nominal_value: ValueDefinition {
+                    amount: "10.00".to_string(),
+                    ..Default::default()
+                },
+                validity_duration: Some("P1Y".to_string()),
+                non_redeemable_test_voucher: true,
+                ..Default::default()
+            },
+            ft_std,
+            ft_hash,
+            &creator.signing_key,
+        )
+        .expect("test voucher under test_only=true must succeed");
+        assert!(voucher.non_redeemable_test_voucher);
+        validate_voucher_against_standard(&voucher, ft_std)
+            .expect("valid test voucher must pass standard validation");
+
+        // 3. Direct verify_standard_identity, validate_voucher_against_standard, and ValidationPipeline
+        // all reject a validly hashed/signed live voucher under a test_only=true standard.
+        let tampered_voucher = human_money_core::test_utils::create_voucher_for_manipulation(
+            NewVoucherData {
+                creator_profile: human_money_core::models::profile::PublicProfile {
+                    id: Some(creator.user_id.clone()),
+                    ..Default::default()
+                },
+                nominal_value: ValueDefinition {
+                    unit: ft_std.immutable.blueprint.unit.clone(),
+                    amount: "10.00".to_string(),
+                    ..Default::default()
+                },
+                validity_duration: Some("P1Y".to_string()),
+                non_redeemable_test_voucher: false,
+                ..Default::default()
+            },
+            ft_std,
+            ft_hash,
+            &creator.signing_key,
+        );
+        let err_identity =
+            human_money_core::services::voucher_validation::verify_standard_identity(
+                &tampered_voucher,
+                ft_std,
+            )
+            .unwrap_err();
+        assert!(
+            matches!(
+                err_identity,
+                VoucherCoreError::Validation(
+                    ValidationError::TestVoucherRequiredForStandard { .. }
+                )
+            ),
+            "expected TestVoucherRequiredForStandard in verify_standard_identity, got: {err_identity:?}"
+        );
+
+        let err_validate =
+            validate_voucher_against_standard(&tampered_voucher, ft_std).unwrap_err();
+        assert!(
+            matches!(
+                err_validate,
+                VoucherCoreError::Validation(
+                    ValidationError::TestVoucherRequiredForStandard { .. }
+                )
+            ),
+            "expected TestVoucherRequiredForStandard in validate_voucher_against_standard, got: {err_validate:?}"
+        );
+
+        // 4. ValidationPipeline::validate_incoming_bundle rejects tampered false flag in bundle
+        let recipient = &ACTORS.bob.identity;
+        let (_bundle_bytes, bundle) =
+            human_money_core::services::bundle_processor::create_and_encrypt_bundle(
+                creator,
+                vec![tampered_voucher],
+                &recipient.user_id,
+                None,
+                vec![],
+                vec![],
+                None,
+            )
+            .expect("create bundle");
+        let registry =
+            human_money_core::services::voucher_validation::StandardRegistry::from_definitions(
+                &std::collections::HashMap::from([(
+                    ft_std.immutable.identity.uuid.clone(),
+                    ft_std.clone(),
+                )]),
+            )
+            .expect("registry");
+        let err_pipeline =
+            human_money_core::services::voucher_validation::ValidationPipeline::validate_incoming_bundle(
+                &bundle,
+                recipient,
+                &registry,
+                None,
+                0,
+                false,
+            )
+            .unwrap_err();
+        assert!(
+            matches!(
+                err_pipeline,
+                VoucherCoreError::Validation(
+                    ValidationError::TestVoucherRequiredForStandard { .. }
+                )
+            ),
+            "expected TestVoucherRequiredForStandard in ValidationPipeline, got: {err_pipeline:?}"
+        );
+    }
+
+    #[test]
+    fn test_anti_spoofing_net_catches_test_prefixed_names_even_when_test_only_false() {
+        let creator = &ACTORS.alice.identity;
+        for spoof_name in ["TEST-Foo", "test bar"] {
+            let (spoof_std, spoof_hash) = human_money_core::test_utils::create_custom_standard(
+                &human_money_core::test_utils::REGULAR_TEST_STANDARD.0,
+                |s| {
+                    s.immutable.identity.name = spoof_name.to_string();
+                    s.immutable.features.test_only = false;
+                },
+            );
+            let spoof_voucher = human_money_core::models::voucher::Voucher::create_with_key(
+                NewVoucherData {
+                    creator_profile: human_money_core::models::profile::PublicProfile {
+                        id: Some(creator.user_id.clone()),
+                        ..Default::default()
+                    },
+                    nominal_value: ValueDefinition {
+                        amount: "10.00".to_string(),
+                        ..Default::default()
+                    },
+                    validity_duration: Some("P1Y".to_string()),
+                    non_redeemable_test_voucher: false,
+                    ..Default::default()
+                },
+                &spoof_std,
+                &spoof_hash,
+                &creator.signing_key,
+            )
+            .expect("spoof voucher construction for validation test");
+            let err = validate_voucher_against_standard(&spoof_voucher, &spoof_std).unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    VoucherCoreError::Validation(ValidationError::DeceptiveNaming { .. })
+                ),
+                "expected DeceptiveNaming for '{spoof_name}', got: {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_revision_zero_and_i18n_validation_invariants() {
+        // 1. revision == 0 fails both validate_invariants & validate_draft_invariants
+        let mut rev0 = FREETALER_STANDARD.0.clone();
+        rev0.mutable.revision = 0;
+        assert!(matches!(
+            rev0.validate_invariants().unwrap_err(),
+            VoucherCoreError::Standard(StandardDefinitionError::InvalidFormat(_))
+        ));
+        assert!(matches!(
+            rev0.validate_draft_invariants().unwrap_err(),
+            VoucherCoreError::Standard(StandardDefinitionError::InvalidFormat(_))
+        ));
+
+        // 2. Missing "en" fails validate_invariants
+        let mut no_en = FREETALER_STANDARD.0.clone();
+        no_en.mutable.i18n.remove("en");
+        assert!(matches!(
+            no_en.validate_invariants().unwrap_err(),
+            VoucherCoreError::Standard(StandardDefinitionError::InvalidFormat(_))
+        ));
+
+        // 3. Empty/whitespace "en".description fails validate_invariants
+        let mut blank_en = FREETALER_STANDARD.0.clone();
+        blank_en.mutable.i18n.get_mut("en").unwrap().description = "   ".to_string();
+        assert!(matches!(
+            blank_en.validate_invariants().unwrap_err(),
+            VoucherCoreError::Standard(StandardDefinitionError::InvalidFormat(_))
+        ));
+
+        // 4. Invalid BCP-47 tags fail validate_draft_invariants
+        for bad_tag in ["EN", "toolongtag", "e"] {
+            let mut bad_tag_std = FREETALER_STANDARD.0.clone();
+            bad_tag_std.mutable.i18n.insert(
+                bad_tag.to_string(),
+                human_money_core::LocalizedStandardText {
+                    description: "Valid desc".to_string(),
+                    ..Default::default()
+                },
+            );
+            assert!(
+                matches!(
+                    bad_tag_std.validate_draft_invariants().unwrap_err(),
+                    VoucherCoreError::Standard(StandardDefinitionError::InvalidFormat(_))
+                ),
+                "bad BCP-47 tag '{bad_tag}' must be rejected"
+            );
+        }
+
+        // 5. resolve_rule_message cascade: de-AT -> de -> en -> custom_rules.*.message
+        let mut rule_std = FREETALER_STANDARD.0.clone();
+        rule_std.immutable.custom_rules.insert(
+            "r_fallback".to_string(),
+            human_money_core::models::voucher_standard_definition::DynamicRule {
+                expression: "true".to_string(),
+                message: "Default custom rule fallback".to_string(),
+            },
+        );
+        rule_std
+            .mutable
+            .i18n
+            .get_mut("en")
+            .unwrap()
+            .rule_messages
+            .insert("r_local".to_string(), "EN rule text".to_string());
+        rule_std
+            .mutable
+            .i18n
+            .get_mut("de")
+            .unwrap()
+            .rule_messages
+            .insert("r_local".to_string(), "DE Regeltext".to_string());
+        assert_eq!(
+            rule_std.resolve_rule_message("r_local", "de-AT"),
+            Some("DE Regeltext")
+        );
+        assert_eq!(
+            rule_std.resolve_rule_message("r_local", "ja"),
+            Some("EN rule text")
+        );
+        assert_eq!(
+            rule_std.resolve_rule_message("r_fallback", "de-AT"),
+            Some("Default custom rule fallback")
         );
     }
 }

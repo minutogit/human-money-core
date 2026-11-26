@@ -747,7 +747,7 @@ mod tests {
         models::profile::PublicProfile,
         models::voucher::{NewVoucherData, ValueDefinition},
         storage::AuthMethod,
-        test_utils::{ACTORS, FREETALER_STANDARD, setup_service_with_profile},
+        test_utils::{ACTORS, setup_service_with_profile},
     };
     use ed25519_dalek::{Signer, SigningKey};
     use humoco_proto::{
@@ -777,12 +777,8 @@ mod tests {
     fn checkout_fixture() -> CheckoutFixture {
         crate::set_signature_bypass(false);
         let dir = tempdir().unwrap();
-        let (standard, standard_hash) = (*FREETALER_STANDARD).clone();
-        let toml = std::fs::read_to_string(format!(
-            "{}/voucher_standards/freetaler_v1/standard.toml",
-            env!("CARGO_MANIFEST_DIR")
-        ))
-        .unwrap();
+        let (standard, standard_hash) = (*crate::test_utils::REGULAR_TEST_STANDARD).clone();
+        let toml = toml::to_string(&standard).unwrap();
         let mut standards = HashMap::new();
         standards.insert(standard.immutable.identity.uuid.clone(), toml);
 

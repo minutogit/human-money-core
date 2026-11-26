@@ -795,8 +795,9 @@ impl AppService {
             })?,
         };
 
-        let (verified_standard, _) = VoucherStandardDefinition::from_toml(&toml_str)?;
-        let standard_uuid = verified_standard.immutable.identity.uuid;
+        let (verified_standard, incoming_logic_hash) =
+            VoucherStandardDefinition::from_toml(&toml_str)?;
+        let standard_uuid = verified_standard.immutable.identity.uuid.clone();
 
         if !is_single_normal_path_component(&standard_uuid) {
             return Err(Error::App(crate::error::AppError::InvalidStandardUuid {
@@ -840,14 +841,27 @@ impl AppService {
                         standard_uuid, e
                     ))
                 })?;
-                if existing_content != toml_str {
+                if existing_content == toml_str {
+                    return Ok(standard_uuid);
+                }
+                let (installed_standard, installed_logic_hash) =
+                    VoucherStandardDefinition::from_toml(&existing_content)?;
+                if installed_logic_hash != incoming_logic_hash {
                     return Err(Error::App(
-                        crate::error::AppError::StandardAlreadyInstalled {
-                            uuid: standard_uuid.clone(),
+                        crate::error::AppError::StandardImmutableConflict {
+                            uuid: standard_uuid,
                         },
                     ));
                 }
-                return Ok(standard_uuid);
+                if verified_standard.mutable.revision <= installed_standard.mutable.revision {
+                    return Err(Error::App(
+                        crate::error::AppError::StandardRevisionDowngrade {
+                            uuid: standard_uuid,
+                            installed_revision: installed_standard.mutable.revision,
+                            incoming_revision: verified_standard.mutable.revision,
+                        },
+                    ));
+                }
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(Error::from(e)),
@@ -1296,12 +1310,11 @@ mod tests {
 [immutable.identity]
 uuid = "test-standard-uuid-12345"
 name = "Test Currency Standard"
-abbreviation = "TCS"
 issuer_id = "0:riw@did:key:z6Mki8QqVMb66hjtTwcceVXbZuSHTk61jqiprRvEhuotZmSA"
 
 [immutable.blueprint]
 unit = "TestUnit"
-primary_redemption_type = "goods_or_services"
+abbreviation = "TCS"
 collateral_type = "personal_guarantee"
 
 [immutable.features]
@@ -1317,11 +1330,17 @@ issuance_minimum_validity_duration = "P1M"
 additional_signatures_range = [0, 1]
 allowed_signature_roles = ["issuer"]
 
+[mutable]
+revision = 1
+
 [mutable.metadata]
 issuer_name = "Test Issuer"
 
+[mutable.i18n.en]
+description = "Test Currency Standard description"
+
 [signature]
-signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevggafJeJuzhgYV4rvhLgMs5m"
+signature = "placeholder"
 "#;
 
     #[test]
@@ -2090,5 +2109,158 @@ signature = "5aomSjj76rEb4VVjhAd6p6qvmU79wkkTpj84AnY3D9p8xRDNfxBqKL4EbEHTKfPevgg
             );
         }
         assert_eq!(fs::read(&outside_file).unwrap(), b"outside");
+    }
+
+    #[test]
+    fn test_import_standard_revision_update_same_logic_hash_preserves_existing_vouchers() {
+        let base: VoucherStandardDefinition = toml::from_str(SAMPLE_TOML).unwrap();
+        let (rev1_def, rev1_hash) = crate::test_utils::create_custom_standard(&base, |_| {});
+        let rev1_toml = toml::to_string(&rev1_def).unwrap();
+
+        let (app, temp_dir) = setup_test_app();
+        let target_standards_dir = temp_dir.path().join("voucher_standards");
+        let uuid = app
+            .import_voucher_standard(rev1_toml.as_bytes(), None, None, &target_standards_dir)
+            .expect("rev 1 import must succeed");
+
+        let identity = app.get_identity().unwrap();
+        let mut creator_profile = crate::models::profile::PublicProfile::default();
+        creator_profile.id = Some(identity.user_id.clone());
+        let voucher = crate::models::voucher::Voucher::create(
+            identity,
+            &rev1_def,
+            &rev1_hash,
+            crate::models::voucher::NewVoucherData {
+                creator_profile,
+                non_redeemable_test_voucher: true,
+                nominal_value: crate::models::voucher::ValueDefinition {
+                    unit: rev1_def.immutable.blueprint.unit.clone(),
+                    amount: "50.00".to_string(),
+                    ..Default::default()
+                },
+                validity_duration: Some("P6M".to_string()),
+                ..Default::default()
+            },
+        )
+        .expect("rev-1 voucher creation must succeed");
+
+        let (rev2_def, rev2_hash) = crate::test_utils::create_custom_standard(&base, |s| {
+            s.mutable.revision = 2;
+            s.mutable.metadata.issuer_name = "Updated Test Issuer".to_string();
+            s.mutable.i18n.get_mut("en").expect("en block").description =
+                "Updated description v2".to_string();
+        });
+        assert_eq!(rev1_hash, rev2_hash);
+        let rev2_toml = toml::to_string(&rev2_def).unwrap();
+
+        let updated_uuid = app
+            .import_voucher_standard(rev2_toml.as_bytes(), None, None, &target_standards_dir)
+            .expect("rev 2 in-place update must succeed");
+        assert_eq!(updated_uuid, uuid);
+
+        let on_disk = fs::read_to_string(target_standards_dir.join(&uuid).join("standard.toml"))
+            .expect("updated file readable");
+        let (parsed_disk, _) = VoucherStandardDefinition::from_toml(&on_disk).unwrap();
+        assert_eq!(parsed_disk.mutable.revision, 2);
+        assert_eq!(
+            parsed_disk.mutable.i18n["en"].description,
+            "Updated description v2"
+        );
+        crate::services::voucher_validation::validate_voucher_against_standard(
+            &voucher,
+            &parsed_disk,
+        )
+        .expect("existing rev-1 voucher must remain valid under rev-2 standard");
+    }
+
+    #[test]
+    fn test_import_standard_rejects_revision_downgrade_and_immutable_conflict() {
+        let base: VoucherStandardDefinition = toml::from_str(SAMPLE_TOML).unwrap();
+        let (rev1_def, _) = crate::test_utils::create_custom_standard(&base, |s| {
+            s.mutable.revision = 1;
+        });
+        let (rev2_def, _) = crate::test_utils::create_custom_standard(&base, |s| {
+            s.mutable.revision = 2;
+            s.mutable.metadata.issuer_name = "Issuer v2".to_string();
+        });
+        let (rev2_modified_same_rev, _) = crate::test_utils::create_custom_standard(&base, |s| {
+            s.mutable.revision = 2;
+            s.mutable.metadata.issuer_name = "Different mutable at same rev 2".to_string();
+        });
+        let (immutable_conflict_def, _) = crate::test_utils::create_custom_standard(&base, |s| {
+            s.mutable.revision = 3;
+            s.immutable.blueprint.unit = "HijackedUnit".to_string();
+        });
+
+        let rev2_toml = toml::to_string(&rev2_def).unwrap();
+        let (app, temp_dir) = setup_test_app();
+        let target_standards_dir = temp_dir.path().join("voucher_standards");
+        let uuid = app
+            .import_voucher_standard(rev2_toml.as_bytes(), None, None, &target_standards_dir)
+            .expect("rev 2 install must succeed");
+
+        // Equal revision (2 <= 2) with changed mutable content -> StandardRevisionDowngrade
+        let same_rev_err = app
+            .import_voucher_standard(
+                toml::to_string(&rev2_modified_same_rev).unwrap().as_bytes(),
+                None,
+                None,
+                &target_standards_dir,
+            )
+            .unwrap_err();
+        assert!(
+            matches!(
+                same_rev_err,
+                Error::App(crate::error::AppError::StandardRevisionDowngrade {
+                    uuid: ref u,
+                    installed_revision: 2,
+                    incoming_revision: 2,
+                }) if u == &uuid
+            ),
+            "expected StandardRevisionDowngrade(2, 2), got: {same_rev_err:?}"
+        );
+
+        // Lower revision (1 < 2) -> StandardRevisionDowngrade
+        let downgrade_err = app
+            .import_voucher_standard(
+                toml::to_string(&rev1_def).unwrap().as_bytes(),
+                None,
+                None,
+                &target_standards_dir,
+            )
+            .unwrap_err();
+        assert!(
+            matches!(
+                downgrade_err,
+                Error::App(crate::error::AppError::StandardRevisionDowngrade {
+                    uuid: ref u,
+                    installed_revision: 2,
+                    incoming_revision: 1,
+                }) if u == &uuid
+            ),
+            "expected StandardRevisionDowngrade(2, 1), got: {downgrade_err:?}"
+        );
+
+        // Differing logic_hash -> StandardImmutableConflict
+        let conflict_err = app
+            .import_voucher_standard(
+                toml::to_string(&immutable_conflict_def).unwrap().as_bytes(),
+                None,
+                None,
+                &target_standards_dir,
+            )
+            .unwrap_err();
+        assert!(
+            matches!(
+                conflict_err,
+                Error::App(crate::error::AppError::StandardImmutableConflict { uuid: ref u })
+                    if u == &uuid
+            ),
+            "expected StandardImmutableConflict, got: {conflict_err:?}"
+        );
+
+        let persisted =
+            fs::read_to_string(target_standards_dir.join(&uuid).join("standard.toml")).unwrap();
+        assert_eq!(persisted, rev2_toml);
     }
 }

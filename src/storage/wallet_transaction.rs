@@ -883,6 +883,7 @@ mod tests {
                 amount: "10.00".to_owned(),
                 ..Default::default()
             },
+            non_redeemable_test_voucher: true,
             validity_duration: Some("P1Y".to_owned()),
             ..Default::default()
         };
@@ -1080,6 +1081,7 @@ mod tests {
                 amount: "10.00".to_owned(),
                 ..Default::default()
             },
+            non_redeemable_test_voucher: true,
             validity_duration: Some("P1Y".to_owned()),
             ..Default::default()
         };

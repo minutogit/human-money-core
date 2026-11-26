@@ -11,7 +11,9 @@ use human_money_core::VoucherCoreError;
 use human_money_core::error::ValidationError;
 use human_money_core::models::conflict::TransactionFingerprint;
 use human_money_core::models::profile::PublicProfile;
-use human_money_core::models::voucher::{NewVoucherData, Transaction, TrapData, ValueDefinition, Voucher};
+use human_money_core::models::voucher::{
+    NewVoucherData, Transaction, TrapData, ValueDefinition, Voucher,
+};
 use human_money_core::services::conflict_manager::{
     create_fingerprint_for_transaction, encrypt_transaction_timestamp,
 };
@@ -27,7 +29,7 @@ use human_money_core::services::trap_manager::{
 };
 use human_money_core::services::utils::parse_timestamp_ms;
 use human_money_core::test_utils::{
-    ACTORS, FREETALER_STANDARD, MINUTO_STANDARD, add_voucher_to_wallet, derive_holder_key,
+    ACTORS, MINUTO_STANDARD, REGULAR_TEST_STANDARD, add_voucher_to_wallet, derive_holder_key,
     setup_in_memory_wallet,
 };
 use rand::rngs::OsRng;
@@ -320,7 +322,7 @@ fn test_ds_tag_prefix_independent() {
     let pc_id = create_user_id(&root_pub, Some("pc")).unwrap();
     let expected_point = ed25519_pk_to_curve_point(&root_pub).unwrap();
 
-    let (standard, standard_hash) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
+    let (standard, standard_hash) = (&REGULAR_TEST_STANDARD.0, &REGULAR_TEST_STANDARD.1);
     let voucher = Voucher::create_with_key(
         NewVoucherData {
             creator_profile: PublicProfile {

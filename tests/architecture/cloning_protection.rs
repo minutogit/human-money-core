@@ -68,7 +68,9 @@ fn test_wallet_cloning_protection_and_handover() {
     let login_a_result = service_a_again.login(&folder_name, password, false, instance_a.clone());
 
     let Err(Error::App(AppError::DeviceMismatch { message: msg_a })) = login_a_result else {
-        panic!("Login on device A must fail with DeviceMismatch after handover, got {login_a_result:?}");
+        panic!(
+            "Login on device A must fail with DeviceMismatch after handover, got {login_a_result:?}"
+        );
     };
     assert!(
         msg_a.contains("Device Mismatch"),
@@ -136,7 +138,9 @@ fn test_legacy_wallet_migration() {
     // they are strictly rejected with DeviceMismatch.
     let login_result = service_new.login(&folder_name, password, false, instance_new);
     let Err(Error::App(AppError::DeviceMismatch { message })) = login_result else {
-        panic!("Login on wallet with empty instance_id must fail with DeviceMismatch, got {login_result:?}");
+        panic!(
+            "Login on wallet with empty instance_id must fail with DeviceMismatch, got {login_result:?}"
+        );
     };
     assert!(
         message.contains("Device Mismatch"),

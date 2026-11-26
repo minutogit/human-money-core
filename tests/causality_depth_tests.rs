@@ -12,7 +12,7 @@ use human_money_core::models::voucher::{
 use human_money_core::models::voucher_standard_definition::VoucherStandardDefinition;
 use human_money_core::services::crypto::get_hash;
 use human_money_core::services::utils::to_canonical_json;
-use human_money_core::test_utils::{ACTORS, FREETALER_STANDARD};
+use human_money_core::test_utils::{ACTORS, REGULAR_TEST_STANDARD};
 
 #[must_use]
 struct BypassGuard;
@@ -99,7 +99,7 @@ fn build_voucher(
         nominal_value: ValueDefinition {
             unit: standard.immutable.blueprint.unit.clone(),
             amount: "100.00".to_string(),
-            abbreviation: Some(standard.immutable.identity.abbreviation.clone()),
+            abbreviation: Some(standard.display_abbreviation().to_string()),
             description: None,
         },
         collateral: None,
@@ -188,7 +188,7 @@ fn build_voucher(
 }
 
 fn get_standard_with_min(min: Option<&str>) -> (VoucherStandardDefinition, String) {
-    let (base, _) = &*FREETALER_STANDARD;
+    let (base, _) = &*REGULAR_TEST_STANDARD;
     let mut std = base.clone();
     std.immutable.features.min_transfer_amount = min.map(|s| s.to_string());
     let new_hash = get_hash(to_canonical_json(&std.immutable).unwrap());

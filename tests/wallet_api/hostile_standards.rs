@@ -7,7 +7,7 @@
 use human_money_core::{
     NewVoucherData,
     models::{profile::PublicProfile, voucher::ValueDefinition},
-    test_utils::{self, ACTORS, FREETALER_STANDARD, create_custom_standard},
+    test_utils::{self, ACTORS, REGULAR_TEST_STANDARD, create_custom_standard},
 };
 use tempfile::tempdir;
 
@@ -16,7 +16,7 @@ use tempfile::tempdir;
 #[test]
 fn test_disallowed_transaction_type() {
     // 1. ARRANGE: Create standard that prohibits "split"
-    let (hostile_standard, _) = create_custom_standard(&FREETALER_STANDARD.0, |s| {
+    let (hostile_standard, _) = create_custom_standard(&REGULAR_TEST_STANDARD.0, |s| {
         s.immutable.features.allow_partial_transfers = false;
     });
     let hostile_standard_toml = toml::to_string(&hostile_standard).unwrap();
@@ -101,9 +101,8 @@ fn test_disallowed_transaction_type() {
 #[test]
 fn test_violation_of_max_creation_validity() {
     // 1. ARRANGE: Create standard with maximum validity of 1 year
-    let (hostile_standard, _) = create_custom_standard(&FREETALER_STANDARD.0, |s| {
-        s.immutable.issuance.validity_duration_range =
-            vec!["P0M".to_string(), "P1Y".to_string()];
+    let (hostile_standard, _) = create_custom_standard(&REGULAR_TEST_STANDARD.0, |s| {
+        s.immutable.issuance.validity_duration_range = vec!["P0M".to_string(), "P1Y".to_string()];
     });
     let hostile_standard_toml = toml::to_string(&hostile_standard).unwrap();
 
@@ -138,7 +137,10 @@ fn test_violation_of_max_creation_validity() {
         panic!("Creating P2Y voucher on P1Y max standard must fail, got Ok");
     };
     assert!(
-        matches!(err, human_money_core::VoucherCoreError::InvalidValidityDuration(_)),
+        matches!(
+            err,
+            human_money_core::VoucherCoreError::InvalidValidityDuration(_)
+        ),
         "Expected InvalidValidityDuration, got: {err:?}"
     );
     assert!(

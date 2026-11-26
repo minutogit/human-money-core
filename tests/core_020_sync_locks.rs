@@ -21,7 +21,7 @@ use human_money_core::services::l2_gateway::{
     evaluate_bundle_checkout, first_unconfirmed_hop_index,
 };
 use human_money_core::services::utils::current_unix_timestamp_ms;
-use human_money_core::test_utils::{self, ACTORS, FREETALER_STANDARD};
+use human_money_core::test_utils::{self, ACTORS, REGULAR_TEST_STANDARD};
 use human_money_core::wallet::instance::VoucherStatus;
 use human_money_core::wallet::types::{MultiTransferRequest, SourceTransfer};
 use humoco_proto::{
@@ -90,10 +90,12 @@ fn build_test_committee(
 }
 
 fn freetaler_map() -> HashMap<String, String> {
-    let toml =
-        test_utils::generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+    let toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
     let mut map = HashMap::new();
-    map.insert(FREETALER_STANDARD.0.immutable.identity.uuid.clone(), toml);
+    map.insert(
+        REGULAR_TEST_STANDARD.0.immutable.identity.uuid.clone(),
+        toml,
+    );
     map
 }
 
@@ -426,7 +428,14 @@ fn test_lucke04d_two_device_stale_backup_reconciliation_and_sst_v4_detection() {
     // offline spend to Bob -> ConflictSeen at Bob deterministically exposes Alice's DID via SST V4!
     let (mut dev_b2, _) =
         restore_stale_device(dir.path(), "dev_b2", &stale_backup, pw_b2, "device-b2-id");
-    let bundle_bob = transfer_with_intents(&mut dev_b2, pw_b2, &local_id_a, &bob_did, "80.00", &standards);
+    let bundle_bob = transfer_with_intents(
+        &mut dev_b2,
+        pw_b2,
+        &local_id_a,
+        &bob_did,
+        "80.00",
+        &standards,
+    );
 
     let now_ms = current_unix_timestamp_ms();
     let _ctx = bob
@@ -475,12 +484,20 @@ fn test_leap_lock_0_to_k_and_m_to_k_with_bundle_sidecars() {
 
     let standards = freetaler_map();
     // Hop 1: Alice -> Bob offline (no QCs yet).
-    let bundle_ab = transfer_with_intents(&mut alice, pw_a, &local_a, &bob_did, "100.00", &standards);
+    let bundle_ab =
+        transfer_with_intents(&mut alice, pw_a, &local_a, &bob_did, "100.00", &standards);
 
     // Checkout request at Bob covers 0..=1 (both depth 0 and depth 1).
     let now_ms = current_unix_timestamp_ms();
     let (_, reqs_0_to_1) = bob
-        .prepare_checkout_requests("pos-bob-0to1", &bundle_ab, 0, now_ms, &HashMap::new(), Some(pw_b))
+        .prepare_checkout_requests(
+            "pos-bob-0to1",
+            &bundle_ab,
+            0,
+            now_ms,
+            &HashMap::new(),
+            Some(pw_b),
+        )
         .unwrap();
     assert_eq!(
         reqs_0_to_1[0].1.entries.len(),
@@ -504,8 +521,18 @@ fn test_leap_lock_0_to_k_and_m_to_k_with_bundle_sidecars() {
     // Now Alice confirms hops 0 & 1 (`m = 2`) and passes QCs via Bob's store before Bob forwards to Charlie.
     let intent_a = alice.pending_l2_send_intent(&local_a).unwrap();
     assert_eq!(intent_a.entries.len(), 2);
-    let qc0 = make_qc_for_entry(&intent_a.entries[0], &anchor_id, retain_q, &[&server_keys[1], &server_keys[2]]);
-    let qc1 = make_qc_for_entry(&intent_a.entries[1], &anchor_id, retain_q, &[&server_keys[1], &server_keys[2]]);
+    let qc0 = make_qc_for_entry(
+        &intent_a.entries[0],
+        &anchor_id,
+        retain_q,
+        &[&server_keys[1], &server_keys[2]],
+    );
+    let qc1 = make_qc_for_entry(
+        &intent_a.entries[1],
+        &anchor_id,
+        retain_q,
+        &[&server_keys[1], &server_keys[2]],
+    );
     bob.record_l2_quorum_certificates(&init_t_id, vec![qc0.clone(), qc1.clone()], Some(pw_b))
         .unwrap();
 
@@ -513,7 +540,14 @@ fn test_leap_lock_0_to_k_and_m_to_k_with_bundle_sidecars() {
     let bundle_bc = transfer_single(&mut bob, pw_b, &local_b, &charlie_did, "100.00", &standards);
 
     let (_, reqs_m_to_k) = charlie
-        .prepare_checkout_requests("pos-charlie-mtok", &bundle_bc, 0, now_ms + 10, &HashMap::new(), Some(pw_c))
+        .prepare_checkout_requests(
+            "pos-charlie-mtok",
+            &bundle_bc,
+            0,
+            now_ms + 10,
+            &HashMap::new(),
+            Some(pw_c),
+        )
         .unwrap();
     assert_eq!(reqs_m_to_k.len(), 3);
     let first_entries: Vec<LockEntry> = reqs_m_to_k[0]
@@ -568,7 +602,14 @@ fn test_retention_covers_blocks_short_manifest_or_short_receipt() {
     let (_v_short, local_short, _, _, _) =
         create_anchored_voucher_for_alice(&mut alice, pw_a, short_q, "40.00");
     let standards = freetaler_map();
-    let bundle_short = transfer_single(&mut alice, pw_a, &local_short, &bob_did, "40.00", &standards);
+    let bundle_short = transfer_single(
+        &mut alice,
+        pw_a,
+        &local_short,
+        &bob_did,
+        "40.00",
+        &standards,
+    );
 
     let now_ms = current_unix_timestamp_ms();
     match bob.begin_checkout_purchase("short-manifest", &bundle_short, now_ms, Some(pw_b)) {
@@ -590,7 +631,14 @@ fn test_retention_covers_blocks_short_manifest_or_short_receipt() {
     .unwrap();
     assert!(quarter_of_timestamp_ms(del_ms).unwrap() <= valid_q);
 
-    let bundle_valid = transfer_single(&mut alice, pw_a, &local_valid, &bob_did, "40.00", &standards);
+    let bundle_valid = transfer_single(
+        &mut alice,
+        pw_a,
+        &local_valid,
+        &bob_did,
+        "40.00",
+        &standards,
+    );
 
     let ctx = bob
         .begin_checkout_purchase("short-receipt", &bundle_valid, now_ms, Some(pw_b))
@@ -779,8 +827,22 @@ fn test_mandatory_1_to_n_completion_requires_all_committee_servers() {
         .unwrap();
     assert_eq!(reqs_all.len(), 3);
 
-    let r0 = sign_lock_receipt(&server_keys[0], LockReceiptKind::FirstWrite, &anchor_id, (target.slot, target.child_lock, eh), retain_q, nonce1);
-    let r1 = sign_lock_receipt(&server_keys[1], LockReceiptKind::FirstWrite, &anchor_id, (target.slot, target.child_lock, eh), retain_q, nonce1);
+    let r0 = sign_lock_receipt(
+        &server_keys[0],
+        LockReceiptKind::FirstWrite,
+        &anchor_id,
+        (target.slot, target.child_lock, eh),
+        retain_q,
+        nonce1,
+    );
+    let r1 = sign_lock_receipt(
+        &server_keys[1],
+        LockReceiptKind::FirstWrite,
+        &anchor_id,
+        (target.slot, target.child_lock, eh),
+        retain_q,
+        nonce1,
+    );
     let (res_partial, eq_partial) = alice
         .record_intent_server_receipts(&local_a, &nonce1, &[r0, r1], None, 0, now_ms, Some(pw_a))
         .unwrap();
@@ -801,7 +863,14 @@ fn test_mandatory_1_to_n_completion_requires_all_committee_servers() {
         server_keys[2].verifying_key().to_bytes()
     );
 
-    let r2 = sign_lock_receipt(&server_keys[2], LockReceiptKind::FirstWrite, &anchor_id, (target.slot, target.child_lock, eh), retain_q, nonce2);
+    let r2 = sign_lock_receipt(
+        &server_keys[2],
+        LockReceiptKind::FirstWrite,
+        &anchor_id,
+        (target.slot, target.child_lock, eh),
+        retain_q,
+        nonce2,
+    );
     let (res_full, eq_full) = alice
         .record_intent_server_receipts(&local_a, &nonce2, &[r2], None, 0, now_ms + 50, Some(pw_a))
         .unwrap();

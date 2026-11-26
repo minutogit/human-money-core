@@ -18,7 +18,7 @@ use human_money_core::{
     },
     services::voucher_validation,
     test_utils::{
-        self, ACTORS, FREETALER_STANDARD, MINUTO_STANDARD, add_voucher_to_wallet,
+        self, ACTORS, MINUTO_STANDARD, REGULAR_TEST_STANDARD, add_voucher_to_wallet,
         create_voucher_for_manipulation, debug_open_container, generate_signed_standard_toml,
         setup_in_memory_wallet,
     },
@@ -366,8 +366,7 @@ fn api_wallet_signature_fail_wrong_payload_type() {
 /// 6.  Voucher details display the new signature.
 #[test]
 fn api_app_service_full_signature_workflow() {
-    let freetaler_standard_toml =
-        generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+    let freetaler_standard_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
     let dir_creator = tempdir().unwrap();
     let dir_guarantor = tempdir().unwrap();
     let password = "sig-password";
@@ -452,7 +451,7 @@ fn api_app_service_full_signature_workflow() {
         .unwrap();
 
     let freetaler_map = std::collections::HashMap::from([(
-        FREETALER_STANDARD.0.immutable.identity.uuid.clone(),
+        REGULAR_TEST_STANDARD.0.immutable.identity.uuid.clone(),
         freetaler_standard_toml.clone(),
     )]);
     service_creator
@@ -763,7 +762,10 @@ fn test_full_guarantor_workflow_via_app_service() {
         .iter()
         .find(|s| s.signer_id == g1_id)
         .unwrap();
-    assert_eq!(g1_sig.details.as_ref().unwrap().gender.as_deref(), Some("1"));
+    assert_eq!(
+        g1_sig.details.as_ref().unwrap().gender.as_deref(),
+        Some("1")
+    );
     assert_eq!(
         g1_sig.details.as_ref().unwrap().service_offer.as_deref(),
         Some("Test Service Offer")
@@ -779,7 +781,10 @@ fn test_full_guarantor_workflow_via_app_service() {
         .iter()
         .find(|s| s.signer_id == g2_id)
         .unwrap();
-    assert_eq!(g2_sig.details.as_ref().unwrap().gender.as_deref(), Some("2"));
+    assert_eq!(
+        g2_sig.details.as_ref().unwrap().gender.as_deref(),
+        Some("2")
+    );
 }
 
 /// Tests signature roundtrip for a standard with optional signatures (FreeTaler).
@@ -796,7 +801,7 @@ fn api_wallet_signature_roundtrip_silver_optional() {
     let mut alice_wallet = setup_in_memory_wallet(&alice.identity);
     let bob = &ACTORS.bob;
     let bob_wallet = setup_in_memory_wallet(&bob.identity);
-    let (freetaler_standard, _) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
+    let (freetaler_standard, _) = (&REGULAR_TEST_STANDARD.0, &REGULAR_TEST_STANDARD.1);
 
     let voucher_id = add_voucher_to_wallet(
         &mut alice_wallet,
@@ -860,8 +865,7 @@ fn api_wallet_signature_roundtrip_silver_optional() {
 /// Tests signature request and response via symmetric encryption (password).
 #[test]
 fn api_app_service_symmetric_signature_workflow() {
-    let freetaler_standard_toml =
-        generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+    let freetaler_standard_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
     let dir_creator = tempdir().unwrap();
     let dir_guarantor = tempdir().unwrap();
     let wallet_password = "wallet-password";
@@ -954,7 +958,7 @@ fn api_app_service_symmetric_signature_workflow() {
 
     // 5. Creator attaches response using PASSWORD for decryption
     let freetaler_map = std::collections::HashMap::from([(
-        FREETALER_STANDARD.0.immutable.identity.uuid.clone(),
+        REGULAR_TEST_STANDARD.0.immutable.identity.uuid.clone(),
         freetaler_standard_toml.clone(),
     )]);
     service_creator

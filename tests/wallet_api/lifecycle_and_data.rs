@@ -75,6 +75,7 @@ mod tests {
                 ..Default::default()
             },
             validity_duration: Some("P1Y".to_string()),
+            non_redeemable_test_voucher: true,
             ..Default::default()
         };
         let signed_standard =
@@ -346,6 +347,7 @@ mod tests {
                 ..Default::default()
             },
             validity_duration: Some("P1Y".to_string()),
+            non_redeemable_test_voucher: true,
             ..Default::default()
         };
 
@@ -446,7 +448,7 @@ mod tests {
             generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
         let mut standard_definitions = HashMap::new();
         standard_definitions.insert(
-            "a1b2c3d4-e5f6-4789-8012-3456789abcde".to_string(),
+            "b8f3c6a2-4d91-4f7a-9b2e-1c5d8a3f6e90".to_string(),
             signed_standard,
         );
 
@@ -465,7 +467,7 @@ mod tests {
             generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
         let mut standard_definitions = HashMap::new();
         standard_definitions.insert(
-            "a1b2c3d4-e5f6-4789-8012-3456789abcde".to_string(),
+            "b8f3c6a2-4d91-4f7a-9b2e-1c5d8a3f6e90".to_string(),
             signed_standard,
         );
 
@@ -495,7 +497,7 @@ mod tests {
             generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
         let mut standard_definitions = HashMap::new();
         standard_definitions.insert(
-            "a1b2c3d4-e5f6-4789-8012-3456789abcde".to_string(),
+            "b8f3c6a2-4d91-4f7a-9b2e-1c5d8a3f6e90".to_string(),
             signed_standard,
         );
 
@@ -520,7 +522,7 @@ mod tests {
             generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
         let mut standard_definitions = HashMap::new();
         standard_definitions.insert(
-            "a1b2c3d4-e5f6-4789-8012-3456789abcde".to_string(),
+            "b8f3c6a2-4d91-4f7a-9b2e-1c5d8a3f6e90".to_string(),
             signed_standard,
         );
 
@@ -539,7 +541,7 @@ mod tests {
             generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
         let mut standard_definitions = HashMap::new();
         standard_definitions.insert(
-            "a1b2c3d4-e5f6-4789-8012-3456789abcde".to_string(),
+            "b8f3c6a2-4d91-4f7a-9b2e-1c5d8a3f6e90".to_string(),
             signed_standard,
         );
 
@@ -565,7 +567,7 @@ mod tests {
             generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
         let mut standard_definitions = HashMap::new();
         standard_definitions.insert(
-            "a1b2c3d4-e5f6-4789-8012-3456789abcde".to_string(),
+            "b8f3c6a2-4d91-4f7a-9b2e-1c5d8a3f6e90".to_string(),
             signed_standard,
         );
 
@@ -663,7 +665,7 @@ mod tests {
             generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
         let mut standard_definitions = HashMap::new();
         standard_definitions.insert(
-            "a1b2c3d4-e5f6-4789-8012-3456789abcde".to_string(),
+            "b8f3c6a2-4d91-4f7a-9b2e-1c5d8a3f6e90".to_string(),
             signed_standard,
         );
 
@@ -689,7 +691,7 @@ mod tests {
             generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
         let mut standard_definitions = HashMap::new();
         standard_definitions.insert(
-            "a1b2c3d4-e5f6-4789-8012-3456789abcde".to_string(),
+            "b8f3c6a2-4d91-4f7a-9b2e-1c5d8a3f6e90".to_string(),
             signed_standard,
         );
 
@@ -711,7 +713,7 @@ mod tests {
             generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
         let mut standard_definitions = HashMap::new();
         standard_definitions.insert(
-            "a1b2c3d4-e5f6-4789-8012-3456789abcde".to_string(),
+            "b8f3c6a2-4d91-4f7a-9b2e-1c5d8a3f6e90".to_string(),
             signed_standard,
         );
 

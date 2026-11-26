@@ -10,11 +10,10 @@ use std::path::Path;
 
 use chrono::{Duration, Utc};
 use ed25519_dalek::{Signer, SigningKey};
+use human_money_core::MnemonicLanguage;
 use human_money_core::app_service::AppService;
 use human_money_core::app_service::checkout::CheckoutChallengeContext;
-use human_money_core::error::{
-    AppError, Error, ValidationError, VoucherCoreError, WalletError,
-};
+use human_money_core::error::{AppError, Error, ValidationError, VoucherCoreError, WalletError};
 use human_money_core::models::conflict::{ConflictRole, ProofOfDoubleSpend, ProofStoreEntry};
 use human_money_core::models::l2_intent::IntentTerminalResolution;
 use human_money_core::models::layer2_api::{
@@ -42,13 +41,11 @@ use human_money_core::services::latency_router::{PeerLatencyInfo, select_best_pe
 use human_money_core::services::utils::parse_timestamp_ms;
 use human_money_core::services::voucher_validation::verify_transactions;
 use human_money_core::test_utils::{
-    self, ACTORS, FREETALER_STANDARD, generate_signed_standard_toml, setup_in_memory_wallet,
-    setup_service_with_profile,
+    self, ACTORS, REGULAR_TEST_STANDARD, setup_in_memory_wallet, setup_service_with_profile,
 };
 use human_money_core::wallet::coin_selection::SelectionReason;
 use human_money_core::wallet::instance::{VoucherInstance, VoucherStatus};
 use human_money_core::wallet::types::{MultiTransferRequest, SourceTransfer};
-use human_money_core::MnemonicLanguage;
 use humoco_proto::{
     AnchorAuthority, LockEntry, MigrationProposal, NominatedBy, ProposalInitiator, ServerEntry,
     derive_bucket, derive_slot, encode_quarter,
@@ -79,7 +76,12 @@ fn make_test_committee_manifest(
     key_seeds: [u8; 3],
     cmig_seed: u8,
     gmig_seed: u8,
-) -> (AnchorManifest, Vec<GenesisTicket>, [SigningKey; 3], SigningKey) {
+) -> (
+    AnchorManifest,
+    Vec<GenesisTicket>,
+    [SigningKey; 3],
+    SigningKey,
+) {
     let keys = [
         SigningKey::from_bytes(&[key_seeds[0]; 32]),
         SigningKey::from_bytes(&[key_seeds[1]; 32]),
@@ -270,11 +272,10 @@ fn setup_local_pos_fixture(dir: &Path) -> LocalPoSFixture {
         .register_l2_anchor_template(manifest.clone(), tickets, Some(sender_pw))
         .unwrap();
 
-    let standard_str =
-        generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+    let standard_str = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
     let mut standards = HashMap::new();
     standards.insert(
-        FREETALER_STANDARD.0.immutable.identity.uuid.clone(),
+        REGULAR_TEST_STANDARD.0.immutable.identity.uuid.clone(),
         standard_str.clone(),
     );
 
@@ -418,7 +419,8 @@ fn build_signed_ephemeral_proof(
 #[test]
 fn a1_1_reject_non_init_deletable_at() {
     let (standard, _, _, bob, voucher, _) = test_utils::setup_voucher_with_one_tx();
-    verify_transactions(&voucher, standard).expect("intact voucher must pass baseline verification");
+    verify_transactions(&voucher, standard)
+        .expect("intact voucher must pass baseline verification");
 
     let mut bad = voucher.clone();
     let mut tx2 = bad.transactions[0].clone();
@@ -549,8 +551,14 @@ fn a1_3_import_proof_fail_closed_and_tier_eviction() {
 
     for (bad_id, expected_substr) in [
         ("anonymous".to_string(), "canonical did:key or ephemeral"),
-        (format!(" {}", ACTORS.bob.user_id), "canonical did:key or ephemeral"),
-        (format!("{} ", ACTORS.bob.user_id), "canonical did:key or ephemeral"),
+        (
+            format!(" {}", ACTORS.bob.user_id),
+            "canonical did:key or ephemeral",
+        ),
+        (
+            format!("{} ", ACTORS.bob.user_id),
+            "canonical did:key or ephemeral",
+        ),
         (
             "ephemeral:not-valid-base58!".to_string(),
             "invalid ephemeral pubkey encoding",
@@ -943,8 +951,7 @@ fn a2_3_prefixed_sai_self_clone_detected_in_reconciliation() {
         .register_l2_anchor_template(manifest.clone(), tickets, Some(PW))
         .unwrap();
 
-    let standard_str =
-        generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+    let standard_str = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
     let v = cafe_app
         .create_new_voucher(
             &standard_str,
@@ -977,7 +984,7 @@ fn a2_3_prefixed_sai_self_clone_detected_in_reconciliation() {
             let v1 = w1
                 ._execute_single_transfer(
                     id,
-                    &FREETALER_STANDARD.0,
+                    &REGULAR_TEST_STANDARD.0,
                     &lid,
                     &ACTORS.bob.user_id,
                     "100.00",
@@ -990,7 +997,7 @@ fn a2_3_prefixed_sai_self_clone_detected_in_reconciliation() {
             let v2 = w2
                 ._execute_single_transfer(
                     id,
-                    &FREETALER_STANDARD.0,
+                    &REGULAR_TEST_STANDARD.0,
                     &lid,
                     &ACTORS.charlie.user_id,
                     "100.00",
@@ -1114,8 +1121,8 @@ fn a2_8_app_service_coin_selection_and_balance_on_stealth_split() {
 
     let alice_id = alice.with_wallet(|w| w.get_user_id().to_string()).unwrap();
     let bob_id = bob.with_wallet(|w| w.get_user_id().to_string()).unwrap();
-    let std_str = generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
-    let std_uuid = FREETALER_STANDARD.0.immutable.identity.uuid.clone();
+    let std_str = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
+    let std_uuid = REGULAR_TEST_STANDARD.0.immutable.identity.uuid.clone();
     let mut standards = HashMap::new();
     standards.insert(std_uuid.clone(), std_str.clone());
 
@@ -1210,7 +1217,7 @@ fn a3_f1_handover_rejects_locked_and_rolled_back_seal() {
     let seal_path = dir_b.path().join(&prof_b.folder_name).join("seal.enc");
     let old_seal_bytes = fs::read(&seal_path).unwrap();
 
-    let std_str = generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+    let std_str = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
     let bob_id = app_b.with_wallet(|w| w.get_user_id().to_string()).unwrap();
     app_b
         .create_new_voucher(
@@ -1896,7 +1903,12 @@ fn audit_p1_l2_chunking_handles_over_64_offline_hops_within_256_depth() {
         .unwrap();
     assert!(equiv2.is_none());
     assert!(
-        matches!(res2, Some(IntentTerminalResolution::Confirmed { resolved_at_ms: 1_760_000_000_200 })),
+        matches!(
+            res2,
+            Some(IntentTerminalResolution::Confirmed {
+                resolved_at_ms: 1_760_000_000_200
+            })
+        ),
         "Wave 2 must confirm target slot 69, got: {res2:?}"
     );
 }
@@ -1991,10 +2003,10 @@ fn setup_guarantor_claim_bundle(
         .register_l2_anchor_template(manifest.clone(), tickets.clone(), Some(PW))
         .unwrap();
 
-    let toml_str = generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+    let toml_str = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
     let mut standards = HashMap::new();
     standards.insert(
-        FREETALER_STANDARD.0.immutable.identity.uuid.clone(),
+        REGULAR_TEST_STANDARD.0.immutable.identity.uuid.clone(),
         toml_str.clone(),
     );
 
@@ -2088,7 +2100,14 @@ fn setup_guarantor_claim_bundle(
         )
         .unwrap();
 
-    (charlie, manifest, keys, standards, toml_str, claim_res.bundle_bytes)
+    (
+        charlie,
+        manifest,
+        keys,
+        standards,
+        toml_str,
+        claim_res.bundle_bytes,
+    )
 }
 
 #[test]

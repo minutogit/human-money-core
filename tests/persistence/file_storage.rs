@@ -19,7 +19,7 @@ use tempfile::tempdir;
 // Load test helper functions from the parent directory.
 
 use human_money_core::test_utils::{
-    ACTORS, FREETALER_STANDARD, add_voucher_to_wallet, setup_in_memory_wallet,
+    ACTORS, REGULAR_TEST_STANDARD, add_voucher_to_wallet, setup_in_memory_wallet,
 };
 
 // --- Helper Functions ---
@@ -45,7 +45,7 @@ fn create_test_voucher(identity: &UserIdentity) -> Voucher {
         },
         ..Default::default()
     };
-    let (standard, standard_hash) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
+    let (standard, standard_hash) = (&REGULAR_TEST_STANDARD.0, &REGULAR_TEST_STANDARD.1);
     human_money_core::models::voucher::Voucher::create_with_key(
         new_voucher_data,
         standard,
@@ -396,7 +396,7 @@ fn test_save_and_load_with_bundle_history() {
     let bob_identity = &ACTORS.bob;
     let mut alice_wallet = setup_in_memory_wallet(alice_identity);
 
-    let (freetaler_standard, _) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
+    let (freetaler_standard, _) = (&REGULAR_TEST_STANDARD.0, &REGULAR_TEST_STANDARD.1);
     // Alice creates a voucher and adds it to her wallet
     let local_id = add_voucher_to_wallet(
         &mut alice_wallet,

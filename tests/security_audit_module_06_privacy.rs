@@ -50,7 +50,7 @@ use human_money_core::services::jws_profile_service::{
     export_profile_as_jws, verify_and_import_jws_profile,
 };
 use human_money_core::services::utils::to_canonical_json;
-use human_money_core::test_utils::{self, ACTORS, FREETALER_STANDARD, create_custom_standard};
+use human_money_core::test_utils::{self, ACTORS, REGULAR_TEST_STANDARD, create_custom_standard};
 use human_money_core::wallet::Wallet;
 use human_money_core::wallet::types::{MultiTransferRequest, SourceTransfer};
 use std::collections::HashMap;
@@ -81,7 +81,7 @@ fn setup_standard(
     VoucherStandardDefinition,
     HashMap<String, VoucherStandardDefinition>,
 ) {
-    let (standard_def, _) = create_custom_standard(&FREETALER_STANDARD.0, |s| {
+    let (standard_def, _) = create_custom_standard(&REGULAR_TEST_STANDARD.0, |s| {
         s.immutable.features.privacy_mode = mode;
     });
     let mut standards_map = HashMap::new();
@@ -316,7 +316,9 @@ fn sa06_02_received_bundle_content_must_match_signed_bundle_id() {
     assert!(
         matches!(
             bundle_outcome,
-            Err(VoucherCoreError::Validation(ValidationError::InvalidBundleSignature))
+            Err(VoucherCoreError::Validation(
+                ValidationError::InvalidBundleSignature
+            ))
         ),
         "HMSEC-SA06-02 VIOLATION: expected InvalidBundleSignature for mismatched bundle_id, got: {:?}",
         bundle_outcome.map(|r| r.header)
@@ -339,7 +341,9 @@ fn sa06_02_received_bundle_content_must_match_signed_bundle_id() {
     assert!(
         matches!(
             container_outcome,
-            Err(VoucherCoreError::Validation(ValidationError::InvalidContainerSignature))
+            Err(VoucherCoreError::Validation(
+                ValidationError::InvalidContainerSignature
+            ))
         ),
         "HMSEC-SA06-02 VIOLATION: expected InvalidContainerSignature for stolen (i, signature), got: {:?}",
         container_outcome.map(|r| r.header)
@@ -439,7 +443,10 @@ fn sa06_03_cleartext_financial_containers_must_be_rejected_on_receipt() {
         &standards_map,
     );
     assert!(
-        matches!(outcome, Err(VoucherCoreError::PlaintextNotAllowedForFinancialPayload)),
+        matches!(
+            outcome,
+            Err(VoucherCoreError::PlaintextNotAllowedForFinancialPayload)
+        ),
         "HMSEC-SA06-03 VIOLATION: expected PlaintextNotAllowedForFinancialPayload, got: {:?}",
         outcome.map(|r| r.header)
     );
@@ -495,7 +502,9 @@ fn sa06_04_malformed_signing_request_must_not_panic_signer() {
     assert!(
         matches!(
             result,
-            Err(VoucherCoreError::Validation(ValidationError::VoucherHasNoTransactions))
+            Err(VoucherCoreError::Validation(
+                ValidationError::VoucherHasNoTransactions
+            ))
         ),
         "HMSEC-SA06-04 VIOLATION: expected VoucherHasNoTransactions on empty-chain voucher, got: {:?}",
         result
@@ -881,7 +890,7 @@ fn sa06_08_mixed_visibility_bundle_must_not_carry_permanent_key_envelope_signatu
     // Standard A: Public (plaintext DIDs on the chain); Standard B: validly signed
     // Stealth standard under a DISTINCT UUID so both can coexist in one map.
     let (public_def, mut standards_map) = setup_standard(PrivacyMode::Public);
-    let (stealth_def, _) = create_custom_standard(&FREETALER_STANDARD.0, |s| {
+    let (stealth_def, _) = create_custom_standard(&REGULAR_TEST_STANDARD.0, |s| {
         s.immutable.features.privacy_mode = PrivacyMode::Stealth;
         s.immutable.identity.uuid = format!("{}-sa0608-stealth", s.immutable.identity.uuid);
     });
@@ -1132,7 +1141,9 @@ fn sa06_09a_signing_request_must_rebind_container_integrity_id() {
     assert!(
         matches!(
             attack_opened,
-            Err(VoucherCoreError::Validation(ValidationError::InvalidContainerSignature))
+            Err(VoucherCoreError::Validation(
+                ValidationError::InvalidContainerSignature
+            ))
         ),
         "HMSEC-SA06-09 VIOLATION: expected InvalidContainerSignature for mismatched `i`, got: {:?}",
         attack_opened
@@ -1215,7 +1226,9 @@ fn sa06_09b_detached_signature_must_rebind_container_integrity_id() {
     assert!(
         matches!(
             b1_result,
-            Err(VoucherCoreError::Validation(ValidationError::InvalidContainerSignature))
+            Err(VoucherCoreError::Validation(
+                ValidationError::InvalidContainerSignature
+            ))
         ),
         "HMSEC-SA06-09 VIOLATION: expected InvalidContainerSignature for stolen (i, signature), got: {:?}",
         b1_result
@@ -1234,7 +1247,9 @@ fn sa06_09b_detached_signature_must_rebind_container_integrity_id() {
     assert!(
         matches!(
             b2_result,
-            Err(VoucherCoreError::Validation(ValidationError::InvalidContainerSignature))
+            Err(VoucherCoreError::Validation(
+                ValidationError::InvalidContainerSignature
+            ))
         ),
         "HMSEC-SA06-09 VIOLATION: expected InvalidContainerSignature for mutated `unprotected`, got: {:?}",
         b2_result
@@ -1924,7 +1939,9 @@ fn sa06_14_l2_lock_request_anchors_must_be_absent_or_digest_bound() {
     let blob = encrypt_hop_payload(&anchor_id, &ds_bytes, &slot, &child_lock, &eph, &pt).unwrap();
     assert_eq!(blob.len(), 265);
     assert!(
-        !blob.windows(32).any(|w| w == recv_anchor || w == change_anchor || w == pt.l2_voucher_id),
+        !blob
+            .windows(32)
+            .any(|w| w == recv_anchor || w == change_anchor || w == pt.l2_voucher_id),
         "Encrypted hop payload must not leak raw anchor or voucher bytes"
     );
 

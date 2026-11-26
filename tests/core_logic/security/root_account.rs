@@ -18,7 +18,7 @@ use human_money_core::services::crypto::{
 };
 use human_money_core::test_utils;
 use human_money_core::test_utils::{
-    ACTORS, FREETALER_STANDARD, create_custom_standard, create_minuto_voucher_data,
+    ACTORS, REGULAR_TEST_STANDARD, create_custom_standard, create_minuto_voucher_data,
 };
 use human_money_core::{
     NewVoucherData, models::profile::PublicProfile, models::voucher::ValueDefinition,
@@ -117,8 +117,9 @@ fn test_genesis_with_root_account() {
     let voucher_data = create_minuto_voucher_data(creator);
 
     // Create a custom version of the standard
-    let (custom_standard, standard_hash) =
-        create_custom_standard(&FREETALER_STANDARD.0, |s| s.immutable.custom_rules.clear());
+    let (custom_standard, standard_hash) = create_custom_standard(&REGULAR_TEST_STANDARD.0, |s| {
+        s.immutable.custom_rules.clear()
+    });
 
     // Creation of the voucher
     let voucher = human_money_core::models::voucher::Voucher::create_with_key(
@@ -188,7 +189,7 @@ fn test_balance_lifecycle_root_to_root() {
     let bob_id = create_user_id(&bob.signing_key.verifying_key(), None).unwrap();
 
     // Create a custom version of the standard (Public Mode for ID-based tests)
-    let (standard_obj, standard_hash) = create_custom_standard(&FREETALER_STANDARD.0, |s| {
+    let (standard_obj, standard_hash) = create_custom_standard(&REGULAR_TEST_STANDARD.0, |s| {
         s.immutable.features.privacy_mode =
             human_money_core::models::voucher_standard_definition::PrivacyMode::Public;
         s.immutable.custom_rules.clear();
@@ -296,7 +297,7 @@ fn test_balance_lifecycle_mixed_identities() {
     let alice_id = create_user_id(&alice.signing_key.verifying_key(), None).unwrap();
     let charlie_id = create_user_id(&charlie.signing_key.verifying_key(), Some("mobil")).unwrap();
 
-    let (standard_obj, standard_hash) = create_custom_standard(&FREETALER_STANDARD.0, |s| {
+    let (standard_obj, standard_hash) = create_custom_standard(&REGULAR_TEST_STANDARD.0, |s| {
         s.immutable.features.privacy_mode =
             human_money_core::models::voucher_standard_definition::PrivacyMode::Public;
         s.immutable.custom_rules.clear();
@@ -369,7 +370,7 @@ fn test_stealth_balance_root_account() {
     let alice_id = create_user_id(&alice.signing_key.verifying_key(), None).unwrap();
     let bob_id = create_user_id(&bob.signing_key.verifying_key(), None).unwrap();
 
-    let (standard_obj, standard_hash) = create_custom_standard(&FREETALER_STANDARD.0, |s| {
+    let (standard_obj, standard_hash) = create_custom_standard(&REGULAR_TEST_STANDARD.0, |s| {
         s.immutable.features.privacy_mode =
             human_money_core::models::voucher_standard_definition::PrivacyMode::Public;
         s.immutable.custom_rules.clear();

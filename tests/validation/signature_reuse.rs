@@ -60,8 +60,8 @@ fn test_prevent_signature_reuse_in_init() {
     // from voucher1.
     let mut voucher2 = voucher1.clone();
     let mut bad_tx = voucher2.transactions[0].clone();
-    let shifted_dt = chrono::DateTime::parse_from_rfc3339(&bad_tx.t_time).unwrap()
-        + Duration::seconds(1);
+    let shifted_dt =
+        chrono::DateTime::parse_from_rfc3339(&bad_tx.t_time).unwrap() + Duration::seconds(1);
     bad_tx.t_time = shifted_dt.to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
 
     let nonce_bytes = bs58::decode(&voucher2.voucher_nonce).into_vec().unwrap();
@@ -84,7 +84,9 @@ fn test_prevent_signature_reuse_in_init() {
     let new_init_tx_hash = get_hash(to_canonical_json(&voucher2.transactions[0]).unwrap());
     let creator_sig = &mut voucher2.signatures[0];
     assert_eq!(creator_sig.role, "creator");
-    creator_sig.signature_id = creator_sig.calculate_signature_id(&new_init_tx_hash).unwrap();
+    creator_sig.signature_id = creator_sig
+        .calculate_signature_id(&new_init_tx_hash)
+        .unwrap();
     let re_sig = sign_ed25519(&identity.signing_key, creator_sig.signature_id.as_bytes());
     creator_sig.signature = bs58::encode(re_sig.to_bytes()).into_string();
 

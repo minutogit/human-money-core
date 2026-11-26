@@ -156,21 +156,30 @@ fn api_app_service_conflict_api_fails_when_locked() {
         .list_conflicts()
         .expect_err("list_conflicts must fail when wallet is locked");
     let res_list_ok = matches!(res_list, human_money_core::Error::WalletLocked);
-    assert!(res_list_ok, "Expected WalletLocked for list_conflicts, got: {res_list:?}");
+    assert!(
+        res_list_ok,
+        "Expected WalletLocked for list_conflicts, got: {res_list:?}"
+    );
     assert!(res_list.to_string().contains("Wallet is locked"));
 
     let res_get = service
         .get_proof_of_double_spend(fake_proof_id)
         .expect_err("get_proof_of_double_spend must fail when wallet is locked");
     let res_get_ok = matches!(res_get, human_money_core::Error::WalletLocked);
-    assert!(res_get_ok, "Expected WalletLocked for get_proof_of_double_spend, got: {res_get:?}");
+    assert!(
+        res_get_ok,
+        "Expected WalletLocked for get_proof_of_double_spend, got: {res_get:?}"
+    );
     assert!(res_get.to_string().contains("Wallet is locked"));
 
     let res_create = service
         .create_resolution_endorsement(fake_proof_id, None, Some(password))
         .expect_err("create_resolution_endorsement must fail when wallet is locked");
     let res_create_ok = matches!(res_create, human_money_core::Error::WalletLocked);
-    assert!(res_create_ok, "Expected WalletLocked for create_resolution_endorsement, got: {res_create:?}");
+    assert!(
+        res_create_ok,
+        "Expected WalletLocked for create_resolution_endorsement, got: {res_create:?}"
+    );
     assert!(res_create.to_string().contains("Wallet is locked"));
 
     let dummy_endorsement = ResolutionEndorsement {
@@ -185,7 +194,10 @@ fn api_app_service_conflict_api_fails_when_locked() {
         .import_resolution_endorsement(dummy_endorsement, Some(password))
         .expect_err("import_resolution_endorsement must fail when wallet is locked");
     let res_import_ok = matches!(res_import, human_money_core::Error::WalletLocked);
-    assert!(res_import_ok, "Expected WalletLocked for import_resolution_endorsement, got: {res_import:?}");
+    assert!(
+        res_import_ok,
+        "Expected WalletLocked for import_resolution_endorsement, got: {res_import:?}"
+    );
     assert!(res_import.to_string().contains("Wallet is locked"));
 }
 
@@ -333,6 +345,7 @@ fn api_wallet_reactive_double_spend_earliest_wins() {
                     id: Some(id_alice.clone()),
                     ..Default::default()
                 },
+                non_redeemable_test_voucher: true,
                 ..Default::default()
             },
             Some("pwd"),
@@ -480,6 +493,7 @@ fn api_wallet_reactive_double_spend_identical_timestamps() {
                     id: Some(id_alice.clone()),
                     ..Default::default()
                 },
+                non_redeemable_test_voucher: true,
                 ..Default::default()
             },
             Some("pwd"),
@@ -595,6 +609,7 @@ fn create_bob_return_transfer_bundle(
                     amount: "1".to_string(),
                     ..Default::default()
                 },
+                non_redeemable_test_voucher: true,
                 ..Default::default()
             },
             Some("pwd"),
@@ -699,6 +714,7 @@ fn api_wallet_save_and_load_fidelity() {
                         abbreviation: Some("oz Ag".to_string()),
                         ..Default::default()
                     },
+                    non_redeemable_test_voucher: true,
                     ..Default::default()
                 },
                 Some(password),
@@ -832,6 +848,7 @@ fn test_create_voucher_adds_exactly_one_instance() {
             ..Default::default()
         },
         validity_duration: Some("P1Y".to_string()),
+        non_redeemable_test_voucher: true,
         ..Default::default()
     };
 
@@ -886,12 +903,17 @@ fn test_create_voucher_is_transactional_on_save_failure() {
             ..Default::default()
         },
         validity_duration: Some("P1Y".to_string()),
+        non_redeemable_test_voucher: true,
         ..Default::default()
     };
 
     // 2. ACT 1: Attempt to create with wrong password
     let creation_err = app_service
-        .create_new_voucher(&standard_toml, voucher_data.to_owned(), Some("WRONG_PASSWORD"))
+        .create_new_voucher(
+            &standard_toml,
+            voucher_data.to_owned(),
+            Some("WRONG_PASSWORD"),
+        )
         .expect_err("Creation with wrong password must fail");
 
     // 3. ASSERT 1
@@ -987,6 +1009,7 @@ fn test_concurrent_app_service_causes_stale_state_double_spend() {
                     id: Some(id_alice.clone()),
                     ..Default::default()
                 },
+                non_redeemable_test_voucher: true,
                 ..Default::default()
             },
             Some(password),

@@ -53,6 +53,20 @@ lazy_static! {
         (standard, logic_hash)
     };
 
+    /// Dedicated regular (`test_only = false`) test standard derived from FreeTaler
+    /// for fixtures minting non-test (`non_redeemable_test_voucher = false`) vouchers.
+    pub static ref REGULAR_TEST_STANDARD: (VoucherStandardDefinition, String) = {
+        create_custom_standard(&FREETALER_STANDARD.0, |s| {
+            s.immutable.identity.uuid = "REGULAR-TEST-V1".to_string();
+            s.immutable.identity.name = "RegularTaler".to_string();
+            s.immutable.features.test_only = false;
+        })
+    };
+
+    /// Serialized & signed TOML form of `REGULAR_TEST_STANDARD` (`test_only = false`).
+    pub static ref REGULAR_TEST_STANDARD_TOML: String =
+        toml::to_string(&REGULAR_TEST_STANDARD.0).expect("serialize REGULAR_TEST_STANDARD");
+
     /// Loads the `required_signatures` test standard and signs it at runtime.
     pub static ref REQUIRED_SIG_STANDARD: (VoucherStandardDefinition, String) = {
         let issuer_for_signing = &TEST_ISSUER;

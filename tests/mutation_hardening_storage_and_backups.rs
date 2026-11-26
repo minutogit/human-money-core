@@ -356,7 +356,10 @@ fn test_wallet_transaction_validate_header_field_boundaries() {
             &undo,
             "Version != 1",
         );
-        assert!(msg.contains("foreign or invalid undo journal"), "Error was: {msg}");
+        assert!(
+            msg.contains("foreign or invalid undo journal"),
+            "Error was: {msg}"
+        );
     }
 
     // Case 2b: Foreign wallet_path alone must trigger "foreign or invalid undo journal"
@@ -378,7 +381,10 @@ fn test_wallet_transaction_validate_header_field_boundaries() {
             &undo,
             "Foreign wallet path",
         );
-        assert!(msg.contains("foreign or invalid undo journal"), "Error was: {msg}");
+        assert!(
+            msg.contains("foreign or invalid undo journal"),
+            "Error was: {msg}"
+        );
     }
 
     // Case 2c: files.len() > MAX_FILES (4097) alone must trigger "foreign or invalid undo journal"
@@ -409,7 +415,10 @@ fn test_wallet_transaction_validate_header_field_boundaries() {
             &undo,
             "Files count 4097 > 4096",
         );
-        assert!(msg.contains("foreign or invalid undo journal"), "Error was: {msg}");
+        assert!(
+            msg.contains("foreign or invalid undo journal"),
+            "Error was: {msg}"
+        );
     }
 
     // Case 2d: files.len() == MAX_FILES (4096) MUST pass header validation and advance to seal verification
@@ -461,7 +470,10 @@ fn test_wallet_transaction_validate_header_field_boundaries() {
             &undo,
             "id.len() != 36",
         );
-        assert!(msg.contains("foreign or invalid undo journal"), "Error was: {msg}");
+        assert!(
+            msg.contains("foreign or invalid undo journal"),
+            "Error was: {msg}"
+        );
     }
 }
 
@@ -777,7 +789,10 @@ fn test_wallet_transaction_recover_idempotent_commit_invariants() {
             &undo,
             "Mismatched commit wallet_path in forward recovery",
         );
-        assert!(msg.contains("invalid committed generation"), "Error was: {msg}");
+        assert!(
+            msg.contains("invalid committed generation"),
+            "Error was: {msg}"
+        );
         remove_if_exists(&wallet_path.join(".wallet.commit.enc"));
     }
 
@@ -810,7 +825,10 @@ fn test_wallet_transaction_recover_idempotent_commit_invariants() {
             &undo,
             "Storage generation mismatch in forward recovery",
         );
-        assert!(msg.contains("invalid committed generation"), "Error was: {msg}");
+        assert!(
+            msg.contains("invalid committed generation"),
+            "Error was: {msg}"
+        );
         remove_if_exists(&wallet_path.join(".wallet.commit.enc"));
     }
 
@@ -842,7 +860,10 @@ fn test_wallet_transaction_recover_idempotent_commit_invariants() {
             &undo,
             "Commit generation mismatch in forward recovery",
         );
-        assert!(msg.contains("invalid committed generation"), "Error was: {msg}");
+        assert!(
+            msg.contains("invalid committed generation"),
+            "Error was: {msg}"
+        );
         remove_if_exists(&wallet_path.join(".wallet.commit.enc"));
     }
 }

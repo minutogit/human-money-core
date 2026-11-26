@@ -189,11 +189,13 @@ fn poc_retained_recipient_seed_cross_identity_fork_evades_extraction() {
     // Alice attempts to sign using h_blind as the secret scalar:
     let forged_sig_h =
         human_money_core::services::crypto::sign_ed25519_scalar(&h_blind, &p_eph, message);
-    let err_h = bob_vk
-        .verify_strict(message, &forged_sig_h)
-        .expect_err("Fix 2: Alice cannot forge Bob's stealth signature using only the blinding scalar");
+    let err_h = bob_vk.verify_strict(message, &forged_sig_h).expect_err(
+        "Fix 2: Alice cannot forge Bob's stealth signature using only the blinding scalar",
+    );
     assert!(
-        err_h.to_string().contains("Verification equation was not satisfied"),
+        err_h
+            .to_string()
+            .contains("Verification equation was not satisfied"),
         "Expected strict Ed25519 verification failure for blinding-scalar forgery, got: {err_h}"
     );
 
@@ -201,11 +203,13 @@ fn poc_retained_recipient_seed_cross_identity_fork_evades_extraction() {
     let alice_scalar = get_secret_scalar(&alice);
     let forged_sig_alice =
         human_money_core::services::crypto::sign_ed25519_scalar(&alice_scalar, &p_eph, message);
-    let err_alice = bob_vk
-        .verify_strict(message, &forged_sig_alice)
-        .expect_err("Fix 2: Alice cannot forge Bob's stealth signature using Alice's own identity scalar");
+    let err_alice = bob_vk.verify_strict(message, &forged_sig_alice).expect_err(
+        "Fix 2: Alice cannot forge Bob's stealth signature using Alice's own identity scalar",
+    );
     assert!(
-        err_alice.to_string().contains("Verification equation was not satisfied"),
+        err_alice
+            .to_string()
+            .contains("Verification equation was not satisfied"),
         "Expected strict Ed25519 verification failure for Alice-scalar forgery, got: {err_alice}"
     );
 }
@@ -248,10 +252,10 @@ fn poc_genesis_resignature_creates_two_uncolliding_copies() {
     };
     use human_money_core::services::voucher_validation::validate_voucher_against_standard;
     use human_money_core::test_utils::{
-        ACTORS, FREETALER_STANDARD, create_custom_standard, derive_holder_key,
+        ACTORS, REGULAR_TEST_STANDARD, create_custom_standard, derive_holder_key,
     };
 
-    let (standard, standard_hash) = create_custom_standard(&FREETALER_STANDARD.0, |s| {
+    let (standard, standard_hash) = create_custom_standard(&REGULAR_TEST_STANDARD.0, |s| {
         s.immutable.features.privacy_mode = PrivacyMode::Public;
     });
     let alice = &ACTORS.alice;

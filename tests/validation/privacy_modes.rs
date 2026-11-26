@@ -10,13 +10,14 @@ use human_money_core::services::crypto::EphemeralKey;
 use human_money_core::services::l2_gateway::extract_layer2_voucher_id;
 use human_money_core::services::voucher_validation::validate_voucher_against_standard;
 use human_money_core::test_utils::{
-    ACTORS, FREETALER_STANDARD, create_custom_standard, derive_holder_key, resign_transaction_ext,
+    ACTORS, REGULAR_TEST_STANDARD, create_custom_standard, derive_holder_key,
+    resign_transaction_ext,
 };
 
 fn create_signed_voucher_for_mode(
     mode: PrivacyMode,
 ) -> (VoucherStandardDefinition, Voucher, EphemeralKey) {
-    let (standard, standard_hash) = create_custom_standard(&FREETALER_STANDARD.0, |s| {
+    let (standard, standard_hash) = create_custom_standard(&REGULAR_TEST_STANDARD.0, |s| {
         s.immutable.features.privacy_mode = mode;
     });
     let alice = &ACTORS.alice;

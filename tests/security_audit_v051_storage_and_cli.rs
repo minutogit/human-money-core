@@ -63,8 +63,8 @@ fn test_audit_07_05b_reconcile_rollback_preserves_quarantined_vouchers() {
         test_utils::setup_service_with_profile(dir.path(), &ACTORS.alice, "Alice", PASSWORD);
 
     let (standard, _) = (
-        &test_utils::standards::FREETALER_STANDARD.0,
-        &test_utils::standards::FREETALER_STANDARD.1,
+        &test_utils::standards::REGULAR_TEST_STANDARD.0,
+        &test_utils::standards::REGULAR_TEST_STANDARD.1,
     );
 
     let (v_id1, v_id2) = {
@@ -177,7 +177,10 @@ fn test_audit_07_09_rollback_rejects_disk_tampered_state() {
 
     let profile_dir = dir.path().join(&profile.folder_name);
     let seal_file = profile_dir.join("seal.enc");
-    assert!(seal_file.exists(), "seal.enc must exist after profile setup");
+    assert!(
+        seal_file.exists(),
+        "seal.enc must exist after profile setup"
+    );
 
     // Positive baseline before tampering: orchestrator executes closure and returns Simulated test rollback.
     match app.rollback_transaction_for_test(Some(PASSWORD)) {
@@ -207,9 +210,7 @@ fn test_audit_07_09_rollback_rejects_disk_tampered_state() {
     let profile_dir_b = dir_b.path().join(&profile_b.folder_name);
     let seal_v1 = fs::read(profile_dir_b.join("seal.enc")).expect("initial seal.enc");
 
-    let signed_std = test_utils::generate_signed_standard_toml(
-        "voucher_standards/freetaler_v1/standard.toml",
-    );
+    let signed_std = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
     let data = human_money_core::NewVoucherData {
         creator_profile: human_money_core::models::profile::PublicProfile {
             id: Some(ACTORS.alice.user_id.clone()),

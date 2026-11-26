@@ -7,11 +7,11 @@ use human_money_core::models::voucher_standard_definition::{
     PrivacyMode, VoucherStandardDefinition,
 };
 use human_money_core::services::voucher_validation;
-use human_money_core::test_utils::{self, ACTORS, FREETALER_STANDARD};
+use human_money_core::test_utils::{self, ACTORS, REGULAR_TEST_STANDARD};
 
 // --- Helper: Create cryptographically valid voucher + spend under specific privacy mode ---
 fn create_privacy_test_voucher(mode: PrivacyMode) -> (Voucher, VoucherStandardDefinition) {
-    let (standard, std_hash) = test_utils::create_custom_standard(&FREETALER_STANDARD.0, |s| {
+    let (standard, std_hash) = test_utils::create_custom_standard(&REGULAR_TEST_STANDARD.0, |s| {
         s.immutable.features.privacy_mode = mode;
     });
     let data = NewVoucherData {
@@ -58,7 +58,10 @@ fn test_privacy_mode_public_success() {
     human_money_core::set_signature_bypass(false);
     let (spent, standard) = create_spent_privacy_voucher(PrivacyMode::Public, Some(false));
     let tx = &spent.transactions[1];
-    assert_eq!(tx.sender_id.as_deref(), Some(ACTORS.issuer.user_id.as_str()));
+    assert_eq!(
+        tx.sender_id.as_deref(),
+        Some(ACTORS.issuer.user_id.as_str())
+    );
     assert_eq!(tx.recipient_id, ACTORS.alice.user_id);
     assert!(
         voucher_validation::validate_voucher_against_standard(&spent, &standard).is_ok(),
@@ -155,8 +158,7 @@ fn test_privacy_mode_flexible_success_with_anonymous_recipient() {
     );
     assert_eq!(public_sender_tx.transactions[1].recipient_id, ANONYMOUS_ID);
     assert!(
-        voucher_validation::validate_voucher_against_standard(&public_sender_tx, &standard)
-            .is_ok(),
+        voucher_validation::validate_voucher_against_standard(&public_sender_tx, &standard).is_ok(),
         "Flexible mode with explicit sender and anonymous recipient must pass"
     );
 

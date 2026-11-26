@@ -1,12 +1,10 @@
 [immutable.identity]
 uuid = "PNF-TEST-V1"
 name = "Path Not Found Standard"
-abbreviation = "PNF"
-issuer_id = "issuer:3iQ@did:key:z6Mkis9kjqMUCyP1nM6MmyTgN6JGpG9XyUYYCfQSwr9CVPox"
-
+issuer_id = "issuer:Kod@did:key:z6Mkea1UhGgahJn59UEhv6CvYDPzYTofk32wbQcGjnDsNBsE"
 [immutable.blueprint]
 unit = "Unit"
-primary_redemption_type = "goods_or_services"
+abbreviation = "PNF"
 collateral_type = "personal_guarantee"
 
 [immutable.features]
@@ -28,15 +26,18 @@ allowed_signature_roles = ["guarantor"]
 expression = "Voucher.some_sub_field == 'X'"
 message = "Field some_sub_field is required"
 
+[mutable]
+revision = 1
+
 [mutable.metadata]
 issuer_name = "Test Council"
 
 [mutable.app_config]
 default_validity_duration = "P1Y"
 
-[mutable.i18n]
-descriptions = { en = "Path Not Found Test" }
+[mutable.i18n.en]
+description = "Path Not Found Test"
 
 [signature]
 # The final Base58-encoded Ed25519 signature bound to immutable.identity.issuer_id.
-signature = "33Hh74KA6wX4kL7hWxkGqLzdyS129G9YmV5FL79nQfz3oBPL8KKbMzgDk4D3LmZANbm1iS9zPuaR1HJxn5jukDH6"
+signature = "3M3K5zYHrsnZs9BEGEZCMTnhD3razDXvNs55RpmHT4TkswRMzYXcpV1hFfJTFSEAGuur1CWRg4NZn3uGL6Ehc3Dt"

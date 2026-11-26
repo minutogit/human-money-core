@@ -1595,10 +1595,7 @@ mod tests {
         );
 
         assert!(matches!(
-            DynamicPolicyEngine::evaluate_rule(
-                "Voucher.nominal_value. == 'Minuto'",
-                &voucher_json
-            ),
+            DynamicPolicyEngine::evaluate_rule("Voucher.nominal_value. == 'Minuto'", &voucher_json),
             Err(PolicyEngineError::CompilationError(_))
         ));
 

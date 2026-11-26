@@ -308,9 +308,7 @@ mod s07_s13_open_points_regressions {
     use human_money_core::services::bundle_processor;
     use human_money_core::services::l2_causality;
     use human_money_core::services::l2_gateway::sign_root_mig_auth;
-    use human_money_core::test_utils::{
-        FREETALER_STANDARD, generate_signed_standard_toml, setup_service_with_profile,
-    };
+    use human_money_core::test_utils::{REGULAR_TEST_STANDARD, setup_service_with_profile};
     use human_money_core::wallet::types::{MultiTransferRequest, SourceTransfer};
     use humoco_proto::{
         AnchorAuthority, NominatedBy, ServerEntry, derive_bucket, derive_slot, encode_quarter,
@@ -448,11 +446,10 @@ mod s07_s13_open_points_regressions {
             .with_wallet(|w| w.get_user_id().to_string())
             .unwrap();
 
-        let std_toml =
-            generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+        let std_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
         let mut standards = HashMap::new();
         standards.insert(
-            FREETALER_STANDARD.0.immutable.identity.uuid.clone(),
+            REGULAR_TEST_STANDARD.0.immutable.identity.uuid.clone(),
             std_toml.clone(),
         );
 
@@ -698,8 +695,7 @@ mod s07_s13_open_points_regressions {
             None
         };
 
-        let std_toml =
-            generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+        let std_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
         let (std_def, _) = VoucherStandardDefinition::from_toml(&std_toml).unwrap();
         let mut standards = HashMap::new();
         standards.insert(std_def.immutable.identity.uuid.clone(), std_toml.clone());

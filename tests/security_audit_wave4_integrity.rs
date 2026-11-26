@@ -11,7 +11,6 @@
 //! `services/voucher_math/balance.rs` (issuance attribution + ordering).
 
 use ed25519_dalek::SigningKey;
-use human_money_core::{StorageError, VoucherCoreError};
 use human_money_core::archive::FileVoucherArchive;
 use human_money_core::error::ValidationError;
 use human_money_core::models::profile::PublicProfile;
@@ -28,10 +27,11 @@ use human_money_core::services::voucher_validation::{
     validate_voucher_against_standard, verify_transactions,
 };
 use human_money_core::test_utils::{
-    FREETALER_STANDARD, MINUTO_STANDARD, add_voucher_to_wallet, create_test_wallet,
+    MINUTO_STANDARD, REGULAR_TEST_STANDARD, add_voucher_to_wallet, create_test_wallet,
     resign_transaction_ext,
 };
 use human_money_core::wallet::{MultiTransferRequest, SourceTransfer};
+use human_money_core::{StorageError, VoucherCoreError};
 use std::collections::HashMap;
 
 // =============================================================================
@@ -128,7 +128,7 @@ fn wh4_04_501_init_without_attributed_creator_must_fail_validation() {
         nominal_value: ValueDefinition {
             unit: standard.immutable.blueprint.unit.clone(),
             amount: "100".to_string(), // Minuto: 0 decimal places
-            abbreviation: Some(standard.immutable.identity.abbreviation.clone()),
+            abbreviation: Some(standard.display_abbreviation().to_string()),
             description: None,
         },
         collateral: None,
@@ -229,8 +229,7 @@ fn wh4_04_501_init_without_attributed_creator_must_fail_validation() {
         other => panic!(
             "AUDIT-W4-INT-501 VIOLATION: expected BusinessRuleViolated for missing \
              creator_profile.id under standard UUID '{}', got: {:?}",
-            standard.immutable.identity.uuid,
-            other
+            standard.immutable.identity.uuid, other
         ),
     }
 }
@@ -287,7 +286,7 @@ fn wh4_04_501_init_without_attributed_creator_must_fail_validation() {
 /// Builds a cryptographically self-consistent two-transaction FreeTaler voucher
 /// with caller-supplied `t_init` and `t_transfer` timestamps for WH4-04-502.
 fn build_wh4_502_two_tx_voucher(t_init: &str, t_transfer: &str) -> Voucher {
-    let (standard, logic_hash) = &*FREETALER_STANDARD;
+    let (standard, logic_hash) = &*REGULAR_TEST_STANDARD;
 
     // --- Key material ---
     let attacker_key = SigningKey::from_bytes(&[0x61u8; 32]); // permanent key
@@ -319,7 +318,7 @@ fn build_wh4_502_two_tx_voucher(t_init: &str, t_transfer: &str) -> Voucher {
         nominal_value: ValueDefinition {
             unit: standard.immutable.blueprint.unit.clone(),
             amount: "100.00".to_string(),
-            abbreviation: Some(standard.immutable.identity.abbreviation.clone()),
+            abbreviation: Some(standard.display_abbreviation().to_string()),
             description: None,
         },
         collateral: None,
@@ -433,7 +432,7 @@ fn build_wh4_502_two_tx_voucher(t_init: &str, t_transfer: &str) -> Voucher {
 
 #[test]
 fn wh4_04_502_chain_time_ordering_must_reject_offset_confusion() {
-    let (standard, _logic_hash) = &*FREETALER_STANDARD;
+    let (standard, _logic_hash) = &*REGULAR_TEST_STANDARD;
 
     // Mixed-offset attack times:
     //   string order : T_TRANSFER > T_INIT   ('1' > '0' at index 10)
@@ -532,7 +531,7 @@ fn wh4_04_k4_committed_multi_send_must_not_silently_lose_forensics() {
         create_test_wallet("w4-k4-sender-seed", "sender-instance".to_string())
             .expect("sender wallet setup failed");
 
-    let (standard, _logic_hash) = &*FREETALER_STANDARD;
+    let (standard, _logic_hash) = &*REGULAR_TEST_STANDARD;
 
     // Two healthy sources, fully sent in one atomic operation.
     let id_a = add_voucher_to_wallet(&mut sender_wallet, &sender_identity, "100", standard, true)

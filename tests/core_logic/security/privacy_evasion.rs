@@ -1,7 +1,9 @@
 use human_money_core::VoucherCoreError;
 use human_money_core::error::ValidationError;
 use human_money_core::models::voucher::{ANONYMOUS_ID, Transaction, Voucher};
-use human_money_core::models::voucher_standard_definition::{PrivacyMode, VoucherStandardDefinition};
+use human_money_core::models::voucher_standard_definition::{
+    PrivacyMode, VoucherStandardDefinition,
+};
 use human_money_core::services::crypto::EphemeralKey;
 use human_money_core::services::l2_gateway::extract_layer2_voucher_id;
 use human_money_core::services::voucher_validation::validate_voucher_against_standard;
@@ -32,13 +34,9 @@ fn create_valid_voucher(standard: &VoucherStandardDefinition, standard_hash: &st
     };
     let voucher_data = create_minuto_voucher_data(creator);
 
-    let mut voucher = Voucher::create_with_key(
-        voucher_data,
-        standard,
-        standard_hash,
-        &identity.signing_key,
-    )
-    .unwrap();
+    let mut voucher =
+        Voucher::create_with_key(voucher_data, standard, standard_hash, &identity.signing_key)
+            .unwrap();
 
     voucher
         .signatures

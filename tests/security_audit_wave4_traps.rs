@@ -244,7 +244,7 @@ fn wh4_01_201_import_rejects_unverified_ephemeral_offender_claims() {
 
 #[test]
 fn wh4_01_202_trap_bearing_init_must_not_classify_as_spend_claim() {
-    let (standard_def, standard_hash) = &*human_money_core::test_utils::FREETALER_STANDARD;
+    let (standard_def, standard_hash) = &*human_money_core::test_utils::REGULAR_TEST_STANDARD;
 
     // Minimal honest voucher (init-only), authored by the attacker.
     let mut voucher = human_money_core::models::voucher::Voucher::create_with_key(

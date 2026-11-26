@@ -658,6 +658,7 @@ mod tests {
                     },
                     validity_duration: Some("P2Y".into()),
                     layer2_anchor: Some(anchor_id),
+                    non_redeemable_test_voucher: true,
                     ..Default::default()
                 },
                 Some("pw"),
@@ -892,6 +893,7 @@ mod tests {
                 },
                 validity_duration: Some("P2Y".into()),
                 layer2_anchor: None,
+                non_redeemable_test_voucher: true,
                 ..Default::default()
             },
             Some("pw"),
@@ -956,7 +958,13 @@ mod tests {
         keys: &[SigningKey; 3],
         manifest: &AnchorManifest,
         standards: &HashMap<String, String>,
-    ) -> (tempfile::TempDir, tempfile::TempDir, AppService, String, String) {
+    ) -> (
+        tempfile::TempDir,
+        tempfile::TempDir,
+        AppService,
+        String,
+        String,
+    ) {
         let anchor_id = manifest.rev1_anchor_id().unwrap();
 
         let dir_g = tempdir().unwrap();

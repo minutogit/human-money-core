@@ -253,7 +253,8 @@ fn test_get_voucher_details_not_found() {
         human_money_core::VoucherCoreError::VoucherNotFound(ref id) if id == "non-existent"
     ));
     assert!(
-        err.to_string().contains("fully spent, deleted, or transferred"),
+        err.to_string()
+            .contains("fully spent, deleted, or transferred"),
         "Error message should be descriptive, got: {err}"
     );
 }

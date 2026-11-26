@@ -7,9 +7,9 @@
 // Explicitly include the `test_utils` module via its file path.
 
 use human_money_core::test_utils::{
-    ACTORS, FREETALER_STANDARD, MINUTO_STANDARD, add_voucher_to_wallet,
-    create_voucher_for_manipulation, generate_signed_standard_toml, generate_valid_mnemonic,
-    setup_in_memory_wallet, setup_service_with_profile,
+    ACTORS, MINUTO_STANDARD, REGULAR_TEST_STANDARD, add_voucher_to_wallet,
+    create_voucher_for_manipulation, generate_valid_mnemonic, setup_in_memory_wallet,
+    setup_service_with_profile,
 };
 use human_money_core::{
     MnemonicLanguage, NewVoucherData, VoucherCoreError, VoucherStatus,
@@ -42,9 +42,8 @@ use tempfile::tempdir;
 #[test]
 fn api_app_service_full_lifecycle() {
     // --- 1. Setup ---
-    let freetaler_standard_toml =
-        generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
-    let (standard, _) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
+    let freetaler_standard_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
+    let (standard, _) = (&REGULAR_TEST_STANDARD.0, &REGULAR_TEST_STANDARD.1);
     let dir_alice = tempdir().expect("Failed to create temp dir for Alice");
     let dir_bob = tempdir().expect("Failed to create temp dir for Bob");
     let actor_alice = &ACTORS.alice;
@@ -201,7 +200,9 @@ fn api_app_service_lifecycle_with_passphrase() {
             MnemonicLanguage::English,
             "test-id".to_string(),
         )
-        .expect_err("Recovery with mnemonic only (when passphrase was used for creation) should fail.");
+        .expect_err(
+            "Recovery with mnemonic only (when passphrase was used for creation) should fail.",
+        );
     assert!(
         matches!(recovery_err, human_money_core::Error::Crypto(_)),
         "Expected Crypto recovery failure without passphrase, got: {recovery_err:?}"
@@ -218,7 +219,10 @@ fn api_app_service_lifecycle_with_passphrase() {
         .with_wallet(|w| w.get_user_id().to_string())
         .expect_err("Service should remain locked after failed recovery");
     assert!(
-        matches!(locked_after_recovery_err, human_money_core::Error::WalletLocked),
+        matches!(
+            locked_after_recovery_err,
+            human_money_core::Error::WalletLocked
+        ),
         "Expected WalletLocked after failed recovery, got: {locked_after_recovery_err:?}"
     );
 }
@@ -857,7 +861,7 @@ fn api_wallet_create_voucher_and_get_id() {
         ..Default::default()
     };
     let (freetaler_standard, freetaler_standard_hash) =
-        (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
+        (&REGULAR_TEST_STANDARD.0, &REGULAR_TEST_STANDARD.1);
 
     wallet
         .create_new_voucher(
@@ -889,7 +893,7 @@ fn api_wallet_query_total_balance() {
     let issuer = &ACTORS.issuer;
     let mut wallet = setup_in_memory_wallet(&issuer.identity);
     let (minuto_standard, _) = (&MINUTO_STANDARD.0, &MINUTO_STANDARD.1);
-    let (freetaler_standard, _) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
+    let (freetaler_standard, _) = (&REGULAR_TEST_STANDARD.0, &REGULAR_TEST_STANDARD.1);
 
     let mut add_voucher =
         |amount: &str, status: VoucherStatus, standard: &VoucherStandardDefinition| {
@@ -983,8 +987,13 @@ fn api_wallet_rejects_invalid_bundle() {
     let (standard, standard_hash) =
         human_money_core::test_utils::create_custom_standard(&base_standard, |s| {
             s.immutable.blueprint.unit = "EUR".to_string();
-            s.mutable.i18n.descriptions =
-                std::collections::HashMap::from([("en".to_string(), "INV-123456".to_string())]);
+            s.mutable.i18n.insert(
+                "en".to_string(),
+                human_money_core::LocalizedStandardText {
+                    description: "INV-123456".to_string(),
+                    ..Default::default()
+                },
+            );
         });
 
     let valid_voucher_data = NewVoucherData {
@@ -1089,8 +1098,7 @@ fn api_wallet_rejects_invalid_bundle() {
 ///     - Transactions are present
 #[test]
 fn api_app_service_get_voucher_details_returns_correct_data() {
-    let freetaler_standard_toml =
-        generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+    let freetaler_standard_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
     let dir_alice = tempdir().expect("Failed to create temp dir for Alice");
     let _password = "password123";
     let mut service_alice =
@@ -1294,9 +1302,8 @@ fn api_wallet_transfer_multi_source() {
 
 #[test]
 fn test_app_service_transfer_with_contact_card_roundtrip() {
-    let freetaler_standard_toml =
-        generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
-    let (standard, _) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
+    let freetaler_standard_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
+    let (standard, _) = (&REGULAR_TEST_STANDARD.0, &REGULAR_TEST_STANDARD.1);
     let dir_alice = tempdir().expect("Failed to create temp dir for Alice");
     let dir_bob = tempdir().expect("Failed to create temp dir for Bob");
 
@@ -1383,9 +1390,8 @@ fn test_app_service_transfer_with_contact_card_roundtrip() {
 
 #[test]
 fn test_app_service_transfer_with_oversized_contact_card_fails_creation() {
-    let freetaler_standard_toml =
-        generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
-    let (standard, _) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
+    let freetaler_standard_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
+    let (standard, _) = (&REGULAR_TEST_STANDARD.0, &REGULAR_TEST_STANDARD.1);
     let dir_alice = tempdir().expect("Failed to create temp dir for Alice");
 
     let (mut service_alice, _) =
@@ -1465,9 +1471,8 @@ fn test_app_service_receive_oversized_contact_card_succeeds_and_drops_field() {
     use human_money_core::services::crypto::{get_hash, sign_ed25519};
     use human_money_core::services::utils::to_canonical_json;
 
-    let freetaler_standard_toml =
-        generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
-    let (standard, _) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
+    let freetaler_standard_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
+    let (standard, _) = (&REGULAR_TEST_STANDARD.0, &REGULAR_TEST_STANDARD.1);
     let dir_alice = tempdir().expect("Failed to create temp dir for Alice");
     let dir_bob = tempdir().expect("Failed to create temp dir for Bob");
 

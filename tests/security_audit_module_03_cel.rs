@@ -238,16 +238,16 @@ fn standard_body(uuid: &str, name: &str, amount_decimal_places: u32) -> String {
 [immutable.identity]
 uuid = "{uuid}"
 name = "{name}"
-abbreviation = "TST"
 
 [immutable.blueprint]
 unit = "TestUnit"
-primary_redemption_type = "goods_or_services"
+abbreviation = "TST"
 collateral_type = "personal_guarantee"
 
 [immutable.features]
 allow_partial_transfers = true
 balances_are_summable = true
+test_only = false
 amount_decimal_places = {amount_decimal_places}
 privacy_mode = "public"
 allowed_t_types = ["init", "transfer"]
@@ -260,8 +260,14 @@ allowed_signature_roles = ["issuer"]
 
 [immutable.custom_rules]
 
+[mutable]
+revision = 1
+
 [mutable.metadata]
 issuer_name = "Test Issuer"
+
+[mutable.i18n.en]
+description = "Audit probe test standard"
 "#
     )
 }
@@ -531,11 +537,11 @@ fn finding04_import_same_uuid_divergent_content_must_not_overwrite_installed_sta
         matches!(
             result,
             Err(human_money_core::Error::App(
-                human_money_core::error::AppError::StandardAlreadyInstalled { ref uuid }
+                human_money_core::error::AppError::StandardImmutableConflict { ref uuid }
             )) if uuid == "audit-m03-0004-uuid"
         ),
         "AUDIT-M03-004 SILENT OVERWRITE: importing a divergent standard under an \
-         already-installed UUID must fail with StandardAlreadyInstalled; got {result:?}."
+         already-installed UUID must fail with StandardImmutableConflict; got {result:?}."
     );
     assert_eq!(
         fs::read_to_string(&installed_file).expect("installed standard still readable"),
@@ -1036,9 +1042,9 @@ fn finding08_map_literal_comprehension_must_be_deterministic_or_fail_closed() {
             // only MIXED boolean verdicts prove non-determinism.
             Err(PolicyEngineError::EvaluationError(ref msg))
                 if msg.contains("cannot iterate non-array comprehension range") => {}
-            Err(other) => panic!(
-                "AUDIT-M03-008: unexpected error for map-literal comprehension: {other:?}"
-            ),
+            Err(other) => {
+                panic!("AUDIT-M03-008: unexpected error for map-literal comprehension: {other:?}")
+            }
             Ok(true) => saw_true = true,
             Ok(false) => saw_false = true,
         }

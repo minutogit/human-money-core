@@ -39,6 +39,23 @@ pub fn verify_standard_identity(
         ));
     }
 
+    verify_test_only_policy(voucher, standard)?;
+
+    Ok(())
+}
+
+/// Enforces that standards marked `immutable.features.test_only = true` reject live vouchers.
+pub fn verify_test_only_policy(
+    voucher: &Voucher,
+    standard: &VoucherStandardDefinition,
+) -> Result<(), VoucherCoreError> {
+    if standard.immutable.features.test_only && !voucher.non_redeemable_test_voucher {
+        return Err(ValidationError::TestVoucherRequiredForStandard {
+            standard_name: standard.immutable.identity.name.clone(),
+            uuid: standard.immutable.identity.uuid.clone(),
+        }
+        .into());
+    }
     Ok(())
 }
 

@@ -1295,7 +1295,7 @@ mod tests {
         use crate::services::bundle_processor::{
             create_and_encrypt_bundle_with_sync_locks, open_and_verify_bundle,
         };
-        use crate::test_utils::{ACTORS, FREETALER_STANDARD};
+        use crate::test_utils::{ACTORS, REGULAR_TEST_STANDARD};
         use ed25519_dalek::{Signer, SigningKey};
         use humoco_proto::{AnchorAuthority, NominatedBy, ServerEntry, encode_quarter};
         use std::collections::BTreeMap;
@@ -1303,7 +1303,7 @@ mod tests {
         let alice = &ACTORS.alice.identity;
         let bob = &ACTORS.bob.identity;
         let charlie = &ACTORS.charlie.identity;
-        let (std_def, std_hash) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
+        let (std_def, std_hash) = (&REGULAR_TEST_STANDARD.0, &REGULAR_TEST_STANDARD.1);
 
         let srv_keys = [
             SigningKey::from_bytes(&[71; 32]),

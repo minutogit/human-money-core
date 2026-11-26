@@ -4,11 +4,11 @@
 //! Tests the behavior of vouchers in various states,
 //! especially restrictions for Quarantine.
 
+use human_money_core::error::ValidationError;
 use human_money_core::models::secure_container::{ContainerConfig, PrivacyMode};
 use human_money_core::test_utils::{
     ACTORS, MINUTO_STANDARD, add_voucher_to_wallet, setup_in_memory_wallet,
 };
-use human_money_core::error::ValidationError;
 use human_money_core::{VoucherCoreError, VoucherStatus};
 
 #[test]

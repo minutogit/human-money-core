@@ -62,7 +62,7 @@
 use human_money_core::models::voucher_standard_definition::{
     PrivacyMode, VoucherStandardDefinition,
 };
-use human_money_core::test_utils::{self, ACTORS, FREETALER_STANDARD};
+use human_money_core::test_utils::{self, ACTORS, REGULAR_TEST_STANDARD};
 use human_money_core::wallet::Wallet;
 use human_money_core::wallet::types::{MultiTransferRequest, SourceTransfer};
 use std::collections::HashMap;
@@ -82,7 +82,7 @@ fn setup_standard(
     VoucherStandardDefinition,
     HashMap<String, VoucherStandardDefinition>,
 ) {
-    let (standard_def, _) = test_utils::create_custom_standard(&FREETALER_STANDARD.0, |s| {
+    let (standard_def, _) = test_utils::create_custom_standard(&REGULAR_TEST_STANDARD.0, |s| {
         s.immutable.features.privacy_mode = mode;
     });
     let mut standards_map = HashMap::new();

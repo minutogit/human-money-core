@@ -1,7 +1,7 @@
 use human_money_core::error::ValidationError;
 use human_money_core::models::profile::PublicProfile;
 use human_money_core::test_utils::{
-    ACTORS, FREETALER_STANDARD, create_minuto_voucher_data, derive_recipient_holder_key,
+    ACTORS, REGULAR_TEST_STANDARD, create_minuto_voucher_data, derive_recipient_holder_key,
 };
 use human_money_core::{VoucherCoreError, validate_voucher_against_standard};
 
@@ -13,7 +13,7 @@ fn test_init_transfer_split_chain() {
     let bob = &ACTORS.bob;
     let charlie = &ACTORS.charlie;
 
-    let (standard, standard_hash) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
+    let (standard, standard_hash) = (&REGULAR_TEST_STANDARD.0, &REGULAR_TEST_STANDARD.1);
 
     let creator = PublicProfile {
         id: Some(alice.user_id.clone()),
@@ -63,7 +63,10 @@ fn test_init_transfer_split_chain() {
     let tx_1 = &voucher_1.transactions[1];
     assert_eq!(tx_1.t_type, "transfer");
     assert_eq!(tx_1.amount, "50.00");
-    assert_eq!(tx_1.recipient_id, human_money_core::models::voucher::ANONYMOUS_ID);
+    assert_eq!(
+        tx_1.recipient_id,
+        human_money_core::models::voucher::ANONYMOUS_ID
+    );
     assert!(!tx_1.prev_hash.is_empty());
     assert!(
         tx_1.receiver_ephemeral_pub_hash
@@ -95,7 +98,10 @@ fn test_init_transfer_split_chain() {
     assert_eq!(tx_2.t_type, "split");
     assert_eq!(tx_2.amount, "10.00");
     assert_eq!(tx_2.sender_remaining_amount.as_deref(), Some("40.00"));
-    assert_eq!(tx_2.recipient_id, human_money_core::models::voucher::ANONYMOUS_ID);
+    assert_eq!(
+        tx_2.recipient_id,
+        human_money_core::models::voucher::ANONYMOUS_ID
+    );
     assert!(!tx_2.prev_hash.is_empty());
     assert!(
         tx_2.receiver_ephemeral_pub_hash
@@ -112,8 +118,7 @@ fn test_init_transfer_split_chain() {
         tx_2.change_ephemeral_pub_hash
     );
 
-    validate_voucher_against_standard(&voucher_2, standard)
-        .expect("split voucher must validate");
+    validate_voucher_against_standard(&voucher_2, standard).expect("split voucher must validate");
 
     // Negative check: mutating split transaction amount invalidates the bound t_id hash
     let expected_tx2_id = tx_2.t_id.to_owned();

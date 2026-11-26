@@ -16,7 +16,7 @@ use human_money_core::models::voucher::{NewVoucherData, ValueDefinition, Voucher
 use human_money_core::services::l2_gateway::{
     build_hop_lock_entry, evaluate_bundle_checkout, is_l2_success_http_status, sign_root_mig_auth,
 };
-use human_money_core::test_utils::{self, ACTORS, FREETALER_STANDARD};
+use human_money_core::test_utils::{self, ACTORS, REGULAR_TEST_STANDARD};
 use human_money_core::wallet::instance::VoucherStatus;
 use humoco_proto::{
     AnchorAuthority, AnchorManifest, LockReceipt, LockReceiptKind, NominatedBy, ServerEntry,
@@ -79,7 +79,7 @@ fn test_gateway_retry_preserves_identical_payload_and_handles_200_and_201() {
 
     let (manifest, s1, s2, s3, _cmig) = make_manifest();
     let anchor_id = manifest.rev1_anchor_id().unwrap();
-    let (std_def, std_hash) = (*FREETALER_STANDARD).clone();
+    let (std_def, std_hash) = (*REGULAR_TEST_STANDARD).clone();
 
     let (mut wallet, identity) =
         test_utils::create_test_wallet("retry-seed", "device-retry".into()).unwrap();
@@ -196,7 +196,7 @@ fn test_wallet_backup_restore_reconciles_already_spent_voucher_via_status_query(
 
     let (manifest, _s1, _s2, _s3, creator_mig) = make_manifest();
     let anchor_id = manifest.rev1_anchor_id().unwrap();
-    let (std_def, std_hash) = (*FREETALER_STANDARD).clone();
+    let (std_def, std_hash) = (*REGULAR_TEST_STANDARD).clone();
 
     let (mut wallet, identity) =
         test_utils::create_test_wallet("backup-seed", "device-restored".to_string()).unwrap();
@@ -305,7 +305,7 @@ fn test_wallet_prevents_accidental_double_spend_after_status_detects_successor()
 
     let (manifest, _s1, _s2, _s3, _cmig) = make_manifest();
     let anchor_id = manifest.rev1_anchor_id().unwrap();
-    let (std_def, std_hash) = (*FREETALER_STANDARD).clone();
+    let (std_def, std_hash) = (*REGULAR_TEST_STANDARD).clone();
 
     let (mut wallet, identity) =
         test_utils::create_test_wallet("safety-seed", "device-local".to_string()).unwrap();
@@ -398,7 +398,7 @@ fn test_incoming_bundle_same_revision_does_not_overwrite_cached_manifest() {
     let (manifest, _s1, _s2, _s3, _creator_mig) = make_manifest();
     let anchor_id = manifest.rev1_anchor_id().unwrap();
     let anchor_hex = hex::encode(anchor_id);
-    let (std_def, std_hash) = (*FREETALER_STANDARD).clone();
+    let (std_def, std_hash) = (*REGULAR_TEST_STANDARD).clone();
 
     let (mut alice_wallet, alice_id) =
         test_utils::create_test_wallet("k1-alice-seed", "alice-dev".to_string()).unwrap();

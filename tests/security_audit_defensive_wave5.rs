@@ -11,8 +11,8 @@ use human_money_core::services::crypto::{EphemeralKey, get_hash_from_slices, sig
 use human_money_core::services::l2_gateway::extract_layer2_voucher_id;
 use human_money_core::services::trap_manager::generate_sst_trap;
 use human_money_core::test_utils::{
-    ACTORS, FREETALER_STANDARD, derive_holder_key, generate_signed_standard_toml,
-    resign_transaction_ext, setup_service_with_profile, setup_voucher_with_one_tx,
+    ACTORS, REGULAR_TEST_STANDARD, derive_holder_key, resign_transaction_ext,
+    setup_service_with_profile, setup_voucher_with_one_tx,
 };
 use human_money_core::wallet::{MultiTransferRequest, SourceTransfer};
 use std::collections::HashMap;
@@ -103,9 +103,12 @@ fn resign_spend_with_shards(
     let trap = tx.trap_data.as_mut().expect("spend tx trap_data");
     trap.trap_r = trap_r;
     trap.trap_s = trap_s;
-    modified
-        .transactions
-        .push(resign_transaction_ext(tx, creator_sk, l2_vid, Some(holder_key)));
+    modified.transactions.push(resign_transaction_ext(
+        tx,
+        creator_sk,
+        l2_vid,
+        Some(holder_key),
+    ));
     modified
 }
 
@@ -204,8 +207,7 @@ fn wave5_shard_structure_rejects_oversized_strings() {
 fn wave5_foreign_equivocation_same_tid_divergent_shards_both_stored_and_detected() {
     let dir = tempdir().unwrap();
     let (mut service, _) = setup_service_with_profile(dir.path(), &ACTORS.charlie, "WV5", PASSWORD);
-    let _standard_toml =
-        generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+    let _standard_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
     // Setup: generate ephemeral keypair for signing fingerprints
     use rand::RngCore;
     let mut eph_sk_bytes = [0u8; 32];
@@ -409,8 +411,7 @@ fn wave5_bundle_receive_atomicity_on_unknown_standard() {
         setup_service_with_profile(dir_alice.path(), &ACTORS.alice, "AliceWV5", "pwd");
     let (mut bob, _) = setup_service_with_profile(dir_bob.path(), &ACTORS.bob, "BobWV5", "pwd");
 
-    let freetaler_toml =
-        generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+    let freetaler_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
     let id_alice = alice.with_wallet(|w| w.get_user_id().to_string()).unwrap();
     let id_bob = bob.with_wallet(|w| w.get_user_id().to_string()).unwrap();
 
@@ -448,7 +449,7 @@ fn wave5_bundle_receive_atomicity_on_unknown_standard() {
         .collect();
     let mut standards = HashMap::new();
     standards.insert(
-        FREETALER_STANDARD.0.immutable.identity.uuid.clone(),
+        REGULAR_TEST_STANDARD.0.immutable.identity.uuid.clone(),
         freetaler_toml.clone(),
     );
     let bundle_res = alice
@@ -501,7 +502,7 @@ fn wave5_bundle_receive_atomicity_on_unknown_standard() {
         Some("pwd"),
         false,
     );
-    let expected_uuid = FREETALER_STANDARD.0.immutable.identity.uuid.clone();
+    let expected_uuid = REGULAR_TEST_STANDARD.0.immutable.identity.uuid.clone();
     match result {
         Err(human_money_core::Error::Wallet(WalletError::StandardNotFound { ref uuid }))
             if uuid == &expected_uuid => {}
@@ -560,8 +561,7 @@ fn wave5_chain_validation_rejects_nontrivial_trap_on_init() {
     // Build a voucher, then manually inject trap_data into its init transaction and re-validate
     let dir = tempdir().unwrap();
     let (mut service, _) = setup_service_with_profile(dir.path(), &ACTORS.alice, "WV5C", "pwd");
-    let freetaler_toml =
-        generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+    let freetaler_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
     let id = service
         .with_wallet(|w| w.get_user_id().to_string())
         .unwrap();
@@ -583,7 +583,7 @@ fn wave5_chain_validation_rejects_nontrivial_trap_on_init() {
             Some("pwd"),
         )
         .unwrap();
-    let standard = FREETALER_STANDARD.0.clone();
+    let standard = REGULAR_TEST_STANDARD.0.clone();
     human_money_core::services::voucher_validation::validate_voucher_against_standard(
         &voucher, &standard,
     )

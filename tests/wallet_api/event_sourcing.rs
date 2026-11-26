@@ -3,7 +3,7 @@ use human_money_core::models::profile::UserIdentity;
 use human_money_core::models::wallet_event::{EventBffData, WalletEvent, WalletEventType};
 use human_money_core::storage::{AuthMethod, file_storage::FileStorage};
 use human_money_core::test_utils::{
-    ACTORS, FREETALER_STANDARD, setup_in_memory_wallet, setup_service_with_profile,
+    ACTORS, REGULAR_TEST_STANDARD, setup_in_memory_wallet, setup_service_with_profile,
 };
 use human_money_core::wallet::Wallet;
 use tempfile::tempdir;
@@ -17,8 +17,8 @@ fn test_event_generation_on_create() {
     assert_eq!(wallet.pending_events.len(), 0);
 
     // Create a voucher
-    let standard = &FREETALER_STANDARD.0;
-    let standard_hash = &FREETALER_STANDARD.1;
+    let standard = &REGULAR_TEST_STANDARD.0;
+    let standard_hash = &REGULAR_TEST_STANDARD.1;
 
     let _ = wallet
         .create_new_voucher(

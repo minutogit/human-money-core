@@ -7,7 +7,7 @@
 use human_money_core::error::StandardDefinitionError;
 use human_money_core::error::ValidationError;
 use human_money_core::models::voucher_standard_definition::VoucherStandardDefinition;
-use human_money_core::test_utils::{ACTORS, FREETALER_STANDARD, generate_signed_standard_toml};
+use human_money_core::test_utils::{ACTORS, REGULAR_TEST_STANDARD};
 use human_money_core::{
     NewVoucherData, ValueDefinition, Voucher, VoucherCoreError, validate_voucher_against_standard,
 };
@@ -36,7 +36,8 @@ mod compatibility_scenarios {
             },
             ..Default::default()
         };
-        let (freetaler_standard, standard_hash) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
+        let (freetaler_standard, standard_hash) =
+            (&REGULAR_TEST_STANDARD.0, &REGULAR_TEST_STANDARD.1);
         let valid_voucher = Voucher::create_with_key(
             voucher_data,
             freetaler_standard,
@@ -75,7 +76,8 @@ mod compatibility_scenarios {
     #[test]
     fn test_validate_voucher_when_t_type_is_unknown_then_fails() {
         let identity = &ACTORS.issuer;
-        let (freetaler_standard, standard_hash) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
+        let (freetaler_standard, standard_hash) =
+            (&REGULAR_TEST_STANDARD.0, &REGULAR_TEST_STANDARD.1);
         let voucher = Voucher::create_with_key(
             NewVoucherData {
                 creator_profile: human_money_core::models::profile::PublicProfile {
@@ -132,12 +134,11 @@ mod compatibility_scenarios {
     /// tolerates unknown future TOML sections without requiring any signature bypass.
     #[test]
     fn test_parse_standard_with_unknown_fields_in_toml_then_succeeds() {
-        let valid_toml =
-            generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+        let valid_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
         VoucherStandardDefinition::from_toml(&valid_toml)
             .expect("valid signed standard TOML baseline must pass verification");
 
-        let (mut standard_struct, _) = FREETALER_STANDARD.clone();
+        let (mut standard_struct, _) = REGULAR_TEST_STANDARD.clone();
         standard_struct
             .immutable
             .identity

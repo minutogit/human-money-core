@@ -171,8 +171,7 @@ fn test_validate_mnemonic() {
     let err_cs = validate_mnemonic_phrase(bad_checksum_mnemonic, MnemonicLanguage::English)
         .expect_err("Validation should have failed for a bad checksum.");
     assert!(
-        err_cs.contains("Invalid English mnemonic")
-            && err_cs.to_lowercase().contains("checksum"),
+        err_cs.contains("Invalid English mnemonic") && err_cs.to_lowercase().contains("checksum"),
         "Expected checksum error, got: {err_cs}"
     );
     println!("SUCCESS: Correctly identified a mnemonic with a bad checksum.");

@@ -68,7 +68,10 @@ fn test_plaintext_allowed_for_non_financial_payloads() {
         PayloadType::VoucherForSigning,
     )
     .expect("Cleartext seal must succeed for non-financial payload");
-    assert_eq!(container.open(Some(&alice_identity), None).unwrap(), payload);
+    assert_eq!(
+        container.open(Some(&alice_identity), None).unwrap(),
+        payload
+    );
     assert_eq!(container.et, EncryptionType::None);
     assert!(container.salt.is_none());
 }

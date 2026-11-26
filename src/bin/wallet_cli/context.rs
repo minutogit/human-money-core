@@ -323,10 +323,11 @@ impl CliContext {
                         .copied()
                         .unwrap_or(0);
 
+                    let abbreviation = def.display_abbreviation().to_string();
                     loaded.push(LoadedStandard {
                         uuid,
                         name: def.immutable.identity.name,
-                        abbreviation: def.immutable.identity.abbreviation,
+                        abbreviation,
                         unit: def.immutable.blueprint.unit,
                         decimals: def.immutable.features.amount_decimal_places,
                         allow_partial_transfers: def.immutable.features.allow_partial_transfers,
@@ -389,10 +390,11 @@ impl CliContext {
                 .first()
                 .copied()
                 .unwrap_or(0);
+            let abbreviation = def.display_abbreviation().to_string();
             return Ok(LoadedStandard {
                 uuid: def.immutable.identity.uuid,
                 name: def.immutable.identity.name,
-                abbreviation: def.immutable.identity.abbreviation,
+                abbreviation,
                 unit: def.immutable.blueprint.unit,
                 decimals: def.immutable.features.amount_decimal_places,
                 allow_partial_transfers: def.immutable.features.allow_partial_transfers,

@@ -1,7 +1,7 @@
 // tests/core_logic/security/vulnerabilities.rs
 // cargo test --test core_logic_tests
 
-use self::test_utils::{ACTORS, FREETALER_STANDARD, setup_in_memory_wallet};
+use self::test_utils::{ACTORS, REGULAR_TEST_STANDARD, setup_in_memory_wallet};
 use super::test_utils;
 use human_money_core::VoucherInstance;
 use human_money_core::crypto;
@@ -61,7 +61,12 @@ fn attach_test_privacy_guard(
     let seed_b58 = bs58::encode([0x42u8; 32]).into_string();
     let mut payload = human_money_core::models::voucher::RecipientPayload::default();
     payload.sender_permanent_did = sender_id.to_string();
-    payload.target_prefix = recipient.user_id.split(':').next().unwrap_or("").to_string();
+    payload.target_prefix = recipient
+        .user_id
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .to_string();
     payload.timestamp = 1625097600; // 2021-07-01 dummy timestamp
     payload.next_key_seed = seed_b58.clone();
     let payload_bytes = serde_json::to_vec(&payload).unwrap();
@@ -438,7 +443,7 @@ fn setup_hacker_owned_voucher_with_guarantor() -> (Wallet, Voucher) {
     let mut issuer_wallet = setup_test_wallet(&ACTORS.issuer);
     let mut hacker_wallet = setup_test_wallet(&ACTORS.hacker);
     let voucher_data = new_test_voucher_data(ACTORS.issuer.user_id.clone());
-    let (standard, standard_hash) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
+    let (standard, standard_hash) = (&REGULAR_TEST_STANDARD.0, &REGULAR_TEST_STANDARD.1);
 
     let mut valid_voucher = human_money_core::models::voucher::Voucher::create_with_key(
         voucher_data,
@@ -483,7 +488,12 @@ fn setup_hacker_owned_voucher_with_guarantor() -> (Wallet, Voucher) {
             .unwrap()
     });
     hacker_wallet
-        .process_encrypted_transaction_bundle(&ACTORS.hacker, &bundle.bundle_bytes, None, &standards)
+        .process_encrypted_transaction_bundle(
+            &ACTORS.hacker,
+            &bundle.bundle_bytes,
+            None,
+            &standards,
+        )
         .unwrap();
     let hacker_local_id = hacker_wallet
         .voucher_store
@@ -530,8 +540,8 @@ fn test_attack_tamper_core_data_and_guarantors() {
     let (mut victim_wallet, base_voucher) = setup_hacker_owned_voucher_with_guarantor();
     let mut standards_for_victim = std::collections::HashMap::new();
     standards_for_victim.insert(
-        FREETALER_STANDARD.0.immutable.identity.uuid.clone(),
-        FREETALER_STANDARD.0.clone(),
+        REGULAR_TEST_STANDARD.0.immutable.identity.uuid.clone(),
+        REGULAR_TEST_STANDARD.0.clone(),
     );
 
     // Positive baseline: untampered transfer from hacker to victim succeeds without bypass.
@@ -567,7 +577,9 @@ fn test_attack_tamper_core_data_and_guarantors() {
     assert!(
         matches!(
             inflated_res,
-            Err(VoucherCoreError::Validation(ValidationError::InvalidVoucherHash))
+            Err(VoucherCoreError::Validation(
+                ValidationError::InvalidVoucherHash
+            ))
         ),
         "expected ValidationError::InvalidVoucherHash on inflated nominal value, got {inflated_res:?}"
     );
@@ -616,7 +628,7 @@ fn test_attack_tamper_transaction_history() {
     let mut bob_wallet_hacker = setup_test_wallet(&ACTORS.bob);
     let data = new_test_voucher_data(ACTORS.alice.user_id.clone());
 
-    let (standard, standard_hash) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
+    let (standard, standard_hash) = (&REGULAR_TEST_STANDARD.0, &REGULAR_TEST_STANDARD.1);
 
     let voucher_a = human_money_core::models::voucher::Voucher::create_with_key(
         data,
@@ -661,8 +673,8 @@ fn test_attack_tamper_transaction_history() {
         .unwrap();
     let mut standards_for_bob = std::collections::HashMap::new();
     standards_for_bob.insert(
-        FREETALER_STANDARD.0.immutable.identity.uuid.clone(),
-        FREETALER_STANDARD.0.clone(),
+        REGULAR_TEST_STANDARD.0.immutable.identity.uuid.clone(),
+        REGULAR_TEST_STANDARD.0.clone(),
     );
     bob_wallet_hacker
         .process_encrypted_transaction_bundle(
@@ -716,7 +728,9 @@ fn test_attack_tamper_transaction_history() {
     assert!(
         matches!(
             transfer_attempt_result,
-            Err(VoucherCoreError::Validation(ValidationError::SignatureDecodeError(_)))
+            Err(VoucherCoreError::Validation(
+                ValidationError::SignatureDecodeError(_)
+            ))
         ),
         "expected SignatureDecodeError on tampered layer2_signature, got {transfer_attempt_result:?}"
     );
@@ -733,7 +747,7 @@ fn test_attack_create_inconsistent_transaction() {
     let mut victim_wallet = setup_test_wallet(&ACTORS.victim);
     let data = new_test_voucher_data(ACTORS.issuer.user_id.clone());
 
-    let (standard, standard_hash) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
+    let (standard, standard_hash) = (&REGULAR_TEST_STANDARD.0, &REGULAR_TEST_STANDARD.1);
 
     let initial_voucher = human_money_core::models::voucher::Voucher::create_with_key(
         data,
@@ -777,8 +791,8 @@ fn test_attack_create_inconsistent_transaction() {
         .unwrap();
     let mut standards_for_hacker = std::collections::HashMap::new();
     standards_for_hacker.insert(
-        FREETALER_STANDARD.0.immutable.identity.uuid.clone(),
-        FREETALER_STANDARD.0.clone(),
+        REGULAR_TEST_STANDARD.0.immutable.identity.uuid.clone(),
+        REGULAR_TEST_STANDARD.0.clone(),
     );
     hacker_wallet
         .process_encrypted_transaction_bundle(
@@ -841,8 +855,8 @@ fn test_attack_create_inconsistent_transaction() {
     );
     let mut standards_for_victim = std::collections::HashMap::new();
     standards_for_victim.insert(
-        FREETALER_STANDARD.0.immutable.identity.uuid.clone(),
-        FREETALER_STANDARD.0.clone(),
+        REGULAR_TEST_STANDARD.0.immutable.identity.uuid.clone(),
+        REGULAR_TEST_STANDARD.0.clone(),
     );
     let process_result = victim_wallet.process_encrypted_transaction_bundle(
         &ACTORS.victim,
@@ -868,7 +882,7 @@ fn test_attack_inconsistent_split_transaction() {
     // ### SETUP ###
     let hacker_identity = &ACTORS.hacker;
     let data = new_test_voucher_data(hacker_identity.user_id.clone());
-    let (standard, standard_hash) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
+    let (standard, standard_hash) = (&REGULAR_TEST_STANDARD.0, &REGULAR_TEST_STANDARD.1);
     let voucher = human_money_core::models::voucher::Voucher::create_with_key(
         data,
         standard,
@@ -936,7 +950,7 @@ fn test_attack_init_amount_mismatch() {
     // ### SETUP ###
     let hacker_identity = &ACTORS.hacker;
     let data = new_test_voucher_data(hacker_identity.user_id.clone());
-    let (standard, standard_hash) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
+    let (standard, standard_hash) = (&REGULAR_TEST_STANDARD.0, &REGULAR_TEST_STANDARD.1);
     let mut voucher = human_money_core::models::voucher::Voucher::create_with_key(
         data,
         standard,
@@ -964,7 +978,7 @@ fn test_attack_negative_or_zero_amount_transaction() {
     // ### SETUP ###
     let hacker_identity = &ACTORS.hacker;
     let data = new_test_voucher_data(hacker_identity.user_id.clone());
-    let (standard, standard_hash) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
+    let (standard, standard_hash) = (&REGULAR_TEST_STANDARD.0, &REGULAR_TEST_STANDARD.1);
     let voucher = human_money_core::models::voucher::Voucher::create_with_key(
         data,
         standard,
@@ -1025,7 +1039,7 @@ fn test_attack_invalid_precision_in_nominal_value() {
     let mut voucher_data = new_test_voucher_data(creator_identity.user_id.clone());
     voucher_data.nominal_value.amount = "100.12345".to_string(); // 5 instead of allowed 4
 
-    let (standard, standard_hash) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
+    let (standard, standard_hash) = (&REGULAR_TEST_STANDARD.0, &REGULAR_TEST_STANDARD.1);
 
     let creation_result = human_money_core::models::voucher::Voucher::create_with_key(
         voucher_data,
@@ -1045,7 +1059,7 @@ fn test_attack_invalid_precision_in_nominal_value() {
 
 #[test]
 fn test_attack_full_transfer_amount_mismatch() {
-    let (standard, _) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
+    let (standard, _) = (&REGULAR_TEST_STANDARD.0, &REGULAR_TEST_STANDARD.1);
     let (public_key, signing_key) =
         crypto::generate_ed25519_keypair_for_tests(Some("creator_stub"));
     let user_id = crypto::create_user_id(&public_key, Some("cs")).unwrap();
@@ -1067,7 +1081,7 @@ fn test_attack_full_transfer_amount_mismatch() {
     let mut voucher = human_money_core::models::voucher::Voucher::create_with_key(
         voucher_data,
         standard,
-        &FREETALER_STANDARD.1,
+        &REGULAR_TEST_STANDARD.1,
         &creator_identity.signing_key,
     )
     .unwrap();
@@ -1096,7 +1110,7 @@ fn test_attack_full_transfer_amount_mismatch() {
 
 #[test]
 fn test_attack_remainder_in_full_transfer() {
-    let (standard, _) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
+    let (standard, _) = (&REGULAR_TEST_STANDARD.0, &REGULAR_TEST_STANDARD.1);
     let (public_key, signing_key) =
         crypto::generate_ed25519_keypair_for_tests(Some("creator_stub_2"));
     let user_id = crypto::create_user_id(&public_key, Some("cs2")).unwrap();
@@ -1118,7 +1132,7 @@ fn test_attack_remainder_in_full_transfer() {
     let mut voucher = human_money_core::models::voucher::Voucher::create_with_key(
         voucher_data,
         standard,
-        &FREETALER_STANDARD.1,
+        &REGULAR_TEST_STANDARD.1,
         &creator_identity.signing_key,
     )
     .unwrap();
@@ -1312,7 +1326,7 @@ fn build_fuzzing_master_voucher(
 
 #[test]
 fn test_attack_fuzzing_random_mutations() {
-    let (standard, standard_hash) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
+    let (standard, standard_hash) = (&REGULAR_TEST_STANDARD.0, &REGULAR_TEST_STANDARD.1);
     let master_voucher = build_fuzzing_master_voucher(standard, standard_hash);
 
     let mut rng = StdRng::seed_from_u64(0x5EED_F022_u64);

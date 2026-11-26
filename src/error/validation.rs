@@ -275,6 +275,12 @@ pub enum ValidationError {
     )]
     DeceptiveNaming { reason: String },
 
+    /// The standard requires `non_redeemable_test_voucher = true` (`immutable.features.test_only = true`).
+    #[error(
+        "Standard '{standard_name}' ({uuid}) is restricted to test vouchers only (non_redeemable_test_voucher must be true)."
+    )]
+    TestVoucherRequiredForStandard { standard_name: String, uuid: String },
+
     // --- User ID & Identity validation errors ---
     /// The prefix is too long (maximum 63 characters allowed).
     #[error("Prefix is too long: {0} characters (maximum is 63).")]

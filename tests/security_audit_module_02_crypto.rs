@@ -133,6 +133,7 @@ use curve25519_dalek::edwards::{CompressedEdwardsY, EdwardsPoint};
 use curve25519_dalek::scalar::Scalar as CurveScalar;
 use ed25519_dalek::Signature as EdSignature;
 use hkdf::Hkdf;
+use human_money_core::error::ValidationError;
 use human_money_core::models::conflict::TransactionFingerprint;
 use human_money_core::models::profile::UserIdentity;
 use human_money_core::models::voucher::TrapData;
@@ -149,7 +150,6 @@ use human_money_core::services::trap_manager::{
     TrapWitness, compute_sst_challenge, compute_tau, compute_trap_message_mu, extract_sst_identity,
     generate_sst_trap, hash_to_scalar, verify_sst_witness,
 };
-use human_money_core::error::ValidationError;
 use human_money_core::services::voucher_validation::verify_signatures;
 use human_money_core::{
     SealSyncState, Transaction, Voucher, VoucherCoreError, VoucherSignature, WalletSeal,
@@ -1094,7 +1094,7 @@ mod security_audit_module_02 {
             calculate_l2_payload_hash_raw, extract_layer2_voucher_id, privacy_guard_commitment,
         };
         use human_money_core::test_utils::{
-            ACTORS, FREETALER_STANDARD, generate_signed_standard_toml, setup_service_with_profile,
+            ACTORS, REGULAR_TEST_STANDARD, setup_service_with_profile,
         };
         use human_money_core::wallet::{MultiTransferRequest, SourceTransfer};
         use std::collections::HashMap;
@@ -1103,9 +1103,8 @@ mod security_audit_module_02 {
         const PASSWORD: &str = "audit-password";
 
         let dir = tempdir().expect("tempdir must succeed");
-        let standard_toml =
-            generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
-        let (standard_def, _) = &*FREETALER_STANDARD;
+        let standard_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
+        let (standard_def, _) = &*REGULAR_TEST_STANDARD;
 
         let (mut alice, _) = setup_service_with_profile(dir.path(), &ACTORS.alice, "A9", PASSWORD);
         let (mut bob, _) = setup_service_with_profile(dir.path(), &ACTORS.charlie, "B9", PASSWORD);
@@ -1235,9 +1234,8 @@ mod security_audit_module_02 {
             bs58::encode(input_secret.verifying_key().to_bytes()).into_string(),
             eph_b58
         );
-        stripped.layer2_signature = Some(
-            bs58::encode(sign_ed25519(&input_secret, &payload_hash).to_bytes()).into_string(),
-        );
+        stripped.layer2_signature =
+            Some(bs58::encode(sign_ed25519(&input_secret, &payload_hash).to_bytes()).into_string());
 
         let mut attacked = voucher.clone();
         *attacked.transactions.last_mut().unwrap() = stripped;
@@ -1275,8 +1273,9 @@ mod security_audit_module_02 {
         );
 
         // --- SOLL-VERHALTEN B: stripped spend MUST NOT classify as init ---
-        let fp = create_fingerprint_for_transaction(attacked.transactions.last().unwrap(), &attacked)
-            .expect("fingerprint creation");
+        let fp =
+            create_fingerprint_for_transaction(attacked.transactions.last().unwrap(), &attacked)
+                .expect("fingerprint creation");
         assert!(
             !is_init_fingerprint(&fp),
             "SECURITY VIOLATION HMC-SEC-02-09: is_init_fingerprint classified stripped spend as genesis"

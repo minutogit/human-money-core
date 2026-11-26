@@ -9,7 +9,7 @@
 // --- Tests from test_date_utils.rs ---
 
 use chrono::{DateTime, Utc};
-use human_money_core::test_utils::{ACTORS, FREETALER_STANDARD};
+use human_money_core::test_utils::{ACTORS, REGULAR_TEST_STANDARD};
 use human_money_core::{
     NewVoucherData, VoucherCoreError,
     error::ValidationError,
@@ -131,7 +131,7 @@ fn test_round_up_date_logic() {
 #[test]
 fn test_chronological_validation_with_timezones() {
     // 1. Setup
-    let (standard, standard_hash) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
+    let (standard, standard_hash) = (&REGULAR_TEST_STANDARD.0, &REGULAR_TEST_STANDARD.1);
     let test_user = &ACTORS.test_user;
 
     let voucher_data = NewVoucherData {
@@ -240,7 +240,10 @@ fn test_iso8601_duration_rejects_each_format_violation_independently() {
     // Valid format must succeed and add exactly 1 calendar year.
     let dt_next = human_money_core::services::utils::add_iso8601_duration(now, "P1Y")
         .expect("Expected Ok for valid 'P1Y'");
-    assert_eq!(dt_next, DateTime::parse_from_rfc3339("2025-05-15T12:00:00Z").unwrap());
+    assert_eq!(
+        dt_next,
+        DateTime::parse_from_rfc3339("2025-05-15T12:00:00Z").unwrap()
+    );
 }
 
 /// Verifies that `add_iso8601_duration` correctly handles month additions that cross
@@ -324,7 +327,7 @@ fn test_round_up_date_p1m_correctly_handles_december() {
 /// subsequent `create_transaction` call enforces the firewall rule.
 #[test]
 fn test_issuance_firewall_blocks_creator_when_validity_below_minimum() {
-    let (base_standard, _) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
+    let (base_standard, _) = (&REGULAR_TEST_STANDARD.0, &REGULAR_TEST_STANDARD.1);
 
     // Build a standard that requires at least P1Y of remaining validity for the creator.
     let (standard_with_p1y, standard_hash) =
@@ -407,7 +410,10 @@ fn test_issuance_firewall_blocks_creator_when_validity_below_minimum() {
     drop(mock_guard);
 
     let Err(VoucherCoreError::InvalidValidityDuration(msg)) = result_firewall else {
-        panic!("expected InvalidValidityDuration from firewall, got: {:?}", result_firewall);
+        panic!(
+            "expected InvalidValidityDuration from firewall, got: {:?}",
+            result_firewall
+        );
     };
     assert!(
         msg.contains("Issuance failed: Voucher validity"),
@@ -629,8 +635,14 @@ fn test_local_id_for_non_owner() {
     else {
         panic!("expected VoucherOwnershipNotFound for non-owner");
     };
-    assert!(msg.contains(&non_owner.user_id), "missing user_id in: {msg}");
-    assert!(msg.contains(&voucher.voucher_id), "missing voucher_id in: {msg}");
+    assert!(
+        msg.contains(&non_owner.user_id),
+        "missing user_id in: {msg}"
+    );
+    assert!(
+        msg.contains(&voucher.voucher_id),
+        "missing voucher_id in: {msg}"
+    );
 }
 
 /// Ensures that the `local_instance_id` changes when a voucher
@@ -672,7 +684,10 @@ fn test_local_id_changes_on_round_trip() {
         .expect("Bob should now own the voucher");
     assert_eq!(
         bobs_id,
-        get_hash(format!("{}{}{}", voucher.voucher_id, "t-alice-to-bob", &bob.user_id)),
+        get_hash(format!(
+            "{}{}{}",
+            voucher.voucher_id, "t-alice-to-bob", &bob.user_id
+        )),
         "Bob's local ID should match hash of voucher_id + t-alice-to-bob + bob.user_id"
     );
     assert_ne!(bobs_id, initial_alice_id);

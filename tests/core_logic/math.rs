@@ -20,7 +20,7 @@
 //!   when the entire balance is transferred.
 
 use human_money_core::test_utils::{
-    ACTORS, FREETALER_STANDARD, create_custom_standard, derive_recipient_holder_key,
+    ACTORS, REGULAR_TEST_STANDARD, create_custom_standard, derive_recipient_holder_key,
 };
 use human_money_core::{
     // Structs/Enums from the crate root (or re-exported there)
@@ -38,7 +38,7 @@ fn setup_scaled_public_voucher() -> (
     human_money_core::models::voucher_standard_definition::VoucherStandardDefinition,
     human_money_core::models::voucher::Voucher,
 ) {
-    let (standard, standard_hash) = create_custom_standard(&FREETALER_STANDARD.0, |s| {
+    let (standard, standard_hash) = create_custom_standard(&REGULAR_TEST_STANDARD.0, |s| {
         s.immutable.features.amount_decimal_places = 4;
         s.immutable.features.privacy_mode =
             human_money_core::models::voucher_standard_definition::PrivacyMode::Public;
@@ -196,8 +196,7 @@ fn test_chained_fewer_decimals_and_full_transfer() {
     let standard = &standard_obj;
     let alice = &ACTORS.alice;
     let bob = &ACTORS.bob;
-    let holder_key =
-        human_money_core::test_utils::derive_holder_key(&voucher, &alice.signing_key);
+    let holder_key = human_money_core::test_utils::derive_holder_key(&voucher, &alice.signing_key);
 
     // Seed Alice with 40.8766 change by sending 59.1234
     let (v, secrets_seed) = human_money_core::models::voucher::Transaction::create(
@@ -292,25 +291,82 @@ fn test_chained_return_transactions_from_recipient() {
     let alice = &ACTORS.alice;
     let bob = &ACTORS.bob;
     let holder_key = human_money_core::test_utils::derive_holder_key(&voucher, &alice.signing_key);
-    let (v_bob, secrets_to_bob) = human_money_core::models::voucher::Transaction::create(&voucher, standard, &alice.user_id, &alice.signing_key, &holder_key, &bob.user_id, "40.0066", None).unwrap();
+    let (v_bob, secrets_to_bob) = human_money_core::models::voucher::Transaction::create(
+        &voucher,
+        standard,
+        &alice.user_id,
+        &alice.signing_key,
+        &holder_key,
+        &bob.user_id,
+        "40.0066",
+        None,
+    )
+    .unwrap();
     validate_voucher_against_standard(&v_bob, standard).unwrap();
     let bob_key = derive_recipient_holder_key(&bob.identity, &secrets_to_bob.recipient_seed);
-    let (mut ret_voucher, secrets_6) = human_money_core::models::voucher::Transaction::create(&v_bob, standard, &bob.user_id, &bob.signing_key, &bob_key, &alice.user_id, "10", None).unwrap();
+    let (mut ret_voucher, secrets_6) = human_money_core::models::voucher::Transaction::create(
+        &v_bob,
+        standard,
+        &bob.user_id,
+        &bob.signing_key,
+        &bob_key,
+        &alice.user_id,
+        "10",
+        None,
+    )
+    .unwrap();
     validate_voucher_against_standard(&ret_voucher, standard).unwrap();
-    assert_eq!(ret_voucher.spendable_balance_for_user(&bob.user_id, standard, None).unwrap(), dec!(30.0066));
-    assert_eq!(ret_voucher.spendable_balance_for_user(&alice.user_id, standard, None).unwrap(), dec!(10.0000));
-    let bob_change_key = derive_recipient_holder_key(&bob.identity, secrets_6.change_seed.as_deref().expect("Tx must have change"));
-    ret_voucher = human_money_core::models::voucher::Transaction::create(&ret_voucher, standard, &bob.user_id, &bob.signing_key, &bob_change_key, &alice.user_id, "0.0066", None).unwrap().0;
+    assert_eq!(
+        ret_voucher
+            .spendable_balance_for_user(&bob.user_id, standard, None)
+            .unwrap(),
+        dec!(30.0066)
+    );
+    assert_eq!(
+        ret_voucher
+            .spendable_balance_for_user(&alice.user_id, standard, None)
+            .unwrap(),
+        dec!(10.0000)
+    );
+    let bob_change_key = derive_recipient_holder_key(
+        &bob.identity,
+        secrets_6
+            .change_seed
+            .as_deref()
+            .expect("Tx must have change"),
+    );
+    ret_voucher = human_money_core::models::voucher::Transaction::create(
+        &ret_voucher,
+        standard,
+        &bob.user_id,
+        &bob.signing_key,
+        &bob_change_key,
+        &alice.user_id,
+        "0.0066",
+        None,
+    )
+    .unwrap()
+    .0;
     validate_voucher_against_standard(&ret_voucher, standard).unwrap();
-    assert_eq!(ret_voucher.spendable_balance_for_user(&bob.user_id, standard, None).unwrap(), dec!(30.0000));
-    assert_eq!(ret_voucher.spendable_balance_for_user(&alice.user_id, standard, None).unwrap(), dec!(0.0066));
+    assert_eq!(
+        ret_voucher
+            .spendable_balance_for_user(&bob.user_id, standard, None)
+            .unwrap(),
+        dec!(30.0000)
+    );
+    assert_eq!(
+        ret_voucher
+            .spendable_balance_for_user(&alice.user_id, standard, None)
+            .unwrap(),
+        dec!(0.0066)
+    );
 }
 
 #[test]
 fn test_transaction_fails_on_excess_precision() {
     // --- SETUP ---
     // Re-signed mutated clone (see AUDIT-M03-010 note above).
-    let (standard_obj, standard_hash_val) = create_custom_standard(&FREETALER_STANDARD.0, |s| {
+    let (standard_obj, standard_hash_val) = create_custom_standard(&REGULAR_TEST_STANDARD.0, |s| {
         s.immutable.features.amount_decimal_places = 4;
         s.immutable.features.privacy_mode =
             human_money_core::models::voucher_standard_definition::PrivacyMode::Public;

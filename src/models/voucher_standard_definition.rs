@@ -23,8 +23,22 @@ use crate::services::utils::to_canonical_json;
 use ed25519_dalek::Signature;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::str::FromStr;
+
+pub const BUILTIN_MINUTO_V1_TOML: &str =
+    include_str!("../../voucher_standards/minuto_v1/standard.toml");
+pub const BUILTIN_FREETALER_V1_TOML: &str =
+    include_str!("../../voucher_standards/freetaler_v1/standard.toml");
+
+fn is_valid_bcp47_short_tag(tag: &str) -> bool {
+    let bytes = tag.as_bytes();
+    (2..=8).contains(&bytes.len())
+        && bytes.iter().all(|b| b.is_ascii_lowercase() || *b == b'-')
+        && !tag.starts_with('-')
+        && !tag.ends_with('-')
+        && !tag.contains("--")
+}
 
 /// Defines a dynamic CEL (Common Expression Language) rule.
 ///
@@ -46,53 +60,17 @@ pub struct ImmutableIdentity {
     /// The economic anchor as UUID v4 (e.g. `"123e4567-e89b-12d3-a456-426614174000"`).
     /// Survives standard updates as long as the currency remains economically identical.
     pub uuid: String,
-    /// The official name of the standard (e.g. `"Minuto Regional"`).
+    /// The official name of the standard (e.g. `"Minuto"`).
     pub name: String,
-    /// The official currency abbreviation (e.g. `"MIN"`). Recommended: Max. 5 characters.
-    pub abbreviation: String,
     /// The canonical `did:key` identity of the authoritative standard issuer.
     /// Bound into `[immutable]` so only this issuer key can sign updates to `[mutable]`.
     #[serde(default)]
     pub issuer_id: String,
 }
 
-/// The primary redemption type of a voucher.
+/// The privacy and transparency mode for L1 transactions.
 ///
-/// Used for tax and legal classification at the application layer.
-/// Serde serialization uses `snake_case`.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum PrimaryRedemptionType {
-    /// Countervalues in goods or services (default).
-    #[default]
-    GoodsOrServices,
-    /// Time-value based vouchers (e.g. hours/minutes of labor).
-    Time,
-    /// Physical-asset or commodity backed vouchers (e.g. precious metals, harvest shares).
-    PhysicalAsset,
-}
-
-/// The type of collateral / backing for a voucher.
-///
-/// Defines the economic protection and trust mechanism of the currency.
-/// Serde serialization uses `snake_case`.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum CollateralType {
-    /// Personal performance guarantee and personal guarantees by individuals (default).
-    #[default]
-    PersonalGuarantee,
-    /// Backed by fiat money balances.
-    FiatBacked,
-    /// Backed by cryptocurrencies or smart contract reserves.
-    CryptoBacked,
-    /// Backed by physical assets or commodities.
-    PhysicalAsset,
-}
-
-/// The privacy and transparency mode for L2 transactions.
-///
-/// Controls how transaction data may be processed and obfuscated on Layer 2.
+/// Controls how transaction data may be processed and obfuscated on Layer 1.
 /// Serde serialization uses `snake_case`.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Default)]
 #[serde(rename_all = "snake_case")]
@@ -109,12 +87,14 @@ pub enum PrivacyMode {
 /// Fixed initial values and base properties for vouchers of this standard.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 pub struct ImmutableBlueprint {
-    /// The nominal unit of the voucher (e.g. `"Minuten"`, `"Taler"`).
+    /// The canonical nominal unit of the voucher (e.g. `"Minuto"`, `"Taler"`).
     pub unit: String,
-    /// The primary redemption purpose (Enum: `goods_or_services`, `time`, `physical_asset`).
-    pub primary_redemption_type: PrimaryRedemptionType,
-    /// The type of collateral (Enum: `personal_guarantee`, `fiat_backed`, `crypto_backed`, `physical_asset`).
-    pub collateral_type: CollateralType,
+    /// Optional short currency abbreviation (fallback: `unit`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub abbreviation: Option<String>,
+    /// Optional open collateral type identifier (e.g. `"physical_asset:silver"`, `"fiat_escrow"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collateral_type: Option<String>,
 }
 
 /// Controls functional behavior and restrictions in wallet software.
@@ -133,6 +113,9 @@ pub struct ImmutableFeatures {
     pub privacy_mode: PrivacyMode,
     /// Allowed transaction types for vouchers of this standard (e.g. `["init", "transfer", "split"]`).
     pub allowed_t_types: Vec<String>,
+    /// Restricts all vouchers under this standard to non-redeemable test vouchers.
+    #[serde(default)]
+    pub test_only: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_transfer_amount: Option<String>,
 }
@@ -187,47 +170,63 @@ pub struct MutableMetadata {
     pub keywords: Vec<String>,
 }
 
-/// App and UX recommendations for wallet clients and L2 nodes.
+/// App and UX recommendations for wallet clients.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 pub struct MutableAppConfig {
     /// Recommended default value for the validity duration in the creation form (ISO 8601, e.g. `"P5Y"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_validity_duration: Option<String>,
-    /// Requirement for L2 nodes regarding history retention after voucher expiration (ISO 8601, e.g. `"P6M"`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub server_history_retention: Option<String>,
 }
 
-/// Multilingual texts and descriptions (i18n self-containment).
-///
-/// Keys correspond to ISO language codes (e.g. `"de"`, `"en"`).
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
-pub struct MutableI18n {
-    /// Main contract texts with placeholders such as `{{amount}}`.
-    #[serde(default)]
-    pub descriptions: HashMap<String, String>,
+/// Language-bundled localized standard texts (`[mutable.i18n.<lang>]`).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+pub struct LocalizedStandardText {
+    /// Main contract description (non-empty for required `"en"` base language).
+    pub description: String,
     /// Legal notices or fine print.
-    #[serde(default)]
-    pub footnotes: HashMap<String, String>,
-    /// Descriptions of the collateral mechanism.
-    #[serde(default)]
-    pub collateral_descriptions: HashMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub footnote: Option<String>,
+    /// Description of the collateral mechanism.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collateral_description: Option<String>,
+    /// Localized singular unit label for UI display.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit_singular: Option<String>,
+    /// Localized plural unit label for UI display.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit_plural: Option<String>,
+    /// Localized custom CEL rule messages keyed by `immutable.custom_rules.<rule_id>`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rule_messages: BTreeMap<String, String>,
 }
 
 /// The customizable presentation zone (`[mutable]`).
 ///
 /// Changes in this zone do **not** alter the `logic_hash`. They allow the issuer to
 /// update descriptions, links, or i18n texts without invalidating existing vouchers.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct MutableZone {
+    /// Monotonically increasing revision number (`>= 1`) enabling safe in-place updates.
+    pub revision: u64,
     /// Issuer metadata and links.
     pub metadata: MutableMetadata,
-    /// UX defaults and L2 retention settings.
+    /// UX defaults.
     #[serde(default)]
     pub app_config: MutableAppConfig,
-    /// Multilingual contract texts and descriptions.
+    /// Language-bundled localized texts keyed by BCP-47 short tags (e.g. `"en"`, `"de"`).
     #[serde(default)]
-    pub i18n: MutableI18n,
+    pub i18n: BTreeMap<String, LocalizedStandardText>,
+}
+
+impl Default for MutableZone {
+    fn default() -> Self {
+        Self {
+            revision: 1,
+            metadata: MutableMetadata::default(),
+            app_config: MutableAppConfig::default(),
+            i18n: BTreeMap::new(),
+        }
+    }
 }
 
 /// Contains the cryptographic signature proving the authenticity of the standard.
@@ -333,7 +332,8 @@ impl VoucherStandardDefinition {
     }
 
     /// Validates structural bounds and numeric invariants of the standard definition,
-    /// including a strictly canonical `issuer_id` and non-empty UUID / custom rules.
+    /// including a strictly canonical `issuer_id`, non-empty UUID / unit, `"en"` i18n base,
+    /// and custom rules.
     pub fn validate_invariants(&self) -> Result<(), VoucherCoreError> {
         // Authoritative issuer identity must always be present and strictly canonical.
         ValidatedUserId::parse_exact(&self.immutable.identity.issuer_id)?;
@@ -341,6 +341,25 @@ impl VoucherStandardDefinition {
             return Err(VoucherCoreError::Standard(
                 StandardDefinitionError::InvalidFormat(
                     "standard uuid must not be empty".to_string(),
+                ),
+            ));
+        }
+        if self.immutable.blueprint.unit.trim().is_empty() {
+            return Err(VoucherCoreError::Standard(
+                StandardDefinitionError::InvalidFormat(
+                    "immutable.blueprint.unit must not be empty".to_string(),
+                ),
+            ));
+        }
+        let en_block = self.mutable.i18n.get("en").ok_or_else(|| {
+            VoucherCoreError::Standard(StandardDefinitionError::InvalidFormat(
+                "mutable.i18n.en block is required".to_string(),
+            ))
+        })?;
+        if en_block.description.trim().is_empty() {
+            return Err(VoucherCoreError::Standard(
+                StandardDefinitionError::InvalidFormat(
+                    "mutable.i18n.en.description must not be empty".to_string(),
                 ),
             ));
         }
@@ -360,6 +379,52 @@ impl VoucherStandardDefinition {
     /// Validates structural bounds and numeric invariants of an unsigned draft standard
     /// definition without requiring `issuer_id` or `uuid` to already be populated.
     pub fn validate_draft_invariants(&self) -> Result<(), VoucherCoreError> {
+        if self.mutable.revision < 1 {
+            return Err(VoucherCoreError::Standard(
+                StandardDefinitionError::InvalidFormat("mutable.revision must be >= 1".to_string()),
+            ));
+        }
+
+        if let Some(abbr) = &self.immutable.blueprint.abbreviation
+            && (abbr.trim().is_empty() || abbr.trim() != abbr)
+        {
+            return Err(VoucherCoreError::Standard(
+                StandardDefinitionError::InvalidFormat(
+                    "immutable.blueprint.abbreviation must be non-empty and trimmed".to_string(),
+                ),
+            ));
+        }
+        if let Some(col) = &self.immutable.blueprint.collateral_type
+            && (col.trim().is_empty() || col.trim() != col)
+        {
+            return Err(VoucherCoreError::Standard(
+                StandardDefinitionError::InvalidFormat(
+                    "immutable.blueprint.collateral_type must be non-empty and trimmed".to_string(),
+                ),
+            ));
+        }
+        if !self.immutable.blueprint.unit.is_empty()
+            && self.immutable.blueprint.unit.trim() != self.immutable.blueprint.unit
+        {
+            return Err(VoucherCoreError::Standard(
+                StandardDefinitionError::InvalidFormat(
+                    "immutable.blueprint.unit must not have leading or trailing whitespace"
+                        .to_string(),
+                ),
+            ));
+        }
+
+        for lang in self.mutable.i18n.keys() {
+            if !is_valid_bcp47_short_tag(lang) {
+                return Err(VoucherCoreError::Standard(
+                    StandardDefinitionError::InvalidFormat(format!(
+                        "mutable.i18n language key '{}' must be a valid lowercase BCP-47 tag (2..=8 chars)",
+                        lang
+                    )),
+                ));
+            }
+        }
+
         // Fail-Fast validation for amount_decimal_places (AUDIT-W5-HARDEN)
         if self.immutable.features.amount_decimal_places > 18 {
             return Err(VoucherCoreError::Standard(
@@ -561,30 +626,76 @@ impl VoucherStandardDefinition {
         Ok(())
     }
 
-    /// Resolves localized text according to fallback logic defined in the specification.
-    ///
-    /// Search order:
-    /// 1. Direct match with `lang_preference`.
-    /// 2. Fallback to English ("en").
-    /// 3. Fallback to lexicographically first element.
-    pub fn get_localized_text<'a>(
-        texts: &'a HashMap<String, String>,
-        lang_preference: &str,
-    ) -> Option<&'a str> {
-        if texts.is_empty() {
+    /// Resolves localized text block according to fallback cascade:
+    /// exact tag -> base tag (e.g. `de-AT` -> `de`) -> `"en"` -> first available entry.
+    pub fn localized(&self, lang: &str) -> Option<&LocalizedStandardText> {
+        if self.mutable.i18n.is_empty() {
             return None;
         }
-
-        if let Some(text) = texts.get(lang_preference) {
-            return Some(text.as_str());
+        let norm = lang.trim().to_ascii_lowercase();
+        if !norm.is_empty() {
+            if let Some(entry) = self.mutable.i18n.get(&norm) {
+                return Some(entry);
+            }
+            if let Some((base, _)) = norm.split_once('-')
+                && let Some(entry) = self.mutable.i18n.get(base)
+            {
+                return Some(entry);
+            }
         }
+        self.mutable
+            .i18n
+            .get("en")
+            .or_else(|| self.mutable.i18n.values().next())
+    }
 
-        if let Some(text) = texts.get("en") {
-            return Some(text.as_str());
+    /// Returns the localized UI display form of the unit (`unit_singular` / `unit_plural`),
+    /// falling back to canonical `immutable.blueprint.unit`.
+    pub fn display_unit(&self, lang: &str, is_plural: bool) -> &str {
+        if let Some(loc) = self.localized(lang) {
+            if is_plural {
+                if let Some(p) = loc.unit_plural.as_deref() {
+                    return p;
+                }
+            }
+            if let Some(s) = loc.unit_singular.as_deref() {
+                return s;
+            }
         }
+        &self.immutable.blueprint.unit
+    }
 
-        let mut keys: Vec<&String> = texts.keys().collect();
-        keys.sort();
-        keys.first().and_then(|k| texts.get(*k)).map(|t| t.as_str())
+    /// Returns the short currency abbreviation, falling back to canonical `unit`.
+    pub fn display_abbreviation(&self) -> &str {
+        self.immutable
+            .blueprint
+            .abbreviation
+            .as_deref()
+            .unwrap_or(&self.immutable.blueprint.unit)
+    }
+
+    /// Resolves a custom CEL rule message in `lang`, falling back to `"en"` `rule_messages`
+    /// and finally to `immutable.custom_rules[rule_id].message`.
+    pub fn resolve_rule_message(&self, rule_id: &str, lang: &str) -> Option<&str> {
+        if let Some(msg) = self
+            .localized(lang)
+            .and_then(|loc| loc.rule_messages.get(rule_id))
+            .filter(|m| !m.trim().is_empty())
+        {
+            return Some(msg.as_str());
+        }
+        if let Some(msg) = self
+            .mutable
+            .i18n
+            .get("en")
+            .and_then(|loc| loc.rule_messages.get(rule_id))
+            .filter(|m| !m.trim().is_empty())
+        {
+            return Some(msg.as_str());
+        }
+        self.immutable
+            .custom_rules
+            .get(rule_id)
+            .map(|r| r.message.as_str())
     }
 }

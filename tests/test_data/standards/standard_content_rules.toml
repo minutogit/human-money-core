@@ -1,12 +1,10 @@
 [immutable.identity]
 uuid = "TEST-CONTENT-RULES-V1"
 name = "Content Rules Standard"
-abbreviation = "CRT"
-issuer_id = "issuer:3iQ@did:key:z6Mkis9kjqMUCyP1nM6MmyTgN6JGpG9XyUYYCfQSwr9CVPox"
-
+issuer_id = "issuer:Kod@did:key:z6Mkea1UhGgahJn59UEhv6CvYDPzYTofk32wbQcGjnDsNBsE"
 [immutable.blueprint]
 unit = "Points"
-primary_redemption_type = "goods_or_services"
+abbreviation = "CRT"
 collateral_type = "personal_guarantee"
 
 [immutable.features]
@@ -36,6 +34,9 @@ message = "Invalid amount value"
 expression = "Voucher.creator.first_name.matches('^[A-Z][a-z]+$')"
 message = "First name matching failed"
 
+[mutable]
+revision = 1
+
 [mutable.metadata]
 issuer_name = "Human-Money-Core Test Suite"
 homepage_url = ""
@@ -43,9 +44,9 @@ homepage_url = ""
 [mutable.app_config]
 default_validity_duration = "P1Y"
 
-[mutable.i18n.descriptions]
-en = "INV-000000"
+[mutable.i18n.en]
+description = "INV-000000"
 
 [signature]
 # The final Base58-encoded Ed25519 signature bound to immutable.identity.issuer_id.
-signature = "g71DHxgMB3t3MhXP5kCnDktejCsotatXarLMAXrB7B3pdifnizCjzCfxHg8dTb1JvWSE4bngDkemcjgUzqL3bux"
+signature = "5aGG27QRkwPUbTPjkZVeugqWNi9wexfr13WvYq9vrxqH7QoDs9hKDpmhtCSGtqo8aZEzyQfbohWd1YoctW6TK7g7"

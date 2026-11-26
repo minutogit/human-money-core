@@ -14,7 +14,7 @@ use human_money_core::{
 };
 
 use human_money_core::test_utils::{
-    ACTORS, FREETALER_STANDARD, MINUTO_STANDARD, create_female_guarantor_signature,
+    ACTORS, MINUTO_STANDARD, REGULAR_TEST_STANDARD, create_female_guarantor_signature,
     create_male_guarantor_signature, create_voucher_for_manipulation, derive_holder_key,
     derive_recipient_holder_key,
 };
@@ -63,7 +63,7 @@ mod structural_integrity {
     #[test]
     fn test_validate_voucher_when_standard_uuid_mismatches_then_fails() {
         let (minuto_standard, minuto_hash) = (&MINUTO_STANDARD.0, &MINUTO_STANDARD.1);
-        let freetaler_standard = &FREETALER_STANDARD.0;
+        let freetaler_standard = &REGULAR_TEST_STANDARD.0;
 
         let creator_identity = &ACTORS.alice;
         let voucher_data = NewVoucherData {
@@ -160,7 +160,7 @@ mod structural_integrity {
 
     #[test]
     fn test_validate_voucher_when_amount_string_is_malformed_then_fails() {
-        let (standard, standard_hash) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
+        let (standard, standard_hash) = (&REGULAR_TEST_STANDARD.0, &REGULAR_TEST_STANDARD.1);
         let creator_identity = &ACTORS.alice;
         let voucher_data = NewVoucherData {
             creator_profile: PublicProfile {
@@ -199,7 +199,7 @@ mod structural_integrity {
     /// specifically with `ValidationError::InvalidTimeOrder`.
     #[test]
     fn test_validate_voucher_when_transaction_time_order_is_invalid_then_fails() {
-        let (standard, standard_hash) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
+        let (standard, standard_hash) = (&REGULAR_TEST_STANDARD.0, &REGULAR_TEST_STANDARD.1);
         let sender = &ACTORS.sender;
         let recipient = &ACTORS.recipient1;
         let voucher_data = NewVoucherData {
@@ -250,7 +250,10 @@ mod structural_integrity {
                 assert_eq!(entity, "Transaction");
                 assert_eq!(time2, invalid_second_time);
             }
-            other => panic!("Expected ValidationError::InvalidTimeOrder, got {:?}", other),
+            other => panic!(
+                "Expected ValidationError::InvalidTimeOrder, got {:?}",
+                other
+            ),
         }
     }
 }
@@ -381,7 +384,7 @@ mod behavioral_rules {
     /// input balance MUST be rejected with `ValidationError::FullTransferAmountMismatch`.
     #[test]
     fn test_validate_voucher_when_full_transfer_amount_mismatches_then_fails() {
-        let (standard, standard_hash) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
+        let (standard, standard_hash) = (&REGULAR_TEST_STANDARD.0, &REGULAR_TEST_STANDARD.1);
         let alice = &ACTORS.alice;
         let bob = &ACTORS.bob;
         let charlie = &ACTORS.charlie;
@@ -459,7 +462,7 @@ mod behavioral_rules {
     #[test]
     fn test_create_transaction_when_voucher_is_not_allow_partial_transfers_then_fails_on_split() {
         let (non_allow_partial_transfers_standard, hash) =
-            test_utils::create_custom_standard(&FREETALER_STANDARD.0, |s| {
+            test_utils::create_custom_standard(&REGULAR_TEST_STANDARD.0, |s| {
                 s.immutable.features.allow_partial_transfers = false;
             });
         let identity = &ACTORS.alice;
@@ -574,7 +577,7 @@ mod behavioral_rules {
     #[cfg(test)]
     mod issuance_firewall {
         use super::*;
-        use human_money_core::test_utils::{FREETALER_STANDARD, create_custom_standard};
+        use human_money_core::test_utils::{REGULAR_TEST_STANDARD, create_custom_standard};
 
         /// Sets up a test environment with the required actors and standards.
         struct TestSetup {
@@ -599,14 +602,14 @@ mod behavioral_rules {
             );
 
             // Standard A: With 1-year firewall
-            let (standard_a, hash_a) = create_custom_standard(&FREETALER_STANDARD.0, |s| {
+            let (standard_a, hash_a) = create_custom_standard(&REGULAR_TEST_STANDARD.0, |s| {
                 s.immutable.issuance.issuance_minimum_validity_duration = "P1Y".to_string();
                 s.immutable.issuance.validity_duration_range =
                     vec!["P1Y".to_string(), "P2Y".to_string()];
             });
 
             // Standard B: Without firewall / with P0M min range
-            let (standard_b, hash_b) = create_custom_standard(&FREETALER_STANDARD.0, |s| {
+            let (standard_b, hash_b) = create_custom_standard(&REGULAR_TEST_STANDARD.0, |s| {
                 s.immutable.issuance.issuance_minimum_validity_duration = "".to_string();
                 s.immutable.issuance.validity_duration_range =
                     vec!["P0M".to_string(), "P10Y".to_string()];
@@ -906,11 +909,11 @@ mod behavioral_rules {
     #[cfg(test)]
     mod layer2_security {
         use super::*;
-        use human_money_core::test_utils::FREETALER_STANDARD;
+        use human_money_core::test_utils::REGULAR_TEST_STANDARD;
 
         #[test]
         fn test_layer2_anchor_prevents_validity_tampering() {
-            let (standard, standard_hash) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
+            let (standard, standard_hash) = (&REGULAR_TEST_STANDARD.0, &REGULAR_TEST_STANDARD.1);
             let creator = &ACTORS.alice;
 
             let voucher_data = NewVoucherData {

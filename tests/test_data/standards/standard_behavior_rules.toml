@@ -1,12 +1,10 @@
 [immutable.identity]
 uuid = "BEHAVE-TEST-V1"
 name = "Behavior Rules Standard"
-abbreviation = "BEH"
-issuer_id = "issuer:3iQ@did:key:z6Mkis9kjqMUCyP1nM6MmyTgN6JGpG9XyUYYCfQSwr9CVPox"
-
+issuer_id = "issuer:Kod@did:key:z6Mkea1UhGgahJn59UEhv6CvYDPzYTofk32wbQcGjnDsNBsE"
 [immutable.blueprint]
 unit = "BEHUnit"
-primary_redemption_type = "goods_or_services"
+abbreviation = "BEH"
 collateral_type = "personal_guarantee"
 
 [immutable.features]
@@ -25,15 +23,18 @@ allowed_signature_roles = ["guarantor"]
 
 [immutable.custom_rules]
 
+[mutable]
+revision = 1
+
 [mutable.metadata]
 issuer_name = "Test Council"
 
 [mutable.app_config]
 default_validity_duration = "P1Y"
 
-[mutable.i18n]
-descriptions = { en = "Behavior Rules Test" }
+[mutable.i18n.en]
+description = "Behavior Rules Test"
 
 [signature]
 # The final Base58-encoded Ed25519 signature bound to immutable.identity.issuer_id.
-signature = "5GghqbqFZg5LKewn14SSyXrxHkqs5ER14p3ZrGEU8VRR5uWdHFMzUhS9yZTtmKZpW8uTwxMqoTDxiCRW4QWdTfcJ"
+signature = "4vvyjcsFqSan4DyXiUXPq69EunuKCbFrbFoZhF64ST1E9HqYzBbd4qdpJ5XKpwwwqs1mpECy7dQcM3qhPBuPzHRL"

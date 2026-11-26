@@ -906,7 +906,8 @@ mod tests {
         use curve25519_dalek::constants::EIGHT_TORSION;
 
         // Positive baseline: valid prime-order point, valid shard structure, canonical scalar.
-        let basepoint_b58 = bs58::encode(ED25519_BASEPOINT_POINT.compress().as_bytes()).into_string();
+        let basepoint_b58 =
+            bs58::encode(ED25519_BASEPOINT_POINT.compress().as_bytes()).into_string();
         let one_b58 = bs58::encode(Scalar::ONE.as_bytes()).into_string();
         assert_eq!(
             parse_point_bs58(&basepoint_b58, "basepoint")
@@ -949,10 +950,8 @@ mod tests {
         let mut noncanonical = [0xff; 32];
         noncanonical[0] = 0xee;
         noncanonical[31] = 0x7f;
-        let noncanonical_res = parse_point_bs58(
-            &bs58::encode(noncanonical).into_string(),
-            "noncanonical",
-        );
+        let noncanonical_res =
+            parse_point_bs58(&bs58::encode(noncanonical).into_string(), "noncanonical");
         assert!(
             matches!(noncanonical_res, Err(VoucherCoreError::Crypto(ref m)) if m.contains("Non-canonical Edwards point encoding")),
             "Expected non-canonical y>=p rejection, got: {:?}",
@@ -960,10 +959,8 @@ mod tests {
         );
         let mut negative_zero = EdwardsPoint::default().compress().to_bytes();
         negative_zero[31] |= 0x80;
-        let neg_zero_res = parse_point_bs58(
-            &bs58::encode(negative_zero).into_string(),
-            "negative zero",
-        );
+        let neg_zero_res =
+            parse_point_bs58(&bs58::encode(negative_zero).into_string(), "negative zero");
         assert!(
             matches!(neg_zero_res, Err(VoucherCoreError::Crypto(ref m)) if m.contains("Non-canonical or non-prime-order point")),
             "Expected negative zero rejection, got: {:?}",

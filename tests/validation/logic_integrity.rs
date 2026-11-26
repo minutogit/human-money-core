@@ -89,7 +89,9 @@ fn test_valid_until_matches_creation_date() {
     assert!(
         matches!(
             neg_res,
-            Err(VoucherCoreError::Validation(ValidationError::InvalidDateLogic { .. }))
+            Err(VoucherCoreError::Validation(
+                ValidationError::InvalidDateLogic { .. }
+            ))
         ),
         "Expected InvalidDateLogic when valid_until < creation_date, got: {:?}",
         neg_res
@@ -277,7 +279,9 @@ fn test_transaction_monotonic_time() {
     assert!(
         matches!(
             res,
-            Err(VoucherCoreError::Validation(ValidationError::InvalidTimeOrder { .. }))
+            Err(VoucherCoreError::Validation(
+                ValidationError::InvalidTimeOrder { .. }
+            ))
         ),
         "Expected InvalidTimeOrder for non-monotonic timestamp, got: {:?}",
         res
@@ -583,7 +587,9 @@ fn test_trap_data_privacy_validation() {
     assert!(
         matches!(
             res,
-            Err(VoucherCoreError::Validation(ValidationError::TrapDataInvalid { .. }))
+            Err(VoucherCoreError::Validation(
+                ValidationError::TrapDataInvalid { .. }
+            ))
         ),
         "Expected TrapDataInvalid for '@' injection in trap_s, got: {:?}",
         res
@@ -652,7 +658,9 @@ fn test_init_transaction_party_rules() {
     assert!(
         matches!(
             res,
-            Err(VoucherCoreError::Validation(ValidationError::InitPartyMismatch { .. }))
+            Err(VoucherCoreError::Validation(
+                ValidationError::InitPartyMismatch { .. }
+            ))
         ),
         "Expected InitPartyMismatch when init recipient != creator, got: {:?}",
         res

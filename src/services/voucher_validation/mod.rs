@@ -31,6 +31,7 @@ pub fn validate_voucher_structure(
     identity::verify_standard_name(voucher, standard)?;
     identity::verify_voucher_hash(voucher)?;
     identity::verify_anti_spoofing(voucher)?;
+    identity::verify_test_only_policy(voucher, standard)?;
 
     let creation_dt = chrono::DateTime::parse_from_rfc3339(&voucher.creation_date)
         .map_err(|_| ValidationError::InvalidDateLogic {

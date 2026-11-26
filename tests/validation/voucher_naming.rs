@@ -9,8 +9,10 @@ fn test_voucher_summary_uses_human_readable_standard_name() {
     let mut wallet = setup_in_memory_wallet(&alice.identity);
     let standard = &FREETALER_STANDARD.0;
 
-    let live_id = add_voucher_to_wallet(&mut wallet, &alice.identity, "100", standard, true).unwrap();
-    let test_id = add_voucher_to_wallet(&mut wallet, &alice.identity, "50", standard, true).unwrap();
+    let live_id =
+        add_voucher_to_wallet(&mut wallet, &alice.identity, "100", standard, true).unwrap();
+    let test_id =
+        add_voucher_to_wallet(&mut wallet, &alice.identity, "50", standard, true).unwrap();
     assert_ne!(live_id, test_id);
     wallet
         .voucher_store
@@ -49,8 +51,10 @@ fn test_voucher_summary_uses_human_readable_currency_name() {
     let mut wallet = setup_in_memory_wallet(&alice.identity);
     let standard = &FREETALER_STANDARD.0;
 
-    let live_id = add_voucher_to_wallet(&mut wallet, &alice.identity, "100", standard, true).unwrap();
-    let test_id = add_voucher_to_wallet(&mut wallet, &alice.identity, "50", standard, true).unwrap();
+    let live_id =
+        add_voucher_to_wallet(&mut wallet, &alice.identity, "100", standard, true).unwrap();
+    let test_id =
+        add_voucher_to_wallet(&mut wallet, &alice.identity, "50", standard, true).unwrap();
     assert_ne!(live_id, test_id);
     wallet
         .voucher_store

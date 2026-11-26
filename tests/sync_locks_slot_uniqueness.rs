@@ -17,7 +17,9 @@ use human_money_core::services::l2_causality::{create_output_proof, validate_out
 use human_money_core::services::trap_manager;
 use human_money_core::services::utils::{set_mock_time, to_canonical_json};
 use human_money_core::services::voucher_validation::validate_voucher_against_standard;
-use human_money_core::test_utils::{ACTORS, FREETALER_STANDARD, TestUser, setup_in_memory_wallet};
+use human_money_core::test_utils::{
+    ACTORS, REGULAR_TEST_STANDARD, TestUser, setup_in_memory_wallet,
+};
 use human_money_core::wallet::Wallet;
 use human_money_core::wallet::types::{MultiTransferRequest, SourceTransfer};
 use human_money_core::{UserIdentity, VoucherStatus};
@@ -65,7 +67,7 @@ fn freetaler_map() -> (
     String,
     HashMap<String, VoucherStandardDefinition>,
 ) {
-    let (std_def, std_hash) = (*FREETALER_STANDARD).clone();
+    let (std_def, std_hash) = (*REGULAR_TEST_STANDARD).clone();
     let mut map = HashMap::new();
     map.insert(std_def.immutable.identity.uuid.clone(), std_def.clone());
     (std_def, std_hash, map)
@@ -202,9 +204,8 @@ fn execute_hop_between_wallets(
     recip_w
         .process_encrypted_transaction_bundle(recip_id, &bundle_bytes, None, ctx.standards)
         .expect("recipient must process bundle");
-    let next_local_id =
-        Wallet::calculate_local_instance_id(&bundle.vouchers[0], &recip_id.user_id)
-            .expect("local instance id of received voucher");
+    let next_local_id = Wallet::calculate_local_instance_id(&bundle.vouchers[0], &recip_id.user_id)
+        .expect("local instance id of received voucher");
     (bundle, next_local_id)
 }
 

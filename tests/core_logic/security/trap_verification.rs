@@ -173,8 +173,7 @@ fn test_sst_random_mask_substitution_is_futile() {
 /// transaction (no signature bypass) must be rejected by the semantic DS-Tag binding check.
 #[test]
 fn test_sst_ds_tag_manipulation_detected_with_valid_signature() {
-    let (standard, _hash, creator, _recipient, mut voucher, _secrets) =
-        setup_voucher_with_one_tx();
+    let (standard, _hash, creator, _recipient, mut voucher, _secrets) = setup_voucher_with_one_tx();
     validate_voucher_against_standard(&voucher, standard)
         .expect("untampered spend baseline must pass validation");
 
@@ -183,10 +182,7 @@ fn test_sst_ds_tag_manipulation_detected_with_valid_signature() {
 
     let wrong_ds_tag = get_hash_from_slices(&[b"totally_unrelated_context"]);
     let mut tx = voucher.transactions.pop().expect("spend transaction");
-    tx.trap_data
-        .as_mut()
-        .expect("Trap data missing")
-        .ds_tag = wrong_ds_tag.clone();
+    tx.trap_data.as_mut().expect("Trap data missing").ds_tag = wrong_ds_tag.clone();
     voucher.transactions.push(resign_transaction_ext(
         tx,
         &creator.signing_key,

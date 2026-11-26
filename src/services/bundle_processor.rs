@@ -522,7 +522,9 @@ mod tests {
         assert!(
             matches!(
                 err,
-                Err(VoucherCoreError::Validation(ValidationError::InvalidContainerSignature))
+                Err(VoucherCoreError::Validation(
+                    ValidationError::InvalidContainerSignature
+                ))
             ),
             "Expected InvalidContainerSignature, got {:?}",
             err
@@ -561,7 +563,9 @@ mod tests {
         assert!(
             matches!(
                 err,
-                Err(VoucherCoreError::Validation(ValidationError::InvalidBundleSignature))
+                Err(VoucherCoreError::Validation(
+                    ValidationError::InvalidBundleSignature
+                ))
             ),
             "Expected InvalidBundleSignature, got {:?}",
             err
@@ -1082,8 +1086,9 @@ mod tests {
             PayloadType::TransactionBundle,
         )
         .unwrap();
-        let opened_valid = open_and_verify_bundle(&bob, &serde_json::to_vec(&valid_container).unwrap())
-            .expect("Unmodified bundle with contact_card_json must verify");
+        let opened_valid =
+            open_and_verify_bundle(&bob, &serde_json::to_vec(&valid_container).unwrap())
+                .expect("Unmodified bundle with contact_card_json must verify");
         assert_eq!(
             opened_valid.contact_card_json.as_deref(),
             Some(r#"{"name":"Alice Smith"}"#)
@@ -1103,7 +1108,9 @@ mod tests {
         let res = open_and_verify_bundle(&bob, &serde_json::to_vec(&container).unwrap());
         assert!(matches!(
             res,
-            Err(VoucherCoreError::Validation(ValidationError::InvalidBundleSignature))
+            Err(VoucherCoreError::Validation(
+                ValidationError::InvalidBundleSignature
+            ))
         ));
 
         // 2. Tamper by clearing payload (Some -> None)
@@ -1120,7 +1127,9 @@ mod tests {
         let res2 = open_and_verify_bundle(&bob, &serde_json::to_vec(&container2).unwrap());
         assert!(matches!(
             res2,
-            Err(VoucherCoreError::Validation(ValidationError::InvalidBundleSignature))
+            Err(VoucherCoreError::Validation(
+                ValidationError::InvalidBundleSignature
+            ))
         ));
     }
 }

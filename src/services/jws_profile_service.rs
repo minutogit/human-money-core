@@ -266,8 +266,8 @@ mod tests {
 
     #[test]
     fn test_jws_missing_parts() {
-        let parts_err = verify_and_import_jws_profile("invalid.jws")
-            .expect_err("2-part JWS must be rejected");
+        let parts_err =
+            verify_and_import_jws_profile("invalid.jws").expect_err("2-part JWS must be rejected");
         assert!(
             matches!(
                 parts_err,

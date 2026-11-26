@@ -21,7 +21,7 @@ use human_money_core::models::profile::PublicProfile;
 use human_money_core::models::voucher::{NewVoucherData, ValueDefinition};
 use human_money_core::services::bundle_processor::MAX_CONTAINER_BYTES;
 use human_money_core::services::l2_gateway::{build_hop_lock_entry, sign_root_mig_auth};
-use human_money_core::test_utils::{self, ACTORS, FREETALER_STANDARD};
+use human_money_core::test_utils::{self, ACTORS, REGULAR_TEST_STANDARD};
 use human_money_core::wallet::instance::VoucherStatus;
 use human_money_core::wallet::types::{MultiTransferRequest, SourceTransfer};
 use humoco_proto::{
@@ -155,9 +155,8 @@ fn setup_pos_fixture(dir: &Path) -> TestPoSFixture {
         .register_l2_anchor_template(manifest.clone(), tickets, Some(sender_pw))
         .unwrap();
 
-    let standard_str =
-        test_utils::generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
-    let standard_uuid = FREETALER_STANDARD.0.immutable.identity.uuid.clone();
+    let standard_str = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
+    let standard_uuid = REGULAR_TEST_STANDARD.0.immutable.identity.uuid.clone();
     let mut standards = HashMap::new();
     standards.insert(standard_uuid, standard_str.clone());
 
@@ -290,9 +289,8 @@ fn test_build_voucher_status_query_and_reconcile_state_by_deed_voucher_id_and_mu
         .register_l2_anchor_template(fix.manifest.clone(), vec![], Some(pw))
         .unwrap();
 
-    let standard_str =
-        test_utils::generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
-    let standard_def = FREETALER_STANDARD.0.clone();
+    let standard_str = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
+    let standard_def = REGULAR_TEST_STANDARD.0.clone();
 
     let (_v1, v1_local_id) =
         create_anchored_voucher_in_app(&mut alice_app, pw, &standard_str, fix.anchor_id, "50");
@@ -333,11 +331,21 @@ fn test_build_voucher_status_query_and_reconcile_state_by_deed_voucher_id_and_mu
             .unwrap();
         assert!(matches!(res, VoucherReconciliationResult::UnspentSafe));
         assert_eq!(
-            wallet.voucher_store.vouchers.get(&v1_local_id).unwrap().status,
+            wallet
+                .voucher_store
+                .vouchers
+                .get(&v1_local_id)
+                .unwrap()
+                .status,
             VoucherStatus::Active
         );
         assert_eq!(
-            wallet.voucher_store.vouchers.get(&v2_local_id).unwrap().status,
+            wallet
+                .voucher_store
+                .vouchers
+                .get(&v2_local_id)
+                .unwrap()
+                .status,
             VoucherStatus::Active
         );
     }
@@ -382,11 +390,21 @@ fn test_build_voucher_status_query_and_reconcile_state_by_deed_voucher_id_and_mu
             VoucherReconciliationResult::AlreadySpent { .. }
         ));
         assert_eq!(
-            wallet.voucher_store.vouchers.get(&v2_local_id).unwrap().status,
+            wallet
+                .voucher_store
+                .vouchers
+                .get(&v2_local_id)
+                .unwrap()
+                .status,
             VoucherStatus::Archived
         );
         assert_eq!(
-            wallet.voucher_store.vouchers.get(&v1_local_id).unwrap().status,
+            wallet
+                .voucher_store
+                .vouchers
+                .get(&v1_local_id)
+                .unwrap()
+                .status,
             VoucherStatus::Active
         );
     }
@@ -456,7 +474,10 @@ fn test_complete_checkout_purchase_authority_mismatch_network_or_committee() {
     ) {
         Err(VoucherCoreError::Validation(ValidationError::SecurityViolation(ref msg)))
             if msg.contains("Quorum") => {}
-        other => panic!("Expected SecurityViolation quorum mismatch, got: {:?}", other),
+        other => panic!(
+            "Expected SecurityViolation quorum mismatch, got: {:?}",
+            other
+        ),
     }
 }
 
@@ -601,8 +622,7 @@ fn test_complete_intent_reconciliation_conflict_quarantines_only_matching_tx_id(
         .with_wallet(|w| w.profile.l2_send_intents.keys().next().unwrap().clone())
         .unwrap();
 
-    let standard_str =
-        test_utils::generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+    let standard_str = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
     let sender_id = pos
         .sender
         .with_wallet(|w| w.get_user_id().to_string())
@@ -756,9 +776,7 @@ fn test_k1_observed_slot_state_quorum_404_coverage_and_geometry() {
     let (mut app, _) =
         test_utils::setup_service_with_profile(dir.path(), &ACTORS.alice, "Alice", pw);
     let fix = setup_pos_fixture(&dir.path().join("f"));
-    let standard_str = human_money_core::test_utils::generate_signed_standard_toml(
-        "voucher_standards/freetaler_v1/standard.toml",
-    );
+    let standard_str = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
     let alice_id = app.with_wallet(|w| w.get_user_id().to_string()).unwrap();
 
     app.register_l2_anchor_template(fix.manifest.clone(), Vec::new(), Some(pw))

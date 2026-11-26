@@ -35,7 +35,12 @@ mod tests {
             .execute_multi_transfer_and_bundle(sender_id, standards, request, None)
             .unwrap();
         let recv = recipient
-            .process_encrypted_transaction_bundle(recipient_id, &bundle.bundle_bytes, None, standards)
+            .process_encrypted_transaction_bundle(
+                recipient_id,
+                &bundle.bundle_bytes,
+                None,
+                standards,
+            )
             .unwrap();
         recv.involved_vouchers.into_iter().next().unwrap()
     }
@@ -115,7 +120,10 @@ mod tests {
         let sender_charlie = charlie_wallet
             .get_voucher_source_sender(&charlie_local_id, &charlie.identity)
             .unwrap();
-        assert_eq!(sender_charlie.as_deref(), Some(bob.identity.user_id.as_str()));
+        assert_eq!(
+            sender_charlie.as_deref(),
+            Some(bob.identity.user_id.as_str())
+        );
 
         // 4. Bob sends 20 to David (SPLIT) and verifies remaining 40 still points to Alice
         let david_local_id = send_and_receive(

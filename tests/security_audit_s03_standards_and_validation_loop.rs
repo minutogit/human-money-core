@@ -32,7 +32,7 @@ use human_money_core::services::voucher_validation::{
     verify_transaction_basics, verify_transactions,
 };
 use human_money_core::test_utils::{
-    ACTORS, FREETALER_STANDARD, create_custom_standard, create_voucher_for_manipulation,
+    ACTORS, REGULAR_TEST_STANDARD, create_custom_standard, create_voucher_for_manipulation,
     derive_holder_key, derive_recipient_holder_key, setup_voucher_with_one_tx,
 };
 use serde_json::json;
@@ -299,7 +299,7 @@ fn s03_f4_standard_registry_from_definitions_and_insert_enforce_signature_and_in
     };
 
     // 1. StandardRegistry::from_definitions with stripped signature must fail closed
-    let mut unsigned_std = FREETALER_STANDARD.0.clone();
+    let mut unsigned_std = REGULAR_TEST_STANDARD.0.clone();
     unsigned_std.signature = None;
     let mut map = HashMap::new();
     map.insert(unsigned_std.immutable.identity.uuid.clone(), unsigned_std);
@@ -316,7 +316,7 @@ fn s03_f4_standard_registry_from_definitions_and_insert_enforce_signature_and_in
     );
 
     // 2. StandardRegistry::insert with tampered [mutable] zone must fail closed
-    let mut tampered_mutable = FREETALER_STANDARD.0.clone();
+    let mut tampered_mutable = REGULAR_TEST_STANDARD.0.clone();
     tampered_mutable.mutable.metadata.issuer_name = "Phishing Issuer".to_string();
     let mut registry_inserted = StandardRegistry::new();
     let res_insert = registry_inserted.insert(
@@ -336,8 +336,8 @@ fn s03_f4_standard_registry_from_definitions_and_insert_enforce_signature_and_in
 
     // Unused bundle guard stays ready for direct pipeline control check:
     let valid_registry = StandardRegistry::from_definitions(&HashMap::from([(
-        FREETALER_STANDARD.0.immutable.identity.uuid.clone(),
-        FREETALER_STANDARD.0.clone(),
+        REGULAR_TEST_STANDARD.0.immutable.identity.uuid.clone(),
+        REGULAR_TEST_STANDARD.0.clone(),
     )]))
     .expect("signed standard should load into registry");
     assert!(
@@ -354,7 +354,7 @@ fn s03_f4_standard_registry_from_definitions_and_insert_enforce_signature_and_in
 
     // 3. Direct validate_voucher_against_standard must enforce standard invariants
     let (bad_decimals_std, bad_decimals_hash) =
-        create_custom_standard(&FREETALER_STANDARD.0, |s| {
+        create_custom_standard(&REGULAR_TEST_STANDARD.0, |s| {
             s.immutable.features.amount_decimal_places = 19;
         });
     let voucher_bad_dec = create_voucher_for_manipulation(
@@ -386,7 +386,7 @@ fn s03_f4_standard_registry_from_definitions_and_insert_enforce_signature_and_in
         res_dec
     );
 
-    let (bad_min_std, bad_min_hash) = create_custom_standard(&FREETALER_STANDARD.0, |s| {
+    let (bad_min_std, bad_min_hash) = create_custom_standard(&REGULAR_TEST_STANDARD.0, |s| {
         s.immutable.features.min_transfer_amount = Some("-1".to_string());
     });
     let voucher_bad_min = create_voucher_for_manipulation(
@@ -421,7 +421,7 @@ fn s03_f4_standard_registry_from_definitions_and_insert_enforce_signature_and_in
 
 #[test]
 fn s03_f4_standard_verify_signature_rejects_whitespace_issuer_id_and_oversized_signature() {
-    let mut ws_std = FREETALER_STANDARD.0.clone();
+    let mut ws_std = REGULAR_TEST_STANDARD.0.clone();
     let orig_issuer = ws_std.immutable.identity.issuer_id.clone();
     ws_std.immutable.identity.issuer_id = format!(" {} ", orig_issuer);
     let res_ws = ws_std.verify_signature();
@@ -431,7 +431,7 @@ fn s03_f4_standard_verify_signature_rejects_whitespace_issuer_id_and_oversized_s
         res_ws
     );
 
-    let mut huge_sig_std = FREETALER_STANDARD.0.clone();
+    let mut huge_sig_std = REGULAR_TEST_STANDARD.0.clone();
     huge_sig_std.signature.as_mut().unwrap().signature = "1".repeat(512);
     let res_huge = huge_sig_std.verify_signature();
     assert!(
@@ -451,7 +451,7 @@ fn s03_f4_validation_enforces_allow_partial_transfers_and_rejects_empty_t_type()
     let (_standard, _hash, _creator, _recipient, voucher, _secrets) = setup_voucher_with_one_tx();
 
     // Even if `allowed_t_types` still lists "split", `allow_partial_transfers = false` must reject splits.
-    let (no_partial_std, _) = create_custom_standard(&FREETALER_STANDARD.0, |s| {
+    let (no_partial_std, _) = create_custom_standard(&REGULAR_TEST_STANDARD.0, |s| {
         s.immutable.features.allow_partial_transfers = false;
     });
     let res_split = validate_transaction_types(&voucher, &no_partial_std);
@@ -469,7 +469,7 @@ fn s03_f4_validation_enforces_allow_partial_transfers_and_rejects_empty_t_type()
     // Empty t_type must not skip `allowed_t_types` membership.
     let mut empty_type_voucher = voucher.clone();
     empty_type_voucher.transactions[1].t_type = "".to_string();
-    let res_empty = validate_transaction_types(&empty_type_voucher, &FREETALER_STANDARD.0);
+    let res_empty = validate_transaction_types(&empty_type_voucher, &REGULAR_TEST_STANDARD.0);
     assert!(
         matches!(
             res_empty,
@@ -484,7 +484,7 @@ fn s03_f4_validation_enforces_allow_partial_transfers_and_rejects_empty_t_type()
 
 #[test]
 fn s03_f4_validation_rejects_spoofed_standard_name_and_whitespace_test_prefix() {
-    let (standard, standard_hash) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
+    let (standard, standard_hash) = (&REGULAR_TEST_STANDARD.0, &REGULAR_TEST_STANDARD.1);
     let creator = &ACTORS.alice.identity;
     let mut voucher = Voucher::create_with_key(
         NewVoucherData {
@@ -604,7 +604,7 @@ fn s03_f4_validation_rejects_spoofed_standard_name_and_whitespace_test_prefix() 
 
 #[test]
 fn s03_f4_get_failing_custom_rules_is_deterministic_across_multiple_failures() {
-    let (std_multi, _) = create_custom_standard(&FREETALER_STANDARD.0, |s| {
+    let (std_multi, _) = create_custom_standard(&REGULAR_TEST_STANDARD.0, |s| {
         for key in ["r_e", "r_b", "r_d", "r_a", "r_c"] {
             s.immutable.custom_rules.insert(
                 key.to_string(),
@@ -762,7 +762,7 @@ fn build_signed_crafted_tx(
 
 #[test]
 fn s03_f5_missing_p2pkh_output_anchors_and_unexpected_change_anchor_rejected() {
-    let (standard, standard_hash) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
+    let (standard, standard_hash) = (&REGULAR_TEST_STANDARD.0, &REGULAR_TEST_STANDARD.1);
     let creator = &ACTORS.alice.identity;
     let recipient = &ACTORS.bob.identity;
 
@@ -1290,7 +1290,7 @@ fn s03_f7_standard_issuer_id_and_rounding_bound_to_immutable_hash() {
 fn s03_f8_standard_validate_invariants_rejects_malformed_issuance_config() {
     type StandardMutator =
         fn(&mut human_money_core::models::voucher_standard_definition::VoucherStandardDefinition);
-    let base = FREETALER_STANDARD.0.clone();
+    let base = REGULAR_TEST_STANDARD.0.clone();
 
     let invalid_cases: Vec<(&str, StandardMutator)> = vec![
         ("reversed validity_duration_range", |s| {

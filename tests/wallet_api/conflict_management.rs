@@ -201,7 +201,8 @@ fn test_endorsement_replay_onto_foreign_proof_is_rejected() {
     match wallet.add_resolution_endorsement(replayed) {
         Err(VoucherCoreError::Wallet(WalletError::InvariantViolation { ref message }))
             if message
-                == "Cannot add endorsement: endorsement_id does not match canonical hash of endorsement fields" => {}
+                == "Cannot add endorsement: endorsement_id does not match canonical hash of endorsement fields" =>
+            {}
         other => panic!(
             "SECURITY VIOLATION: expected InvariantViolation on cross-proof endorsement replay, got: {:?}",
             other

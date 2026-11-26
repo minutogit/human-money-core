@@ -7,7 +7,7 @@ use human_money_core::services::utils::to_canonical_json;
 use human_money_core::services::voucher_validation::validate_voucher_against_standard;
 use human_money_core::set_signature_bypass;
 use human_money_core::test_utils::{
-    ACTORS, FREETALER_STANDARD, MINUTO_STANDARD, create_guarantor_signature_data,
+    ACTORS, MINUTO_STANDARD, REGULAR_TEST_STANDARD, create_guarantor_signature_data,
     create_minuto_voucher_data,
 };
 
@@ -69,7 +69,7 @@ fn build_signed_minuto_voucher(layer2_anchor: Option<[u8; 32]>) -> Voucher {
 
 #[test]
 fn test_layer2_anchor_explicit_json_and_zero_compat_deserialization() {
-    let (standard, standard_hash) = &*FREETALER_STANDARD;
+    let (standard, standard_hash) = &*REGULAR_TEST_STANDARD;
     let creator = &ACTORS.alice.identity;
 
     // 1. N = 0 must serialize explicit `"layer2_anchor": null` (never omitted).
@@ -206,7 +206,9 @@ fn test_layer2_anchor_mutation_breaks_voucher_id_and_guarantor_signatures() {
     assert!(
         matches!(
             err_none_to_a,
-            Err(VoucherCoreError::Validation(ValidationError::InvalidVoucherHash))
+            Err(VoucherCoreError::Validation(
+                ValidationError::InvalidVoucherHash
+            ))
         ),
         "mutating layer2_anchor None -> Some(A) must fail with InvalidVoucherHash, got {err_none_to_a:?}"
     );
@@ -218,7 +220,9 @@ fn test_layer2_anchor_mutation_breaks_voucher_id_and_guarantor_signatures() {
     assert!(
         matches!(
             err_a_to_none,
-            Err(VoucherCoreError::Validation(ValidationError::InvalidVoucherHash))
+            Err(VoucherCoreError::Validation(
+                ValidationError::InvalidVoucherHash
+            ))
         ),
         "mutating layer2_anchor Some(A) -> None must fail with InvalidVoucherHash, got {err_a_to_none:?}"
     );
@@ -231,7 +235,9 @@ fn test_layer2_anchor_mutation_breaks_voucher_id_and_guarantor_signatures() {
     assert!(
         matches!(
             err_a_to_b,
-            Err(VoucherCoreError::Validation(ValidationError::InvalidVoucherHash))
+            Err(VoucherCoreError::Validation(
+                ValidationError::InvalidVoucherHash
+            ))
         ),
         "mutating layer2_anchor Some(A) -> Some(B) must fail with InvalidVoucherHash, got {err_a_to_b:?}"
     );
@@ -280,8 +286,12 @@ fn test_layer2_anchor_mutation_breaks_voucher_id_and_guarantor_signatures() {
         .unwrap(),
         &nonce_bytes,
     ]);
-    mutated_a_to_b.transactions[0] =
-        human_money_core::test_utils::resign_transaction_ext(forged_init, &creator.signing_key, "", Some(&genesis_sk));
+    mutated_a_to_b.transactions[0] = human_money_core::test_utils::resign_transaction_ext(
+        forged_init,
+        &creator.signing_key,
+        "",
+        Some(&genesis_sk),
+    );
     let err_forged_init = validate_voucher_against_standard(&mutated_a_to_b, standard);
     assert!(
         matches!(

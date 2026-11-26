@@ -9,7 +9,7 @@ mod tests {
     use chrono::{Duration, Utc};
     use human_money_core::NewVoucherData;
     use human_money_core::models::conflict::TransactionFingerprint;
-    use human_money_core::test_utils::{self, ACTORS, FREETALER_STANDARD};
+    use human_money_core::test_utils::{self, ACTORS, REGULAR_TEST_STANDARD};
     use tempfile::tempdir;
 
     const PASSWORD: &str = "test-password-123";
@@ -48,18 +48,24 @@ mod tests {
             privacy_guard_hash: String::new(),
         };
 
-        wallet
-            .known_fingerprints
-            .local_history
-            .insert(expired_key.clone(), vec![make_fp(&expired_key, expired_date)]);
+        wallet.known_fingerprints.local_history.insert(
+            expired_key.clone(),
+            vec![make_fp(&expired_key, expired_date)],
+        );
         wallet
             .known_fingerprints
             .local_history
             .insert(fresh_key.clone(), vec![make_fp(&fresh_key, fresh_date)]);
 
         assert!(
-            wallet.known_fingerprints.local_history.contains_key(&expired_key)
-                && wallet.known_fingerprints.local_history.contains_key(&fresh_key),
+            wallet
+                .known_fingerprints
+                .local_history
+                .contains_key(&expired_key)
+                && wallet
+                    .known_fingerprints
+                    .local_history
+                    .contains_key(&fresh_key),
             "Pre-condition: both expired and fresh fingerprints must be in history"
         );
 
@@ -117,7 +123,7 @@ mod tests {
         };
         let voucher = alice_service
             .create_new_voucher(
-                &toml::to_string(&FREETALER_STANDARD.0).unwrap(),
+                &toml::to_string(&REGULAR_TEST_STANDARD.0).unwrap(),
                 new_voucher_data,
                 Some(PASSWORD),
             )
@@ -154,8 +160,8 @@ mod tests {
         };
         let mut standards_toml = std::collections::HashMap::new();
         standards_toml.insert(
-            FREETALER_STANDARD.0.immutable.identity.uuid.clone(),
-            toml::to_string(&FREETALER_STANDARD.0).unwrap(),
+            REGULAR_TEST_STANDARD.0.immutable.identity.uuid.clone(),
+            toml::to_string(&REGULAR_TEST_STANDARD.0).unwrap(),
         );
         alice_service
             .create_transfer_bundle(request, &standards_toml, None, Some(PASSWORD))
@@ -337,6 +343,8 @@ mod tests {
                 "dummy-device-123".to_string(),
                 true,
             )
-            .expect("Positive baseline: create_profile must succeed without insecure instance_id file");
+            .expect(
+                "Positive baseline: create_profile must succeed without insecure instance_id file",
+            );
     }
 }

@@ -30,7 +30,9 @@ use human_money_core::services::mnemonic::{MnemonicLanguage, MnemonicProcessor};
 use human_money_core::services::voucher_validation::{
     evaluate_signature_impact, validate_voucher_against_standard, verify_signatures,
 };
-use human_money_core::test_utils::{ACTORS, FREETALER_STANDARD, create_voucher_for_manipulation};
+use human_money_core::test_utils::{
+    ACTORS, REGULAR_TEST_STANDARD, create_voucher_for_manipulation,
+};
 use human_money_core::{NewVoucherData, VoucherCoreError};
 
 #[test]
@@ -168,7 +170,7 @@ fn create_valid_freetaler_voucher_for_s02() -> (
     human_money_core::Voucher,
     human_money_core::VoucherStandardDefinition,
 ) {
-    let (standard, standard_hash) = &*FREETALER_STANDARD;
+    let (standard, standard_hash) = &*REGULAR_TEST_STANDARD;
     let alice = &ACTORS.alice.identity;
     let data = NewVoucherData {
         validity_duration: Some("P3Y".to_string()),
@@ -176,7 +178,7 @@ fn create_valid_freetaler_voucher_for_s02() -> (
         nominal_value: ValueDefinition {
             unit: standard.immutable.blueprint.unit.clone(),
             amount: "50.00".to_string(),
-            abbreviation: Some(standard.immutable.identity.abbreviation.clone()),
+            abbreviation: Some(standard.display_abbreviation().to_string()),
             description: None,
         },
         creator_profile: PublicProfile {
@@ -307,7 +309,9 @@ fn s02_f2_verify_signatures_rejects_whitespace_obfuscated_signer_and_creator_ids
     assert!(
         matches!(
             ws_creator_res,
-            Err(VoucherCoreError::Validation(ValidationError::InvalidCreatorId(_)))
+            Err(VoucherCoreError::Validation(
+                ValidationError::InvalidCreatorId(_)
+            ))
         ),
         "S02-F2: verify_signatures must reject whitespace-obfuscated creator_profile.id, got: {ws_creator_res:?}"
     );

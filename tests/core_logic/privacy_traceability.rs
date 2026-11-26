@@ -191,10 +191,8 @@ mod tests {
             &standards,
         );
 
-        let Err(Error::Validation(ValidationError::MismatchedPrivacySenderId {
-            declared,
-            actual,
-        })) = receive_result
+        let Err(Error::Validation(ValidationError::MismatchedPrivacySenderId { declared, actual })) =
+            receive_result
         else {
             panic!(
                 "Spoofed privacy guard sender must fail with MismatchedPrivacySenderId, got {receive_result:?}"
@@ -505,10 +503,21 @@ mod tests {
             None,
         );
         let Err(Error::Wallet(WalletError::InvariantViolation { message })) = result else {
-            panic!("Privacy mode on a public standard must fail with WalletError::InvariantViolation, got {result:?}");
+            panic!(
+                "Privacy mode on a public standard must fail with WalletError::InvariantViolation, got {result:?}"
+            );
         };
-        assert!(message.contains("Cannot use privacy mode on a public standard"), "Unexpected error message: {message}");
-        assert_eq!(alice_wallet.list_vouchers(Some(&alice.identity), None, None, None).len(), 1, "Rejected transfer must leave Alice's voucher untouched");
+        assert!(
+            message.contains("Cannot use privacy mode on a public standard"),
+            "Unexpected error message: {message}"
+        );
+        assert_eq!(
+            alice_wallet
+                .list_vouchers(Some(&alice.identity), None, None, None)
+                .len(),
+            1,
+            "Rejected transfer must leave Alice's voucher untouched"
+        );
     }
 
     #[test]

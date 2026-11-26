@@ -25,12 +25,12 @@ use human_money_core::{
     },
     services::crypto,
     test_utils::{
-        ACTORS, FREETALER_STANDARD, create_custom_standard, generate_signed_standard_toml,
+        ACTORS, REGULAR_TEST_STANDARD, create_custom_standard, generate_signed_standard_toml,
     },
 };
 
 fn setup_flexible_freetaler() -> (VoucherStandardDefinition, String) {
-    let (flexible_standard, _) = create_custom_standard(&FREETALER_STANDARD.0, |s| {
+    let (flexible_standard, _) = create_custom_standard(&REGULAR_TEST_STANDARD.0, |s| {
         s.immutable.features.privacy_mode =
             human_money_core::models::voucher_standard_definition::PrivacyMode::Flexible;
     });
@@ -353,9 +353,8 @@ fn test_attach_signature_is_transactional_on_save_failure() {
         .with_wallet(|w| w.get_user_id().to_string())
         .unwrap();
 
-    let freetaler_toml =
-        generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
-    let (freetaler_standard, _) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
+    let freetaler_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
+    let (freetaler_standard, _) = (&REGULAR_TEST_STANDARD.0, &REGULAR_TEST_STANDARD.1);
     let mut standards_map = HashMap::new();
     standards_map.insert(
         freetaler_standard.immutable.identity.uuid.clone(),
@@ -614,7 +613,7 @@ fn build_signed_conflict_bundles_for_david(
     let make_conflict_bundle = || {
         let (voucher_spent, _) = human_money_core::models::voucher::Transaction::create(
             &voucher_v1,
-            &FREETALER_STANDARD.0,
+            &REGULAR_TEST_STANDARD.0,
             &id_alice,
             &identity_alice.signing_key,
             &alice_holder_key,
@@ -647,11 +646,10 @@ fn test_receive_bundle_is_transactional_on_conflict_and_save_failure() {
         .with_wallet(|w| w.get_user_id().to_string())
         .unwrap();
 
-    let freetaler_toml =
-        generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+    let freetaler_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
     let mut standards_map = HashMap::new();
     standards_map.insert(
-        FREETALER_STANDARD.0.immutable.identity.uuid.clone(),
+        REGULAR_TEST_STANDARD.0.immutable.identity.uuid.clone(),
         freetaler_toml.clone(),
     );
 
@@ -746,22 +744,24 @@ fn test_balances_are_summable_behavior() {
         .unwrap();
 
     // 1. Create summable standard (balances_are_summable = true)
-    let (summable_standard, _) = create_custom_standard(&FREETALER_STANDARD.0, |s| {
+    let (summable_standard, _) = create_custom_standard(&REGULAR_TEST_STANDARD.0, |s| {
         s.immutable.identity.uuid = "SUMMABLE-V1".to_string();
         s.immutable.identity.name = "Summable Standard".to_string();
-        s.immutable.identity.abbreviation = "EUR".to_string();
+        s.immutable.blueprint.abbreviation = Some("EUR".to_string());
         s.immutable.blueprint.unit = "EUR".to_string();
         s.immutable.features.balances_are_summable = true;
+        s.immutable.features.test_only = false;
     });
     let summable_toml = toml::to_string(&summable_standard).unwrap();
 
     // 2. Create non-summable standard (balances_are_summable = false)
-    let (non_summable_standard, _) = create_custom_standard(&FREETALER_STANDARD.0, |s| {
+    let (non_summable_standard, _) = create_custom_standard(&REGULAR_TEST_STANDARD.0, |s| {
         s.immutable.identity.uuid = "NON-SUMMABLE-V1".to_string();
         s.immutable.identity.name = "Non-Summable Standard".to_string();
-        s.immutable.identity.abbreviation = "ITEM".to_string();
+        s.immutable.blueprint.abbreviation = Some("ITEM".to_string());
         s.immutable.blueprint.unit = "ITEM".to_string();
         s.immutable.features.balances_are_summable = false;
+        s.immutable.features.test_only = false;
     });
     let non_summable_toml = toml::to_string(&non_summable_standard).unwrap();
 
@@ -892,10 +892,9 @@ fn test_process_and_attach_signature_selects_exact_standard_and_rolls_back_misma
         test_utils::setup_service_with_profile(dir_g1.path(), &ACTORS.guarantor1, "G1", "pwd");
 
     let minuto_toml = generate_signed_standard_toml("voucher_standards/minuto_v1/standard.toml");
-    let freetaler_toml =
-        generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+    let freetaler_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
     let minuto_uuid = MINUTO_STANDARD.0.immutable.identity.uuid.clone();
-    let freetaler_uuid = FREETALER_STANDARD.0.immutable.identity.uuid.clone();
+    let freetaler_uuid = REGULAR_TEST_STANDARD.0.immutable.identity.uuid.clone();
 
     service_creator
         .create_new_voucher(

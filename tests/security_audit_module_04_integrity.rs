@@ -30,9 +30,8 @@ use human_money_core::services::l2_gateway::calculate_layer2_voucher_id;
 use human_money_core::services::utils::to_canonical_json;
 use human_money_core::services::voucher_validation::verify_transactions;
 use human_money_core::test_utils::{
-    FREETALER_STANDARD, MINUTO_STANDARD, add_voucher_to_wallet, create_test_wallet,
-    generate_signed_standard_toml, resign_transaction_ext, setup_in_memory_wallet,
-    setup_service_with_profile,
+    MINUTO_STANDARD, REGULAR_TEST_STANDARD, add_voucher_to_wallet, create_test_wallet,
+    resign_transaction_ext, setup_in_memory_wallet, setup_service_with_profile,
 };
 use human_money_core::wallet::{MultiTransferRequest, SourceTransfer, Wallet};
 use rand::RngCore;
@@ -514,7 +513,7 @@ fn sa04_04_failed_multi_voucher_receive_must_not_partially_commit() {
             .expect("victim wallet setup failed");
 
     let (minuto, _minuto_hash) = &*MINUTO_STANDARD;
-    let (freetaler, _freetaler_hash) = &*FREETALER_STANDARD;
+    let (freetaler, _freetaler_hash) = &*REGULAR_TEST_STANDARD;
 
     // Two healthy source vouchers of DIFFERENT standards. The receiver will
     // only know FreeTaler, so the Minuto bundle member must abort ingestion.
@@ -741,8 +740,12 @@ fn craft_voucher_with_split_anchors(overlap: bool) -> Voucher {
             .into_vec()
             .expect("decode split pub")[..],
     ]);
-    let trap_r =
-        bs58::encode(SigningKey::from_bytes(&[0x25u8; 32]).verifying_key().to_bytes()).into_string();
+    let trap_r = bs58::encode(
+        SigningKey::from_bytes(&[0x25u8; 32])
+            .verifying_key()
+            .to_bytes(),
+    )
+    .into_string();
     let trap_s = bs58::encode([0x01u8; 32]).into_string();
 
     let mut split_tx = Transaction {
@@ -868,7 +871,7 @@ fn sa04_06_forged_bundle_and_foreign_container_signatures_must_fail_end_to_end()
 
     // Step 1: Alice legitimately transfers to Bob (public/flexible flow),
     // producing an authentic, correctly signed bundle container.
-    let (freetaler, _freetaler_hash) = &*FREETALER_STANDARD;
+    let (freetaler, _freetaler_hash) = &*REGULAR_TEST_STANDARD;
     let mut alice_defs = HashMap::new();
     alice_defs.insert(freetaler.immutable.identity.uuid.clone(), freetaler.clone());
 
@@ -1060,7 +1063,7 @@ fn sa04_07_storage_formatting_is_exact_within_validated_precision_domain() {
     // EXACTLY to the source balance. If the upstream validate_precision gate
     // were removed and silent rounding became reachable (e.g. sending
     // 33.335), this assertion would expose resulting value inflation.
-    let (freetaler, _hash) = &*FREETALER_STANDARD;
+    let (freetaler, _hash) = &*REGULAR_TEST_STANDARD;
     let alice = &human_money_core::test_utils::ACTORS.alice.identity;
     let bob_did = create_user_id(&SigningKey::from_bytes(&[0x37u8; 32]).verifying_key(), None)
         .expect("recipient DID creation failed");
@@ -1220,12 +1223,22 @@ fn spend_single_full(
 #[test]
 fn sa04_08_guard_equivocation_must_produce_attributable_evidence() {
     let alice = &human_money_core::test_utils::ACTORS.alice.identity;
-    let charlie_did = human_money_core::test_utils::ACTORS.charlie.identity.user_id.clone();
-    let bob_did = human_money_core::test_utils::ACTORS.bob.identity.user_id.clone();
+    let charlie_did = human_money_core::test_utils::ACTORS
+        .charlie
+        .identity
+        .user_id
+        .clone();
+    let bob_did = human_money_core::test_utils::ACTORS
+        .bob
+        .identity
+        .user_id
+        .clone();
 
-    let (freetaler, _hash) = &*FREETALER_STANDARD;
+    let (freetaler, _hash) = &*REGULAR_TEST_STANDARD;
     let definitions: HashMap<_, _> =
-        [(freetaler.immutable.identity.uuid.clone(), freetaler.clone())].into_iter().collect();
+        [(freetaler.immutable.identity.uuid.clone(), freetaler.clone())]
+            .into_iter()
+            .collect();
 
     let mut wallet = setup_in_memory_wallet(alice);
     let id_a = add_voucher_to_wallet(&mut wallet, alice, "100", freetaler, true)
@@ -1233,8 +1246,14 @@ fn sa04_08_guard_equivocation_must_produce_attributable_evidence() {
     let id_b = add_voucher_to_wallet(&mut wallet, alice, "100", freetaler, true)
         .expect("voucher B setup failed");
 
-    let vid_a = wallet.voucher_store.vouchers[&id_a].voucher.voucher_id.clone();
-    let vid_b = wallet.voucher_store.vouchers[&id_b].voucher.voucher_id.clone();
+    let vid_a = wallet.voucher_store.vouchers[&id_a]
+        .voucher
+        .voucher_id
+        .clone();
+    let vid_b = wallet.voucher_store.vouchers[&id_b]
+        .voucher
+        .voucher_id
+        .clone();
 
     spend_single_full(&mut wallet, alice, &definitions, id_a, charlie_did, "A");
     spend_single_full(&mut wallet, alice, &definitions, id_b, bob_did, "B");
@@ -1292,8 +1311,12 @@ fn sa04_08_guard_equivocation_must_produce_attributable_evidence() {
 
     let own = OwnFingerprints::default();
     let mut known = KnownFingerprints::default();
-    known.local_history.insert(fp_a.ds_tag.clone(), vec![fp_a.clone()]);
-    known.foreign_fingerprints.insert(fp_ab.ds_tag.clone(), vec![fp_ab]);
+    known
+        .local_history
+        .insert(fp_a.ds_tag.clone(), vec![fp_a.clone()]);
+    known
+        .foreign_fingerprints
+        .insert(fp_ab.ds_tag.clone(), vec![fp_ab]);
     let result = check_for_double_spend(&own, &known);
     assert!(result.verifiable_conflicts.contains_key(&fp_a.ds_tag));
 }
@@ -1496,13 +1519,18 @@ fn craft_public_mode_chain_with_shards(trap_r: String, trap_s: String) -> Vouche
 
 #[test]
 fn sa04_09_chain_validator_must_reject_structurally_invalid_sst_shards() {
-    let valid_edwards_r =
-        bs58::encode(SigningKey::from_bytes(&[0x2Au8; 32]).verifying_key().to_bytes()).into_string();
+    let valid_edwards_r = bs58::encode(
+        SigningKey::from_bytes(&[0x2Au8; 32])
+            .verifying_key()
+            .to_bytes(),
+    )
+    .into_string();
     let valid_canonical_s = bs58::encode([0x01u8; 32]).into_string();
     let (standard, _logic_hash) = &*MINUTO_STANDARD;
 
     // Positive baseline: valid compressed Edwards point R + canonical scalar s pass.
-    let baseline = craft_public_mode_chain_with_shards(valid_edwards_r.clone(), valid_canonical_s.clone());
+    let baseline =
+        craft_public_mode_chain_with_shards(valid_edwards_r.clone(), valid_canonical_s.clone());
     verify_transactions(&baseline, standard)
         .expect("positive baseline with valid Edwards point + canonical scalar must validate");
 
@@ -1655,17 +1683,20 @@ fn setup_sa04_10_victim_with_active_freetaler(
     use human_money_core::NewVoucherData;
     use human_money_core::models::profile::PublicProfile;
 
-    let standard_toml =
-        generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+    let standard_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
     let standards_map: HashMap<_, _> = [(
-        FREETALER_STANDARD.0.immutable.identity.uuid.clone(),
+        REGULAR_TEST_STANDARD.0.immutable.identity.uuid.clone(),
         standard_toml.clone(),
     )]
     .into_iter()
     .collect();
 
-    let (mut alice, _) =
-        setup_service_with_profile(dir, &human_money_core::test_utils::ACTORS.alice, "A16", password);
+    let (mut alice, _) = setup_service_with_profile(
+        dir,
+        &human_money_core::test_utils::ACTORS.alice,
+        "A16",
+        password,
+    );
     let (mut victim, _) = setup_service_with_profile(
         dir,
         &human_money_core::test_utils::ACTORS.charlie,
@@ -1727,7 +1758,13 @@ fn setup_sa04_10_victim_with_active_freetaler(
         .expect("transfer creation failed");
     victim.unlock_session(password, 300).unwrap();
     victim
-        .receive_bundle(&result.bundle_bytes, &standards_map, None, Some(password), false)
+        .receive_bundle(
+            &result.bundle_bytes,
+            &standards_map,
+            None,
+            Some(password),
+            false,
+        )
         .expect("victim must accept the honest transfer");
 
     (victim, hacker, standards_map, id_victim)

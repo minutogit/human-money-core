@@ -8,21 +8,21 @@
 // (Originally in `test_local_double_spend_detection.rs`)
 // ===================================================================================
 
-use human_money_core::archive::file_archive::FileVoucherArchive;
-use human_money_core::storage::AuthMethod;
+use super::test_utils::{ACTORS, REGULAR_TEST_STANDARD, setup_in_memory_wallet};
 use chrono::{DateTime, Datelike, Duration, NaiveDate, SecondsFormat, Utc};
 use human_money_core::app_service::AppService;
-use std::collections::HashMap;
-use std::path::Path;
-use super::test_utils::{ACTORS, FREETALER_STANDARD, setup_in_memory_wallet};
+use human_money_core::archive::file_archive::FileVoucherArchive;
 use human_money_core::models::conflict::TransactionFingerprint;
 use human_money_core::models::voucher::{Address, Collateral, ValueDefinition, Voucher};
 use human_money_core::models::voucher_standard_definition::VoucherStandardDefinition;
+use human_money_core::storage::AuthMethod;
 use human_money_core::wallet::{
     CreateBundleResult, MultiTransferRequest, ProcessBundleResult, SourceTransfer, Wallet,
 };
 use human_money_core::{self, NewVoucherData};
 use human_money_core::{MnemonicLanguage, UserIdentity, VoucherStatus, services::crypto};
+use std::collections::HashMap;
+use std::path::Path;
 
 // ===================================================================================
 // HELPER FUNCTIONS
@@ -114,8 +114,8 @@ fn single_transfer_req(
 fn freetaler_standards_map() -> HashMap<String, VoucherStandardDefinition> {
     let mut standards = HashMap::new();
     standards.insert(
-        FREETALER_STANDARD.0.immutable.identity.uuid.clone(),
-        FREETALER_STANDARD.0.clone(),
+        REGULAR_TEST_STANDARD.0.immutable.identity.uuid.clone(),
+        REGULAR_TEST_STANDARD.0.clone(),
     );
     standards
 }
@@ -135,7 +135,12 @@ fn transfer_single_voucher(
         .execute_multi_transfer_and_bundle(sender_id, &standards, request, Some(archive))
         .expect("sender transfer and bundle creation must succeed");
     recipient
-        .process_encrypted_transaction_bundle(recipient_id, &bundle_bytes, Some(archive), &standards)
+        .process_encrypted_transaction_bundle(
+            recipient_id,
+            &bundle_bytes,
+            Some(archive),
+            &standards,
+        )
         .expect("recipient bundle processing must succeed")
 }
 
@@ -165,11 +170,10 @@ fn init_sender_app_with_freetaler(
         .expect("sender profile must exist after creation")
         .folder_name;
 
-    let freetaler_toml_str =
-        human_money_core::test_utils::generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+    let freetaler_toml_str = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
     let mut standards_map = HashMap::new();
     standards_map.insert(
-        FREETALER_STANDARD.0.immutable.identity.uuid.clone(),
+        REGULAR_TEST_STANDARD.0.immutable.identity.uuid.clone(),
         freetaler_toml_str.clone(),
     );
 
@@ -207,7 +211,7 @@ fn test_fingerprint_generation() {
 
     // Create a voucher with 2 transactions (init + transfer)
     let voucher_data = new_test_voucher_data(identity.user_id.clone());
-    let (standard, standard_hash) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
+    let (standard, standard_hash) = (&REGULAR_TEST_STANDARD.0, &REGULAR_TEST_STANDARD.1);
 
     // create_voucher expects &SigningKey, not the entire Identity.
     let voucher = human_money_core::models::voucher::Voucher::create_with_key(
@@ -644,18 +648,32 @@ fn test_local_double_spend_detection_lifecycle() {
     MockTimeGuard::run(t0, || {
         let initial_voucher = Voucher::create_with_key(
             new_test_voucher_data(alice.user_id.clone()),
-            &FREETALER_STANDARD.0,
-            &FREETALER_STANDARD.1,
+            &REGULAR_TEST_STANDARD.0,
+            &REGULAR_TEST_STANDARD.1,
             &alice.signing_key,
         )
         .unwrap();
         let local_id =
             Wallet::calculate_local_instance_id(&initial_voucher, &alice.user_id).unwrap();
         alice_wallet.add_voucher_instance(local_id.clone(), initial_voucher, VoucherStatus::Active);
-        transfer_single_voucher(&mut alice_wallet, alice, &mut bob_wallet, bob, &local_id, "100", &archive);
+        transfer_single_voucher(
+            &mut alice_wallet,
+            alice,
+            &mut bob_wallet,
+            bob,
+            &local_id,
+            "100",
+            &archive,
+        );
     });
     assert!(matches!(
-        alice_wallet.voucher_store.vouchers.values().next().unwrap().status,
+        alice_wallet
+            .voucher_store
+            .vouchers
+            .values()
+            .next()
+            .unwrap()
+            .status,
         VoucherStatus::Archived
     ));
     let bob_local_id = sole_local_id(&bob_wallet);
@@ -666,7 +684,15 @@ fn test_local_double_spend_detection_lifecycle() {
     let saved_bob_known_fps = bob_wallet.known_fingerprints.clone();
 
     MockTimeGuard::run(t1, || {
-        transfer_single_voucher(&mut bob_wallet, bob, &mut charlie_wallet, charlie, &bob_local_id, "100", &archive);
+        transfer_single_voucher(
+            &mut bob_wallet,
+            bob,
+            &mut charlie_wallet,
+            charlie,
+            &bob_local_id,
+            "100",
+            &archive,
+        );
     });
     let winning_tx_id = sole_last_tx_id(&charlie_wallet);
 
@@ -675,7 +701,15 @@ fn test_local_double_spend_detection_lifecycle() {
     bob_wallet.known_fingerprints = saved_bob_known_fps;
 
     MockTimeGuard::run(t2, || {
-        transfer_single_voucher(&mut bob_wallet, bob, &mut david_wallet, david, &bob_local_id, "100", &archive);
+        transfer_single_voucher(
+            &mut bob_wallet,
+            bob,
+            &mut david_wallet,
+            david,
+            &bob_local_id,
+            "100",
+            &archive,
+        );
     });
     let losing_tx_id = sole_last_tx_id(&david_wallet);
 
@@ -711,13 +745,23 @@ fn test_local_double_spend_detection_lifecycle() {
         .voucher_store
         .vouchers
         .values()
-        .find(|inst| inst.voucher.transactions.iter().any(|tx| tx.t_id == winning_tx_id))
+        .find(|inst| {
+            inst.voucher
+                .transactions
+                .iter()
+                .any(|tx| tx.t_id == winning_tx_id)
+        })
         .expect("Charlie's winning branch must be in Alice's wallet");
     let (loser_local_id, loser) = alice_wallet
         .voucher_store
         .vouchers
         .iter()
-        .find(|(_, inst)| inst.voucher.transactions.iter().any(|tx| tx.t_id == losing_tx_id))
+        .find(|(_, inst)| {
+            inst.voucher
+                .transactions
+                .iter()
+                .any(|tx| tx.t_id == losing_tx_id)
+        })
         .expect("David's losing branch must be in Alice's wallet");
     assert_eq!(winner.status, VoucherStatus::Active);
     assert!(

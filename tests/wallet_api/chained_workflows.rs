@@ -4,7 +4,7 @@ use human_money_core::VoucherStatus;
 use human_money_core::models::voucher_standard_definition::{
     PrivacyMode, VoucherStandardDefinition,
 };
-use human_money_core::test_utils::{self, ACTORS, FREETALER_STANDARD};
+use human_money_core::test_utils::{self, ACTORS, REGULAR_TEST_STANDARD};
 use human_money_core::wallet::Wallet;
 use human_money_core::wallet::types::{CreateBundleResult, MultiTransferRequest, SourceTransfer};
 use std::collections::HashMap;
@@ -18,7 +18,7 @@ fn setup_standard(
     HashMap<String, VoucherStandardDefinition>,
 ) {
     let (standard_def, standard_hash) =
-        test_utils::create_custom_standard(&FREETALER_STANDARD.0, |s| {
+        test_utils::create_custom_standard(&REGULAR_TEST_STANDARD.0, |s| {
             s.immutable.features.privacy_mode = mode;
         });
 
@@ -61,7 +61,12 @@ fn send_first_and_receive(
         )
         .expect("transfer failed");
     recipient
-        .process_encrypted_transaction_bundle(recipient_identity, &bundle_bytes, None, standards_map)
+        .process_encrypted_transaction_bundle(
+            recipient_identity,
+            &bundle_bytes,
+            None,
+            standards_map,
+        )
         .expect("receive failed");
 }
 

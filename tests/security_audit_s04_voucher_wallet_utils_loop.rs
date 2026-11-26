@@ -39,8 +39,8 @@ use human_money_core::services::utils::{
 };
 use human_money_core::services::voucher_validation::{StandardRegistry, ValidationPipeline};
 use human_money_core::test_utils::{
-    ACTORS, FREETALER_STANDARD, create_voucher_for_manipulation, derive_holder_key,
-    generate_signed_standard_toml, setup_in_memory_wallet, setup_service_with_profile,
+    ACTORS, REGULAR_TEST_STANDARD, create_voucher_for_manipulation, derive_holder_key,
+    setup_in_memory_wallet, setup_service_with_profile,
 };
 use human_money_core::wallet::coin_selection::{rank_vouchers_with_context, score_voucher};
 use human_money_core::wallet::instance::VoucherStatus;
@@ -59,8 +59,11 @@ impl Drop for MockTimeGuard {
 }
 
 fn freetaler_toml_map() -> HashMap<String, String> {
-    let toml = generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
-    HashMap::from([(FREETALER_STANDARD.0.immutable.identity.uuid.clone(), toml)])
+    let toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
+    HashMap::from([(
+        REGULAR_TEST_STANDARD.0.immutable.identity.uuid.clone(),
+        toml,
+    )])
 }
 
 fn append_flexible_transfer_hop(
@@ -261,7 +264,7 @@ fn create_ft_voucher(
     validity: &str,
     anchor: Option<[u8; 32]>,
 ) -> Voucher {
-    let (standard, std_hash) = &*FREETALER_STANDARD;
+    let (standard, std_hash) = &*REGULAR_TEST_STANDARD;
     Voucher::create(
         creator,
         standard,
@@ -285,7 +288,10 @@ fn single_voucher_bundle(
     local_id: &str,
     recipient_id: &str,
     amount: &str,
-    standards_map: &HashMap<String, human_money_core::models::voucher_standard_definition::VoucherStandardDefinition>,
+    standards_map: &HashMap<
+        String,
+        human_money_core::models::voucher_standard_definition::VoucherStandardDefinition,
+    >,
 ) -> Vec<u8> {
     sender_wallet
         .execute_multi_transfer_and_bundle(
@@ -326,7 +332,9 @@ fn s04_f1_duration_and_rounding_reject_utf8_signs_and_overflows_without_panickin
         assert!(
             matches!(
                 res,
-                Ok(Err(VoucherCoreError::Wallet(WalletError::InvalidDuration { .. })))
+                Ok(Err(VoucherCoreError::Wallet(
+                    WalletError::InvalidDuration { .. }
+                )))
             ),
             "S04-F1 FAIL: add_iso8601_duration({bad:?}) must return WalletError::InvalidDuration; got {:?}",
             res
@@ -343,10 +351,7 @@ fn s04_f1_duration_and_rounding_reject_utf8_signs_and_overflows_without_panickin
     ] {
         let res = std::panic::catch_unwind(|| add_iso8601_duration(dt, huge));
         assert!(
-            matches!(
-                res,
-                Ok(Err(VoucherCoreError::InvalidValidityDuration(_)))
-            ),
+            matches!(res, Ok(Err(VoucherCoreError::InvalidValidityDuration(_)))),
             "S04-F1 FAIL: add_iso8601_duration({huge:?}) must return InvalidValidityDuration; got {:?}",
             res
         );
@@ -398,7 +403,7 @@ fn s04_f1_duration_and_rounding_reject_utf8_signs_and_overflows_without_panickin
 
 #[test]
 fn s04_f2_issuance_firewall_rejects_malformed_option_eq_and_deletable_at_fails_closed() {
-    let (standard, std_hash) = &*FREETALER_STANDARD;
+    let (standard, std_hash) = &*REGULAR_TEST_STANDARD;
     let alice = &ACTORS.alice.identity;
     let bob = &ACTORS.bob.identity;
 
@@ -427,19 +432,18 @@ fn s04_f2_issuance_firewall_rejects_malformed_option_eq_and_deletable_at_fails_c
         fw_res
     );
 
-    // 2. Malformed server_history_retention must fail closed instead of dropping deletable_at.
-    let mut bad_ret_std = standard.clone();
-    bad_ret_std.mutable.app_config.server_history_retention = Some("INVALID".to_string());
+    // 2. Malformed validity_duration must fail closed cleanly, while DEFAULT_L2_HISTORY_RETENTION sets init.deletable_at = valid_until + P3M.
     let create_res = Voucher::create(
         alice,
-        &bad_ret_std,
+        standard,
         std_hash,
         NewVoucherData {
             nominal_value: ValueDefinition {
                 amount: "50.00".to_string(),
                 ..Default::default()
             },
-            validity_duration: Some("P1Y".to_string()),
+            validity_duration: Some("INVALID".to_string()),
+            non_redeemable_test_voucher: standard.immutable.features.test_only,
             ..Default::default()
         },
     );
@@ -447,7 +451,7 @@ fn s04_f2_issuance_firewall_rejects_malformed_option_eq_and_deletable_at_fails_c
         Err(VoucherCoreError::Wallet(WalletError::InvalidDuration { ref reason }))
             if reason.contains("INVALID") => {}
         other => panic!(
-            "S04-F2 FAIL: expected WalletError::InvalidDuration for 'INVALID' server_history_retention, got: {:?}",
+            "S04-F2 FAIL: expected WalletError::InvalidDuration for 'INVALID' validity_duration, got: {:?}",
             other
         ),
     }
@@ -461,7 +465,7 @@ fn s04_f2_consolidation_zone_hop_128_auto_selects_redeem() {
     let _guard = MockTimeGuard;
     human_money_core::set_signature_bypass(false);
 
-    let (standard, std_hash) = &*FREETALER_STANDARD;
+    let (standard, std_hash) = &*REGULAR_TEST_STANDARD;
     let alice = &ACTORS.alice.identity;
     let bob = &ACTORS.bob.identity;
     let charlie = &ACTORS.charlie.identity;
@@ -543,7 +547,7 @@ fn s04_f2_mock_time_expired_issuance_auto_selects_redeem() {
     let _guard = MockTimeGuard;
     human_money_core::set_signature_bypass(false);
 
-    let (standard, std_hash) = &*FREETALER_STANDARD;
+    let (standard, std_hash) = &*REGULAR_TEST_STANDARD;
     let alice = &ACTORS.alice.identity;
     let bob = &ACTORS.bob.identity;
     let registry = StandardRegistry::from_definitions(&HashMap::from([(
@@ -639,8 +643,13 @@ fn s04_f2_mock_time_expired_issuance_auto_selects_redeem() {
 fn setup_endorsed_victim_for_s04_f3(
     dir: &std::path::Path,
     pw: &str,
-) -> (human_money_core::app_service::AppService, Voucher, String, Vec<u8>) {
-    let (standard, std_hash) = &*FREETALER_STANDARD;
+) -> (
+    human_money_core::app_service::AppService,
+    Voucher,
+    String,
+    Vec<u8>,
+) {
+    let (standard, std_hash) = &*REGULAR_TEST_STANDARD;
     let minter = &ACTORS.bob.identity;
     let third_signer = &ACTORS.charlie.identity;
     let (mut app_victim, _) = setup_service_with_profile(dir, &ACTORS.alice, "Victim", pw);
@@ -725,7 +734,7 @@ fn setup_endorsed_victim_for_s04_f3(
 fn s04_f3_process_bundle_enforces_size_cap_before_serde() {
     human_money_core::set_signature_bypass(false);
 
-    let (standard, _) = &*FREETALER_STANDARD;
+    let (standard, _) = &*REGULAR_TEST_STANDARD;
     let standards_map =
         HashMap::from([(standard.immutable.identity.uuid.clone(), standard.clone())]);
     let victim = &ACTORS.alice.identity;
@@ -753,7 +762,7 @@ fn s04_f3_process_bundle_enforces_size_cap_before_serde() {
 fn s04_f3_detached_signature_preserves_endorsed_status_and_rolls_back_duplicate_identity() {
     human_money_core::set_signature_bypass(false);
 
-    let (standard, _) = &*FREETALER_STANDARD;
+    let (standard, _) = &*REGULAR_TEST_STANDARD;
     let standards_toml = freetaler_toml_map();
     let standards_map =
         HashMap::from([(standard.immutable.identity.uuid.clone(), standard.clone())]);
@@ -872,7 +881,7 @@ fn s04_f3_detached_signature_preserves_endorsed_status_and_rolls_back_duplicate_
 fn s04_q2_swap_note_never_auto_archives_active_voucher_and_offline_return_works() {
     human_money_core::set_signature_bypass(false);
 
-    let (standard, std_hash) = &*FREETALER_STANDARD;
+    let (standard, std_hash) = &*REGULAR_TEST_STANDARD;
     let standards_map =
         HashMap::from([(standard.immutable.identity.uuid.clone(), standard.clone())]);
 
@@ -999,7 +1008,7 @@ fn s04_q2_swap_note_never_auto_archives_active_voucher_and_offline_return_works(
 fn s04_f5_heterogeneous_mixed_bundle_accepted_and_foreign_manifest_rejected() {
     human_money_core::set_signature_bypass(false);
 
-    let (standard, _) = &*FREETALER_STANDARD;
+    let (standard, _) = &*REGULAR_TEST_STANDARD;
     let standards_map =
         HashMap::from([(standard.immutable.identity.uuid.clone(), standard.clone())]);
 
@@ -1112,7 +1121,7 @@ fn s04_f5_heterogeneous_mixed_bundle_accepted_and_foreign_manifest_rejected() {
 fn s04_f5_same_anchor_qc_scoped_strictly_by_slot() {
     human_money_core::set_signature_bypass(false);
 
-    let (standard, _) = &*FREETALER_STANDARD;
+    let (standard, _) = &*REGULAR_TEST_STANDARD;
     let standards_map =
         HashMap::from([(standard.immutable.identity.uuid.clone(), standard.clone())]);
 
@@ -1262,7 +1271,7 @@ fn s04_q5_multi_anchor_bundle_delivers_all_manifests_tickets_sigs_and_qcs() {
 
     human_money_core::set_signature_bypass(false);
 
-    let (standard, _) = &*FREETALER_STANDARD;
+    let (standard, _) = &*REGULAR_TEST_STANDARD;
     let standards_map =
         HashMap::from([(standard.immutable.identity.uuid.clone(), standard.clone())]);
 
@@ -1283,8 +1292,12 @@ fn s04_q5_multi_anchor_bundle_delivers_all_manifests_tickets_sigs_and_qcs() {
         build_test_committee(mig_sk_b.verifying_key().to_bytes(), &srv_keys, retain_q);
     manifest_b.issued_at_ms += 1000;
     let anchor_b = manifest_b.rev1_anchor_id().unwrap();
-    let tickets_b =
-        sign_genesis_tickets(&srv_keys, anchor_b, retain_q, manifest_b.issued_at_ms / 1000);
+    let tickets_b = sign_genesis_tickets(
+        &srv_keys,
+        anchor_b,
+        retain_q,
+        manifest_b.issued_at_ms / 1000,
+    );
 
     let v_a = create_ft_voucher(alice, "20.00", "P2Y", Some(anchor_a));
     let v_b = create_ft_voucher(alice, "30.00", "P2Y", Some(anchor_b));
@@ -1385,7 +1398,7 @@ fn s04_q5_multi_anchor_bundle_delivers_all_manifests_tickets_sigs_and_qcs() {
 fn s04_f6_coin_selection_overflow_guard_and_unspendable_exclusion() {
     human_money_core::set_signature_bypass(false);
 
-    let (standard, _) = &*FREETALER_STANDARD;
+    let (standard, _) = &*REGULAR_TEST_STANDARD;
     let std_uuid = standard.immutable.identity.uuid.clone();
     let alice = &ACTORS.alice.identity;
     let bob = &ACTORS.bob.identity;
@@ -1529,7 +1542,7 @@ fn s04_f6_coin_selection_overflow_guard_and_unspendable_exclusion() {
 fn s04_f6_coin_selection_non_creator_flexible_boomerang() {
     human_money_core::set_signature_bypass(false);
 
-    let (standard, _) = &*FREETALER_STANDARD;
+    let (standard, _) = &*REGULAR_TEST_STANDARD;
     let std_uuid = standard.immutable.identity.uuid.clone();
     let standards_map = HashMap::from([(std_uuid.clone(), standard.clone())]);
 
@@ -1540,8 +1553,14 @@ fn s04_f6_coin_selection_non_creator_flexible_boomerang() {
     let mut dave_w = setup_in_memory_wallet(dave);
     let v_dave = create_ft_voucher(dave, "10.00", "P2Y", None);
     dave_w.add_voucher_instance("v_dave".into(), v_dave, VoucherStatus::Active);
-    let b_dave_bob =
-        single_voucher_bundle(&mut dave_w, dave, "v_dave", &bob.user_id, "10.00", &standards_map);
+    let b_dave_bob = single_voucher_bundle(
+        &mut dave_w,
+        dave,
+        "v_dave",
+        &bob.user_id,
+        "10.00",
+        &standards_map,
+    );
 
     let mut bob_clean = setup_in_memory_wallet(bob);
     let recv_bob = bob_clean

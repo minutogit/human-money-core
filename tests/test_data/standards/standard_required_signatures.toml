@@ -1,12 +1,10 @@
 [immutable.identity]
 uuid = "REQSIG-TEST-V1"
 name = "Required Signatures Standard"
-abbreviation = "RSG"
-issuer_id = "issuer:3iQ@did:key:z6Mkis9kjqMUCyP1nM6MmyTgN6JGpG9XyUYYCfQSwr9CVPox"
-
+issuer_id = "issuer:Kod@did:key:z6Mkea1UhGgahJn59UEhv6CvYDPzYTofk32wbQcGjnDsNBsE"
 [immutable.blueprint]
 unit = "RSGUnit"
-primary_redemption_type = "goods_or_services"
+abbreviation = "RSG"
 collateral_type = "personal_guarantee"
 
 [immutable.features]
@@ -25,15 +23,18 @@ allowed_signature_roles = ["Official Approver"]
 
 [immutable.custom_rules]
 
+[mutable]
+revision = 1
+
 [mutable.metadata]
 issuer_name = "Test Council"
 
 [mutable.app_config]
 default_validity_duration = "P1Y"
 
-[mutable.i18n]
-descriptions = { en = "Required Signatures Test" }
+[mutable.i18n.en]
+description = "Required Signatures Test"
 
 [signature]
 # The final Base58-encoded Ed25519 signature bound to immutable.identity.issuer_id.
-signature = "5KhJ85qsQhEQxfdJ2YXZAZ2CPCcJnQPr9L1fWd1PAkY2ZzCydG2QfTKTMHAbbBCjz8SVx9Y65AdFMLtyYVSRxrbw"
+signature = "2v3kfvPEMGP9dzociH9Fbs6syvK54p2NpzxJFfYYwgxbz9mrk16oWg5q65StG5QhDhTPhFzv99sPeCghbi4T2YWo"

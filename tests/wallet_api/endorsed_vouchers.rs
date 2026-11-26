@@ -11,7 +11,7 @@ mod tests {
     use human_money_core::app_service::AppService;
     use human_money_core::models::secure_container::{ContainerConfig, PrivacyMode};
     use human_money_core::test_utils;
-    use human_money_core::test_utils::{ACTORS, TestUser, generate_signed_standard_toml};
+    use human_money_core::test_utils::{ACTORS, TestUser};
     use human_money_core::wallet::instance::VoucherStatus;
     use tempfile::tempdir;
 
@@ -43,8 +43,7 @@ mod tests {
             validity_duration: Some("P1Y".to_string()),
             ..Default::default()
         };
-        let signed_standard =
-            generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+        let signed_standard = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
 
         let _voucher = service
             .create_new_voucher(&signed_standard, voucher_data, Some(password))

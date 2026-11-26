@@ -139,8 +139,8 @@ fn test_correct_id_for_archived_state() {
 fn test_error_when_user_has_no_balance_or_history() {
     // We use an explicitly public standard here so DIDs can be compared.
     let (standard, standard_hash) = (
-        &test_utils::FREETALER_STANDARD.0,
-        &test_utils::FREETALER_STANDARD.1,
+        &test_utils::REGULAR_TEST_STANDARD.0,
+        &test_utils::REGULAR_TEST_STANDARD.1,
     );
     let mut public_standard = standard.clone();
     public_standard.immutable.features.privacy_mode =
@@ -174,5 +174,8 @@ fn test_error_when_user_has_no_balance_or_history() {
         panic!("expected VoucherOwnershipNotFound for Charlie who has no history");
     };
     assert!(msg.contains(&charlie.user_id), "missing user_id in: {msg}");
-    assert!(msg.contains(&voucher.voucher_id), "missing voucher_id in: {msg}");
+    assert!(
+        msg.contains(&voucher.voucher_id),
+        "missing voucher_id in: {msg}"
+    );
 }

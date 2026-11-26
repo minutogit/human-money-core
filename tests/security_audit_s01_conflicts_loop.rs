@@ -27,7 +27,7 @@ use human_money_core::services::mnemonic::MnemonicLanguage;
 use human_money_core::services::trap_manager::{fingerprints_conflict, generate_sst_trap};
 use human_money_core::services::utils::{parse_timestamp_ms, to_canonical_json};
 use human_money_core::test_utils::{
-    ACTORS, FREETALER_STANDARD, add_voucher_to_wallet, create_voucher_for_manipulation,
+    ACTORS, REGULAR_TEST_STANDARD, add_voucher_to_wallet, create_voucher_for_manipulation,
     disclose_proof_receipt, setup_in_memory_wallet, setup_service_with_profile,
     sign_proof_fingerprints,
 };
@@ -276,8 +276,8 @@ fn s01_f2_init_fingerprint_cannot_forge_double_spend_proof_or_alias_voucher_id()
             },
             ..Default::default()
         },
-        &FREETALER_STANDARD.0,
-        &FREETALER_STANDARD.1,
+        &REGULAR_TEST_STANDARD.0,
+        &REGULAR_TEST_STANDARD.1,
         &creator.signing_key,
     );
 
@@ -457,8 +457,8 @@ fn s01_f4_import_proof_equal_timestamp_tie_breaker_is_order_independent() {
             },
             ..Default::default()
         },
-        &FREETALER_STANDARD.0,
-        &FREETALER_STANDARD.1,
+        &REGULAR_TEST_STANDARD.0,
+        &REGULAR_TEST_STANDARD.1,
         &alice.signing_key,
     );
     let vid = extract_layer2_voucher_id(&base_voucher).unwrap();
@@ -560,8 +560,8 @@ fn s01_f4_import_proof_does_not_quarantine_when_all_candidates_disqualified() {
             },
             ..Default::default()
         },
-        &FREETALER_STANDARD.0,
-        &FREETALER_STANDARD.1,
+        &REGULAR_TEST_STANDARD.0,
+        &REGULAR_TEST_STANDARD.1,
         &alice.signing_key,
     );
     voucher.creation_date = "2030-01-01T00:00:00Z".into();
@@ -740,8 +740,8 @@ fn s01_f5_quarantine_pairs_propagate_junk_shard_and_fresh_nonce_conflicts() {
             },
             ..Default::default()
         },
-        &FREETALER_STANDARD.0,
-        &FREETALER_STANDARD.1,
+        &REGULAR_TEST_STANDARD.0,
+        &REGULAR_TEST_STANDARD.1,
         &ACTORS.bob.signing_key,
     );
 
@@ -828,8 +828,8 @@ fn s01_f5_quarantine_pairs_reject_foreign_ephemeral_key_poisoning_local_ds_tag()
             },
             ..Default::default()
         },
-        &FREETALER_STANDARD.0,
-        &FREETALER_STANDARD.1,
+        &REGULAR_TEST_STANDARD.0,
+        &REGULAR_TEST_STANDARD.1,
         &ACTORS.bob.signing_key,
     );
 
@@ -909,8 +909,8 @@ fn s01_f5_same_id_trap_equivocation_preserved_across_rebuild_and_dedup() {
             },
             ..Default::default()
         },
-        &FREETALER_STANDARD.0,
-        &FREETALER_STANDARD.1,
+        &REGULAR_TEST_STANDARD.0,
+        &REGULAR_TEST_STANDARD.1,
         &ACTORS.bob.signing_key,
     );
 
@@ -1056,7 +1056,7 @@ fn s01_f6_expired_foreign_fingerprint_must_not_wipe_non_expired_own_or_local_his
 fn s01_f7_rebuild_derived_stores_populates_own_history_local_history_and_purges_forged_foreign() {
     let alice = &ACTORS.alice.identity;
     let mut wallet = setup_in_memory_wallet(alice);
-    add_voucher_to_wallet(&mut wallet, alice, "100", &FREETALER_STANDARD.0, true).unwrap();
+    add_voucher_to_wallet(&mut wallet, alice, "100", &REGULAR_TEST_STANDARD.0, true).unwrap();
 
     wallet.known_fingerprints.foreign_fingerprints.insert(
         "forged_foreign_tag".into(),
@@ -1113,7 +1113,7 @@ fn s01_f7_scan_and_rebuild_fingerprints_preserves_archived_own_history_and_dedup
     let alice = &ACTORS.alice.identity;
     let mut wallet = setup_in_memory_wallet(alice);
     let lid =
-        add_voucher_to_wallet(&mut wallet, alice, "100", &FREETALER_STANDARD.0, true).unwrap();
+        add_voucher_to_wallet(&mut wallet, alice, "100", &REGULAR_TEST_STANDARD.0, true).unwrap();
     let v = wallet.voucher_store.vouchers[&lid].voucher.clone();
     let active_fp = create_fingerprint_for_transaction(&v.transactions[0], &v).unwrap();
     let active_tag = active_fp.ds_tag.clone();

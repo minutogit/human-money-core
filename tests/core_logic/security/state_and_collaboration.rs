@@ -3,7 +3,7 @@
 
 // NOTE: Imports module provided in `mod.rs`.
 use self::test_utils::{
-    ACTORS, FREETALER_STANDARD, create_custom_standard, setup_in_memory_wallet,
+    ACTORS, REGULAR_TEST_STANDARD, create_custom_standard, setup_in_memory_wallet,
 };
 use super::test_utils;
 use ed25519_dalek::SigningKey;
@@ -87,7 +87,7 @@ fn test_wallet_state_management_on_split() {
 
     // Re-sign the mutated clone so it stays self-consistent at validation
     // time (AUDIT-M03-010 enforces signature validity at use time).
-    let (standard_obj, standard_hash_val) = create_custom_standard(&FREETALER_STANDARD.0, |s| {
+    let (standard_obj, standard_hash_val) = create_custom_standard(&REGULAR_TEST_STANDARD.0, |s| {
         s.immutable.features.privacy_mode =
             human_money_core::models::voucher_standard_definition::PrivacyMode::Public;
     });
@@ -218,7 +218,7 @@ fn test_collaborative_fraud_detection_with_fingerprints() {
 
     // Re-sign the mutated clone so it stays self-consistent at validation
     // time (AUDIT-M03-010 enforces signature validity at use time).
-    let (standard_obj, standard_hash_val) = create_custom_standard(&FREETALER_STANDARD.0, |s| {
+    let (standard_obj, standard_hash_val) = create_custom_standard(&REGULAR_TEST_STANDARD.0, |s| {
         s.immutable.features.privacy_mode =
             human_money_core::models::voucher_standard_definition::PrivacyMode::Public;
     });
@@ -367,7 +367,7 @@ fn test_serialization_roundtrip_with_special_chars() {
 
     // Re-sign the mutated clone so it stays self-consistent at validation
     // time (AUDIT-M03-010 enforces signature validity at use time).
-    let (standard_obj, standard_hash_val) = create_custom_standard(&FREETALER_STANDARD.0, |s| {
+    let (standard_obj, standard_hash_val) = create_custom_standard(&REGULAR_TEST_STANDARD.0, |s| {
         s.immutable.features.privacy_mode =
             human_money_core::models::voucher_standard_definition::PrivacyMode::Public;
     });

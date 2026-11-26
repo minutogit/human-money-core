@@ -114,13 +114,19 @@ fn test_future_dated_voucher_soft_accept_and_lock() {
         None,
     );
 
-    let Err(VoucherCoreError::VoucherLockedUntil { until: locked_until, now: lock_now, wait_duration }) =
-        spend_result
+    let Err(VoucherCoreError::VoucherLockedUntil {
+        until: locked_until,
+        now: lock_now,
+        wait_duration,
+    }) = spend_result
     else {
         panic!("Spend must fail with VoucherLockedUntil, got: {spend_result:?}");
     };
     assert!(!lock_now.is_empty());
-    assert_eq!(locked_until, future_str, "lock boundary must match tx timestamp");
+    assert_eq!(
+        locked_until, future_str,
+        "lock boundary must match tx timestamp"
+    );
     assert!(wait_duration.contains("1h 0m 0s"));
 
     // 4. Advance Bob's time past lock -> spend succeeds

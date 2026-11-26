@@ -114,7 +114,8 @@ fn audit_00_wildcard_01_signing_request_oversized_must_be_rejected() {
         has_bip39_passphrase: false,
     };
 
-    let large_payload = vec![b'A'; human_money_core::services::bundle_processor::MAX_CONTAINER_BYTES];
+    let large_payload =
+        vec![b'A'; human_money_core::services::bundle_processor::MAX_CONTAINER_BYTES];
     let large_container = SecureContainer::seal(
         &identity,
         &ContainerConfig::Cleartext,
@@ -221,7 +222,8 @@ fn audit_00_wildcard_03_malformed_current_time_must_be_fail_closed_expired() {
 fn audit_00_wildcard_04_corrupted_voucher_must_not_be_spendable() {
     use human_money_core::models::profile::PublicProfile;
     use human_money_core::test_utils::ACTORS;
-    let (standard, standard_hash) = &*human_money_core::test_utils::standards::FREETALER_STANDARD;
+    let (standard, standard_hash) =
+        &*human_money_core::test_utils::standards::REGULAR_TEST_STANDARD;
     let alice = &ACTORS.alice.identity;
     let data = NewVoucherData {
         validity_duration: Some("P4Y".to_string()),
@@ -511,7 +513,8 @@ fn audit_00_wildcard_32_multi_node_quorum_must_not_collapse_syncd_and_leap() {
 fn audit_00_wildcard_27_sai_pubkey_equality_in_balance_and_eigen() {
     use human_money_core::models::profile::PublicProfile;
     use human_money_core::test_utils::ACTORS;
-    let (standard, standard_hash) = &*human_money_core::test_utils::standards::FREETALER_STANDARD;
+    let (standard, standard_hash) =
+        &*human_money_core::test_utils::standards::REGULAR_TEST_STANDARD;
     let alice = &ACTORS.alice.identity;
 
     let data = NewVoucherData {
@@ -601,7 +604,10 @@ fn audit_00_wildcard_34_archive_path_traversal_must_be_rejected() {
     // Attempting to query with path traversal characters must fail
     let res = archive.get_archived_voucher("../etc/passwd");
     assert!(
-        matches!(res, Err(human_money_core::error::StorageError::InvalidItemName { .. })),
+        matches!(
+            res,
+            Err(human_money_core::error::StorageError::InvalidItemName { .. })
+        ),
         "expected InvalidItemName for slash traversal, got {res:?}"
     );
 
@@ -650,7 +656,8 @@ fn audit_00_wildcard_r2_08_detached_signature_oversized_must_be_rejected() {
     };
     let mut wallet = human_money_core::test_utils::setup_in_memory_wallet(&identity);
 
-    let large_payload = vec![b'A'; human_money_core::services::bundle_processor::MAX_CONTAINER_BYTES];
+    let large_payload =
+        vec![b'A'; human_money_core::services::bundle_processor::MAX_CONTAINER_BYTES];
     let large_container = SecureContainer::seal(
         &identity,
         &ContainerConfig::Cleartext,
@@ -764,7 +771,8 @@ fn audit_00_wildcard_r2_09_seal_persist_must_be_comprehensive() {
 fn audit_00_wildcard_r2_10_sai_alias_balance_must_match() {
     use human_money_core::models::profile::PublicProfile;
     use human_money_core::test_utils::ACTORS;
-    let (standard, standard_hash) = &*human_money_core::test_utils::standards::FREETALER_STANDARD;
+    let (standard, standard_hash) =
+        &*human_money_core::test_utils::standards::REGULAR_TEST_STANDARD;
     let alice = &ACTORS.alice.identity;
     let data = NewVoucherData {
         validity_duration: Some("P4Y".to_string()),
@@ -850,13 +858,15 @@ fn audit_00_wildcard_r2_11_hop_depth_limit_must_be_enforced() {
             ..Default::default()
         });
     }
-    let standard = &human_money_core::test_utils::standards::FREETALER_STANDARD.0;
+    let standard = &human_money_core::test_utils::standards::REGULAR_TEST_STANDARD.0;
     let res =
         human_money_core::services::voucher_validation::verify_transactions(&voucher, standard);
     assert!(
         matches!(
             res,
-            Err(VoucherCoreError::Validation(ValidationError::HopLimitExceeded { .. }))
+            Err(VoucherCoreError::Validation(
+                ValidationError::HopLimitExceeded { .. }
+            ))
         ),
         "expected HopLimitExceeded beyond MAX_PATH_DEPTH, got {res:?}"
     );
@@ -874,7 +884,8 @@ fn audit_00_wildcard_35_expired_voucher_spend_must_be_rejected() {
     use human_money_core::wallet::{MultiTransferRequest, SourceTransfer};
     use std::collections::HashMap;
 
-    let (standard, standard_hash) = &*human_money_core::test_utils::standards::FREETALER_STANDARD;
+    let (standard, standard_hash) =
+        &*human_money_core::test_utils::standards::REGULAR_TEST_STANDARD;
     let alice = &ACTORS.alice.identity;
 
     let data = NewVoucherData {
@@ -1046,7 +1057,9 @@ fn audit_00_wildcard_37_tampered_envelope_signature_must_be_rejected() {
     assert!(
         matches!(
             result,
-            Err(human_money_core::Error::Validation(ValidationError::InvalidContainerSignature))
+            Err(human_money_core::Error::Validation(
+                ValidationError::InvalidContainerSignature
+            ))
         ),
         "AUDIT-00-WILDCARD-37: expected InvalidContainerSignature on tampered signature, got {result:?}"
     );
@@ -1063,8 +1076,7 @@ fn audit_00_wildcard_37_tampered_envelope_signature_must_be_rejected() {
 fn audit_00_wildcard_38_folder_name_collision_must_not_occur() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = AppService::new(dir.path()).unwrap();
-    let mnemonic =
-        "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+    let mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
     app.create_profile(
         "AliceA",
@@ -1092,7 +1104,11 @@ fn audit_00_wildcard_38_folder_name_collision_must_not_occur() {
     .expect("second profile with (a, bc) must not collide with (ab, c)");
 
     let profiles = app.list_profiles().unwrap();
-    assert_eq!(profiles.len(), 2, "both distinct credential tuples must persist");
+    assert_eq!(
+        profiles.len(),
+        2,
+        "both distinct credential tuples must persist"
+    );
     assert_ne!(
         profiles[0].folder_name, profiles[1].folder_name,
         "AUDIT-00-WILDCARD-38: distinct (passphrase, prefix) pairs must not collide via folder name"
@@ -1127,9 +1143,7 @@ fn audit_00_wildcard_39_target_dir_traversal_must_be_rejected_or_contained() {
         .unwrap();
         a
     };
-    let valid_toml = human_money_core::test_utils::generate_signed_standard_toml(
-        "voucher_standards/freetaler_v1/standard.toml",
-    );
+    let valid_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
 
     // Positive baseline: valid signed standard imports cleanly into clean target directory.
     let baseline_uuid = app
@@ -1315,7 +1329,16 @@ fn w42_build_signed_proof(
         let trap_r = bs58::encode([branch.wrapping_add(10); 32]).into_string();
         let trap_s = bs58::encode([branch.wrapping_add(20); 32]).into_string();
         let digest = calculate_l2_payload_hash_raw(
-            "none", &ds_tag, &tid_raw, &eph_pub_32, &trap_r, &trap_s, 1_700_000_000, 0, None, "",
+            "none",
+            &ds_tag,
+            &tid_raw,
+            &eph_pub_32,
+            &trap_r,
+            &trap_s,
+            1_700_000_000,
+            0,
+            None,
+            "",
         );
         let sig = bs58::encode(eph_sk.sign(&digest).to_bytes()).into_string();
         let tx = Transaction {
@@ -1421,7 +1444,8 @@ fn audit_00_wildcard_43_l2_ephemeral_must_be_random() {
     };
 
     let alice = &ACTORS.alice.identity;
-    let (standard, standard_hash) = &*human_money_core::test_utils::standards::FREETALER_STANDARD;
+    let (standard, standard_hash) =
+        &*human_money_core::test_utils::standards::REGULAR_TEST_STANDARD;
     let s1 = SigningKey::from_bytes(&[11; 32]).verifying_key().to_bytes();
     let creator_mig_sk = SigningKey::from_bytes(&[22; 32]);
     let manifest = AnchorManifest {

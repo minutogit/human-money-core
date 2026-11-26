@@ -78,7 +78,7 @@ use human_money_core::services::l2_gateway;
 use human_money_core::services::trap_manager::generate_sst_trap;
 use human_money_core::services::utils::{self, to_canonical_json};
 use human_money_core::test_utils::{
-    self, ACTORS, FREETALER_STANDARD, setup_in_memory_wallet, sign_proof_fingerprints,
+    self, ACTORS, REGULAR_TEST_STANDARD, setup_in_memory_wallet, sign_proof_fingerprints,
 };
 use human_money_core::wallet::types::{CreateBundleResult, MultiTransferRequest, SourceTransfer};
 use human_money_core::{NewVoucherData, UserIdentity, VoucherStatus};
@@ -130,7 +130,7 @@ fn create_test_voucher(identity: &UserIdentity) -> Voucher {
         },
         ..Default::default()
     };
-    let (standard, standard_hash) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
+    let (standard, standard_hash) = (&REGULAR_TEST_STANDARD.0, &REGULAR_TEST_STANDARD.1);
     Voucher::create_with_key(
         new_voucher_data,
         standard,
@@ -165,7 +165,7 @@ fn setup_public_standard() -> (
     HashMap<String, VoucherStandardDefinition>,
 ) {
     let (standard_def, standard_hash) =
-        test_utils::create_custom_standard(&FREETALER_STANDARD.0, |s| {
+        test_utils::create_custom_standard(&REGULAR_TEST_STANDARD.0, |s| {
             s.immutable.features.privacy_mode = PrivacyMode::Public;
         });
 
@@ -570,9 +570,8 @@ fn resign_spend_timestamp(
     tx.t_id = crypto::get_hash(to_canonical_json(&tx_for_tid).unwrap());
 
     let t_id_raw = crypto::decode_bs58_fixed::<32>(&tx.t_id, "t_id").unwrap();
-    tx.sender_identity_signature = Some(
-        bs58::encode(sign_ed25519(&owner.signing_key, &t_id_raw).to_bytes()).into_string(),
-    );
+    tx.sender_identity_signature =
+        Some(bs58::encode(sign_ed25519(&owner.signing_key, &t_id_raw).to_bytes()).into_string());
 
     let eph_str = tx.sender_ephemeral_pub.clone().unwrap();
     let eph_bytes = crypto::decode_bs58_fixed::<32>(&eph_str, "sender_ephemeral_pub").unwrap();
@@ -669,11 +668,7 @@ fn test_v051_03_import_proof_never_resurrects_quarantined_or_archived_voucher() 
         VoucherStatus::Archived,
     );
     let active_loser_id = "inst_active_loser".to_string();
-    wallet.add_voucher_instance(
-        active_loser_id.clone(),
-        branch_late,
-        VoucherStatus::Active,
-    );
+    wallet.add_voucher_instance(active_loser_id.clone(), branch_late, VoucherStatus::Active);
 
     let eph_pub = tx_early.sender_ephemeral_pub.clone().unwrap();
     let fork_prev = tx_early.prev_hash.clone();
@@ -689,24 +684,44 @@ fn test_v051_03_import_proof_never_resurrects_quarantined_or_archived_voucher() 
         .expect("signed proof import must succeed without bypass");
 
     assert_eq!(
-        wallet.voucher_store.vouchers.get(&quarantined_id).unwrap().status,
+        wallet
+            .voucher_store
+            .vouchers
+            .get(&quarantined_id)
+            .unwrap()
+            .status,
         VoucherStatus::Quarantined {
             reason: "Prior Layer 2 Conflict Verdict".to_string(),
         },
         "Importing proof MUST NEVER resurrect a Quarantined voucher back to Active!"
     );
     assert_eq!(
-        wallet.voucher_store.vouchers.get(&archived_winner_id).unwrap().status,
+        wallet
+            .voucher_store
+            .vouchers
+            .get(&archived_winner_id)
+            .unwrap()
+            .status,
         VoucherStatus::Archived,
         "Importing proof MUST NOT mutate Archived winner voucher status"
     );
     assert_eq!(
-        wallet.voucher_store.vouchers.get(&archived_loser_id).unwrap().status,
+        wallet
+            .voucher_store
+            .vouchers
+            .get(&archived_loser_id)
+            .unwrap()
+            .status,
         VoucherStatus::Archived,
         "Importing proof MUST NOT quarantine an Archived loser voucher"
     );
     assert_eq!(
-        wallet.voucher_store.vouchers.get(&active_loser_id).unwrap().status,
+        wallet
+            .voucher_store
+            .vouchers
+            .get(&active_loser_id)
+            .unwrap()
+            .status,
         VoucherStatus::Quarantined {
             reason: "Lost race in imported proof".to_string(),
         },
@@ -793,11 +808,8 @@ fn test_v051_03_import_proof_disqualifies_epoch_backdated_transaction() {
     let eph_str = tx_honest.sender_ephemeral_pub.clone().unwrap();
     let offender = format!("ephemeral:{eph_str}");
     let fork_prev = tx_honest.prev_hash.clone();
-    let mut backdated_proof = build_test_proof(
-        &offender,
-        &fork_prev,
-        vec![tx_honest.clone(), tx_backdated],
-    );
+    let mut backdated_proof =
+        build_test_proof(&offender, &fork_prev, vec![tx_honest.clone(), tx_backdated]);
     backdated_proof.fingerprints = vec![fp_honest.clone(), fp_backdated];
 
     wallet
@@ -805,7 +817,12 @@ fn test_v051_03_import_proof_disqualifies_epoch_backdated_transaction() {
         .expect("signed proof import must succeed without bypass");
 
     assert_eq!(
-        wallet.voucher_store.vouchers.get(&instance_id).unwrap().status,
+        wallet
+            .voucher_store
+            .vouchers
+            .get(&instance_id)
+            .unwrap()
+            .status,
         VoucherStatus::Active,
         "Active voucher must NOT be quarantined by an epoch-backdated sibling earlier than the predecessor floor!"
     );
@@ -820,7 +837,12 @@ fn test_v051_03_import_proof_disqualifies_epoch_backdated_transaction() {
         .import_proof(earlier_proof)
         .expect("control proof import must succeed");
     assert_eq!(
-        control_wallet.voucher_store.vouchers.get(&instance_id).unwrap().status,
+        control_wallet
+            .voucher_store
+            .vouchers
+            .get(&instance_id)
+            .unwrap()
+            .status,
         VoucherStatus::Quarantined {
             reason: "Lost race in imported proof".to_string(),
         },
@@ -908,8 +930,7 @@ fn test_v051_04_proof_store_eviction_protects_known_offender_against_ephemeral_s
     // Fill the proof store past MAX_PROOFS (1000) using signed ephemeral soft proofs
     // carrying future timestamps ("9999-12-31T23:59:59Z")
     for i in 0..1005u32 {
-        let soft_proof =
-            make_signed_soft_proof(&i.to_string(), "9999-12-31T23:59:59Z".to_string());
+        let soft_proof = make_signed_soft_proof(&i.to_string(), "9999-12-31T23:59:59Z".to_string());
         wallet
             .import_proof(soft_proof)
             .expect("signed ephemeral soft proof must be imported");
@@ -922,10 +943,8 @@ fn test_v051_04_proof_store_eviction_protects_known_offender_against_ephemeral_s
     );
 
     // Boundary check: a valid older tier-0 soft proof must not evict a newer tier-0 proof.
-    let ancient_soft_proof = make_signed_soft_proof(
-        "ancient",
-        (Utc::now() - Duration::hours(2)).to_rfc3339(),
-    );
+    let ancient_soft_proof =
+        make_signed_soft_proof("ancient", (Utc::now() - Duration::hours(2)).to_rfc3339());
     let ancient_id = ancient_soft_proof.proof_id.clone();
     wallet
         .import_proof(ancient_soft_proof)

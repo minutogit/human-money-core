@@ -11,7 +11,6 @@ use human_money_core::{
     to_canonical_json,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
 use wasm_bindgen::prelude::*;
 
 /// Sign standard response payload.
@@ -49,24 +48,24 @@ pub struct StandardSummary {
     pub name: String,
     pub abbreviation: String,
     pub unit: String,
-    pub primary_redemption_type: String,
-    pub collateral_type: String,
+    pub collateral_type: Option<String>,
     pub allow_partial_transfers: bool,
     pub balances_are_summable: bool,
     pub amount_decimal_places: u8,
     pub privacy_mode: String,
     pub allowed_t_types: Vec<String>,
+    pub test_only: bool,
     pub validity_duration_range: Vec<String>,
     pub issuance_minimum_validity_duration: String,
     pub additional_signatures_range: Vec<u32>,
     pub allowed_signature_roles: Vec<String>,
+    pub revision: u64,
     pub issuer_name: String,
     pub homepage_url: Option<String>,
     pub documentation_url: Option<String>,
     pub keywords: Vec<String>,
     pub default_validity_duration: Option<String>,
     pub round_up_validity_to: Option<String>,
-    pub server_history_retention: Option<String>,
     pub i18n_languages: Vec<String>,
 }
 
@@ -288,36 +287,16 @@ pub fn parse_and_diagnose_standard(raw_input: &str) -> Result<String, JsError> {
             warnings.push("Signaturblock ist vorhanden, aber die Signatur ist ungültig oder passt nicht zum Inhalt.".to_string());
         }
 
-        // 5. Extract language keys
-        let mut languages_set: HashSet<String> = HashSet::new();
-        for k in standard.mutable.i18n.descriptions.keys() {
-            languages_set.insert(k.clone());
-        }
-        for k in standard.mutable.i18n.footnotes.keys() {
-            languages_set.insert(k.clone());
-        }
-        for k in standard.mutable.i18n.collateral_descriptions.keys() {
-            languages_set.insert(k.clone());
-        }
-        let mut i18n_languages: Vec<String> = languages_set.into_iter().collect();
-        i18n_languages.sort();
+        // 5. Extract sorted language keys
+        let i18n_languages: Vec<String> = standard.mutable.i18n.keys().cloned().collect();
 
         // 6. Build summary
         let summary = StandardSummary {
             uuid: standard.immutable.identity.uuid.clone(),
             name: standard.immutable.identity.name.clone(),
-            abbreviation: standard.immutable.identity.abbreviation.clone(),
+            abbreviation: standard.display_abbreviation().to_string(),
             unit: standard.immutable.blueprint.unit.clone(),
-            primary_redemption_type: serde_json::to_value(
-                &standard.immutable.blueprint.primary_redemption_type,
-            )
-            .ok()
-            .and_then(|v| v.as_str().map(|s| s.to_string()))
-            .unwrap_or_else(|| "goods_or_services".to_string()),
-            collateral_type: serde_json::to_value(&standard.immutable.blueprint.collateral_type)
-                .ok()
-                .and_then(|v| v.as_str().map(|s| s.to_string()))
-                .unwrap_or_else(|| "personal_guarantee".to_string()),
+            collateral_type: standard.immutable.blueprint.collateral_type.clone(),
             allow_partial_transfers: standard.immutable.features.allow_partial_transfers,
             balances_are_summable: standard.immutable.features.balances_are_summable,
             amount_decimal_places: standard.immutable.features.amount_decimal_places,
@@ -326,6 +305,7 @@ pub fn parse_and_diagnose_standard(raw_input: &str) -> Result<String, JsError> {
                 .and_then(|v| v.as_str().map(|s| s.to_string()))
                 .unwrap_or_else(|| "flexible".to_string()),
             allowed_t_types: standard.immutable.features.allowed_t_types.clone(),
+            test_only: standard.immutable.features.test_only,
             validity_duration_range: standard.immutable.issuance.validity_duration_range.clone(),
             issuance_minimum_validity_duration: standard
                 .immutable
@@ -338,6 +318,7 @@ pub fn parse_and_diagnose_standard(raw_input: &str) -> Result<String, JsError> {
                 .additional_signatures_range
                 .clone(),
             allowed_signature_roles: standard.immutable.issuance.allowed_signature_roles.clone(),
+            revision: standard.mutable.revision,
             issuer_name: standard.mutable.metadata.issuer_name.clone(),
             homepage_url: standard.mutable.metadata.homepage_url.clone(),
             documentation_url: standard.mutable.metadata.documentation_url.clone(),
@@ -348,7 +329,6 @@ pub fn parse_and_diagnose_standard(raw_input: &str) -> Result<String, JsError> {
                 .default_validity_duration
                 .clone(),
             round_up_validity_to: standard.immutable.issuance.round_up_validity_to.clone(),
-            server_history_retention: standard.mutable.app_config.server_history_retention.clone(),
             i18n_languages,
         };
 
@@ -527,11 +507,10 @@ Hope that helps!
 [immutable.identity]
 uuid = "123e4567-e89b-12d3-a456-426614174000"
 name = "Minuto Regional"
-abbreviation = "MIN"
 
 [immutable.blueprint]
 unit = "Minuten"
-primary_redemption_type = "goods_or_services"
+abbreviation = "MIN"
 collateral_type = "personal_guarantee"
 
 [immutable.features]
@@ -551,18 +530,21 @@ allowed_signature_roles = ["guarantor"]
 expression = "Voucher.transactions.all(t, t.t_type == 'init' || t.amount != '0')"
 message = "Transactions must have positive amount"
 
+[mutable]
+revision = 1
+
 [mutable.metadata]
 issuer_name = "Minuto Association"
 
 [mutable.app_config]
 default_validity_duration = "P5Y"
 
-[mutable.i18n.descriptions]
-de = "Beschreibung"
-en = "Description"
+[mutable.i18n.de]
+description = "Beschreibung"
+footnote = "Fussnote"
 
-[mutable.i18n.footnotes]
-de = "Fussnote"
+[mutable.i18n.en]
+description = "Description"
 "#;
         let diag_json = parse_and_diagnose_standard(toml_sample).unwrap();
         let diag: StandardDiagnosticResult = serde_json::from_str(&diag_json).unwrap();
@@ -581,11 +563,10 @@ de = "Fussnote"
 [immutable.identity]
 uuid = "123e4567-e89b-12d3-a456-426614174000"
 name = "Minuto Regional"
-abbreviation = "MIN"
 
 [immutable.blueprint]
 unit = "Minuten"
-primary_redemption_type = "goods_or_services"
+abbreviation = "MIN"
 collateral_type = "personal_guarantee"
 
 [immutable.features]
@@ -604,6 +585,9 @@ allowed_signature_roles = ["guarantor"]
 [immutable.custom_rules.broken_rule]
 expression = "Voucher.nominal_value.amount <<<<< '5000'"
 message = "Invalid"
+
+[mutable]
+revision = 1
 
 [mutable.metadata]
 issuer_name = "Minuto Association"

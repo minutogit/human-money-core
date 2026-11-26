@@ -110,11 +110,21 @@ pub enum AppError {
     )]
     InvalidStandardUuid { uuid: String },
 
-    /// Conflict: different standard already installed under uuid.
+    /// Revision downgrade: incoming standard does not advance `mutable.revision`.
     #[error(
-        "Conflict: a different standard is already installed under uuid '{uuid}'. Refusing to overwrite it silently."
+        "Standard '{uuid}' revision {incoming_revision} must be greater than installed revision {installed_revision}."
     )]
-    StandardAlreadyInstalled { uuid: String },
+    StandardRevisionDowngrade {
+        uuid: String,
+        installed_revision: u64,
+        incoming_revision: u64,
+    },
+
+    /// Immutable conflict: another standard with the same `uuid` has a different `logic_hash`.
+    #[error(
+        "Conflict: installed standard '{uuid}' has a different immutable logic_hash; refusing overwrite."
+    )]
+    StandardImmutableConflict { uuid: String },
 
     /// Invalid standard ID for deletion.
     #[error("Invalid standard ID for deletion.")]

@@ -12,7 +12,7 @@ use tempfile::tempdir;
 
 // Load test helper functions from the parent directory.
 
-use human_money_core::test_utils::{ACTORS, FREETALER_STANDARD};
+use human_money_core::test_utils::{ACTORS, REGULAR_TEST_STANDARD};
 
 // --- Main Test ---
 
@@ -30,7 +30,7 @@ fn test_voucher_archiving_on_full_spend() {
     let temp_dir = tempdir().unwrap();
     let archive = FileVoucherArchive::new_secure(temp_dir.path(), "audit-test-pw");
     // Use the predefined standard signed at runtime.
-    let (standard, standard_hash) = (&FREETALER_STANDARD.0, &FREETALER_STANDARD.1);
+    let (standard, standard_hash) = (&REGULAR_TEST_STANDARD.0, &REGULAR_TEST_STANDARD.1);
 
     // Alice creates a voucher and adds it to her wallet.
     let voucher = {

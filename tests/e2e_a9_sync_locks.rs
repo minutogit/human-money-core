@@ -30,7 +30,7 @@ use human_money_core::models::voucher::{NewVoucherData, ValueDefinition, Voucher
 use human_money_core::services::crypto::derive_ed25519_keypair;
 use human_money_core::services::l2_gateway::{detect_equivocation, evaluate_bundle_checkout};
 use human_money_core::services::utils::current_unix_timestamp_ms;
-use human_money_core::test_utils::{self, ACTORS, FREETALER_STANDARD};
+use human_money_core::test_utils::{self, ACTORS, REGULAR_TEST_STANDARD};
 use human_money_core::wallet::types::{MultiTransferRequest, SourceTransfer};
 use humoco_proto::{
     AnchorAuthority, NominatedBy, ServerEntry, bucket_purge_after_secs, derive_bucket, derive_slot,
@@ -327,10 +327,12 @@ max_inodes = {max_inodes}
 }
 
 fn freetaler_map() -> HashMap<String, String> {
-    let toml =
-        test_utils::generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+    let toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
     let mut map = HashMap::new();
-    map.insert(FREETALER_STANDARD.0.immutable.identity.uuid.clone(), toml);
+    map.insert(
+        REGULAR_TEST_STANDARD.0.immutable.identity.uuid.clone(),
+        toml,
+    );
     map
 }
 
@@ -1112,7 +1114,11 @@ async fn a9_scenario_3_three_way_tie_1_1_1_hard_freeze() {
 
     // Now all three query all 3 servers -> each receives 1 FirstWrite + 2 ConflictSeen -> Quarantined!
     let trusted = vec![s1.lock_pub, s2.lock_pub, s3.lock_pub];
-    for (merchant_did, ctx, reqs) in [(&bob_did, &c1, &r1), (&charlie_did, &c2, &r2), (&david_did, &c3, &r3)] {
+    for (merchant_did, ctx, reqs) in [
+        (&bob_did, &c1, &r1),
+        (&charlie_did, &c2, &r2),
+        (&david_did, &c3, &r3),
+    ] {
         let (all_r, conf) = post_checkout_to_servers(&client, reqs).await;
         assert_eq!(conf.len(), 2, "each branch collides on the other 2 servers");
         let slot_r: Vec<LockReceipt> = all_r
@@ -1245,6 +1251,7 @@ async fn a9_scenario_4_lying_server_equivocation_proof() {
     s3_fake.shutdown();
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn verify_a9_s5_outage_green_phase(
     alice: &mut AppService,
     bob: &mut AppService,
@@ -1737,8 +1744,14 @@ async fn a9_scenario_8_retention_short_manifest_gc_and_account_immunity() {
     let purge_at = bucket_purge_after_secs(valid_q).unwrap();
     s1.stop();
     let (gc_code_before, gc_out_before) = s1.run_lock_gc_cli(purge_at - 1);
-    assert_eq!(gc_code_before, 0, "lock-gc before expiry failed: {gc_out_before}");
-    assert!(gc_out_before.contains("purged_buckets=0"), "{gc_out_before}");
+    assert_eq!(
+        gc_code_before, 0,
+        "lock-gc before expiry failed: {gc_out_before}"
+    );
+    assert!(
+        gc_out_before.contains("purged_buckets=0"),
+        "{gc_out_before}"
+    );
     s1.start().await;
     assert_eq!(
         http_get_status(&client, &s1_static_url).await,
@@ -1779,7 +1792,11 @@ async fn a9_scenario_8_retention_short_manifest_gc_and_account_immunity() {
             Some(pw),
         )
         .unwrap();
-    assert_eq!(reqs_q[0].1.entries.len(), 2, "0..=1 fills exact max_inodes=2");
+    assert_eq!(
+        reqs_q[0].1.entries.len(),
+        2,
+        "0..=1 fills exact max_inodes=2"
+    );
     let (code_qw, _, _) = s_quota.post_lock(&reqs_q[0].1).await;
     assert_eq!(code_qw, 200);
 

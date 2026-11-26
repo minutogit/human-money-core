@@ -131,6 +131,7 @@ impl CliRunner {
         ]);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn create_guarantor_profile(
         &self,
         name: &str,
@@ -371,7 +372,8 @@ fn test_cli_minuto_guarantor_signing_and_split_transfer() {
     );
 
     // 3. Guarantor 1 (GuarantorM) endorsement roundtrip
-    let attach_m = cli.endorse_and_attach_guarantor(tmp.path(), "Creator", &local_id, "GuarantorM", "m");
+    let attach_m =
+        cli.endorse_and_attach_guarantor(tmp.path(), "Creator", &local_id, "GuarantorM", "m");
 
     // Voucher still lacks female guarantor endorsement -> still Incomplete
     assert!(
@@ -381,7 +383,8 @@ fn test_cli_minuto_guarantor_signing_and_split_transfer() {
     );
 
     // 4. Guarantor 2 (GuarantorF) endorsement roundtrip
-    let attach_f = cli.endorse_and_attach_guarantor(tmp.path(), "Creator", &local_id, "GuarantorF", "f");
+    let attach_f =
+        cli.endorse_and_attach_guarantor(tmp.path(), "Creator", &local_id, "GuarantorF", "f");
 
     // Both CEL requirements met -> status transitions to Active!
     assert_eq!(
@@ -421,7 +424,7 @@ fn test_cli_snapshot_offline_double_spend_and_conflict_commands() {
         cli.create_simple_profile(name, "1");
     }
 
-    // 2. Alice creates a FreeTaler voucher (50.00, immediately Active)
+    // 2. Alice creates a FreeTaler voucher (50.00, test-only enforced, immediately Active)
     let created = cli.run_ok(&[
         "voucher",
         "create",
@@ -433,6 +436,7 @@ fn test_cli_snapshot_offline_double_spend_and_conflict_commands() {
         "50.00",
         "--validity",
         "P1Y",
+        "--test-voucher",
     ]);
     assert_eq!(created["status"], "Active");
 
@@ -493,38 +497,83 @@ fn test_cli_snapshot_offline_double_spend_and_conflict_commands() {
     ]);
 
     // Charlie receives tx2 -> must detect colliding spends from the same fork point
-    let recv2 = cli.run_ok(&["tx", "receive", "--profile", "Charlie", "--in", tx2_path.to_str().unwrap()]);
+    let recv2 = cli.run_ok(&[
+        "tx",
+        "receive",
+        "--profile",
+        "Charlie",
+        "--in",
+        tx2_path.to_str().unwrap(),
+    ]);
     let verifiable_conflicts = &recv2["check_result"]["verifiable_conflicts"];
-    assert!(!verifiable_conflicts.as_object().unwrap().is_empty(), "Charlie must detect verifiable double-spend conflicts upon receiving colliding tx2");
+    assert!(
+        !verifiable_conflicts.as_object().unwrap().is_empty(),
+        "Charlie must detect verifiable double-spend conflicts upon receiving colliding tx2"
+    );
 
     // 7. Inspect Charlie's conflict list and conflict details
     let conflicts = cli.run_ok(&["conflict", "list", "--profile", "Charlie"]);
     let conflict_list = conflicts.as_array().expect("array of conflicts");
-    assert!(!conflict_list.is_empty(), "Charlie must have recorded the conflict in the conflict store");
+    assert!(
+        !conflict_list.is_empty(),
+        "Charlie must have recorded the conflict in the conflict store"
+    );
 
-    let proof_id = conflict_list[0]["proof_id"].as_str().expect("proof_id string").to_string();
+    let proof_id = conflict_list[0]["proof_id"]
+        .as_str()
+        .expect("proof_id string")
+        .to_string();
     let proof_show = cli.run_ok(&["conflict", "show", "--profile", "Charlie", &proof_id]);
     assert_eq!(proof_show["proof_id"], proof_id);
-    assert_eq!(proof_show["conflicting_transactions"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        proof_show["conflicting_transactions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
 
     // 8. Verify Bob's reputation from Charlie's perspective
     let rep_bob = cli.run_ok(&["conflict", "reputation", "--profile", "Charlie", "Bob"]);
-    assert!(rep_bob["trust_status"].get("KnownOffender").is_some(), "Bob must be identified as KnownOffender: {:?}", rep_bob["trust_status"]);
+    assert!(
+        rep_bob["trust_status"].get("KnownOffender").is_some(),
+        "Bob must be identified as KnownOffender: {:?}",
+        rep_bob["trust_status"]
+    );
 
     // 9. Export proof from Charlie to a file
     let proof_file = tmp.path().join("exported_proof.json");
-    let export_res = cli.run_ok(&["conflict", "export", "--profile", "Charlie", &proof_id, "--out", proof_file.to_str().unwrap()]);
+    let export_res = cli.run_ok(&[
+        "conflict",
+        "export",
+        "--profile",
+        "Charlie",
+        &proof_id,
+        "--out",
+        proof_file.to_str().unwrap(),
+    ]);
     assert_eq!(export_res["proof_id"], proof_id);
     assert!(proof_file.exists());
 
     // 10. Import proof into Alice's wallet
-    let import_res = cli.run_ok(&["conflict", "import", "--profile", "Alice", "--in", proof_file.to_str().unwrap()]);
+    let import_res = cli.run_ok(&[
+        "conflict",
+        "import",
+        "--profile",
+        "Alice",
+        "--in",
+        proof_file.to_str().unwrap(),
+    ]);
     assert_eq!(import_res["imported"], true);
 
     // Alice now sees the conflict in her conflict list
     let alice_conflicts = cli.run_ok(&["conflict", "list", "--profile", "Alice"]);
     assert!(
-        alice_conflicts.as_array().unwrap().iter().any(|c| c["proof_id"] == proof_id),
+        alice_conflicts
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["proof_id"] == proof_id),
         "Alice must now have imported proof {}",
         proof_id
     );
@@ -573,6 +622,7 @@ fn test_cli_scenario_runner_playbook() {
                 "standard": "freetaler",
                 "amount": "100.00",
                 "validity": "P1Y",
+                "test_voucher": true,
                 "save_ref": "voucher_alice"
             },
             {
@@ -633,4 +683,47 @@ fn test_cli_scenario_runner_playbook() {
         .expect("PlaybookBob in actor summary");
     let bob_bal = &bob["balances"][0]["total_amount"];
     assert_eq!(bob_bal, "40.00");
+}
+
+#[test]
+fn test_cli_freetaler_requires_test_voucher_flag() {
+    let tmp = TempDir::new().expect("create temp dir");
+    let cli = CliRunner::new(tmp.path().to_path_buf());
+    cli.create_simple_profile("Alice", "1");
+
+    let err = cli.run_err(&[
+        "voucher",
+        "create",
+        "--profile",
+        "Alice",
+        "--standard",
+        "freetaler",
+        "--amount",
+        "10.00",
+        "--validity",
+        "P1Y",
+    ]);
+    let causes = err["causes"].as_array().expect("error causes array");
+    assert!(
+        causes
+            .iter()
+            .filter_map(|c| c.as_str())
+            .any(|c| c.contains("restricted to test vouchers")),
+        "expected TestVoucherRequiredForStandard in error causes, got: {err}"
+    );
+
+    let ok_data = cli.run_ok(&[
+        "voucher",
+        "create",
+        "--profile",
+        "Alice",
+        "--standard",
+        "freetaler",
+        "--amount",
+        "10.00",
+        "--validity",
+        "P1Y",
+        "--test-voucher",
+    ]);
+    assert_eq!(ok_data["status"], "Active");
 }
