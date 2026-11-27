@@ -355,6 +355,7 @@ fn craft_voucher_with_overflowing_split() -> Voucher {
         layer2_anchor: None,
         transactions: vec![signed_init, signed_split],
         signatures: vec![],
+        required_signatures: std::collections::BTreeMap::new(),
     }
 }
 
@@ -799,6 +800,7 @@ fn craft_voucher_with_split_anchors(overlap: bool) -> Voucher {
         layer2_anchor: None,
         transactions: vec![signed_init, signed_split],
         signatures: vec![],
+        required_signatures: std::collections::BTreeMap::new(),
     }
 }
 
@@ -1514,6 +1516,7 @@ fn craft_public_mode_chain_with_shards(trap_r: String, trap_s: String) -> Vouche
         layer2_anchor: None,
         transactions: vec![signed_init, signed_transfer],
         signatures: vec![],
+        required_signatures: std::collections::BTreeMap::new(),
     }
 }
 

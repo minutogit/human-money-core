@@ -186,6 +186,7 @@ fn new_test_voucher_data(creator_id: String) -> NewVoucherData {
             ..Default::default()
         },
         layer2_anchor: None,
+        required_signatures: std::collections::BTreeMap::new(),
     }
 }
 
@@ -380,6 +381,7 @@ fn create_test_voucher_data_with_amount(
         collateral: Some(Collateral::default()),
         creator_profile,
         layer2_anchor: None,
+        required_signatures: std::collections::BTreeMap::new(),
     }
 }
 

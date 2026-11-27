@@ -203,6 +203,7 @@ fn test_silent_wipe_protection_after_voucher_mutation_and_relogin() {
             ..Default::default()
         },
         layer2_anchor: None,
+        required_signatures: std::collections::BTreeMap::new(),
     };
 
     let _voucher = app

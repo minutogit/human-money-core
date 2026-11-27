@@ -115,6 +115,7 @@ fn build_base_voucher(
         layer2_anchor: None,
         transactions: vec![],
         signatures: vec![],
+        required_signatures: std::collections::BTreeMap::new(),
     };
     voucher.voucher_id = get_hash(to_canonical_json(&voucher).unwrap());
 

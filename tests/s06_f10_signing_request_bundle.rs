@@ -90,6 +90,7 @@ fn create_test_voucher(
                 },
                 collateral: None,
                 layer2_anchor,
+                required_signatures: std::collections::BTreeMap::new(),
             },
             Some(pw),
         )

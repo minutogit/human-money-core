@@ -423,6 +423,7 @@ fn create_ft_voucher(
             creator_profile: PublicProfile::default(),
             collateral: None,
             layer2_anchor: None,
+            required_signatures: std::collections::BTreeMap::new(),
         },
         Some(pw),
     )

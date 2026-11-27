@@ -434,6 +434,7 @@ fn execute_step(
                 collateral: None,
                 creator_profile,
                 layer2_anchor: None,
+                required_signatures: std::collections::BTreeMap::new(),
             };
 
             let created = actor.app.create_new_voucher(

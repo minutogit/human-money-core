@@ -157,6 +157,7 @@ fn build_anchored_voucher_with_two_guarantors(
         non_redeemable_test_voucher: false,
         collateral: None,
         layer2_anchor: Some(layer2_anchor),
+        required_signatures: std::collections::BTreeMap::new(),
     };
     let mut voucher = Voucher::create_with_key(data2, std_def, std_hash, &creator.signing_key)
         .expect("create anchored FreeTaler voucher");
@@ -443,6 +444,7 @@ fn test_core021_3rev_chain_drawer_voucher_and_monotonic_manifest() {
         non_redeemable_test_voucher: false,
         collateral: None,
         layer2_anchor: Some(f.anchor_id),
+        required_signatures: std::collections::BTreeMap::new(),
     };
     let voucher =
         Voucher::create_with_key(data, std_def, std_hash, &creator_id.signing_key).unwrap();

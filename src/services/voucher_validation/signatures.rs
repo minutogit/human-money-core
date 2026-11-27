@@ -5,12 +5,67 @@ use crate::models::voucher_standard_definition::VoucherStandardDefinition;
 use crate::services::crypto::{ValidatedUserId, verify_ed25519};
 use ed25519_dalek::{Signature, VerifyingKey as EdPublicKey};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+/// Validates that per-voucher `required_signatures` only references roles permitted by the standard,
+/// uses strictly positive counts (`>= 1`), and has an overflow-safe sum within `max_sigs`.
+pub fn validate_required_signatures_policy(
+    required_signatures: &BTreeMap<String, u32>,
+    standard: &VoucherStandardDefinition,
+) -> Result<(), VoucherCoreError> {
+    if required_signatures.is_empty() {
+        return Ok(());
+    }
+
+    let allowed_roles = &standard.immutable.issuance.allowed_signature_roles;
+    let max_sigs = standard
+        .immutable
+        .issuance
+        .additional_signatures_range
+        .get(1)
+        .copied()
+        .unwrap_or(0);
+
+    let mut total_required: u32 = 0;
+    for (role, &count) in required_signatures {
+        if count == 0 {
+            return Err(ValidationError::InvalidRequiredSignatures(format!(
+                "Required signature count for role '{}' must be >= 1.",
+                role
+            ))
+            .into());
+        }
+        if !allowed_roles.contains(role) {
+            return Err(ValidationError::InvalidRequiredSignatures(format!(
+                "Role '{}' is not permitted by the standard's allowed_signature_roles.",
+                role
+            ))
+            .into());
+        }
+        total_required = total_required.checked_add(count).ok_or_else(|| {
+            ValidationError::InvalidRequiredSignatures(
+                "Sum of required_signatures overflows u32.".to_string(),
+            )
+        })?;
+    }
+
+    if total_required > max_sigs {
+        return Err(ValidationError::InvalidRequiredSignatures(format!(
+            "Total required_signatures ({}) exceeds standard maximum ({}).",
+            total_required, max_sigs
+        ))
+        .into());
+    }
+
+    Ok(())
+}
 
 pub fn verify_signatures(
     voucher: &Voucher,
     standard: &VoucherStandardDefinition,
 ) -> Result<(), VoucherCoreError> {
+    validate_required_signatures_policy(&voucher.required_signatures, standard)?;
+
     let mut seen_signers: HashSet<[u8; 32]> = HashSet::new();
 
     let init_tx = voucher.transactions.first().ok_or_else(|| {
@@ -42,6 +97,7 @@ pub fn verify_signatures(
 
     let mut additional_sig_count = 0;
     let mut creator_sig_count: usize = 0;
+    let mut role_counts: HashMap<&str, usize> = HashMap::new();
 
     for signature_obj in &voucher.signatures {
         if signature_obj.role == "creator" {
@@ -131,9 +187,36 @@ pub fn verify_signatures(
         }
 
         is_signature_valid(signature_obj, &pk, &voucher.voucher_id, bound_hash)?;
+
+        if signature_obj.role != "creator" {
+            *role_counts.entry(signature_obj.role.as_str()).or_insert(0) += 1;
+        }
     }
 
-    if additional_sig_count < min_sigs || additional_sig_count > max_sigs {
+    if additional_sig_count > max_sigs {
+        return Err(ValidationError::CountOutOfBounds {
+            field: "additional_signatures".to_string(),
+            min: min_sigs,
+            max: max_sigs,
+            found: additional_sig_count as usize,
+        }
+        .into());
+    }
+
+    for (role, &req_min) in &voucher.required_signatures {
+        let found_for_role = role_counts.get(role.as_str()).copied().unwrap_or(0);
+        if found_for_role < (req_min as usize) {
+            return Err(ValidationError::CountOutOfBounds {
+                field: format!("required_signatures.{}", role),
+                min: req_min,
+                max: max_sigs,
+                found: found_for_role,
+            }
+            .into());
+        }
+    }
+
+    if additional_sig_count < min_sigs {
         return Err(ValidationError::CountOutOfBounds {
             field: "additional_signatures".to_string(),
             min: min_sigs,
@@ -482,5 +565,186 @@ mod tests {
             partial_impact.gentle_hints,
             vec!["Note: An open rule checks for your geo".to_string()]
         );
+    }
+
+    /// Attack invariant: `validate_required_signatures_policy` accepts valid role counts within
+    /// `max_sigs` (positive baseline) and rejects disallowed roles, `"creator"`, zero counts,
+    /// sum > `max_sigs`, and `u32` overflow with `ValidationError::InvalidRequiredSignatures`.
+    #[test]
+    fn test_required_signatures_policy_fail_closed() {
+        let mut standard = create_test_standard();
+        standard.immutable.issuance.additional_signatures_range = vec![1, 5];
+        standard.immutable.issuance.allowed_signature_roles =
+            vec!["guarantor".to_string(), "witness".to_string()];
+
+        // Positive baseline: sum 4 <= max 5 and exact boundary sum 5 == max 5 must both pass
+        let valid = BTreeMap::from([("guarantor".to_string(), 3), ("witness".to_string(), 1)]);
+        validate_required_signatures_policy(&valid, &standard)
+            .expect("valid required_signatures within [1, 5] must pass");
+
+        let exact_max = BTreeMap::from([("guarantor".to_string(), 3), ("witness".to_string(), 2)]);
+        validate_required_signatures_policy(&exact_max, &standard)
+            .expect("exact boundary sum == max_sigs (5 == 5) must pass");
+
+        // Disallowed role
+        let disallowed = BTreeMap::from([("notary".to_string(), 1)]);
+        assert!(matches!(
+            validate_required_signatures_policy(&disallowed, &standard),
+            Err(VoucherCoreError::Validation(
+                ValidationError::InvalidRequiredSignatures(_)
+            ))
+        ));
+
+        // Reserved role "creator"
+        let creator_role = BTreeMap::from([("creator".to_string(), 1)]);
+        assert!(matches!(
+            validate_required_signatures_policy(&creator_role, &standard),
+            Err(VoucherCoreError::Validation(
+                ValidationError::InvalidRequiredSignatures(_)
+            ))
+        ));
+
+        // Zero count
+        let zero_count = BTreeMap::from([("guarantor".to_string(), 0)]);
+        assert!(matches!(
+            validate_required_signatures_policy(&zero_count, &standard),
+            Err(VoucherCoreError::Validation(
+                ValidationError::InvalidRequiredSignatures(_)
+            ))
+        ));
+
+        // Sum exceeds max_sigs (3 + 3 = 6 > 5)
+        let exceeds_max = BTreeMap::from([("guarantor".to_string(), 3), ("witness".to_string(), 3)]);
+        assert!(matches!(
+            validate_required_signatures_policy(&exceeds_max, &standard),
+            Err(VoucherCoreError::Validation(
+                ValidationError::InvalidRequiredSignatures(_)
+            ))
+        ));
+
+        // u32 overflow
+        let overflow = BTreeMap::from([
+            ("guarantor".to_string(), u32::MAX),
+            ("witness".to_string(), 1),
+        ]);
+        assert!(matches!(
+            validate_required_signatures_policy(&overflow, &standard),
+            Err(VoucherCoreError::Validation(
+                ValidationError::InvalidRequiredSignatures(_)
+            ))
+        ));
+    }
+
+    /// Attack invariant: `verify_signatures` enforces role-specific minimums so extra witnesses
+    /// cannot satisfy a guarantor requirement, and tamper/hash binding rejects mutating
+    /// `required_signatures` after creation.
+    #[test]
+    fn test_required_signatures_role_specificity_and_hash_binding() {
+        use crate::models::profile::UserIdentity;
+        use crate::models::signature::DetachedSignature;
+        use crate::models::voucher::{NewVoucherData, ValueDefinition};
+        use crate::test_utils::{ACTORS, create_custom_standard};
+
+        let (standard, std_hash) = create_custom_standard(&crate::test_utils::REGULAR_TEST_STANDARD.0, |s| {
+            s.immutable.issuance.additional_signatures_range = vec![1, 10];
+            s.immutable.issuance.allowed_signature_roles =
+                vec!["guarantor".to_string(), "witness".to_string()];
+            s.immutable.custom_rules.clear();
+        });
+
+        let alice = &ACTORS.alice.identity;
+        let data = NewVoucherData {
+            validity_duration: Some("P3Y".to_string()),
+            non_redeemable_test_voucher: false,
+            nominal_value: ValueDefinition {
+                unit: standard.immutable.blueprint.unit.clone(),
+                amount: "50.00".to_string(),
+                ..Default::default()
+            },
+            creator_profile: PublicProfile {
+                id: Some(alice.user_id.clone()),
+                ..Default::default()
+            },
+            required_signatures: BTreeMap::from([("guarantor".to_string(), 2)]),
+            ..Default::default()
+        };
+
+        let mut voucher =
+            Voucher::create(alice, &standard, &std_hash, data).expect("create voucher");
+        let init_t_id = voucher.transactions[0].t_id.clone();
+
+        let sign_with = |signer: &UserIdentity, role: &str| {
+            DetachedSignature::Signature(VoucherSignature {
+                role: role.to_string(),
+                ..Default::default()
+            })
+            .complete_and_sign(signer, None, &voucher.voucher_id, &init_t_id)
+            .expect("sign")
+            .into_inner()
+        };
+
+        // Attach 1 guarantor and 2 witnesses -> total additional = 3 (>= standard min 1),
+        // yet guarantor count is 1 < required 2!
+        voucher
+            .signatures
+            .push(sign_with(&ACTORS.bob.identity, "guarantor"));
+        voucher
+            .signatures
+            .push(sign_with(&ACTORS.charlie.identity, "witness"));
+        voucher
+            .signatures
+            .push(sign_with(&ACTORS.david.identity, "witness"));
+
+        let err = verify_signatures(&voucher, &standard);
+        assert!(
+            matches!(
+                err,
+                Err(VoucherCoreError::Validation(
+                    ValidationError::CountOutOfBounds {
+                        ref field,
+                        min: 2,
+                        max: 10,
+                        found: 1,
+                    }
+                )) if field == "required_signatures.guarantor"
+            ),
+            "Expected CountOutOfBounds for required_signatures.guarantor, got {:?}",
+            err
+        );
+
+        // Attach 2nd guarantor -> passes verify_signatures and full structure validation
+        voucher
+            .signatures
+            .push(sign_with(&ACTORS.guarantor1.identity, "guarantor"));
+        verify_signatures(&voucher, &standard).expect("2nd guarantor must satisfy requirement");
+
+        // Tampering with required_signatures after creation breaks voucher_id hash
+        let mut tampered = voucher.clone();
+        tampered.required_signatures.clear();
+        assert!(matches!(
+            crate::services::voucher_validation::verify_voucher_hash(&tampered),
+            Err(VoucherCoreError::Validation(
+                ValidationError::InvalidVoucherHash
+            ))
+        ));
+
+        // Empty required_signatures baseline omits the field from JSON
+        let empty_data = NewVoucherData {
+            validity_duration: Some("P3Y".to_string()),
+            nominal_value: ValueDefinition {
+                unit: standard.immutable.blueprint.unit.clone(),
+                amount: "50.00".to_string(),
+                ..Default::default()
+            },
+            creator_profile: PublicProfile {
+                id: Some(alice.user_id.clone()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let empty_voucher =
+            Voucher::create(alice, &standard, &std_hash, empty_data).expect("empty req baseline");
+        let json_str = empty_voucher.to_json_string().unwrap();
+        assert!(!json_str.contains("required_signatures"));
     }
 }

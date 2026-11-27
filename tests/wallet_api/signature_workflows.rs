@@ -1556,3 +1556,195 @@ fn test_remove_signature_non_existent_voucher_id() {
         VoucherCoreError::VoucherNotFound(_)
     ));
 }
+
+fn open_guarantor_standard_toml() -> (human_money_core::models::voucher_standard_definition::VoucherStandardDefinition, String) {
+    let (open_std, _) = test_utils::create_custom_standard(&REGULAR_TEST_STANDARD.0, |s| {
+        s.immutable.identity.uuid = "open-guarantor-test-uuid".to_string();
+        s.immutable.issuance.additional_signatures_range = vec![1, 10];
+        s.immutable.issuance.allowed_signature_roles = vec!["guarantor".to_string()];
+        s.immutable.custom_rules.clear();
+    });
+    let toml_str = toml::to_string(&open_std).expect("serialize custom standard");
+    (open_std, toml_str)
+}
+
+/// Attack invariant: `create_new_voucher` rejects invalid `required_signatures` (disallowed role)
+/// fail-closed with `ValidationError::InvalidRequiredSignatures` rather than creating an
+/// `Incomplete` voucher, while accepting a valid configuration (positive baseline).
+#[test]
+fn test_per_voucher_required_signatures_fail_closed_creation() {
+    let dir_creator = tempdir().expect("tempdir creator");
+    let password = "password123";
+    let (open_std, open_std_toml) = open_guarantor_standard_toml();
+    let (mut svc_creator, _) =
+        test_utils::setup_service_with_profile(dir_creator.path(), &ACTORS.alice, "Alice", password);
+    let creator_id = svc_creator.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+
+    let mut data = NewVoucherData {
+        creator_profile: PublicProfile {
+            id: Some(creator_id),
+            ..Default::default()
+        },
+        nominal_value: ValueDefinition {
+            unit: open_std.immutable.blueprint.unit.clone(),
+            amount: "100.00".to_string(),
+            ..Default::default()
+        },
+        validity_duration: Some("P3Y".to_string()),
+        required_signatures: std::collections::BTreeMap::from([("guarantor".to_string(), 3)]),
+        ..Default::default()
+    };
+
+    // Positive baseline
+    svc_creator
+        .create_new_voucher(&open_std_toml, data.clone(), Some(password))
+        .expect("valid required_signatures must succeed");
+
+    // Disallowed role must fail closed
+    data.required_signatures = std::collections::BTreeMap::from([("notary".to_string(), 1)]);
+    let err = svc_creator.create_new_voucher(&open_std_toml, data, Some(password));
+    assert!(
+        matches!(
+            err,
+            Err(VoucherCoreError::Validation(
+                ValidationError::InvalidRequiredSignatures(_)
+            ))
+        ),
+        "Expected InvalidRequiredSignatures, got {:?}",
+        err
+    );
+}
+
+/// Attack invariant: A voucher with `required_signatures = {"guarantor": 3}` under a `[1, 10]`
+/// standard remains `Incomplete` (non-spendable, signatures still removable) after 1st and 2nd
+/// guarantors, and transitions to `Active` (spendable) only after the 3rd guarantor.
+#[test]
+fn test_per_voucher_required_signatures_incomplete_to_active_lifecycle() {
+    let dir_creator = tempdir().expect("tempdir creator");
+    let dir_g1 = tempdir().expect("tempdir g1");
+    let dir_g2 = tempdir().expect("tempdir g2");
+    let dir_g3 = tempdir().expect("tempdir g3");
+    let dir_bob = tempdir().expect("tempdir bob");
+    let password = "password123";
+
+    let (open_std, open_std_toml) = open_guarantor_standard_toml();
+    let std_map = std::collections::HashMap::from([(
+        open_std.immutable.identity.uuid.clone(),
+        open_std_toml.clone(),
+    )]);
+
+    let (mut svc_creator, _) =
+        test_utils::setup_service_with_profile(dir_creator.path(), &ACTORS.alice, "Alice", password);
+    let creator_id = svc_creator.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let (mut svc_g1, _) =
+        test_utils::setup_service_with_profile(dir_g1.path(), &ACTORS.guarantor1, "G1", password);
+    let g1_id = svc_g1.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let (mut svc_g2, _) =
+        test_utils::setup_service_with_profile(dir_g2.path(), &ACTORS.guarantor2, "G2", password);
+    let g2_id = svc_g2.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let (mut svc_g3, _) =
+        test_utils::setup_service_with_profile(dir_g3.path(), &ACTORS.charlie, "G3", password);
+    let g3_id = svc_g3.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let (svc_bob, _) =
+        test_utils::setup_service_with_profile(dir_bob.path(), &ACTORS.bob, "Bob", password);
+    let bob_id = svc_bob.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+
+    let valid_data = NewVoucherData {
+        creator_profile: PublicProfile {
+            id: Some(creator_id.clone()),
+            ..Default::default()
+        },
+        nominal_value: ValueDefinition {
+            unit: open_std.immutable.blueprint.unit.clone(),
+            amount: "100.00".to_string(),
+            ..Default::default()
+        },
+        validity_duration: Some("P3Y".to_string()),
+        required_signatures: std::collections::BTreeMap::from([("guarantor".to_string(), 3)]),
+        ..Default::default()
+    };
+    svc_creator
+        .create_new_voucher(&open_std_toml, valid_data, Some(password))
+        .expect("create_new_voucher must succeed");
+
+    let local_id = svc_creator
+        .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
+        .unwrap()
+        .pop()
+        .unwrap()
+        .local_instance_id;
+
+    let attach = |svc_c: &mut human_money_core::app_service::AppService,
+                  svc_g: &mut human_money_core::app_service::AppService,
+                  g_id: &str| {
+        let req = svc_c
+            .create_signing_request_bundle(
+                &local_id,
+                ContainerConfig::TargetDid(g_id.to_string(), PrivacyMode::TrialDecryption),
+                None,
+                Some(password),
+            )
+            .unwrap();
+        let opened = svc_g.open_voucher_signing_request(&req, None).unwrap();
+        let resp = svc_g
+            .create_detached_signature_response_bundle(
+                &opened.voucher,
+                "guarantor",
+                false,
+                ContainerConfig::TargetDid(creator_id.clone(), PrivacyMode::TrialDecryption),
+                Some(password),
+            )
+            .unwrap();
+        svc_c
+            .process_and_attach_signature(&resp, &std_map, None, Some(password))
+            .unwrap();
+        svc_c
+            .with_wallet(|w| w.get_voucher_details(&local_id).unwrap())
+            .unwrap()
+    };
+
+    // 1st and 2nd guarantors -> still Incomplete, transfer blocked, remove_signature still allowed
+    assert!(matches!(
+        attach(&mut svc_creator, &mut svc_g1, &g1_id).status,
+        VoucherStatus::Incomplete { .. }
+    ));
+    let d2 = attach(&mut svc_creator, &mut svc_g2, &g2_id);
+    assert!(matches!(d2.status, VoucherStatus::Incomplete { .. }));
+
+    let transfer_req = human_money_core::wallet::types::MultiTransferRequest {
+        recipient_id: bob_id,
+        sources: vec![human_money_core::wallet::types::SourceTransfer {
+            local_instance_id: local_id.clone(),
+            amount_to_send: "100.00".to_string(),
+        }],
+        notes: None,
+        sender_profile_name: None,
+        use_privacy_mode: None,
+        wot_sync_json: None,
+        contact_card_json: None,
+    };
+    assert!(matches!(
+        svc_creator.create_transfer_bundle(transfer_req.clone(), &std_map, None, Some(password)),
+        Err(VoucherCoreError::VoucherNotActive(VoucherStatus::Incomplete { .. }))
+    ));
+
+    let g2_sig_id = d2
+        .voucher
+        .signatures
+        .iter()
+        .find(|s| s.role == "guarantor" && s.signer_id == g2_id)
+        .unwrap()
+        .signature_id
+        .clone();
+    svc_creator
+        .remove_voucher_signature(&local_id, &g2_sig_id, Some(password))
+        .expect("remove_signature must succeed while Incomplete");
+    attach(&mut svc_creator, &mut svc_g2, &g2_id);
+
+    // 3rd guarantor -> Active and spendable
+    let d3 = attach(&mut svc_creator, &mut svc_g3, &g3_id);
+    assert!(matches!(d3.status, VoucherStatus::Active));
+    svc_creator
+        .create_transfer_bundle(transfer_req, &std_map, None, Some(password))
+        .expect("transfer must succeed once all 3 required guarantors signed");
+}

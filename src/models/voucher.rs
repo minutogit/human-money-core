@@ -11,6 +11,7 @@ use ed25519_dalek::SigningKey;
 use rand_core::{OsRng, RngCore};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::str::FromStr;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -35,6 +36,10 @@ pub struct NewVoucherData {
     /// mint distinct domain tags without changing the Layer-1 `Voucher` schema.
     #[serde(with = "humoco_proto::types::serde_hex_opt_32")]
     pub layer2_anchor: Option<[u8; 32]>,
+    /// Optional per-voucher minimum signature counts keyed by role (e.g. `{"guarantor": 5}`).
+    /// Must use roles allowed by the standard, positive counts (`>= 1`), and sum `<= max_sigs`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub required_signatures: BTreeMap<String, u32>,
 }
 
 /// Contains the sensitive secrets generated during transaction creation.
@@ -345,6 +350,9 @@ pub struct Voucher {
     pub transactions: Vec<Transaction>,
     /// An array for all signatures (incl. guarantors).
     pub signatures: Vec<VoucherSignature>,
+    /// Optional per-voucher minimum signature counts keyed by role (e.g. `{"guarantor": 5}`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub required_signatures: BTreeMap<String, u32>,
 }
 
 impl ValueDefinition {
@@ -410,6 +418,11 @@ impl Voucher {
             );
         }
         data.creator_profile.validate_geo()?;
+
+        crate::services::voucher_validation::validate_required_signatures_policy(
+            &data.required_signatures,
+            verified_standard,
+        )?;
 
         let creation_date_str = crate::services::utils::get_current_timestamp();
         let mut nonce_bytes = [0u8; 16];
@@ -542,6 +555,7 @@ impl Voucher {
             creator_profile: data.creator_profile,
             transactions: vec![],
             signatures: vec![],
+            required_signatures: data.required_signatures,
         };
 
         let creator_id = temp_voucher
@@ -1783,6 +1797,7 @@ mod tests {
                 ..Default::default()
             },
             layer2_anchor: None,
+            required_signatures: BTreeMap::new(),
         };
 
         // 1. Create voucher via model method

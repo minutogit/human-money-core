@@ -377,6 +377,7 @@ fn s06_f6_storage_and_archive_reject_symlinks_oversized_and_bad_block_names() {
                     ..Default::default()
                 },
                 layer2_anchor: None,
+                required_signatures: std::collections::BTreeMap::new(),
             },
             std_def,
             std_hash,

@@ -180,6 +180,7 @@ pub fn create_minuto_voucher_data(creator_profile: PublicProfile) -> NewVoucherD
         }),
         creator_profile,
         layer2_anchor: None,
+        required_signatures: std::collections::BTreeMap::new(),
     }
 }
 
@@ -258,6 +259,7 @@ pub fn create_voucher_for_manipulation(
         layer2_anchor: data.layer2_anchor,
         transactions: vec![],
         signatures: vec![],
+        required_signatures: data.required_signatures,
     };
 
     let voucher_json = to_canonical_json(&voucher).unwrap();

@@ -139,6 +139,7 @@ fn wh4_04_501_init_without_attributed_creator_must_fail_validation() {
         layer2_anchor: None,
         transactions: vec![],
         signatures: vec![],
+        required_signatures: std::collections::BTreeMap::new(),
     };
 
     // voucher_id = H(canonical header) with empty id and empty tx/sig lists
@@ -329,6 +330,7 @@ fn build_wh4_502_two_tx_voucher(t_init: &str, t_transfer: &str) -> Voucher {
         layer2_anchor: None,
         transactions: vec![],
         signatures: vec![],
+        required_signatures: std::collections::BTreeMap::new(),
     };
     voucher.voucher_id = get_hash(to_canonical_json(&voucher).expect("canonicalize header"));
     let voucher_id_bytes = bs58::decode(&voucher.voucher_id)

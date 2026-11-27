@@ -72,6 +72,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ..Default::default()
         },
         layer2_anchor: None,
+        required_signatures: std::collections::BTreeMap::new(),
     };
     let initial_voucher =
         Voucher::create(&alice_identity, &standard, &standard_hash, voucher_data)?;

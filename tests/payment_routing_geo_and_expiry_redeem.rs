@@ -633,6 +633,7 @@ fn create_backdated_signed_voucher(
         },
         transactions: vec![],
         signatures: vec![],
+        required_signatures: std::collections::BTreeMap::new(),
     };
     let v_json = to_canonical_json(&v).unwrap();
     v.voucher_id = get_hash(v_json);

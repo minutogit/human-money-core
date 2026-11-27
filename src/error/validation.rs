@@ -410,6 +410,10 @@ pub enum ValidationError {
     /// A `PublicProfile.geo` list contains invalid geohashes, duplicates, or exceeds 3 entries.
     #[error("Invalid geo field: {0}")]
     InvalidGeo(String),
+
+    /// Per-voucher `required_signatures` violates the standard's allowed roles or signature bounds.
+    #[error("Invalid required_signatures configuration: {0}")]
+    InvalidRequiredSignatures(String),
 }
 
 impl From<GetPubkeyError> for ValidationError {

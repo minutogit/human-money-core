@@ -89,6 +89,7 @@ fn new_test_voucher_data(creator_id: String) -> NewVoucherData {
             geo: Vec::new(),
             ..Default::default()
         },
+        required_signatures: std::collections::BTreeMap::new(),
     }
 }
 

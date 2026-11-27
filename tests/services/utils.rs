@@ -475,6 +475,7 @@ fn create_base_voucher(creator_id: &str, amount: &str) -> Voucher {
         layer2_anchor: None,
         transactions: vec![], // Filled in the next step
         signatures: vec![],
+        required_signatures: std::collections::BTreeMap::new(),
     };
 
     let mut voucher = voucher;

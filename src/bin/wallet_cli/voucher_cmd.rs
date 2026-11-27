@@ -562,6 +562,15 @@ pub fn handle_voucher(ctx: &CliContext, cmd: VoucherCommand) -> Result<()> {
                 for s in &d.voucher.signatures {
                     println!("    - Role: {:<12} Signer: {}", s.role, s.signer_id);
                 }
+                if !d.voucher.required_signatures.is_empty() {
+                    let reqs: Vec<String> = d
+                        .voucher
+                        .required_signatures
+                        .iter()
+                        .map(|(r, c)| format!("{r}={c}"))
+                        .collect();
+                    println!("  Required:      {}", reqs.join(", "));
+                }
                 println!("  Transactions ({}):", d.voucher.transactions.len());
                 for (i, tx) in d.voucher.transactions.iter().enumerate() {
                     println!(
@@ -609,6 +618,7 @@ pub fn handle_voucher(ctx: &CliContext, cmd: VoucherCommand) -> Result<()> {
                 collateral: None,
                 creator_profile,
                 layer2_anchor: parsed_anchor,
+                required_signatures: std::collections::BTreeMap::new(),
             };
 
             let voucher = app
@@ -784,6 +794,14 @@ pub fn handle_sign(ctx: &CliContext, cmd: SignCommand) -> Result<()> {
                 println!("  Signatures ({}):", v.signatures.len());
                 for s in &v.signatures {
                     println!("    - Role: {:<12} Signer: {}", s.role, s.signer_id);
+                }
+                if !v.required_signatures.is_empty() {
+                    let reqs: Vec<String> = v
+                        .required_signatures
+                        .iter()
+                        .map(|(r, c)| format!("{r}={c}"))
+                        .collect();
+                    println!("  Required:      {}", reqs.join(", "));
                 }
             })?;
         }

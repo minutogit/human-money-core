@@ -241,6 +241,7 @@ fn audit_00_wildcard_04_corrupted_voucher_must_not_be_spendable() {
             first_name: Some("Alice".to_string()),
             ..Default::default()
         },
+        required_signatures: std::collections::BTreeMap::new(),
     };
     let mut voucher = Voucher::create(alice, standard, standard_hash, data).unwrap();
     assert_eq!(
@@ -533,6 +534,7 @@ fn audit_00_wildcard_27_sai_pubkey_equality_in_balance_and_eigen() {
             first_name: Some("Alice".to_string()),
             ..Default::default()
         },
+        required_signatures: std::collections::BTreeMap::new(),
     };
     let voucher = Voucher::create(alice, standard, standard_hash, data).unwrap();
 
@@ -790,6 +792,7 @@ fn audit_00_wildcard_r2_10_sai_alias_balance_must_match() {
             first_name: Some("Alice".to_string()),
             ..Default::default()
         },
+        required_signatures: std::collections::BTreeMap::new(),
     };
     let voucher = Voucher::create(alice, standard, standard_hash, data).unwrap();
 
@@ -904,6 +907,7 @@ fn audit_00_wildcard_35_expired_voucher_spend_must_be_rejected() {
             first_name: Some("Alice".to_string()),
             ..Default::default()
         },
+        required_signatures: std::collections::BTreeMap::new(),
     };
     let mut voucher = Voucher::create(alice, standard, standard_hash, data).unwrap();
     // Force voucher valid_until to the past

@@ -103,6 +103,7 @@ fn test_cryptographic_mnemonic_vault_isolation_and_elevate_session() {
             non_redeemable_test_voucher: true,
             collateral: None,
             layer2_anchor: None,
+            required_signatures: std::collections::BTreeMap::new(),
         },
         None,
     );
@@ -180,6 +181,7 @@ fn test_receive_only_and_daily_pay_access_enforcement() {
                 non_redeemable_test_voucher: true,
                 collateral: None,
                 layer2_anchor: None,
+                required_signatures: std::collections::BTreeMap::new(),
             },
             Some(alice_pw),
         )
@@ -485,6 +487,7 @@ fn test_elevate_session_zero_duration_keeps_base_mode_and_no_ram_entropy() {
             non_redeemable_test_voucher: true,
             collateral: None,
             layer2_anchor: None,
+            required_signatures: std::collections::BTreeMap::new(),
         },
         Some(master_pw),
     );

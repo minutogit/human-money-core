@@ -44,6 +44,7 @@ fn test_voucher_creation_emits_event() {
             ..Default::default()
         },
         layer2_anchor: None,
+        required_signatures: std::collections::BTreeMap::new(),
     };
 
     let _voucher = app
