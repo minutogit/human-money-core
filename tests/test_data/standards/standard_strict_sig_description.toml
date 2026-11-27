@@ -1,7 +1,9 @@
+schema_version = 1
+
 [immutable.identity]
 uuid = "SIG-DESC-TEST-V1-2025"
 name = "Signature Description Standard"
-issuer_id = "issuer:Kod@did:key:z6Mkea1UhGgahJn59UEhv6CvYDPzYTofk32wbQcGjnDsNBsE"
+issuer_id = "0:8mp@did:key:z6Mkea1UhGgahJn59UEhv6CvYDPzYTofk32wbQcGjnDsNBsE"
 [immutable.blueprint]
 unit = "Unit"
 abbreviation = "SDT"
@@ -40,4 +42,4 @@ description = "Signature Description Test"
 
 [signature]
 # The final Base58-encoded Ed25519 signature bound to immutable.identity.issuer_id.
-signature = "4wp8zHkaDsFJnX7sSFtJ28QsThG4U9sc61k6vreBGKMbNW4PCDpDPF8Yk1QUAodJHG4SRmQK1nxkT67z4ZhMj5AT"
+signature = "5PrN8C1VGBzyXB8prrKFB9cvfqDRfiPhY2QMru6ernaQHyVd86sBJev9qZQUxXuUJxfhukwEpKk9citZjimNhrpp"

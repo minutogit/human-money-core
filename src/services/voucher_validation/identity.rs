@@ -75,6 +75,11 @@ pub fn verify_standard_name(
 }
 
 pub fn verify_voucher_hash(voucher: &Voucher) -> Result<(), VoucherCoreError> {
+    crate::services::utils::check_schema_version(
+        "voucher",
+        voucher.schema_version,
+        crate::models::voucher::CURRENT_VOUCHER_SCHEMA_VERSION,
+    )?;
     let mut voucher_to_hash = voucher.clone();
     voucher_to_hash.voucher_id = "".to_string();
     voucher_to_hash.transactions.clear();

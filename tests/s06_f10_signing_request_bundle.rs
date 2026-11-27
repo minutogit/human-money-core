@@ -506,7 +506,7 @@ fn s06_f10_fail_closed_on_oversize_legacy_and_outer_keys() {
         "Legacy bare Voucher payload inside VoucherForSigning must fail closed with Json error, got: {err_legacy_open:?}"
     );
 
-    // 5. Bogus outer JSON keys appended to SecureContainer have ZERO effect
+    // 5. Bogus outer JSON keys appended to SecureContainer fail closed under strict v1 schema
     let mut with_outer: serde_json::Value = serde_json::from_slice(&valid_bytes).unwrap();
     with_outer.as_object_mut().unwrap().insert(
         "anchor_manifest_json".to_string(),
@@ -516,12 +516,11 @@ fn s06_f10_fail_closed_on_oversize_legacy_and_outer_keys() {
         "anchor_delegations_json".to_string(),
         serde_json::Value::String("[{\"evil\":true}]".to_string()),
     );
-    let opened = bob
+    let err_outer = bob
         .open_voucher_signing_request(&serde_json::to_vec(&with_outer).unwrap(), None)
-        .unwrap();
-    assert_eq!(opened.anchor_manifest.as_ref(), Some(&manifest_a));
-    assert_eq!(
-        opened.anchor_delegations_json.as_deref(),
-        Some("[{\"lock_pub\":\"cc\"}]")
+        .expect_err("Bogus outer JSON keys on SecureContainer must fail closed");
+    assert!(
+        matches!(err_outer, Error::Json(ref msg) if msg.contains("unknown field")),
+        "Expected Json unknown field error, got: {err_outer:?}"
     );
 }

@@ -1,7 +1,9 @@
+schema_version = 1
+
 [immutable.identity]
 uuid = "TEST-STRICT-COUNTS-V1"
 name = "Strict Counts Standard"
-issuer_id = "issuer:Kod@did:key:z6Mkea1UhGgahJn59UEhv6CvYDPzYTofk32wbQcGjnDsNBsE"
+issuer_id = "0:8mp@did:key:z6Mkea1UhGgahJn59UEhv6CvYDPzYTofk32wbQcGjnDsNBsE"
 [immutable.blueprint]
 unit = "Unit"
 abbreviation = "SCT"
@@ -43,4 +45,4 @@ description = "Strict Counts Test"
 
 [signature]
 # The final Base58-encoded Ed25519 signature bound to immutable.identity.issuer_id.
-signature = "fY7krVZMVFu1jbQL3NKT4vn4UVwUjkRQK8Tqg8vQnR8sFE1uEwPqjp2V8XRmqtR96Vnkn3Nvk9xueo9mmbPYewX"
+signature = "5367p7UrPiuLGfypcsgcPvBXGEc5JobvPw7tqau39TwQetQq7hHJaBqwxYBiUj1GDzgjtFh5Tz2rDESGYwXwsVKG"

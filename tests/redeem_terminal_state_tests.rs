@@ -91,6 +91,7 @@ fn build_base_voucher(
     let initial_amount = format!("{:.1$}", 100.0, decimal_places);
 
     let mut voucher = Voucher {
+        schema_version: 1,
         voucher_standard: VoucherStandard {
             name: standard.immutable.identity.name.clone(),
             uuid: standard.immutable.identity.uuid.clone(),

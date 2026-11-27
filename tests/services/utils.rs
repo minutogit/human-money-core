@@ -432,6 +432,7 @@ use human_money_core::wallet::Wallet;
 /// Manually initializes all fields to work around the missing `Default` implementation.
 fn create_base_voucher(creator_id: &str, amount: &str) -> Voucher {
     let voucher = Voucher {
+        schema_version: 1,
         voucher_standard: VoucherStandard {
             name: "Test Standard".to_string(),
             uuid: "uuid-test".to_string(),

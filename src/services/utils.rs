@@ -478,6 +478,102 @@ pub fn round_up_date(
     )
 }
 
+#[derive(serde::Deserialize)]
+struct SchemaVersionProbe {
+    schema_version: Option<u32>,
+}
+
+#[derive(serde::Deserialize)]
+struct NestedBundleVersionProbe {
+    schema_version: Option<u32>,
+    vouchers: Option<Vec<SchemaVersionProbe>>,
+    voucher: Option<SchemaVersionProbe>,
+}
+
+/// Validates a parsed schema version against `1..=max_supported`.
+pub fn check_schema_version(
+    component: &str,
+    version: u32,
+    max_supported: u32,
+) -> Result<(), crate::error::VoucherCoreError> {
+    if version > max_supported {
+        return Err(crate::error::VoucherCoreError::UnsupportedFutureFormat {
+            component: component.to_string(),
+            found: version,
+            max_supported,
+        });
+    }
+    if version == 0 {
+        return Err(crate::error::VoucherCoreError::InvalidPayload(format!(
+            "Invalid {component} schema_version 0 (expected 1..={max_supported})"
+        )));
+    }
+    Ok(())
+}
+
+/// Deserializes a versioned JSON payload with zero happy-path DOM overhead, running an
+/// error-path streaming probe to distinguish future versions (`UnsupportedFutureFormat`)
+/// from malformed payloads.
+pub fn deserialize_versioned_json<T, F>(
+    bytes: &[u8],
+    component: &str,
+    max_supported: u32,
+    check_versions: F,
+) -> Result<T, crate::error::VoucherCoreError>
+where
+    T: serde::de::DeserializeOwned,
+    F: FnOnce(&T) -> Result<(), crate::error::VoucherCoreError>,
+{
+    match serde_json::from_slice::<T>(bytes) {
+        Ok(val) => {
+            check_versions(&val)?;
+            Ok(val)
+        }
+        Err(orig_err) => {
+            if let Ok(probe) = serde_json::from_slice::<NestedBundleVersionProbe>(bytes) {
+                if let Some(v) = probe.schema_version {
+                    check_schema_version(component, v, max_supported)?;
+                }
+                if let Some(vouchers) = probe.vouchers {
+                    for vp in vouchers {
+                        if let Some(v) = vp.schema_version {
+                            check_schema_version(
+                                "voucher",
+                                v,
+                                crate::models::voucher::CURRENT_VOUCHER_SCHEMA_VERSION,
+                            )?;
+                        }
+                    }
+                }
+                if let Some(vp) = probe.voucher
+                    && let Some(v) = vp.schema_version
+                {
+                    check_schema_version(
+                        "voucher",
+                        v,
+                        crate::models::voucher::CURRENT_VOUCHER_SCHEMA_VERSION,
+                    )?;
+                }
+            }
+            Err(orig_err.into())
+        }
+    }
+}
+
+/// Probes raw TOML for a future top-level `schema_version` when full TOML parsing fails.
+pub fn probe_future_toml_schema_version(
+    toml_str: &str,
+    component: &str,
+    max_supported: u32,
+) -> Result<(), crate::error::VoucherCoreError> {
+    if let Ok(probe) = toml::from_str::<SchemaVersionProbe>(toml_str)
+        && let Some(v) = probe.schema_version
+    {
+        check_schema_version(component, v, max_supported)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

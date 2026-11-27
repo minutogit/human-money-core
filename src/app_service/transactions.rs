@@ -713,10 +713,11 @@ impl AppService {
                 ),
             )));
         }
-        let is_detached_sig = serde_json::from_slice::<
-            crate::models::secure_container::SecureContainer,
-        >(bundle_data)
-        .is_ok_and(|c| c.c == crate::models::secure_container::PayloadType::DetachedSignature);
+        let is_detached_sig =
+            crate::models::secure_container::SecureContainer::from_json_bytes(bundle_data)
+                .is_ok_and(|c| {
+                    c.c == crate::models::secure_container::PayloadType::DetachedSignature
+                });
         if is_detached_sig {
             self.require_access_mode(AccessMode::DailyPay, password)?;
             if l2_evidence.is_some_and(|ev| {
@@ -868,8 +869,8 @@ impl AppService {
         }
 
         self.with_unlocked_ref(|_, identity, _| {
-            let container: crate::models::secure_container::SecureContainer =
-                serde_json::from_slice(container_bytes).map_err(Error::from)?;
+            let container =
+                crate::models::secure_container::SecureContainer::from_json_bytes(container_bytes)?;
 
             if !matches!(
                 container.c,
@@ -895,8 +896,7 @@ impl AppService {
             }
 
             // Strict canonical SigningRequestBundle deserialization (zero legacy bare-Voucher fallback).
-            let mut bundle: crate::models::signature::SigningRequestBundle =
-                serde_json::from_slice(&payload).map_err(Error::from)?;
+            let mut bundle = crate::models::signature::SigningRequestBundle::from_json_bytes(&payload)?;
 
             // SECURITY (AUDIT-00-WILDCARD-37 / S05-F6 / P1-OP-07): Fail closed whenever creator_profile.id is missing,
             // and verify container envelope signature against the creator identity.

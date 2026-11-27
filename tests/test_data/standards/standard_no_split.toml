@@ -1,8 +1,10 @@
+schema_version = 1
+
 # tests/test_data/standards/standard_no_split.toml
 [immutable.identity]
 uuid = "TEST-NO-SPLIT-V1"
 name = "No Split Standard"
-issuer_id = "issuer:Kod@did:key:z6Mkea1UhGgahJn59UEhv6CvYDPzYTofk32wbQcGjnDsNBsE"
+issuer_id = "0:8mp@did:key:z6Mkea1UhGgahJn59UEhv6CvYDPzYTofk32wbQcGjnDsNBsE"
 [immutable.blueprint]
 unit = "Unit"
 abbreviation = "NST"
@@ -38,4 +40,4 @@ description = "No Split Test"
 
 [signature]
 # The final Base58-encoded Ed25519 signature bound to immutable.identity.issuer_id.
-signature = "4rxJYGBsPGVcUbpMQgvYqzUZtC34kikhtjDUwmNmzG69onyTfY81j8ZMvp1NgqMKnC6zVY8L3qc7Qzyspriwo8Ee"
+signature = "636FnJtG2PaSo3TrZ48LJN9T8xpT8YRbd4Ex2nYepFG4Wq2d3FhHdjMorF3Y112VJA5pfy6oaewC7mYHLSRPH6S5"

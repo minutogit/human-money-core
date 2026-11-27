@@ -243,6 +243,7 @@ pub fn create_voucher_for_manipulation(
     });
 
     let mut voucher = Voucher {
+        schema_version: crate::models::voucher::CURRENT_VOUCHER_SCHEMA_VERSION,
         voucher_standard: crate::models::voucher::VoucherStandard {
             name: standard.immutable.identity.name.clone(),
             uuid: standard.immutable.identity.uuid.clone(),

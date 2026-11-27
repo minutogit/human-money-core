@@ -30,6 +30,8 @@ pub const BUILTIN_MINUTO_V1_TOML: &str =
     include_str!("../../voucher_standards/minuto_v1/standard.toml");
 pub const BUILTIN_FREETALER_V1_TOML: &str =
     include_str!("../../voucher_standards/freetaler_v1/standard.toml");
+/// Current canonical schema version for `standard.toml` (`VoucherStandardDefinition`).
+pub const CURRENT_STANDARD_SCHEMA_VERSION: u32 = 1;
 
 fn is_valid_bcp47_short_tag(tag: &str) -> bool {
     let bytes = tag.as_bytes();
@@ -45,6 +47,7 @@ fn is_valid_bcp47_short_tag(tag: &str) -> bool {
 /// Dynamic rules allow deep inspection during voucher validation
 /// that goes beyond the declarative fast path.
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct DynamicRule {
     /// The CEL expression to execute (e.g. `Voucher.signatures.exists(...)` or `Voucher.transactions.all(...)`).
     pub expression: String,
@@ -56,6 +59,7 @@ pub struct DynamicRule {
 ///
 /// This data resides in the Immutable Zone and is cryptographically bound to the `logic_hash`.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(deny_unknown_fields)]
 pub struct ImmutableIdentity {
     /// The economic anchor as UUID v4 (e.g. `"123e4567-e89b-12d3-a456-426614174000"`).
     /// Survives standard updates as long as the currency remains economically identical.
@@ -86,6 +90,7 @@ pub enum PrivacyMode {
 
 /// Fixed initial values and base properties for vouchers of this standard.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(deny_unknown_fields)]
 pub struct ImmutableBlueprint {
     /// The canonical nominal unit of the voucher (e.g. `"Minuto"`, `"Taler"`).
     pub unit: String,
@@ -99,6 +104,7 @@ pub struct ImmutableBlueprint {
 
 /// Controls functional behavior and restrictions in wallet software.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(deny_unknown_fields)]
 pub struct ImmutableFeatures {
     /// Allows partial transfers (`split`). If `false`, the voucher can only be transferred in its entirety.
     pub allow_partial_transfers: bool,
@@ -122,6 +128,7 @@ pub struct ImmutableFeatures {
 
 /// Rules for creating and issuing new vouchers (Issuance Firewall).
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(deny_unknown_fields)]
 pub struct ImmutableIssuance {
     /// ISO 8601 duration ranges for allowed total validity durations [Min, Max] (e.g. `["P1Y", "P5Y"]`).
     pub validity_duration_range: Vec<String>,
@@ -140,6 +147,7 @@ pub struct ImmutableIssuance {
 ///
 /// All data contained here directly feeds into the deterministic SHA-256 `logic_hash`.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(deny_unknown_fields)]
 pub struct ImmutableZone {
     /// Identity attributes (UUID, name, abbreviation).
     pub identity: ImmutableIdentity,
@@ -156,6 +164,7 @@ pub struct ImmutableZone {
 
 /// Issuer metadata for discoverability and documentation.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(deny_unknown_fields)]
 pub struct MutableMetadata {
     /// Official name of the issuing organization or community.
     pub issuer_name: String,
@@ -172,6 +181,7 @@ pub struct MutableMetadata {
 
 /// App and UX recommendations for wallet clients.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(deny_unknown_fields)]
 pub struct MutableAppConfig {
     /// Recommended default value for the validity duration in the creation form (ISO 8601, e.g. `"P5Y"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -180,6 +190,7 @@ pub struct MutableAppConfig {
 
 /// Language-bundled localized standard texts (`[mutable.i18n.<lang>]`).
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(deny_unknown_fields)]
 pub struct LocalizedStandardText {
     /// Main contract description (non-empty for required `"en"` base language).
     pub description: String,
@@ -205,6 +216,7 @@ pub struct LocalizedStandardText {
 /// Changes in this zone do **not** alter the `logic_hash`. They allow the issuer to
 /// update descriptions, links, or i18n texts without invalidating existing vouchers.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct MutableZone {
     /// Monotonically increasing revision number (`>= 1`) enabling safe in-place updates.
     pub revision: u64,
@@ -232,14 +244,18 @@ impl Default for MutableZone {
 /// Contains the cryptographic signature proving the authenticity of the standard.
 /// The signing key is bound to `immutable.identity.issuer_id`.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(deny_unknown_fields)]
 pub struct SignatureBlock {
     /// The Base58-encoded Ed25519 signature over the canonical content of the standard file.
     pub signature: String,
 }
 
 /// The main struct encapsulating the entire signed voucher standard definition.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct VoucherStandardDefinition {
+    /// Top-level TOML schema version (`1`).
+    pub schema_version: u32,
     /// Immutable consensus core (determines the `logic_hash`).
     pub immutable: ImmutableZone,
     /// Customizable metadata and i18n translations.
@@ -247,6 +263,17 @@ pub struct VoucherStandardDefinition {
     /// Cryptographic signature of the issuer (optional for incompletely loaded or unsigned standards).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signature: Option<SignatureBlock>,
+}
+
+impl Default for VoucherStandardDefinition {
+    fn default() -> Self {
+        Self {
+            schema_version: CURRENT_STANDARD_SCHEMA_VERSION,
+            immutable: ImmutableZone::default(),
+            mutable: MutableZone::default(),
+            signature: None,
+        }
+    }
 }
 
 impl VoucherStandardDefinition {
@@ -305,7 +332,22 @@ impl VoucherStandardDefinition {
         toml_str: &str,
         pinned_issuer_id: Option<&str>,
     ) -> Result<(Self, String), VoucherCoreError> {
-        let standard: VoucherStandardDefinition = toml::from_str(toml_str)?;
+        let standard: VoucherStandardDefinition = match toml::from_str(toml_str) {
+            Ok(std) => std,
+            Err(orig_err) => {
+                crate::services::utils::probe_future_toml_schema_version(
+                    toml_str,
+                    "voucher_standard",
+                    CURRENT_STANDARD_SCHEMA_VERSION,
+                )?;
+                return Err(orig_err.into());
+            }
+        };
+        crate::services::utils::check_schema_version(
+            "voucher_standard",
+            standard.schema_version,
+            CURRENT_STANDARD_SCHEMA_VERSION,
+        )?;
 
         if !standard.verify_signature()? {
             return Err(VoucherCoreError::Standard(

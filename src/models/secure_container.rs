@@ -24,6 +24,8 @@ use zeroize::Zeroize;
 pub const MAX_RECIPIENTS: usize = 256;
 /// Maximum total recipients in the JWE envelope (256 target recipients + 1 sender double-key-wrapping slot).
 pub const MAX_RECIPIENT_SLOTS: usize = MAX_RECIPIENTS + 1;
+/// Current canonical schema version for `SecureContainer` envelopes.
+pub const CURRENT_CONTAINER_SCHEMA_VERSION: u32 = 1;
 
 /// Defines the type of content transported in the `SecureContainer`.
 ///
@@ -166,6 +168,7 @@ fn validate_payload_type(content_type: &PayloadType) -> Result<(), VoucherCoreEr
 ///
 /// Contains the data encrypted for a specific recipient.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct JweRecipient {
     /// Optional headers per recipient (e.g. 'kid' = recipient's did:key).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -183,7 +186,10 @@ pub struct JweRecipient {
 /// The structure implements Forward Secrecy through ephemeral keys in the
 /// Protected Header and supports multiple recipients via the recipients array.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct SecureContainer {
+    /// Wire schema version (`1`).
+    pub schema_version: u32,
     /// Base64url-encoded Protected Header as string.
     /// Must contain at least 'alg', 'enc', 'typ' and 'epk' (Ephemeral Public Key).
     pub protected: String,
@@ -230,6 +236,22 @@ pub struct SecureContainer {
 }
 
 impl SecureContainer {
+    /// Deserializes a `SecureContainer` from JSON bytes with explicit schema version checking.
+    pub fn from_json_bytes(bytes: &[u8]) -> Result<Self, VoucherCoreError> {
+        crate::services::utils::deserialize_versioned_json(
+            bytes,
+            "secure_container",
+            CURRENT_CONTAINER_SCHEMA_VERSION,
+            |c: &SecureContainer| {
+                crate::services::utils::check_schema_version(
+                    "secure_container",
+                    c.schema_version,
+                    CURRENT_CONTAINER_SCHEMA_VERSION,
+                )
+            },
+        )
+    }
+
     /// Creates, encrypts, and signs a JWE-compatible `SecureContainer` with configurable encryption.
     ///
     /// This method implements RFC 7516 JSON Web Encryption (JWE) General Serialization.
@@ -444,6 +466,7 @@ impl SecureContainer {
 
         // Assemble container (JWE format)
         let mut container = SecureContainer {
+            schema_version: CURRENT_CONTAINER_SCHEMA_VERSION,
             protected,
             unprotected: None,
             recipients,
@@ -574,8 +597,21 @@ impl SecureContainer {
                         VoucherCoreError::Crypto(format!("Failed to parse protected header: {}", e))
                     })?;
 
-                if protected_header_json["alg"].as_str() != Some("ECDH-ES+A256KW")
-                    || protected_header_json["enc"].as_str() != Some("C20P")
+                const KNOWN_WEAK_ALGS: &[&str] = &["none", "dir", "HS256", "HS384", "HS512"];
+                const KNOWN_WEAK_ENCS: &[&str] = &["none", "A128GCM", "A192GCM", "A128CBC-HS256"];
+                let alg = protected_header_json["alg"].as_str().unwrap_or("");
+                let enc = protected_header_json["enc"].as_str().unwrap_or("");
+                if (!alg.is_empty() && alg != "ECDH-ES+A256KW" && !KNOWN_WEAK_ALGS.contains(&alg))
+                    || (!enc.is_empty() && enc != "C20P" && !KNOWN_WEAK_ENCS.contains(&enc))
+                {
+                    return Err(VoucherCoreError::UnsupportedFutureFormat {
+                        component: "secure_container_crypto".to_string(),
+                        found: 2,
+                        max_supported: CURRENT_CONTAINER_SCHEMA_VERSION,
+                    });
+                }
+                if alg != "ECDH-ES+A256KW"
+                    || enc != "C20P"
                     || protected_header_json["typ"].as_str()
                         != Some(self.c.to_didcomm_uri().as_str())
                 {
@@ -894,6 +930,7 @@ mod tests {
 
         // 2. A container with MAX_RECIPIENT_SLOTS + 1 (258) recipients must be rejected by verify_integrity().
         let inflated_container = SecureContainer {
+            schema_version: CURRENT_CONTAINER_SCHEMA_VERSION,
             protected: String::new(),
             unprotected: None,
             recipients: vec![

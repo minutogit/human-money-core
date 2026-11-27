@@ -507,7 +507,7 @@ pub fn verify_transactions(
             // Structural ds_tag hygiene: must be valid Base58 32-byte hash.
             let _ = crate::services::crypto::decode_bs58_fixed::<32>(&trap.ds_tag, "ds_tag")?;
 
-            // SECURITY (HMSEC-SA04-09): Structural shard sanity. The V3
+            // SECURITY (HMSEC-SA04-09): Structural shard sanity. The V4
             // digest binds the shard STRINGS verbatim, so a malicious payer
             // could otherwise sign arbitrary garbage as trap shards and
             // permanently blind the SST against double-spend attribution.
@@ -530,9 +530,9 @@ pub fn verify_transactions(
                 )));
             }
 
-            // V3 (SST): The shards cannot be verified standalone against a
+            // V4 (SST): The shards cannot be verified standalone against a
             // claimed identity on-chain. They are authenticated indirectly by
-            // the HMC_TX_AUTH_V3 layer2_signature digest checked below, while
+            // the HMC_TX_AUTH_V4 layer2_signature digest checked below, while
             // attribution happens autonomously via SST collision extraction in
             // conflict handling (two colliding shards mathematically reveal
             // the signer).
@@ -928,7 +928,7 @@ fn verify_transaction_output_anchors(transaction: &Transaction) -> Result<(), Vo
 pub fn verify_transaction_integrity_and_signature(
     transaction: &Transaction,
     // SECURITY (audit_02_11): the layer2_voucher_id is signature-bound again
-    // (HMC_TX_AUTH_V3 digest, field 2). Genesis transactions signed the
+    // (HMC_TX_AUTH_V4 digest, field 2). Genesis transactions signed the
     // canonical "none" placeholder; callers pass the voucher's derived id.
     layer2_voucher_id: &str,
 ) -> Result<(), VoucherCoreError> {
@@ -942,10 +942,10 @@ pub fn verify_transaction_integrity_and_signature(
     tx_for_tid_calc.t_id = "".to_string();
     tx_for_tid_calc.layer2_signature = None;
     tx_for_tid_calc.sender_identity_signature = None;
-    // V3 (SST) rule: The canonical t_id preimage EXCLUDES `trap_data` AND
+    // V4 (SST) rule: The canonical t_id preimage EXCLUDES `trap_data` AND
     // `privacy_guard`. The trap shards depend on tau(t_id) (circularity), and
     // the privacy guard is AEAD-protected + recipient-verified anyway; both
-    // are separately authenticated via the HMC_TX_AUTH_V3 layer2_signature
+    // are separately authenticated via the HMC_TX_AUTH_V4 layer2_signature
     // digest.
     tx_for_tid_calc.trap_data = None;
     tx_for_tid_calc.privacy_guard = None;
@@ -995,7 +995,7 @@ pub fn verify_transaction_integrity_and_signature(
                 )
             })?;
 
-            // V3 Protocol (HMC_TX_AUTH_V3): verify against the unified,
+            // V4 Protocol (HMC_TX_AUTH_V4): verify against the unified,
             // domain-separated digest binding the voucher id (audit_02_11),
             // the SST trap shards (trap_r, trap_s), the encrypted timestamp
             // and the canonical privacy-guard commitment (HMSEC-SA04-08).

@@ -235,6 +235,8 @@ fn test_issuer() -> human_money_core::models::profile::UserIdentity {
 fn standard_body(uuid: &str, name: &str, amount_decimal_places: u32) -> String {
     format!(
         r#"
+schema_version = 1
+
 [immutable.identity]
 uuid = "{uuid}"
 name = "{name}"

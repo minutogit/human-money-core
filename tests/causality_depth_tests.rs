@@ -86,6 +86,7 @@ fn build_voucher(
     let valid_until = "2031-01-01T00:00:00.000000Z".to_string();
 
     let mut voucher = Voucher {
+        schema_version: 1,
         voucher_standard: VoucherStandard {
             name: standard.immutable.identity.name.clone(),
             uuid: standard.immutable.identity.uuid.clone(),

@@ -59,6 +59,22 @@ pub fn normalize_anchor_delegations_json(
 }
 
 impl SigningRequestBundle {
+    /// Deserializes a `SigningRequestBundle` from JSON bytes, surfacing future nested voucher versions.
+    pub fn from_json_bytes(bytes: &[u8]) -> Result<Self, VoucherCoreError> {
+        crate::services::utils::deserialize_versioned_json(
+            bytes,
+            "voucher",
+            crate::models::voucher::CURRENT_VOUCHER_SCHEMA_VERSION,
+            |bundle: &SigningRequestBundle| {
+                crate::services::utils::check_schema_version(
+                    "voucher",
+                    bundle.voucher.schema_version,
+                    crate::models::voucher::CURRENT_VOUCHER_SCHEMA_VERSION,
+                )
+            },
+        )
+    }
+
     /// Enforces fail-closed invariants on `anchor_manifest` and `anchor_delegations_json`
     /// and normalizes empty/whitespace delegation strings to `None`.
     pub fn validate_and_normalize(&mut self) -> Result<(), VoucherCoreError> {

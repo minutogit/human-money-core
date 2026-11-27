@@ -699,7 +699,7 @@ impl AppService {
                 )),
             ));
         }
-        let toml_str = match serde_json::from_slice::<SecureContainer>(container_bytes) {
+        let toml_str = match SecureContainer::from_json_bytes(container_bytes) {
             Ok(container) => {
                 if container.c != PayloadType::VoucherStandardDefinition {
                     return Err(Error::App(
@@ -722,6 +722,8 @@ impl AppService {
                     })
                 })?
             }
+            Err(e @ Error::UnsupportedFutureFormat { .. })
+            | Err(e @ Error::InvalidPayload(_)) => return Err(e),
             Err(_) => String::from_utf8(container_bytes.to_vec()).map_err(|e| {
                 Error::App(crate::error::AppError::InvalidUtf8InStandardFile {
                     reason: e.to_string(),
@@ -765,7 +767,7 @@ impl AppService {
                 )),
             ));
         }
-        let toml_str = match serde_json::from_slice::<SecureContainer>(container_bytes) {
+        let toml_str = match SecureContainer::from_json_bytes(container_bytes) {
             Ok(container) => {
                 if container.c != PayloadType::VoucherStandardDefinition {
                     return Err(Error::App(
@@ -788,6 +790,8 @@ impl AppService {
                     })
                 })?
             }
+            Err(e @ Error::UnsupportedFutureFormat { .. })
+            | Err(e @ Error::InvalidPayload(_)) => return Err(e),
             Err(_) => String::from_utf8(container_bytes.to_vec()).map_err(|e| {
                 Error::App(crate::error::AppError::InvalidUtf8InStandardFile {
                     reason: e.to_string(),
@@ -1307,6 +1311,8 @@ mod tests {
     }
 
     const SAMPLE_TOML: &str = r#"
+schema_version = 1
+
 [immutable.identity]
 uuid = "test-standard-uuid-12345"
 name = "Test Currency Standard"

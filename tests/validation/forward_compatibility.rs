@@ -18,11 +18,10 @@ use serde_json::json;
 mod compatibility_scenarios {
     use super::*;
 
-    /// Attack invariant: `Voucher::from_json_str` and `validate_voucher_against_standard`
-    /// ignore unknown future JSON fields on both voucher root and transaction rows
-    /// while preserving full cryptographic validity (no signature bypass).
+    /// Attack invariant: `Voucher::from_json_str` enforces strict `schema_version = 1`
+    /// consensus (`deny_unknown_fields` on v1, `UnsupportedFutureFormat` on v2+).
     #[test]
-    fn test_validate_voucher_with_unknown_fields_in_json_then_succeeds() {
+    fn test_validate_voucher_with_unknown_fields_and_future_version_behaviour() {
         let identity = &ACTORS.issuer;
         let voucher_data = NewVoucherData {
             validity_duration: Some("P4Y".to_string()),
@@ -49,26 +48,54 @@ mod compatibility_scenarios {
         validate_voucher_against_standard(&valid_voucher, freetaler_standard)
             .expect("baseline voucher must pass standard validation without bypass");
 
-        let mut voucher_as_value: serde_json::Value = serde_json::to_value(&valid_voucher).unwrap();
-        voucher_as_value.as_object_mut().unwrap().insert(
+        // 1. Unknown field under schema_version == 1 must fail closed (prevent silent stripping).
+        let mut voucher_v1_unknown: serde_json::Value = serde_json::to_value(&valid_voucher).unwrap();
+        voucher_v1_unknown.as_object_mut().unwrap().insert(
             "new_root_field_from_v2".to_string(),
             json!("some future data"),
         );
-        voucher_as_value.get_mut("transactions").unwrap()[0]
+        let err_v1_unknown = Voucher::from_json_str(&voucher_v1_unknown.to_string())
+            .expect_err("unknown field under schema_version = 1 must be rejected");
+        assert!(
+            matches!(err_v1_unknown, VoucherCoreError::Json(ref msg) if msg.contains("unknown field")),
+            "Expected Json unknown field error, got: {:?}",
+            err_v1_unknown
+        );
+
+        // 2. schema_version == 2 (even with unknown future fields) must yield UnsupportedFutureFormat.
+        let mut voucher_v2: serde_json::Value = serde_json::to_value(&valid_voucher).unwrap();
+        voucher_v2
             .as_object_mut()
             .unwrap()
-            .insert(
-                "transaction_memo".to_string(),
-                json!("a memo for the init transaction"),
-            );
-        let json_with_extra_fields = serde_json::to_string(&voucher_as_value).unwrap();
+            .insert("schema_version".to_string(), json!(2));
+        voucher_v2.as_object_mut().unwrap().insert(
+            "future_consensus_rule".to_string(),
+            json!({"enabled": true}),
+        );
+        let err_v2 = Voucher::from_json_str(&voucher_v2.to_string())
+            .expect_err("schema_version = 2 voucher must yield UnsupportedFutureFormat");
+        assert_eq!(
+            err_v2,
+            VoucherCoreError::UnsupportedFutureFormat {
+                component: "voucher".to_string(),
+                found: 2,
+                max_supported: 1,
+            }
+        );
 
-        let deserialized_voucher: Voucher =
-            Voucher::from_json_str(&json_with_extra_fields).unwrap();
-        assert_eq!(valid_voucher, deserialized_voucher);
-
-        validate_voucher_against_standard(&deserialized_voucher, freetaler_standard)
-            .expect("voucher deserialized with unknown future JSON fields must still validate");
+        // 3. schema_version == 0 must fail as InvalidPayload, not UnsupportedFutureFormat.
+        let mut voucher_v0: serde_json::Value = serde_json::to_value(&valid_voucher).unwrap();
+        voucher_v0
+            .as_object_mut()
+            .unwrap()
+            .insert("schema_version".to_string(), json!(0));
+        let err_v0 = Voucher::from_json_str(&voucher_v0.to_string())
+            .expect_err("schema_version = 0 must be rejected");
+        assert!(
+            matches!(err_v0, VoucherCoreError::InvalidPayload(ref msg) if msg.contains("schema_version 0")),
+            "Expected InvalidPayload for schema_version = 0, got: {:?}",
+            err_v0
+        );
     }
 
     /// Attack invariant: `validate_voucher_against_standard` must reject an unknown
@@ -130,10 +157,10 @@ mod compatibility_scenarios {
     }
 
     /// Attack invariant: `VoucherStandardDefinition::from_toml` enforces signature
-    /// verification on tampered definitions (`InvalidSignature`), while raw `toml::from_str`
-    /// tolerates unknown future TOML sections without requiring any signature bypass.
+    /// verification on tampered definitions (`InvalidSignature`), rejects unknown fields
+    /// under `schema_version = 1`, and surfaces `UnsupportedFutureFormat` for `schema_version = 2`.
     #[test]
-    fn test_parse_standard_with_unknown_fields_in_toml_then_succeeds() {
+    fn test_parse_standard_future_version_and_strict_schema_behaviour() {
         let valid_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
         VoucherStandardDefinition::from_toml(&valid_toml)
             .expect("valid signed standard TOML baseline must pass verification");
@@ -155,13 +182,30 @@ mod compatibility_scenarios {
             ),
         }
 
-        let mut toml_with_unknown_fields = toml_str_with_invalid_sig;
-        toml_with_unknown_fields.push_str("\n[metadata.new_future_field]\ninfo = 'some data'\n");
-        let parsed: VoucherStandardDefinition = toml::from_str(&toml_with_unknown_fields)
-            .expect("raw TOML parsing must accept unknown future metadata fields");
+        // Unknown field under schema_version = 1 must fail closed.
+        let mut toml_v1_unknown = valid_toml.clone();
+        toml_v1_unknown.push_str("\n[future_unknown_section]\ninfo = 'some data'\n");
+        let err_v1_unknown = VoucherStandardDefinition::from_toml(&toml_v1_unknown)
+            .expect_err("unknown TOML section under schema_version = 1 must be rejected");
+        assert!(
+            matches!(err_v1_unknown, VoucherCoreError::Toml(ref msg) if msg.contains("unknown field")),
+            "Expected Toml unknown field error, got: {:?}",
+            err_v1_unknown
+        );
+
+        // schema_version = 2 + unknown future field must yield UnsupportedFutureFormat.
+        let toml_v2 = valid_toml
+            .replacen("schema_version = 1", "schema_version = 2", 1)
+            + "\n[future_unknown_section]\ninfo = 'some data'\n";
+        let err_v2 = VoucherStandardDefinition::from_toml(&toml_v2)
+            .expect_err("schema_version = 2 standard must yield UnsupportedFutureFormat");
         assert_eq!(
-            parsed.immutable.identity.uuid,
-            standard_struct.immutable.identity.uuid
+            err_v2,
+            VoucherCoreError::UnsupportedFutureFormat {
+                component: "voucher_standard".to_string(),
+                found: 2,
+                max_supported: 1,
+            }
         );
     }
 }

@@ -254,6 +254,7 @@ mod security_audit_wave4_crypto {
                 .expect("Attacker-side payload AEAD must succeed");
 
         let mut forged = SecureContainer {
+            schema_version: 1,
             protected: protected_b64.clone(),
             unprotected: None,
             recipients: vec![JweRecipient {

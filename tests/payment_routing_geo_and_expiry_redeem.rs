@@ -596,6 +596,7 @@ fn create_backdated_signed_voucher(
     let valid_until_str = valid_until_dt.to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
 
     let mut v = Voucher {
+        schema_version: 1,
         voucher_standard: VoucherStandard {
             name: standard.immutable.identity.name.clone(),
             uuid: standard.immutable.identity.uuid.clone(),

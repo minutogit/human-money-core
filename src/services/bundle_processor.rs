@@ -201,6 +201,7 @@ pub fn create_and_encrypt_bundle_with_sync_locks(
     let canonical_recipient = validated_recipient.as_str();
 
     let mut bundle = TransactionBundle {
+        schema_version: crate::models::profile::CURRENT_BUNDLE_SCHEMA_VERSION,
         bundle_id: "".to_string(),
         sender_id: identity.user_id.clone(),
         recipient_id: canonical_recipient.to_string(),
@@ -322,7 +323,7 @@ pub fn open_and_verify_bundle(
             )),
         ));
     }
-    let container: SecureContainer = serde_json::from_slice(container_bytes)?;
+    let container = SecureContainer::from_json_bytes(container_bytes)?;
 
     if container.c != PayloadType::TransactionBundle {
         return Err(VoucherCoreError::InvalidPayloadType);
@@ -351,7 +352,7 @@ pub fn open_and_verify_bundle(
             "Decrypted bundle exceeds maximum size".into(),
         ));
     }
-    let mut bundle: TransactionBundle = serde_json::from_slice(&decrypted_bundle_bytes)?;
+    let mut bundle = TransactionBundle::from_json_bytes(&decrypted_bundle_bytes)?;
 
     if let Some(ref wot) = bundle.wot_sync_json
         && wot.len() > MAX_WOT_SYNC_BYTES
@@ -537,6 +538,7 @@ mod tests {
         let user_id = create_user_id(&pub_key, Some("test")).unwrap();
 
         let mut bundle = TransactionBundle {
+            schema_version: crate::models::profile::CURRENT_BUNDLE_SCHEMA_VERSION,
             causal_outputs: Default::default(),
             bundle_id: "test".to_string(),
             sender_id: user_id,
@@ -752,6 +754,7 @@ mod tests {
 
         // 2. Rejected at receive / open_and_verify_bundle
         let mut bundle = TransactionBundle {
+            schema_version: crate::models::profile::CURRENT_BUNDLE_SCHEMA_VERSION,
             causal_outputs: Default::default(),
             bundle_id: String::new(),
             sender_id: alice.user_id.clone(),
@@ -945,6 +948,7 @@ mod tests {
         // Handcraft a bundle with >8192 bytes contact_card_json and sign it legitimately
         let oversized_card = "c".repeat(MAX_CONTACT_CARD_JSON_BYTES + 100);
         let mut bundle = TransactionBundle {
+            schema_version: crate::models::profile::CURRENT_BUNDLE_SCHEMA_VERSION,
             causal_outputs: Default::default(),
             bundle_id: String::new(),
             sender_id: alice.user_id.clone(),
@@ -1055,6 +1059,7 @@ mod tests {
         let card_payload = r#"{"name":"Alice Smith"}"#.to_string();
 
         let mut bundle = TransactionBundle {
+            schema_version: crate::models::profile::CURRENT_BUNDLE_SCHEMA_VERSION,
             causal_outputs: Default::default(),
             bundle_id: String::new(),
             sender_id: alice.user_id.clone(),

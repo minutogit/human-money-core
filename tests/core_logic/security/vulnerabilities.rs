@@ -237,6 +237,7 @@ fn create_hacked_bundle_and_container(
     malicious_voucher: Voucher,
 ) -> Vec<u8> {
     let mut bundle = TransactionBundle {
+        schema_version: 1,
         causal_outputs: Default::default(),
         bundle_id: "".to_string(),
         sender_id: hacker_identity.user_id.clone(),

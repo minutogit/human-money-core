@@ -1,7 +1,9 @@
+schema_version = 1
+
 [immutable.identity]
 uuid = "TEST-CONTENT-RULES-V1"
 name = "Content Rules Standard"
-issuer_id = "issuer:Kod@did:key:z6Mkea1UhGgahJn59UEhv6CvYDPzYTofk32wbQcGjnDsNBsE"
+issuer_id = "0:8mp@did:key:z6Mkea1UhGgahJn59UEhv6CvYDPzYTofk32wbQcGjnDsNBsE"
 [immutable.blueprint]
 unit = "Points"
 abbreviation = "CRT"
@@ -49,4 +51,4 @@ description = "INV-000000"
 
 [signature]
 # The final Base58-encoded Ed25519 signature bound to immutable.identity.issuer_id.
-signature = "5aGG27QRkwPUbTPjkZVeugqWNi9wexfr13WvYq9vrxqH7QoDs9hKDpmhtCSGtqo8aZEzyQfbohWd1YoctW6TK7g7"
+signature = "26CjwWp9Rc6QQiQxkmqsLEw1UPXLT9Dy9cBKdfgnE8JAhZzLFUfNaFkVwTm4tZKWnsgnQRk1RSR5w8JstS3N8HQk"

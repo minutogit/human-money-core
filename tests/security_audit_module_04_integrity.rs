@@ -335,6 +335,7 @@ fn craft_voucher_with_overflowing_split() -> Voucher {
     );
 
     Voucher {
+        schema_version: 1,
         voucher_standard: Default::default(),
         voucher_id,
         voucher_nonce,
@@ -780,6 +781,7 @@ fn craft_voucher_with_split_anchors(overlap: bool) -> Voucher {
     );
 
     Voucher {
+        schema_version: 1,
         voucher_standard: Default::default(),
         voucher_id,
         voucher_nonce,
@@ -1496,6 +1498,7 @@ fn craft_public_mode_chain_with_shards(trap_r: String, trap_s: String) -> Vouche
     );
 
     Voucher {
+        schema_version: 1,
         voucher_standard: Default::default(),
         voucher_id,
         voucher_nonce,

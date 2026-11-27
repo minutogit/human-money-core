@@ -271,6 +271,7 @@ fn sa06_02_received_bundle_content_must_match_signed_bundle_id() {
     // Step 2: THE ATTACK — Bob strips the signed ID pair onto poisoned
     // content addressed to Charlie.
     let poisoned = TransactionBundle {
+        schema_version: 1,
         causal_outputs: Default::default(),
         bundle_id: stolen_bundle_id,
         sender_id: alice.user_id.clone(),
@@ -392,6 +393,7 @@ fn sa06_03_cleartext_financial_containers_must_be_rejected_on_receipt() {
     let charlie = &ACTORS.charlie.identity;
 
     let mut bundle = TransactionBundle {
+        schema_version: 1,
         causal_outputs: Default::default(),
         bundle_id: String::new(),
         sender_id: mallory.user_id.clone(),
@@ -415,6 +417,7 @@ fn sa06_03_cleartext_financial_containers_must_be_rejected_on_receipt() {
     bundle.sender_signature = bs58_encode_helper(bundle_sig.to_bytes().as_slice());
 
     let mut container = SecureContainer {
+        schema_version: 1,
         protected: String::new(),
         unprotected: None,
         recipients: Vec::new(),
@@ -968,6 +971,7 @@ fn sa06_08_mixed_visibility_bundle_must_not_carry_permanent_key_envelope_signatu
     }
 
     let mut crafted_bundle = TransactionBundle {
+        schema_version: 1,
         causal_outputs: Default::default(),
         bundle_id: String::new(),
         sender_id: alice.user_id.clone(),

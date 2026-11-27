@@ -114,6 +114,7 @@ fn wh4_04_501_init_without_attributed_creator_must_fail_validation() {
     // byte-faithful (uuid + definition hash + unit copied from the loaded,
     // correctly issued standard).
     let mut voucher = Voucher {
+        schema_version: 1,
         voucher_standard: VoucherStandard {
             name: standard.immutable.identity.name.clone(),
             uuid: standard.immutable.identity.uuid.clone(),
@@ -306,6 +307,7 @@ fn build_wh4_502_two_tx_voucher(t_init: &str, t_transfer: &str) -> Voucher {
 
     // Header (voucher_id over canonical header, empty tx/sig lists).
     let mut voucher = Voucher {
+        schema_version: 1,
         voucher_standard: VoucherStandard {
             name: standard.immutable.identity.name.clone(),
             uuid: standard.immutable.identity.uuid.clone(),

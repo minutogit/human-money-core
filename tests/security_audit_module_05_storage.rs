@@ -645,6 +645,7 @@ fn sa05_06_secure_container_drop_must_zeroize_all_sensitive_fields() {
     //    (Full literal: functional update syntax `..Default::default()` is
     //    forbidden for Drop types.)
     let mut container = SecureContainer {
+        schema_version: 1,
         protected: "P".repeat(96),
         unprotected: None,
         recipients: Vec::new(),

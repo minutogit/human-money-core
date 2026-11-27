@@ -1,7 +1,9 @@
+schema_version = 1
+
 [immutable.identity]
 uuid = "BEHAVE-TEST-V1"
 name = "Behavior Rules Standard"
-issuer_id = "issuer:Kod@did:key:z6Mkea1UhGgahJn59UEhv6CvYDPzYTofk32wbQcGjnDsNBsE"
+issuer_id = "0:8mp@did:key:z6Mkea1UhGgahJn59UEhv6CvYDPzYTofk32wbQcGjnDsNBsE"
 [immutable.blueprint]
 unit = "BEHUnit"
 abbreviation = "BEH"
@@ -37,4 +39,4 @@ description = "Behavior Rules Test"
 
 [signature]
 # The final Base58-encoded Ed25519 signature bound to immutable.identity.issuer_id.
-signature = "4vvyjcsFqSan4DyXiUXPq69EunuKCbFrbFoZhF64ST1E9HqYzBbd4qdpJ5XKpwwwqs1mpECy7dQcM3qhPBuPzHRL"
+signature = "3HjhKqqeVnYvKSTfohagdAMq1SaFk61gEzzPeA9t4bhUfXf638yHqMmpJAU44ixrZdLwqGyGCkiybBuxAeKT8WnA"

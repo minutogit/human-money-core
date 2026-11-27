@@ -218,6 +218,8 @@ fn audit_attacker() -> UserIdentity {
 fn standard_body(uuid: &str, name: &str) -> String {
     format!(
         r#"
+schema_version = 1
+
 [immutable.identity]
 uuid = "{uuid}"
 name = "{name}"

@@ -20,6 +20,9 @@ pub use crate::wallet::instance::VoucherInstance;
 /// Default L2 history retention duration appended after `valid_until` when setting `init.deletable_at`.
 pub const DEFAULT_L2_HISTORY_RETENTION: &str = "P3M";
 
+/// Current canonical schema version for `Voucher` documents.
+pub const CURRENT_VOUCHER_SCHEMA_VERSION: u32 = 1;
+
 /// Helper structure bundling all necessary data for creating a new voucher.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 pub struct NewVoucherData {
@@ -61,6 +64,7 @@ pub const CONSOLIDATION_ZONE_THRESHOLD: usize = 128;
 
 /// Defines the standard to which a voucher belongs.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(deny_unknown_fields)]
 pub struct VoucherStandard {
     /// The name of the standard (e.g. "Minuto-Gutschein").
     pub name: String,
@@ -73,6 +77,7 @@ pub struct VoucherStandard {
 /// Defines a value (amount and unit),
 /// used for nominal values or collateral.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(deny_unknown_fields)]
 pub struct ValueDefinition {
     pub unit: String,
     pub amount: String,
@@ -123,7 +128,7 @@ pub struct Address {
 
 /// Data for the identity trap (fraud detection).
 ///
-/// # V3 Protocol (Shared-Signature Trap / SST)
+/// # V4 Protocol (Shared-Signature Trap / SST)
 /// A transaction stores only its *shard* of a shared Schnorr signature
 /// $\sigma = (R_{sig}, s_{sig})$ over the spend input:
 ///
@@ -211,6 +216,7 @@ pub struct RecipientPayload {
 
 /// Represents a single transaction in the voucher's transaction chain.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(deny_unknown_fields)]
 pub struct Transaction {
     /// Unique ID of the transaction.
     pub t_id: String,
@@ -276,6 +282,7 @@ pub struct Transaction {
 /// attached to the voucher. It can be semantically distinguished
 /// via the `role` field (e.g. "guarantor").
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(deny_unknown_fields)]
 pub struct VoucherSignature {
     /// The unique ID of the voucher to which this signature refers.
     pub voucher_id: String,
@@ -317,8 +324,11 @@ impl VoucherSignature {
 
 /// The main struct representing the universal voucher container.
 /// It combines all other structures and fields according to the general JSON schema.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct Voucher {
+    /// Wire schema version (`1`).
+    pub schema_version: u32,
     /// Defines the standard followed by this voucher.
     pub voucher_standard: VoucherStandard,
     /// The unique ID of this specific voucher.
@@ -353,6 +363,27 @@ pub struct Voucher {
     /// Optional per-voucher minimum signature counts keyed by role (e.g. `{"guarantor": 5}`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub required_signatures: BTreeMap<String, u32>,
+}
+
+impl Default for Voucher {
+    fn default() -> Self {
+        Self {
+            schema_version: CURRENT_VOUCHER_SCHEMA_VERSION,
+            voucher_standard: VoucherStandard::default(),
+            voucher_id: String::new(),
+            voucher_nonce: String::new(),
+            creation_date: String::new(),
+            valid_until: String::new(),
+            non_redeemable_test_voucher: false,
+            layer2_anchor: None,
+            nominal_value: ValueDefinition::default(),
+            collateral: None,
+            creator_profile: PublicProfile::default(),
+            transactions: Vec::new(),
+            signatures: Vec::new(),
+            required_signatures: BTreeMap::new(),
+        }
+    }
 }
 
 impl ValueDefinition {
@@ -543,6 +574,7 @@ impl Voucher {
         };
 
         let mut temp_voucher = Voucher {
+            schema_version: CURRENT_VOUCHER_SCHEMA_VERSION,
             voucher_standard,
             voucher_id: "".to_string(),
             voucher_nonce: nonce,
@@ -1681,9 +1713,20 @@ impl Voucher {
         Ok(serde_json::to_string_pretty(self)?)
     }
 
-    /// Deserializes a voucher from JSON.
+    /// Deserializes a voucher from JSON with explicit schema version checking.
     pub fn from_json_str(json_str: &str) -> Result<Self, VoucherCoreError> {
-        Ok(serde_json::from_str(json_str)?)
+        crate::services::utils::deserialize_versioned_json(
+            json_str.as_bytes(),
+            "voucher",
+            CURRENT_VOUCHER_SCHEMA_VERSION,
+            |v: &Voucher| {
+                crate::services::utils::check_schema_version(
+                    "voucher",
+                    v.schema_version,
+                    CURRENT_VOUCHER_SCHEMA_VERSION,
+                )
+            },
+        )
     }
 }
 

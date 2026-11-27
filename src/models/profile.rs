@@ -83,10 +83,16 @@ pub struct TransactionBundleHeader {
     pub sender_profile_name: Option<String>,
 }
 
+/// Current canonical schema version for `TransactionBundle` envelopes.
+pub const CURRENT_BUNDLE_SCHEMA_VERSION: u32 = 1;
+
 /// Represents a complete, signed bundle for an exchange of vouchers.
 /// This is the atomic unit exchanged between users.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct TransactionBundle {
+    /// Wire schema version (`1`).
+    pub schema_version: u32,
     /// A unique ID for this bundle, generated from the hash of its content (excluding signature).
     pub bundle_id: String,
     /// The user ID of the sender.
@@ -124,6 +130,7 @@ pub struct TransactionBundle {
     pub anchor_manifests: std::collections::BTreeMap<String, humoco_proto::AnchorManifest>,
 
     /// Server-signed offline `GenesisTicket`s for initial bucket creation.
+    #[serde(default)]
     pub genesis_tickets: Vec<humoco_proto::GenesisTicket>,
 
     /// Offline creator migration signatures authorizing `depth == 0` (`HUMOCO_ROOT_MIG_AUTH_V1`),
@@ -132,6 +139,7 @@ pub struct TransactionBundle {
     pub root_mig_sigs: std::collections::BTreeMap<String, String>,
 
     /// Verified hop `QuorumCertificate`s carried along offline/online transfers (`0..m`).
+    #[serde(default)]
     pub quorum_certificates: Vec<humoco_proto::QuorumCertificate>,
 
     /// Optional profile name of the sender.
@@ -148,7 +156,56 @@ pub struct TransactionBundle {
     pub contact_card_json: Option<String>,
 }
 
+impl Default for TransactionBundle {
+    fn default() -> Self {
+        Self {
+            schema_version: CURRENT_BUNDLE_SCHEMA_VERSION,
+            bundle_id: String::new(),
+            sender_id: String::new(),
+            recipient_id: String::new(),
+            vouchers: Vec::new(),
+            timestamp: String::new(),
+            notes: None,
+            sender_signature: String::new(),
+            forwarded_fingerprints: Vec::new(),
+            quarantine_pairs: Vec::new(),
+            causal_outputs: std::collections::BTreeMap::new(),
+            anchor_manifests: std::collections::BTreeMap::new(),
+            genesis_tickets: Vec::new(),
+            root_mig_sigs: std::collections::BTreeMap::new(),
+            quorum_certificates: Vec::new(),
+            sender_profile_name: None,
+            wot_sync_json: None,
+            contact_card_json: None,
+        }
+    }
+}
+
 impl TransactionBundle {
+    /// Deserializes a `TransactionBundle` from JSON bytes, validating both bundle and nested voucher versions.
+    pub fn from_json_bytes(bytes: &[u8]) -> Result<Self, crate::error::VoucherCoreError> {
+        crate::services::utils::deserialize_versioned_json(
+            bytes,
+            "transaction_bundle",
+            CURRENT_BUNDLE_SCHEMA_VERSION,
+            |bundle: &TransactionBundle| {
+                crate::services::utils::check_schema_version(
+                    "transaction_bundle",
+                    bundle.schema_version,
+                    CURRENT_BUNDLE_SCHEMA_VERSION,
+                )?;
+                for v in &bundle.vouchers {
+                    crate::services::utils::check_schema_version(
+                        "voucher",
+                        v.schema_version,
+                        crate::models::voucher::CURRENT_VOUCHER_SCHEMA_VERSION,
+                    )?;
+                }
+                Ok(())
+            },
+        )
+    }
+
     /// Creates a `TransactionBundleHeader` from a `TransactionBundle`.
     pub fn to_header(&self, direction: TransactionDirection) -> TransactionBundleHeader {
         TransactionBundleHeader {

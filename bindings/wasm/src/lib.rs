@@ -7,7 +7,10 @@
 use human_money_core::{
     MnemonicLanguage,
     crypto::{self, get_hash},
-    models::voucher_standard_definition::{SignatureBlock, VoucherStandardDefinition},
+    models::voucher_standard_definition::{
+        CURRENT_STANDARD_SCHEMA_VERSION, SignatureBlock, VoucherStandardDefinition,
+    },
+    services::utils::probe_future_toml_schema_version,
     to_canonical_json,
 };
 use serde::{Deserialize, Serialize};
@@ -107,9 +110,21 @@ pub fn sanitize_toml_content(raw: &str) -> String {
         }
     }
 
-    // Case 2: Extract text starting from first section header '[' if present
+    // Case 2: Extract text starting from `schema_version = ...` (if present before '[')
+    // or from first section header '[' if present
     if let Some(first_bracket) = text.find('[') {
-        let candidate = text[first_bracket..].trim();
+        let start_idx = text[..first_bracket]
+            .match_indices('\n')
+            .map(|(idx, _)| idx + 1)
+            .chain(std::iter::once(0))
+            .filter(|&line_start| {
+                text[line_start..first_bracket]
+                    .trim_start()
+                    .starts_with("schema_version")
+            })
+            .min()
+            .unwrap_or(first_bracket);
+        let candidate = text[start_idx..].trim();
         // Check if there are trailing markdown blocks or fences
         if let Some(end_fence) = candidate.find("```") {
             let extracted = candidate[..end_fence].trim();
@@ -214,13 +229,33 @@ pub fn parse_and_diagnose_standard(raw_input: &str) -> Result<String, JsError> {
     let mut warnings = Vec::new();
 
     // 1. Parse into VoucherStandardDefinition
-    let standard_opt: Option<VoucherStandardDefinition> = match toml::from_str(&clean_toml) {
-        Ok(std) => Some(std),
-        Err(err) => {
-            errors.push(format!("TOML-Schemafehler: {}", err));
+    let standard_opt: Option<VoucherStandardDefinition> =
+        if let Err(future_err) = probe_future_toml_schema_version(
+            &clean_toml,
+            "VoucherStandardDefinition",
+            CURRENT_STANDARD_SCHEMA_VERSION,
+        ) {
+            errors.push(future_err.to_string());
             None
-        }
-    };
+        } else {
+            match toml::from_str::<VoucherStandardDefinition>(&clean_toml) {
+                Ok(std) => {
+                    if std.schema_version != CURRENT_STANDARD_SCHEMA_VERSION {
+                        errors.push(format!(
+                            "Ungültige schema_version: {} (erwartet {})",
+                            std.schema_version, CURRENT_STANDARD_SCHEMA_VERSION
+                        ));
+                        None
+                    } else {
+                        Some(std)
+                    }
+                }
+                Err(err) => {
+                    errors.push(format!("TOML-Schemafehler: {}", err));
+                    None
+                }
+            }
+        };
 
     if let Some(standard) = standard_opt {
         // 2. Compute logic hash
@@ -504,6 +539,8 @@ Hope that helps!
     #[test]
     fn test_diagnose_valid_standard() {
         let toml_sample = r#"
+schema_version = 1
+
 [immutable.identity]
 uuid = "123e4567-e89b-12d3-a456-426614174000"
 name = "Minuto Regional"
@@ -560,6 +597,8 @@ description = "Description"
     #[test]
     fn test_diagnose_invalid_cel() {
         let toml_sample = r#"
+schema_version = 1
+
 [immutable.identity]
 uuid = "123e4567-e89b-12d3-a456-426614174000"
 name = "Minuto Regional"
@@ -598,5 +637,26 @@ issuer_name = "Minuto Association"
         assert!(!diag.errors.is_empty());
         assert_eq!(diag.cel_diagnostics.len(), 1);
         assert!(!diag.cel_diagnostics[0].valid);
+    }
+
+    #[test]
+    fn test_diagnose_future_schema_version_rejected() {
+        let toml_sample = r#"
+schema_version = 2
+
+[immutable.identity]
+uuid = "123e4567-e89b-12d3-a456-426614174000"
+name = "Future Standard"
+"#;
+        let diag_json = parse_and_diagnose_standard(toml_sample).unwrap();
+        let diag: StandardDiagnosticResult = serde_json::from_str(&diag_json).unwrap();
+        assert!(!diag.valid);
+        assert!(
+            diag.errors
+                .iter()
+                .any(|e| e.contains("VoucherStandardDefinition") && e.contains("format version 2")),
+            "expected future format diagnostic, got errors: {:?}",
+            diag.errors
+        );
     }
 }

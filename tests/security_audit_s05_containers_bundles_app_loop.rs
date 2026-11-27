@@ -81,6 +81,7 @@ fn build_forged_jwe_with_header(
     let (iv, ct, tag) = encrypt_data_with_aad(&cek, payload, protected_b64.as_bytes()).unwrap();
 
     let mut c = SecureContainer {
+        schema_version: 1,
         protected: protected_b64,
         unprotected: None,
         recipients: vec![JweRecipient {
@@ -1022,6 +1023,7 @@ fn s05_q3_secure_container_kek_binds_epk_and_recipient_transcript() {
         encrypt_data_with_aad(&cek, b"tampered", honest.protected.as_bytes()).unwrap();
 
     let mut crafted = SecureContainer {
+        schema_version: 1,
         protected: honest.protected.clone(),
         unprotected: None,
         recipients: vec![JweRecipient {
