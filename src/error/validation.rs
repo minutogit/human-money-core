@@ -406,6 +406,10 @@ pub enum ValidationError {
         valid_until: String,
         min_required: String,
     },
+
+    /// A `PublicProfile.geo` list contains invalid geohashes, duplicates, or exceeds 3 entries.
+    #[error("Invalid geo field: {0}")]
+    InvalidGeo(String),
 }
 
 impl From<GetPubkeyError> for ValidationError {

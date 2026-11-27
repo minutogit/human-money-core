@@ -409,6 +409,7 @@ impl Voucher {
                 .into(),
             );
         }
+        data.creator_profile.validate_geo()?;
 
         let creation_date_str = crate::services::utils::get_current_timestamp();
         let mut nonce_bytes = [0u8; 16];
@@ -721,6 +722,32 @@ impl Voucher {
         )
     }
 
+    /// Creates a 'redeem' transaction guaranteeing strict timestamp monotonicity relative to the
+    /// preceding transaction, even under frozen or sub-microsecond clocks.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn create_redeem_transaction_monotonic(
+        &self,
+        standard: &VoucherStandardDefinition,
+        sender_id: &str,
+        sender_permanent_key: &SigningKey,
+        sender_ephemeral_key: impl Into<crate::services::crypto::EphemeralKey>,
+        recipient_id: &str,
+        amount_to_send_str: &str,
+        use_privacy_mode: Option<bool>,
+    ) -> Result<(Voucher, TransactionSecrets), VoucherCoreError> {
+        self.create_transaction_internal(
+            standard,
+            sender_id,
+            sender_permanent_key,
+            &sender_ephemeral_key.into(),
+            recipient_id,
+            amount_to_send_str,
+            use_privacy_mode,
+            Some("redeem"),
+            true,
+        )
+    }
+
     /// Creates a 'claim' (`Tx_claim`) transaction transferring the full spendable balance to a voucher guarantor.
     #[allow(clippy::too_many_arguments)]
     pub fn create_claim_transaction(
@@ -951,7 +978,12 @@ impl Voucher {
             false
         };
 
-        let auto_redeem = is_to_creator && (in_consolidation_zone || is_expired_issuance);
+        let is_post_expiry = chrono::DateTime::parse_from_rfc3339(&self.valid_until)
+            .ok()
+            .is_some_and(|vu| vu.with_timezone(&chrono::Utc) <= t_time_dt);
+
+        let auto_redeem =
+            is_to_creator && (in_consolidation_zone || is_expired_issuance || is_post_expiry);
 
         let (t_type, sender_remaining_amount) = match explicit_t_type {
             Some("redeem") => {

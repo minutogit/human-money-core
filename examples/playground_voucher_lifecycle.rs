@@ -122,7 +122,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         gender: Some("1".to_string()), // ISO 5218: 1 = male
         email: Some("max@buergen.de".to_string()),
         phone: Some("+49 123 987654".to_string()),
-        coordinates: Some("50.1109, 8.6821".to_string()), // Frankfurt
+        geo: vec!["u0yj".to_string()], // Frankfurt
         url: Some("https://www.buergen.de".to_string()),
         service_offer: None,
         needs: None,
@@ -140,7 +140,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         wallet.profile.gender = g1_profile.gender.clone();
         wallet.profile.email = g1_profile.email.clone();
         wallet.profile.phone = g1_profile.phone.clone();
-        wallet.profile.coordinates = g1_profile.coordinates.clone();
+        wallet.profile.geo = g1_profile.geo.clone();
         wallet.profile.url = g1_profile.url.clone();
     }
 
@@ -166,7 +166,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         gender: Some("2".to_string()), // ISO 5218: 2 = female
         email: Some("erika@buergin.de".to_string()),
         phone: Some("+49 987 654321".to_string()),
-        coordinates: Some("48.1351, 11.5820".to_string()), // München
+        geo: vec!["u281".to_string()], // München
         url: Some("https://www.buergin.de".to_string()),
         service_offer: None,
         needs: None,
@@ -184,7 +184,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         wallet.profile.gender = g2_profile.gender.clone();
         wallet.profile.email = g2_profile.email.clone();
         wallet.profile.phone = g2_profile.phone.clone();
-        wallet.profile.coordinates = g2_profile.coordinates.clone();
+        wallet.profile.geo = g2_profile.geo.clone();
         wallet.profile.url = g2_profile.url.clone();
     }
 
@@ -224,7 +224,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         gender: Some("2".to_string()), // ISO 5218: 2 = female
         email: Some("max@mustermann.de".to_string()),
         phone: Some("+49 123 456789".to_string()),
-        coordinates: Some("52.5200, 13.4050".to_string()), // Berlin
+        geo: vec!["u33d".to_string()], // Berlin
         url: Some("https://www.mustermann.de".to_string()),
         service_offer: Some("Biete Webdesign und Beratung".to_string()),
         needs: Some("Suche Minuto-Gutscheine".to_string()),

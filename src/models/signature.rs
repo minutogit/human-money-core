@@ -157,6 +157,10 @@ impl DetachedSignature {
             ));
         }
 
+        if let Some(ref d) = self.inner().details {
+            d.validate_geo()?;
+        }
+
         match &mut self {
             DetachedSignature::Signature(sig) => {
                 sig.signer_id = signer_identity.user_id.clone();
@@ -183,7 +187,7 @@ impl DetachedSignature {
                                     gender,
                                     email,
                                     phone,
-                                    coordinates,
+                                    geo,
                                     url,
                                     service_offer,
                                     needs,
@@ -221,8 +225,8 @@ impl DetachedSignature {
                                 if let Some(v) = phone {
                                     merged_details.phone = Some(v.clone());
                                 }
-                                if let Some(v) = coordinates {
-                                    merged_details.coordinates = Some(v.clone());
+                                if !geo.is_empty() {
+                                    merged_details.geo = geo.clone();
                                 }
                                 if let Some(v) = url {
                                     merged_details.url = Some(v.clone());
@@ -249,6 +253,9 @@ impl DetachedSignature {
                         // No details should be included - explicitly set to None
                         sig.details = None;
                     }
+                }
+                if let Some(ref d) = sig.details {
+                    d.validate_geo()?;
                 }
             }
         }
@@ -294,6 +301,10 @@ impl DetachedSignature {
                 "Detached signatures must specify a non-empty, trimmed, non-'creator' role"
                     .to_string(),
             ));
+        }
+
+        if let Some(ref d) = self.inner().details {
+            d.validate_geo()?;
         }
 
         // --- BYPASS CHECK START ---

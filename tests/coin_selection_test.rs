@@ -120,10 +120,10 @@ fn test_bumerang_priority_dominates() {
     assert_eq!(ranked.len(), 2);
     // B (boomerang) must be first
     assert_eq!(ranked[0].local_instance_id, "local-b");
-    assert!(ranked[0].breakdown.s_boomerang == 10_000);
-    assert_eq!(ranked[1].breakdown.s_boomerang, 0);
-    // Score difference >= 9000
-    assert!(ranked[0].score - ranked[1].score >= 9_000);
+    assert_eq!(ranked[0].breakdown.s_closure, 8_000);
+    assert_eq!(ranked[1].breakdown.s_closure, 0);
+    // Score difference >= 8000
+    assert!(ranked[0].score - ranked[1].score >= 8_000);
 }
 
 #[test]
@@ -151,8 +151,8 @@ fn test_unsigned_sender_id_does_not_get_boomerang_priority() {
 
     let ranked = rank_vouchers(&wallet, dec!(10), Some(std_uuid), &bob_id);
     assert_eq!(ranked.len(), 1);
-    // Must NOT receive boomerang score (+10000)
-    assert_eq!(ranked[0].breakdown.s_boomerang, 0);
+    // Must NOT receive boomerang closure score
+    assert_eq!(ranked[0].breakdown.s_closure, 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -310,51 +310,48 @@ fn test_relative_fefo_older_scores_higher() {
     let mut wallet = setup_in_memory_wallet(alice);
     let std_uuid = "55555555-5555-5555-5555-555555555555";
 
-    // Two vouchers identical except creation_date
-    let v_old = make_voucher(
-        "vid-old",
+    // Two identical vouchers differing in valid_until (earlier expiry => higher s_age)
+    let mut v_soon = make_voucher(
+        "vid-soon",
         std_uuid,
         "Freetaler",
         &bob_id,
         "20.00",
-        vec![("t-old", &bob_id, Some("20.00"))],
-        "2020-01-01T00:00:00.000000Z",
-    );
-    let v_young = make_voucher(
-        "vid-young",
-        std_uuid,
-        "Freetaler",
-        &bob_id,
-        "20.00",
-        vec![("t-young", &bob_id, Some("20.00"))],
+        vec![("t-soon", &bob_id, Some("20.00"))],
         "2024-01-01T00:00:00.000000Z",
     );
-    insert_active(&mut wallet, "local-old", v_old);
-    insert_active(&mut wallet, "local-young", v_young);
+    v_soon.valid_until = (chrono::Utc::now() + chrono::Duration::days(30)).to_rfc3339();
+    let mut v_later = make_voucher(
+        "vid-later",
+        std_uuid,
+        "Freetaler",
+        &bob_id,
+        "20.00",
+        vec![("t-later", &bob_id, Some("20.00"))],
+        "2024-01-01T00:00:00.000000Z",
+    );
+    v_later.valid_until = (chrono::Utc::now() + chrono::Duration::days(720)).to_rfc3339();
+    insert_active(&mut wallet, "local-soon", v_soon);
+    insert_active(&mut wallet, "local-later", v_later);
 
     let ranked = rank_vouchers(&wallet, dec!(10), Some(std_uuid), &bob_id);
     assert_eq!(ranked.len(), 2);
-    let old_entry = ranked
+    let soon_entry = ranked
         .iter()
-        .find(|r| r.local_instance_id == "local-old")
+        .find(|r| r.local_instance_id == "local-soon")
         .unwrap();
-    let young_entry = ranked
+    let later_entry = ranked
         .iter()
-        .find(|r| r.local_instance_id == "local-young")
+        .find(|r| r.local_instance_id == "local-later")
         .unwrap();
-    // Older must have higher s_age
     assert!(
-        old_entry.breakdown.s_age > young_entry.breakdown.s_age,
-        "old {} vs young {}",
-        old_entry.breakdown.s_age,
-        young_entry.breakdown.s_age
+        soon_entry.breakdown.s_age > later_entry.breakdown.s_age,
+        "soon {} vs later {}",
+        soon_entry.breakdown.s_age,
+        later_entry.breakdown.s_age
     );
-    // And higher total score when other factors equal
-    assert!(old_entry.score > young_entry.score);
-    // Youngest should be ~ ratio * 1000, oldest ~1000
-    assert_eq!(old_entry.breakdown.s_age, 1000);
-    // The ranking should put old first
-    assert_eq!(ranked[0].local_instance_id, "local-old");
+    assert!(soon_entry.score > later_entry.score);
+    assert_eq!(ranked[0].local_instance_id, "local-soon");
 }
 
 // ---------------------------------------------------------------------------

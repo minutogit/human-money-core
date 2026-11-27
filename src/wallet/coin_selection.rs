@@ -33,12 +33,14 @@ pub const MAX_WOT_BONUS: i64 = 6_000;
 /// Maximum score gap from `ranked[0]` within which ExactMatch / SubsetExact may bypass a split.
 pub const TRUST_BAND_MARGIN: i64 = 1_500;
 
-/// Per-standard transfer rules enforced during coin selection so transfer plans
-/// match Layer-1 validation (`allow_partial_transfers` and `min_transfer_amount`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Per-standard transfer and firewall rules enforced during coin selection so transfer plans
+/// match Layer-1 validation (`allow_partial_transfers`, `min_transfer_amount`, and
+/// `issuance_minimum_validity_duration`).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StandardSelectionRules {
     pub allow_partial_transfers: bool,
     pub min_transfer_amount: Option<Decimal>,
+    pub issuance_minimum_validity_duration: Option<String>,
 }
 
 impl Default for StandardSelectionRules {
@@ -46,6 +48,7 @@ impl Default for StandardSelectionRules {
         Self {
             allow_partial_transfers: true,
             min_transfer_amount: None,
+            issuance_minimum_validity_duration: None,
         }
     }
 }
@@ -64,9 +67,20 @@ impl StandardSelectionRules {
             })?),
             None => None,
         };
+        let min_dur = def
+            .immutable
+            .issuance
+            .issuance_minimum_validity_duration
+            .trim();
+        let issuance_minimum_validity_duration = if min_dur.is_empty() {
+            None
+        } else {
+            Some(min_dur.to_string())
+        };
         Ok(Self {
             allow_partial_transfers: def.immutable.features.allow_partial_transfers,
             min_transfer_amount,
+            issuance_minimum_validity_duration,
         })
     }
 }
@@ -105,16 +119,17 @@ pub struct RankedVoucher {
     pub standard_uuid: String,
 }
 
-/// Detailed score components.
+/// Detailed score components (`V8_Firewall_Redeem`).
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ScoreBreakdown {
-    pub s_boomerang: i64,
+    pub s_closure: i64,
+    pub s_wot: i64,
+    pub s_geo: i64,
+    pub s_routing: i64,
     pub s_eigen: i64,
     pub s_age: i64,
     pub s_chain: i64,
     pub s_fit: i64,
-    #[serde(default)]
-    pub s_wot: i64,
 }
 
 /// Result of `prepare_transfer`: ordered list of sources to use.
@@ -163,20 +178,18 @@ pub fn score_voucher(
     let _ = standard_uuid;
     let mut bd = ScoreBreakdown::default();
 
-    // Boomerang +10000
-    bd.s_boomerang = if is_boomerang { 10_000 } else { 0 };
+    bd.s_closure = if is_boomerang { 8_000 } else { 0 };
+    bd.s_routing = bd.s_closure;
 
     // Eigen -2500 (penalty for self-issued)
     bd.s_eigen = if is_eigen { -2500 } else { 0 };
 
-    // Relativer FEFO: AgeRatio*1000 (older => higher)
+    // Continuous age ratio fallback for standalone unit scoring
     let age_clamped = age_ratio.clamp(0.0, 1.0);
     bd.s_age = (age_clamped * 1000.0).round() as i64;
 
     // S_chain only for own (eigen) vouchers: chain_len bonus
-    // For non-eigen, chain score is 0.
     bd.s_chain = if is_eigen {
-        // Small bonus per hop, capped at 500 to avoid dominating.
         (chain_len.min(50) as i64) * 10
     } else {
         0
@@ -186,14 +199,12 @@ pub fn score_voucher(
     bd.s_fit = if amount == target {
         300
     } else if amount > target {
-        // Would require split if used as single source -> penalty
         -100
     } else {
-        // amount < target: no fit penalty/bonus unless part of subset
         0
     };
 
-    let total = bd.s_boomerang + bd.s_eigen + bd.s_age + bd.s_chain + bd.s_fit;
+    let total = bd.s_routing + bd.s_eigen + bd.s_age + bd.s_chain + bd.s_fit;
     (total, bd)
 }
 
@@ -253,10 +264,11 @@ pub fn rank_vouchers_with_context(
         recipient_id,
         wot_bonuses,
         None,
+        None,
     )
 }
 
-/// Rank all active, non-expired, non-offender vouchers enforcing optional per-standard rules.
+/// Rank all active, non-expired, non-offender vouchers enforcing optional per-standard rules and recipient geo.
 #[allow(clippy::too_many_arguments)]
 pub fn rank_vouchers_with_rules(
     wallet: &crate::wallet::Wallet,
@@ -267,6 +279,7 @@ pub fn rank_vouchers_with_rules(
     recipient_id: &str,
     wot_bonuses: Option<&HashMap<String, i64>>,
     standard_rules: Option<&HashMap<String, StandardSelectionRules>>,
+    recipient_geo: Option<&[String]>,
 ) -> Vec<RankedVoucher> {
     rank_vouchers_internal(
         wallet,
@@ -277,6 +290,7 @@ pub fn rank_vouchers_with_rules(
         recipient_id,
         wot_bonuses,
         standard_rules,
+        recipient_geo,
         Utc::now(),
     )
 }
@@ -285,8 +299,9 @@ struct CandidateVoucher<'a> {
     lid: &'a String,
     inst: &'a crate::wallet::instance::VoucherInstance,
     amount: Decimal,
-    valid_until: Option<DateTime<Utc>>,
-    age_secs: f64,
+    valid_until: DateTime<Utc>,
+    is_eigen: bool,
+    in_firewall: bool,
 }
 
 fn resolve_spendable_amount(
@@ -319,10 +334,10 @@ fn rank_vouchers_internal(
     recipient_id: &str,
     wot_bonuses: Option<&HashMap<String, i64>>,
     standard_rules: Option<&HashMap<String, StandardSelectionRules>>,
+    recipient_geo: Option<&[String]>,
     now: DateTime<Utc>,
 ) -> Vec<RankedVoucher> {
     let mut candidates: Vec<CandidateVoucher<'_>> = Vec::new();
-    let mut max_age_secs: f64 = 1.0;
 
     for (lid, inst) in &wallet.voucher_store.vouchers {
         if !matches!(inst.status, VoucherStatus::Active) {
@@ -352,12 +367,6 @@ fn rank_vouchers_internal(
         if inst.voucher.hop_depth() >= crate::models::voucher::MAX_PATH_DEPTH {
             continue;
         }
-        if inst.voucher.is_to_creator(&wallet.profile.user_id)
-            && inst.voucher.transactions.len()
-                >= crate::models::voucher::CONSOLIDATION_ZONE_THRESHOLD
-        {
-            continue;
-        }
         if inst
             .voucher
             .creator_profile
@@ -382,7 +391,6 @@ fn rank_vouchers_internal(
         if vu <= now {
             continue;
         }
-        let valid_until = Some(vu);
         if inst
             .voucher
             .transactions
@@ -393,12 +401,29 @@ fn rank_vouchers_internal(
             continue;
         }
 
+        let rule = standard_rules.and_then(|m| m.get(&inst.voucher.voucher_standard.uuid));
+        let is_eigen = inst.voucher.is_to_creator(&wallet.profile.user_id);
+        let in_consolidation_zone =
+            inst.voucher.transactions.len() >= crate::models::voucher::CONSOLIDATION_ZONE_THRESHOLD;
+        let in_time_firewall = rule
+            .and_then(|r| r.issuance_minimum_validity_duration.as_deref())
+            .is_some_and(|dur| {
+                crate::services::utils::add_iso8601_duration(now, dur)
+                    .ok()
+                    .is_some_and(|req_end| vu < req_end)
+            });
+        let in_firewall = in_consolidation_zone || in_time_firewall;
+
+        // Circulation Firewall: never select own vouchers that entered consolidation or time firewall.
+        if is_eigen && in_firewall {
+            continue;
+        }
+
         let amount = resolve_spendable_amount(wallet, identity, &inst.voucher);
         if amount <= Decimal::ZERO {
             continue;
         }
-        if let Some(rule) = standard_rules.and_then(|m| m.get(&inst.voucher.voucher_standard.uuid))
-        {
+        if let Some(rule) = rule {
             if let Some(min_amt) = rule.min_transfer_amount
                 && amount < min_amt
             {
@@ -409,36 +434,15 @@ fn rank_vouchers_internal(
             }
         }
 
-        let creation_secs = DateTime::parse_from_rfc3339(&inst.voucher.creation_date)
-            .map(|dt| dt.with_timezone(&Utc))
-            .unwrap_or(now);
-        let age_secs = (now - creation_secs).num_seconds().max(0) as f64;
-        if age_secs > max_age_secs {
-            max_age_secs = age_secs;
-        }
-
         candidates.push(CandidateVoucher {
             lid,
             inst,
             amount,
-            valid_until,
-            age_secs,
+            valid_until: vu,
+            is_eigen,
+            in_firewall,
         });
     }
-
-    // Use real FEFO (earliest valid_until scores highest) when all candidates have parseable
-    // and distinct expiry timestamps; otherwise fall back to relative creation age.
-    let expiry_bounds: Option<(DateTime<Utc>, DateTime<Utc>)> =
-        if candidates.len() >= 2 && candidates.iter().all(|c| c.valid_until.is_some()) {
-            let min_vu = candidates.iter().filter_map(|c| c.valid_until).min();
-            let max_vu = candidates.iter().filter_map(|c| c.valid_until).max();
-            match (min_vu, max_vu) {
-                (Some(min_d), Some(max_d)) if min_d < max_d => Some((min_d, max_d)),
-                _ => None,
-            }
-        } else {
-            None
-        };
 
     let mut ranked: Vec<RankedVoucher> = Vec::with_capacity(candidates.len());
 
@@ -446,16 +450,17 @@ fn rank_vouchers_internal(
         let inst = c.inst;
         let lid = c.lid;
         let amount = c.amount;
+        let is_eigen = c.is_eigen;
+        let in_firewall = c.in_firewall;
 
-        // Eigen: creator == wallet owner? (SAI / prefix tolerant)
-        let is_eigen = inst.voucher.is_to_creator(&wallet.profile.user_id);
-
-        // Boomerang: voucher came from recipient (public signed sender) OR was created by recipient
-        // (creator-return also works in stealth mode).
         let is_creator_return =
             !recipient_id.is_empty() && !is_eigen && inst.voucher.is_to_creator(recipient_id);
-        let is_boomerang = if is_creator_return {
-            true
+        let is_guarantor_return = !is_creator_return
+            && !recipient_id.is_empty()
+            && !is_eigen
+            && inst.voucher.is_guarantor_user_id(recipient_id);
+        let is_boomerang = if is_creator_return || is_guarantor_return {
+            false
         } else {
             let mut found_boomerang = false;
             for tx in inst.voucher.transactions.iter().rev() {
@@ -475,40 +480,85 @@ fn rank_vouchers_internal(
             found_boomerang
         };
 
-        let fefo_ratio = match (expiry_bounds, c.valid_until) {
-            (Some((min_vu, max_vu)), Some(vu)) => {
-                let span_secs = (max_vu - min_vu).num_seconds().max(1) as f64;
-                (max_vu - vu).num_seconds().max(0) as f64 / span_secs
-            }
-            _ => {
-                if max_age_secs > 0.0 {
-                    c.age_secs / max_age_secs
-                } else {
-                    0.0
-                }
-            }
+        // 1. Firewall-aware closure hierarchy (V8_Firewall_Redeem)
+        let s_closure = if is_creator_return {
+            if in_firewall { 14_500 } else { 11_000 }
+        } else if is_guarantor_return {
+            if in_firewall { 10_000 } else { 8_500 }
+        } else if is_boomerang {
+            8_000
+        } else {
+            0
         };
 
+        // 2. Edge-free Geo proximity (ManualGeo 0..=3)
+        let h_geo = match recipient_geo {
+            Some(rec_geo) if !rec_geo.is_empty() => {
+                if !inst.voucher.creator_profile.geo.is_empty() {
+                    crate::services::geo::compute_geo_proximity(
+                        rec_geo,
+                        &inst.voucher.creator_profile.geo,
+                        1.0,
+                    )
+                } else {
+                    let guarantor_geos: Vec<String> = inst
+                        .voucher
+                        .signatures
+                        .iter()
+                        .filter(|s| s.role.eq_ignore_ascii_case("guarantor"))
+                        .filter_map(|s| s.details.as_ref())
+                        .flat_map(|d| d.geo.iter().cloned())
+                        .collect();
+                    crate::services::geo::compute_geo_proximity(rec_geo, &guarantor_geos, 0.85)
+                }
+            }
+            _ => 0.0,
+        };
+        let s_geo = (900.0 * h_geo).round() as i64;
+
+        // 3. WoT + Soft-Combine
+        let s_wot = wot_bonuses
+            .and_then(|b| b.get(lid))
+            .copied()
+            .unwrap_or(0)
+            .clamp(0, MAX_WOT_BONUS);
+        let r_wg = s_wot.max(s_geo) + (0.30 * (s_wot.min(s_geo) as f64)).round() as i64;
+        let s_routing = s_closure.max(r_wg) + (0.10 * (s_closure.min(r_wg) as f64)).round() as i64;
+
+        // 4. Affinity-driven hyperbolic aging + firewall boost
+        let trust = (s_wot as f64 / MAX_WOT_BONUS as f64).clamp(0.0, 1.0);
+        let affinity = if s_closure > 0 { 1.0 } else { trust.max(h_geo) };
+        let r_days = ((c.valid_until - now).num_seconds().max(0) as f64) / 86_400.0;
+        let s_age_base =
+            ((250.0 + 1850.0 * affinity) / (1.0 + (r_days / 90.0).powf(1.5))).round() as i64;
+        let s_age = s_age_base + if in_firewall && affinity > 0.25 { 350 } else { 0 };
+
+        let s_eigen = if is_eigen { -2500 } else { 0 };
         let chain_len = inst.voucher.transactions.len().saturating_sub(1);
+        let s_chain = if is_eigen {
+            (chain_len.min(50) as i64) * 10
+        } else {
+            0
+        };
+        let s_fit = if amount == target {
+            300
+        } else if amount > target {
+            -100
+        } else {
+            0
+        };
 
-        let (mut score, mut breakdown) = score_voucher(
-            amount,
-            target,
-            is_boomerang,
-            is_eigen,
-            fefo_ratio,
-            chain_len,
-            &inst.voucher.voucher_standard.uuid,
-            recipient_id,
-        );
-
-        if let Some(bonuses) = wot_bonuses
-            && let Some(&bonus) = bonuses.get(lid)
-        {
-            let clamped_bonus = bonus.clamp(0, MAX_WOT_BONUS);
-            breakdown.s_wot = clamped_bonus;
-            score += clamped_bonus;
-        }
+        let breakdown = ScoreBreakdown {
+            s_closure,
+            s_wot,
+            s_geo,
+            s_routing,
+            s_eigen,
+            s_age,
+            s_chain,
+            s_fit,
+        };
+        let score = s_routing + s_eigen + s_age + s_chain + s_fit;
 
         ranked.push(RankedVoucher {
             local_instance_id: lid.clone(),
@@ -590,11 +640,12 @@ pub fn prepare_transfer_with_context(
         recipient_id,
         wot_bonuses,
         None,
+        None,
     )
 }
 
 /// Prepare a transfer plan enforcing optional per-standard rules (`allow_partial_transfers`,
-/// `min_transfer_amount`).
+/// `min_transfer_amount`, `issuance_minimum_validity_duration`) and optional recipient geo.
 #[allow(clippy::too_many_arguments)]
 pub fn prepare_transfer_with_rules(
     wallet: &crate::wallet::Wallet,
@@ -605,6 +656,7 @@ pub fn prepare_transfer_with_rules(
     recipient_id: &str,
     wot_bonuses: Option<&HashMap<String, i64>>,
     standard_rules: Option<&HashMap<String, StandardSelectionRules>>,
+    recipient_geo: Option<&[String]>,
 ) -> Result<TransferPlan, crate::error::VoucherCoreError> {
     if target <= Decimal::ZERO {
         return Err(crate::error::VoucherCoreError::Wallet(
@@ -623,6 +675,7 @@ pub fn prepare_transfer_with_rules(
         recipient_id,
         wot_bonuses,
         standard_rules,
+        recipient_geo,
     );
 
     if ranked.is_empty() {
@@ -888,7 +941,7 @@ mod tests {
             "did:key:zBob",
         );
         assert!(score_b > score_no);
-        assert!(score_b - score_no >= 9000);
+        assert!(score_b - score_no >= 8000);
     }
 
     #[test]
@@ -1253,7 +1306,7 @@ mod tests {
 
         let ranked = rank_vouchers(&wallet, dec!(20), Some("std-stealth"), &bob_id);
         assert_eq!(ranked.len(), 1);
-        assert_eq!(ranked[0].breakdown.s_boomerang, 10_000);
+        assert_eq!(ranked[0].breakdown.s_closure, 11_000);
     }
 
     #[test]

@@ -1234,6 +1234,7 @@ impl AppService {
         companion_blobs: Vec<(String, Vec<u8>)>,
         password: Option<&str>,
     ) -> Result<(), AppFacadeError> {
+        profile.validate_geo().map_err(crate::Error::Validation)?;
         self.require_access_mode(AccessMode::Full, password)?;
         self.with_transactional_mut(password, |temp_wallet, _, _, _| {
             temp_wallet.profile.first_name = profile.first_name;
@@ -1244,7 +1245,46 @@ impl AppService {
             temp_wallet.profile.gender = profile.gender;
             temp_wallet.profile.email = profile.email;
             temp_wallet.profile.phone = profile.phone;
-            temp_wallet.profile.coordinates = profile.coordinates;
+            temp_wallet.profile.geo = profile.geo;
+            temp_wallet.profile.url = profile.url;
+            temp_wallet.profile.service_offer = profile.service_offer;
+            temp_wallet.profile.needs = profile.needs;
+            temp_wallet.profile.picture_url = profile.picture_url;
+
+            if companion_blobs.is_empty() {
+                TransactionOutcome::Commit(())
+            } else {
+                TransactionOutcome::CommitWithCompanionChanges {
+                    value: (),
+                    writes: companion_blobs,
+                    deletes: Vec::new(),
+                }
+            }
+        })
+    }
+
+    /// Atomically updates the wallet's `PublicProfile`, comfort-layer `coordinates`, and companion
+    /// encrypted blobs inside a single undo-journaled transaction and seal update.
+    pub fn update_profile_with_coordinates_and_companions(
+        &mut self,
+        profile: PublicProfile,
+        coordinates: Option<String>,
+        companion_blobs: Vec<(String, Vec<u8>)>,
+        password: Option<&str>,
+    ) -> Result<(), AppFacadeError> {
+        profile.validate_geo().map_err(crate::Error::Validation)?;
+        self.require_access_mode(AccessMode::Full, password)?;
+        self.with_transactional_mut(password, |temp_wallet, _, _, _| {
+            temp_wallet.profile.first_name = profile.first_name;
+            temp_wallet.profile.last_name = profile.last_name;
+            temp_wallet.profile.organization = profile.organization;
+            temp_wallet.profile.community = profile.community;
+            temp_wallet.profile.address = profile.address;
+            temp_wallet.profile.gender = profile.gender;
+            temp_wallet.profile.email = profile.email;
+            temp_wallet.profile.phone = profile.phone;
+            temp_wallet.profile.coordinates = coordinates;
+            temp_wallet.profile.geo = profile.geo;
             temp_wallet.profile.url = profile.url;
             temp_wallet.profile.service_offer = profile.service_offer;
             temp_wallet.profile.needs = profile.needs;

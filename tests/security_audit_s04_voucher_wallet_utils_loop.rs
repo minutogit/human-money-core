@@ -1591,7 +1591,7 @@ fn s04_f6_coin_selection_non_creator_flexible_boomerang() {
     );
     assert_eq!(ranked_boom.len(), 1);
     assert_eq!(
-        ranked_boom[0].breakdown.s_boomerang, 10_000,
+        ranked_boom[0].breakdown.s_closure, 8_000,
         "S04-F6 FAIL: non-creator Flexible voucher with privacy_guard skipped Boomerang loop"
     );
 }

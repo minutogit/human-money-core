@@ -36,21 +36,38 @@ impl Wallet {
             .vouchers
             .get(local_instance_id)
             .ok_or_else(|| VoucherCoreError::VoucherNotFound(local_instance_id.to_string()))?;
-        if !matches!(instance.status, VoucherStatus::Active) {
+        if !matches!(
+            instance.status,
+            VoucherStatus::Active | VoucherStatus::Expired
+        ) {
             return Err(VoucherCoreError::VoucherNotActive(instance.status.clone()));
         }
         self.assert_no_upstream_conflict(&instance.voucher)?;
 
-        // --- Expiration Gate ---
-        // Prevents spending vouchers whose validity period has elapsed.
-        if instance.voucher.is_expired(None) {
-            return Err(VoucherCoreError::VoucherNotActive(VoucherStatus::Expired));
-        }
+        // --- Expiration Gate (with Post-Expiry Courtesy `redeem` exception) ---
+        // After `valid_until`, transfers/splits to third parties remain strictly blocked
+        // (`VoucherNotActive(Expired)`), while an explicit full-balance terminal `redeem`
+        // directly to the creator remains permitted as courtesy redemption.
+        let is_expired =
+            matches!(instance.status, VoucherStatus::Expired) || instance.voucher.is_expired(None);
 
         // --- Lock for vouchers in the (near) future ---
         Self::check_voucher_not_locked_until(&instance.voucher)?;
 
-        let validated_recipient = crate::services::crypto::ValidatedUserId::parse(recipient_id)?;
+        let validated_recipient = match crate::services::crypto::ValidatedUserId::parse(recipient_id)
+        {
+            Ok(v) => v,
+            Err(e) => {
+                if is_expired {
+                    return Err(VoucherCoreError::VoucherNotActive(VoucherStatus::Expired));
+                }
+                return Err(e.into());
+            }
+        };
+
+        if is_expired && !instance.voucher.is_to_creator(validated_recipient.as_str()) {
+            return Err(VoucherCoreError::VoucherNotActive(VoucherStatus::Expired));
+        }
 
         let voucher_to_spend = instance.voucher.clone();
 
@@ -81,15 +98,27 @@ impl Wallet {
             });
         }
 
-        let (new_voucher_state, _secrets) = voucher_to_spend.create_transaction_monotonic(
-            standard_definition,
-            &identity.user_id,
-            &identity.signing_key,
-            &sender_ephemeral_key,
-            validated_recipient.as_str(),
-            amount_to_send,
-            use_privacy_mode,
-        )?;
+        let (new_voucher_state, _secrets) = if is_expired {
+            voucher_to_spend.create_redeem_transaction_monotonic(
+                standard_definition,
+                &identity.user_id,
+                &identity.signing_key,
+                &sender_ephemeral_key,
+                validated_recipient.as_str(),
+                amount_to_send,
+                use_privacy_mode,
+            )?
+        } else {
+            voucher_to_spend.create_transaction_monotonic(
+                standard_definition,
+                &identity.user_id,
+                &identity.signing_key,
+                &sender_ephemeral_key,
+                validated_recipient.as_str(),
+                amount_to_send,
+                use_privacy_mode,
+            )?
+        };
 
         let output_proof = crate::services::l2_causality::create_output_proof(
             &new_voucher_state,

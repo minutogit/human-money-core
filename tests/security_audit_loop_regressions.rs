@@ -1600,6 +1600,7 @@ fn audit_p8_coin_selection_enforces_allow_partial_transfers_and_min_transfer_amo
         StandardSelectionRules {
             allow_partial_transfers: false,
             min_transfer_amount: None,
+            issuance_minimum_validity_duration: None,
         },
     );
     let err_no_split = prepare_transfer_with_rules(
@@ -1611,6 +1612,7 @@ fn audit_p8_coin_selection_enforces_allow_partial_transfers_and_min_transfer_amo
         &recipient_id,
         None,
         Some(&no_split_rules),
+        None,
     )
     .unwrap_err();
     match err_no_split {
@@ -1642,6 +1644,7 @@ fn audit_p8_coin_selection_enforces_allow_partial_transfers_and_min_transfer_amo
         &recipient_id,
         None,
         Some(&no_split_rules),
+        None,
     )
     .unwrap();
     assert!(!plan.needs_split);
@@ -1672,6 +1675,7 @@ fn audit_p8_coin_selection_enforces_allow_partial_transfers_and_min_transfer_amo
         StandardSelectionRules {
             allow_partial_transfers: true,
             min_transfer_amount: Some(dec!(5)),
+            issuance_minimum_validity_duration: None,
         },
     );
     let min_plan = prepare_transfer_with_rules(
@@ -1683,6 +1687,7 @@ fn audit_p8_coin_selection_enforces_allow_partial_transfers_and_min_transfer_amo
         &recipient_id,
         None,
         Some(&min_rules),
+        None,
     )
     .unwrap();
     let chosen_ids: Vec<&str> = min_plan
@@ -1708,6 +1713,7 @@ fn audit_p8_coin_selection_enforces_allow_partial_transfers_and_min_transfer_amo
         &recipient_id,
         None,
         Some(&min_rules),
+        None,
     )
     .unwrap_err();
     match err_dust {

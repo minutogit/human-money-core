@@ -107,9 +107,9 @@ pub enum ProfileCommand {
         #[arg(long)]
         phone: Option<String>,
 
-        /// Optional coordinates (e.g. "52.5200,13.4050").
+        /// Optional comma-separated routing geohashes (up to 3 lowercase Base32 geohashes, len 2..=5).
         #[arg(long)]
-        coordinates: Option<String>,
+        geo: Option<String>,
 
         /// Optional description of offered goods or services.
         #[arg(long)]
@@ -169,9 +169,9 @@ pub enum ProfileCommand {
         #[arg(long)]
         phone: Option<String>,
 
-        /// Coordinates ("lat,lon").
+        /// Comma-separated routing geohashes (up to 3 lowercase Base32 geohashes, len 2..=5; pass "" to clear).
         #[arg(long)]
-        coordinates: Option<String>,
+        geo: Option<String>,
 
         /// Website URL.
         #[arg(long)]
@@ -354,7 +354,7 @@ pub fn handle_profile(ctx: &CliContext, cmd: ProfileCommand) -> Result<()> {
             community,
             email,
             phone,
-            coordinates,
+            geo,
             service_offer,
             needs,
         } => handle_create(
@@ -372,7 +372,7 @@ pub fn handle_profile(ctx: &CliContext, cmd: ProfileCommand) -> Result<()> {
             community,
             email,
             phone,
-            coordinates,
+            geo,
             service_offer,
             needs,
         ),
@@ -390,7 +390,7 @@ pub fn handle_profile(ctx: &CliContext, cmd: ProfileCommand) -> Result<()> {
             community,
             email,
             phone,
-            coordinates,
+            geo,
             url,
             service_offer,
             needs,
@@ -409,7 +409,7 @@ pub fn handle_profile(ctx: &CliContext, cmd: ProfileCommand) -> Result<()> {
             community,
             email,
             phone,
-            coordinates,
+            geo,
             url,
             service_offer,
             needs,
@@ -469,7 +469,7 @@ fn handle_create(
     community: Option<String>,
     email: Option<String>,
     phone: Option<String>,
-    coordinates: Option<String>,
+    geo: Option<String>,
     service_offer: Option<String>,
     needs: Option<String>,
 ) -> Result<()> {
@@ -504,7 +504,7 @@ fn handle_create(
         || community.is_some()
         || email.is_some()
         || phone.is_some()
-        || coordinates.is_some()
+        || geo.is_some()
         || service_offer.is_some()
         || needs.is_some();
 
@@ -531,8 +531,12 @@ fn handle_create(
         if let Some(v) = phone {
             pub_profile.phone = Some(v);
         }
-        if let Some(v) = coordinates {
-            pub_profile.coordinates = Some(v);
+        if let Some(v) = geo {
+            pub_profile.geo = v
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
         }
         if let Some(v) = service_offer {
             pub_profile.service_offer = Some(v);
@@ -628,8 +632,8 @@ fn handle_info(ctx: &CliContext, profile_name: String) -> Result<()> {
         if let Some(ref phone) = d.public_profile.phone {
             println!("  Phone:           {}", phone);
         }
-        if let Some(ref coords) = d.public_profile.coordinates {
-            println!("  Coordinates:     {}", coords);
+        if !d.public_profile.geo.is_empty() {
+            println!("  Geo:             {}", d.public_profile.geo.join(","));
         }
         if let Some(ref url) = d.public_profile.url {
             println!("  URL:             {}", url);
@@ -657,7 +661,7 @@ fn handle_update(
     community: Option<String>,
     email: Option<String>,
     phone: Option<String>,
-    coordinates: Option<String>,
+    geo: Option<String>,
     url: Option<String>,
     service_offer: Option<String>,
     needs: Option<String>,
@@ -691,8 +695,12 @@ fn handle_update(
     if let Some(v) = phone {
         updated.phone = Some(v);
     }
-    if let Some(v) = coordinates {
-        updated.coordinates = Some(v);
+    if let Some(v) = geo {
+        updated.geo = v
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
     }
     if let Some(v) = url {
         updated.url = Some(v);
@@ -757,8 +765,8 @@ fn handle_update(
         if let Some(ref phone) = p.phone {
             println!("  Phone:         {}", phone);
         }
-        if let Some(ref coords) = p.coordinates {
-            println!("  Coordinates:   {}", coords);
+        if !p.geo.is_empty() {
+            println!("  Geo:           {}", p.geo.join(","));
         }
         if let Some(ref url) = p.url {
             println!("  URL:           {}", url);

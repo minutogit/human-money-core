@@ -279,9 +279,9 @@ pub struct PublicProfile {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub phone: Option<String>,
 
-    /// Geographical coordinates (e.g. "latitude, longitude").
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub coordinates: Option<String>,
+    /// Up to 3 lowercase Base32 geohashes (length 2..=5) indicating coarse routing regions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub geo: Vec<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
@@ -297,6 +297,13 @@ pub struct PublicProfile {
     /// URL to a profile picture (optional).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub picture_url: Option<String>,
+}
+
+impl PublicProfile {
+    /// Validates `geo` entries (at most 3 unique lowercase Base32 geohashes of length 2..=5).
+    pub fn validate_geo(&self) -> Result<(), crate::error::ValidationError> {
+        crate::services::geo::validate_geo_list(&self.geo)
+    }
 }
 
 /// The main structure representing the entire state of a user wallet.
@@ -323,8 +330,12 @@ pub struct UserProfile {
     pub email: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub phone: Option<String>,
+    /// Comfort-layer ~1 km coordinates (marketplace / local maps only, never placed on L1 vouchers).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub coordinates: Option<String>,
+    /// Up to 3 lowercase Base32 geohashes (length 2..=5) for L1 vouchers and payment requests.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub geo: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -412,7 +423,7 @@ impl UserProfile {
             gender: self.gender.clone(),
             email: self.email.clone(),
             phone: self.phone.clone(),
-            coordinates: self.coordinates.clone(),
+            geo: self.geo.clone(),
             url: self.url.clone(),
             service_offer: self.service_offer.clone(),
             needs: self.needs.clone(),

@@ -1216,10 +1216,12 @@ impl AppService {
             recipient_id,
             wot_bonuses,
             None,
+            None,
         )
     }
 
-    /// Ranks vouchers for coin selection enforcing optional per-standard rules.
+    /// Ranks vouchers for coin selection enforcing optional per-standard rules and recipient geo.
+    #[allow(clippy::too_many_arguments)]
     pub fn rank_vouchers_with_rules(
         &self,
         target_amount: &str,
@@ -1230,6 +1232,7 @@ impl AppService {
         standard_rules: Option<
             &HashMap<String, crate::wallet::coin_selection::StandardSelectionRules>,
         >,
+        recipient_geo: Option<&[String]>,
     ) -> Result<Vec<crate::wallet::coin_selection::RankedVoucher>, Error> {
         self.with_wallet_and_identity(|wallet, identity| {
             wallet.rank_vouchers_with_rules(
@@ -1240,6 +1243,7 @@ impl AppService {
                 recipient_id,
                 wot_bonuses,
                 standard_rules,
+                recipient_geo,
             )
         })?
     }
@@ -1293,10 +1297,12 @@ impl AppService {
             recipient_id,
             wot_bonuses,
             None,
+            None,
         )
     }
 
-    /// Prepares a gravitational transfer plan enforcing optional per-standard rules.
+    /// Prepares a gravitational transfer plan enforcing optional per-standard rules and recipient geo.
+    #[allow(clippy::too_many_arguments)]
     pub fn prepare_transfer_with_rules(
         &self,
         target_amount: &str,
@@ -1307,6 +1313,7 @@ impl AppService {
         standard_rules: Option<
             &HashMap<String, crate::wallet::coin_selection::StandardSelectionRules>,
         >,
+        recipient_geo: Option<&[String]>,
     ) -> Result<crate::wallet::coin_selection::TransferPlan, Error> {
         self.with_wallet_and_identity(|wallet, identity| {
             wallet.prepare_transfer_with_rules(
@@ -1317,6 +1324,7 @@ impl AppService {
                 recipient_id,
                 wot_bonuses,
                 standard_rules,
+                recipient_geo,
             )
         })?
     }

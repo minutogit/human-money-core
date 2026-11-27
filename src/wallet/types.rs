@@ -303,7 +303,9 @@ pub struct VoucherSummary {
     pub creator_first_name: String,
     /// Last name of the original creator.
     pub creator_last_name: String,
-    pub creator_coordinates: String,
+    /// Coarse creator routing geohashes (`0..=3`, length `2..=5`).
+    #[serde(default)]
+    pub creator_geo: Vec<String>,
     /// Marker for whether it is a test voucher.
     pub is_test_voucher: bool,
     /// Formatted currency for display.

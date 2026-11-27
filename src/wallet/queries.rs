@@ -102,11 +102,7 @@ impl Wallet {
                         .last_name
                         .clone()
                         .unwrap_or_default(),
-                    creator_coordinates: voucher
-                        .creator_profile
-                        .coordinates
-                        .clone()
-                        .unwrap_or_default(),
+                    creator_geo: voucher.creator_profile.geo.clone(),
                     is_test_voucher: voucher.non_redeemable_test_voucher,
                     display_currency: format_bff_name(
                         voucher
@@ -709,10 +705,11 @@ impl Wallet {
             recipient_id,
             wot_bonuses,
             None,
+            None,
         )
     }
 
-    /// Returns ranked list sorted descending enforcing optional per-standard rules.
+    /// Returns ranked list sorted descending enforcing optional per-standard rules and recipient geo.
     #[allow(clippy::too_many_arguments)]
     pub fn rank_vouchers_with_rules(
         &self,
@@ -725,6 +722,7 @@ impl Wallet {
         standard_rules: Option<
             &HashMap<String, crate::wallet::coin_selection::StandardSelectionRules>,
         >,
+        recipient_geo: Option<&[String]>,
     ) -> Result<Vec<crate::wallet::coin_selection::RankedVoucher>, VoucherCoreError> {
         let target = Decimal::from_str(target_amount).map_err(|e| {
             crate::error::VoucherCoreError::Wallet(crate::error::WalletError::InvalidAmount {
@@ -740,6 +738,7 @@ impl Wallet {
             recipient_id,
             wot_bonuses,
             standard_rules,
+            recipient_geo,
         );
         Ok(ranked)
     }
@@ -790,10 +789,11 @@ impl Wallet {
             recipient_id,
             wot_bonuses,
             None,
+            None,
         )
     }
 
-    /// Prepares a gravitational transfer plan enforcing optional per-standard rules.
+    /// Prepares a gravitational transfer plan enforcing optional per-standard rules and recipient geo.
     #[allow(clippy::too_many_arguments)]
     pub fn prepare_transfer_with_rules(
         &self,
@@ -806,6 +806,7 @@ impl Wallet {
         standard_rules: Option<
             &HashMap<String, crate::wallet::coin_selection::StandardSelectionRules>,
         >,
+        recipient_geo: Option<&[String]>,
     ) -> Result<crate::wallet::coin_selection::TransferPlan, VoucherCoreError> {
         let target = Decimal::from_str(target_amount).map_err(|e| {
             crate::error::VoucherCoreError::Wallet(crate::error::WalletError::InvalidAmount {
@@ -821,6 +822,7 @@ impl Wallet {
             recipient_id,
             wot_bonuses,
             standard_rules,
+            recipient_geo,
         )?;
         Ok(plan)
     }

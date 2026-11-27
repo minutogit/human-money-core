@@ -98,6 +98,7 @@ impl Wallet {
             email: None,
             phone: None,
             coordinates: None,
+            geo: Vec::new(),
             url: None,
             service_offer: None,
             needs: None,

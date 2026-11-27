@@ -843,12 +843,12 @@ fn s02_f9_get_pubkey_from_user_id_enforces_strict_canonical_validation() {
 fn s02_f10_evaluate_signature_impact_matches_real_profile_fields_without_false_positives() {
     let mut custom_rules = std::collections::HashMap::new();
     custom_rules.insert(
-        "coords_and_address".to_string(),
+        "geo_and_address".to_string(),
         DynamicRule {
             expression:
-                "Voucher.signatures.exists(s, has(s.details) && has(s.details.coordinates) && s.details.coordinates == 'Berlin' && s.details['address'] == 'Berlin')"
+                "Voucher.signatures.exists(s, has(s.details) && has(s.details.geo) && 'u33dc' in s.details.geo && s.details['address'] == 'Berlin')"
                     .to_string(),
-            message: "Coordinates and address required.".to_string(),
+            message: "Geo region and address required.".to_string(),
         },
     );
     custom_rules.insert(
@@ -891,8 +891,8 @@ fn s02_f10_evaluate_signature_impact_matches_real_profile_fields_without_false_p
         impact
             .gentle_hints
             .iter()
-            .any(|h| h.contains("coordinates")),
-        "S02-F10: expected hint for real field 'coordinates', got {:?}",
+            .any(|h| h.contains("geo")),
+        "S02-F10: expected hint for real field 'geo', got {:?}",
         impact.gentle_hints
     );
     assert!(

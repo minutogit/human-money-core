@@ -86,7 +86,7 @@ fn new_test_voucher_data(creator_id: String) -> NewVoucherData {
             email: Some(String::new()),
             url: Some(String::new()),
             gender: Some(String::new()),
-            coordinates: Some(String::new()),
+            geo: Vec::new(),
             ..Default::default()
         },
     }

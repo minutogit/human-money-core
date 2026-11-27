@@ -126,6 +126,10 @@ pub fn verify_signatures(
             init_t_id
         };
 
+        if let Some(ref details) = signature_obj.details {
+            details.validate_geo()?;
+        }
+
         is_signature_valid(signature_obj, &pk, &voucher.voucher_id, bound_hash)?;
     }
 
@@ -263,7 +267,7 @@ pub fn evaluate_signature_impact(
         "gender",
         "email",
         "phone",
-        "coordinates",
+        "geo",
         "url",
         "service_offer",
         "needs",
@@ -346,11 +350,10 @@ mod tests {
             },
         );
         custom_rules.insert(
-            "require_coordinates".to_string(),
+            "require_geo".to_string(),
             DynamicRule {
-                expression: "Voucher.signatures.exists(s, s.details.coordinates == 'Berlin')"
-                    .to_string(),
-                message: "Coordinates must be Berlin.".to_string(),
+                expression: "Voucher.signatures.exists(s, 'u33dc' in s.details.geo)".to_string(),
+                message: "Geo region u33dc is required.".to_string(),
             },
         );
 
@@ -414,7 +417,7 @@ mod tests {
 
         let mut profile = PublicProfile::default();
         profile.gender = Some("Female".to_string());
-        profile.coordinates = Some("Berlin".to_string());
+        profile.geo = vec!["u33dc".to_string()];
 
         let impact = evaluate_signature_impact(&voucher, &standard, "guarantor", &profile).unwrap();
 
@@ -430,7 +433,7 @@ mod tests {
         assert!(
             impact
                 .resolved_rules
-                .contains(&"Coordinates must be Berlin.".to_string())
+                .contains(&"Geo region u33dc is required.".to_string())
         );
     }
 
@@ -440,7 +443,7 @@ mod tests {
         let voucher = create_test_voucher();
         let profile = PublicProfile {
             gender: Some("Other".to_string()),
-            coordinates: Some("Munich".to_string()),
+            geo: vec!["u281z".to_string()],
             ..Default::default()
         };
 
@@ -458,13 +461,13 @@ mod tests {
         assert!(
             impact
                 .gentle_hints
-                .contains(&"Note: An open rule checks for your coordinates".to_string())
+                .contains(&"Note: An open rule checks for your geo".to_string())
         );
 
-        // Partial profile: resolves `gender` rule, leaving only `coordinates` open so hints stay scoped
+        // Partial profile: resolves `gender` rule, leaving only `geo` open so hints stay scoped
         let partial_profile = PublicProfile {
             gender: Some("Female".to_string()),
-            coordinates: Some("Munich".to_string()),
+            geo: vec!["u281z".to_string()],
             ..Default::default()
         };
         let partial_impact =
@@ -477,7 +480,7 @@ mod tests {
         );
         assert_eq!(
             partial_impact.gentle_hints,
-            vec!["Note: An open rule checks for your coordinates".to_string()]
+            vec!["Note: An open rule checks for your geo".to_string()]
         );
     }
 }
