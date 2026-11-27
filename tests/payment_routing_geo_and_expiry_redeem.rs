@@ -3,8 +3,8 @@ use human_money_core::error::{ValidationError, VoucherCoreError, WalletError};
 use human_money_core::models::profile::PublicProfile;
 use human_money_core::models::signature::DetachedSignature;
 use human_money_core::models::voucher::{
-    Collateral, NewVoucherData, Transaction, ValueDefinition, Voucher, VoucherSignature,
-    VoucherStandard,
+    CONSOLIDATION_ZONE_THRESHOLD, Collateral, NewVoucherData, Transaction, ValueDefinition,
+    Voucher, VoucherSignature, VoucherStandard,
 };
 use human_money_core::services::crypto::{
     decode_bs58_fixed, derive_ephemeral_key_pair, derive_holder_ephemeral_key, get_hash,
@@ -12,7 +12,9 @@ use human_money_core::services::crypto::{
 };
 use human_money_core::services::geo::{compute_geo_proximity, decode_geohash, haversine_km};
 use human_money_core::services::utils::{add_iso8601_duration, parse_timestamp_ms, to_canonical_json};
-use human_money_core::services::voucher_validation::validate_voucher_against_standard;
+use human_money_core::services::voucher_validation::{
+    validate_voucher_against_standard, validate_voucher_structure, verify_signatures,
+};
 use human_money_core::set_signature_bypass;
 use human_money_core::test_utils::{
     ACTORS, MINUTO_STANDARD, REGULAR_TEST_STANDARD, create_custom_standard, setup_in_memory_wallet,
@@ -106,20 +108,45 @@ fn test_public_profile_geo_validation_on_voucher_and_detached_signature() {
             create_err
         );
 
-        // Also ensure L1 validation rejects tampered voucher geo directly
+        // Also ensure L1 structure validation rejects invalid creator geo strictly with InvalidGeo
+        // (recomputing voucher_id so verify_voucher_hash does not mask validate_geo).
         let mut tampered_v = valid_v.clone();
+        tampered_v.transactions.clear();
+        tampered_v.signatures.clear();
+        tampered_v.voucher_id.clear();
         tampered_v.creator_profile.geo = bad_geo.clone();
-        let val_err = validate_voucher_against_standard(&tampered_v, std_def).unwrap_err();
+        tampered_v.voucher_id = get_hash(to_canonical_json(&tampered_v).unwrap());
+        let val_err = validate_voucher_structure(&tampered_v, std_def).unwrap_err();
         assert!(
             matches!(
                 val_err,
-                VoucherCoreError::Validation(
-                    ValidationError::InvalidVoucherHash | ValidationError::InvalidGeo(_)
-                )
+                VoucherCoreError::Validation(ValidationError::InvalidGeo(_))
             ),
-            "Expected hash or InvalidGeo rejection for {:?}, got {:?}",
+            "Expected strict InvalidGeo rejection for {:?}, got {:?}",
             bad_geo,
             val_err
+        );
+
+        // Also ensure L1 signature verification rejects invalid guarantor details.geo strictly with InvalidGeo.
+        let mut sig_tampered_v = valid_v.clone();
+        let mut bad_sig = sig_tampered_v.signatures[0].clone();
+        bad_sig.signer_id = bob.user_id.clone();
+        bad_sig.role = "guarantor".to_string();
+        bad_sig.details = Some(PublicProfile {
+            id: Some(bob.user_id.clone()),
+            geo: bad_geo.clone(),
+            ..Default::default()
+        });
+        sig_tampered_v.signatures.push(bad_sig);
+        let sig_val_err = verify_signatures(&sig_tampered_v, std_def).unwrap_err();
+        assert!(
+            matches!(
+                sig_val_err,
+                VoucherCoreError::Validation(ValidationError::InvalidGeo(_))
+            ),
+            "Expected strict InvalidGeo from verify_signatures for {:?}, got {:?}",
+            bad_geo,
+            sig_val_err
         );
 
         // Also ensure DetachedSignature rejects invalid guarantor geo
@@ -417,6 +444,142 @@ fn test_v8_closure_hierarchy_firewall_filter_and_newcomer_protection() {
         "unknown near-expiry keeps continuous s_age >= 240, got {}",
         ranked_age[2].breakdown.s_age
     );
+}
+
+#[test]
+fn test_v8_equal_expiry_closure_order_and_consolidation_firewall() {
+    let alice = &ACTORS.alice.identity;
+    let bob_id = ACTORS.bob.identity.user_id.clone();
+    let charlie_id = ACTORS.charlie.identity.user_id.clone();
+    let g1_id = ACTORS.guarantor1.identity.user_id.clone();
+
+    let mut wallet = setup_in_memory_wallet(alice);
+    let std_uuid = "std-v8-eq".to_string();
+    let vu_normal = (Utc::now() + Duration::days(365)).to_rfc3339();
+    let rec_geo = vec!["u0t8".to_string()];
+
+    // Equal valid_until ensures pure V8 closure order + consolidation firewall exclusion.
+    wallet.add_voucher_instance(
+        "01-creator-consolidation-fw".into(),
+        build_synthetic_voucher("ve1", &std_uuid, &bob_id, None, &charlie_id, &vu_normal, CONSOLIDATION_ZONE_THRESHOLD, vec![], vec![]),
+        VoucherStatus::Active,
+    );
+    wallet.add_voucher_instance(
+        "02-creator".into(),
+        build_synthetic_voucher("ve2", &std_uuid, &bob_id, None, &charlie_id, &vu_normal, 2, vec![], vec![]),
+        VoucherStatus::Active,
+    );
+    wallet.add_voucher_instance(
+        "03-guarantor-consolidation-fw".into(),
+        build_synthetic_voucher("ve3", &std_uuid, &charlie_id, Some(&bob_id), &charlie_id, &vu_normal, CONSOLIDATION_ZONE_THRESHOLD, vec![], vec![]),
+        VoucherStatus::Active,
+    );
+    wallet.add_voucher_instance(
+        "04-guarantor".into(),
+        build_synthetic_voucher("ve4", &std_uuid, &charlie_id, Some(&bob_id), &charlie_id, &vu_normal, 2, vec![], vec![]),
+        VoucherStatus::Active,
+    );
+    wallet.add_voucher_instance(
+        "05-boomerang".into(),
+        build_synthetic_voucher("ve5", &std_uuid, &charlie_id, None, &bob_id, &vu_normal, 2, vec![], vec![]),
+        VoucherStatus::Active,
+    );
+    wallet.add_voucher_instance(
+        "06-wot-only".into(),
+        build_synthetic_voucher("ve6", &std_uuid, &charlie_id, None, &g1_id, &vu_normal, 2, vec![], vec![]),
+        VoucherStatus::Active,
+    );
+    wallet.add_voucher_instance(
+        "07-geo-only".into(),
+        build_synthetic_voucher("ve7", &std_uuid, &charlie_id, None, &g1_id, &vu_normal, 2, vec!["u0t8".into()], vec![]),
+        VoucherStatus::Active,
+    );
+    // Own voucher in consolidation zone MUST be excluded by Circulation Firewall even when valid far in future.
+    wallet.add_voucher_instance(
+        "08-eigen-consolidation-fw".into(),
+        build_synthetic_voucher("ve8", &std_uuid, &alice.user_id, None, &alice.user_id, &vu_normal, CONSOLIDATION_ZONE_THRESHOLD, vec![], vec![]),
+        VoucherStatus::Active,
+    );
+
+    let bonuses = HashMap::from([("06-wot-only".to_string(), 4_000)]);
+    let ranked = rank_vouchers_with_rules(
+        &wallet,
+        Some(alice),
+        dec!(20),
+        Some(&std_uuid),
+        None,
+        &bob_id,
+        Some(&bonuses),
+        None,
+        Some(&rec_geo),
+    );
+
+    let order: Vec<&str> = ranked.iter().map(|r| r.local_instance_id.as_str()).collect();
+    assert_eq!(
+        order,
+        vec![
+            "01-creator-consolidation-fw",
+            "02-creator",
+            "03-guarantor-consolidation-fw",
+            "04-guarantor",
+            "05-boomerang",
+            "06-wot-only",
+            "07-geo-only",
+        ],
+        "Equal-expiry V8 closure order and consolidation firewall exclusion failed"
+    );
+}
+
+#[test]
+fn test_v8_soft_combine_exact_math() {
+    let alice = &ACTORS.alice.identity;
+    let bob_id = ACTORS.bob.identity.user_id.clone();
+    let charlie_id = ACTORS.charlie.identity.user_id.clone();
+    let g1_id = ACTORS.guarantor1.identity.user_id.clone();
+
+    let mut wallet = setup_in_memory_wallet(alice);
+    let std_uuid = "std-v8-soft".to_string();
+    let vu_normal = (Utc::now() + Duration::days(365)).to_rfc3339();
+    let rec_geo = vec!["u0t8".to_string()];
+
+    wallet.add_voucher_instance(
+        "guarantor-wot-geo".into(),
+        build_synthetic_voucher("vs1", &std_uuid, &charlie_id, Some(&bob_id), &charlie_id, &vu_normal, 2, vec!["u0t8".into()], vec![]),
+        VoucherStatus::Active,
+    );
+    wallet.add_voucher_instance(
+        "wot-and-geo".into(),
+        build_synthetic_voucher("vs2", &std_uuid, &charlie_id, None, &g1_id, &vu_normal, 2, vec!["u0t8".into()], vec![]),
+        VoucherStatus::Active,
+    );
+
+    let bonuses = HashMap::from([
+        ("guarantor-wot-geo".to_string(), 4_000),
+        ("wot-and-geo".to_string(), 4_000),
+    ]);
+    let ranked = rank_vouchers_with_rules(
+        &wallet,
+        Some(alice),
+        dec!(20),
+        Some(&std_uuid),
+        None,
+        &bob_id,
+        Some(&bonuses),
+        None,
+        Some(&rec_geo),
+    );
+
+    let g_soft = ranked.iter().find(|r| r.local_instance_id == "guarantor-wot-geo").unwrap();
+    assert_eq!(g_soft.breakdown.s_closure, 8_500);
+    assert_eq!(g_soft.breakdown.s_wot, 4_000);
+    assert_eq!(g_soft.breakdown.s_geo, 900);
+    assert_eq!(g_soft.breakdown.s_routing, 8_927); // 8500 + round(0.10 * 4270)
+
+    let w_soft = ranked.iter().find(|r| r.local_instance_id == "wot-and-geo").unwrap();
+    assert_eq!(w_soft.breakdown.s_closure, 0);
+    assert_eq!(w_soft.breakdown.s_wot, 4_000);
+    assert_eq!(w_soft.breakdown.s_geo, 900);
+    assert_eq!(w_soft.breakdown.s_routing, 4_270); // 4000 + round(0.30 * 900)
 }
 
 fn create_backdated_signed_voucher(
