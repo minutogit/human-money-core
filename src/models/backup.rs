@@ -6,6 +6,8 @@ use super::{
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+pub const CURRENT_BACKUP_FORMAT_VERSION: u32 = 1;
+
 /// Protection for an exported backup; never includes the local password.
 #[derive(Clone, Copy)]
 pub enum BackupProtection<'a> {

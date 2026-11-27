@@ -7,6 +7,12 @@ last_updated: "2026-11-27"
 blocks: []
 blocked_by: []
 priority_tasks:
+  - id: "CORE-028"
+    title: "v1.0 Future-Format Version Guards (`UnsupportedFutureFormat`) & Android Lock/TLS Readiness"
+    status: "completed"
+    priority: "high"
+    depends_on: ["CORE-027"]
+    description: "Added v1.0 pre-freeze format version guards and Android code readiness: 1) Defined `Error::UnsupportedFutureFormat { component, found, max_supported }` in `src/error/mod.rs` plus `CURRENT_BACKUP_FORMAT_VERSION` (`src/models/backup.rs`), `CURRENT_SEAL_VERSION` (`src/models/seal.rs`), and `CURRENT_STORAGE_INTEGRITY_VERSION` (`src/models/storage_integrity.rs`), returning typed `UnsupportedFutureFormat` errors on future backup/integrity/seal versions (`> 1`) while preserving invalid-format rejection for `0`; 2) Extracted `is_pid_alive` in `src/storage/lock.rs` so Android SELinux `/proc` restrictions bypass `sysinfo` process scans (relying on OS `flock` + single-process app sandbox) and added `webpki-root-certs` TLS roots for `#[cfg(target_os = \"android\")]` in `Cargo.toml` and `src/bin/wallet_cli/conflict_cmd.rs`; 3) Added targeted unit tests in `backup_ops.rs` and `seal.rs`. Verified `cargo fmt --all -- --check`, `cargo clippy --all-targets --offline -- -D warnings` (0 warnings), `cargo check --target wasm32-unknown-unknown --offline`, and `cargo test --offline -- --test-threads=1` (`1162` passed, `0` failed, `2` pre-existing ignored)."
   - id: "CORE-027"
     title: "Payment Routing Geo-Gravitation (`ManualGeo`), `V8_Firewall_Redeem`, and Post-Expiry Courtesy `redeem`"
     status: "completed"

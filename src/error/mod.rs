@@ -351,6 +351,16 @@ pub enum Error {
     #[error("Feature not implemented yet: {0}")]
     NotImplemented(String),
 
+    /// Persisted wallet, seal, or backup format was produced by a newer version of the app.
+    #[error(
+        "Unsupported future {component} format version {found} (max supported: {max_supported}). Please update the app."
+    )]
+    UnsupportedFutureFormat {
+        component: String,
+        found: u32,
+        max_supported: u32,
+    },
+
     // --- Fingerprint & Proof specific typed errors (reduce Generic usage) ---
     /// Fingerprint creation or verification failed.
     #[error("Fingerprint error: {0}")]

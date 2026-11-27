@@ -935,6 +935,14 @@ fn sync_l2(ctx: &CliContext, profile: &str, local_id: &str) -> Result<()> {
         let mut client_builder = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(std::time::Duration::from_secs(30));
+        #[cfg(target_os = "android")]
+        {
+            let roots: Vec<reqwest::Certificate> = webpki_root_certs::TLS_SERVER_ROOT_CERTS
+                .iter()
+                .filter_map(|c| reqwest::Certificate::from_der(c.as_ref()).ok())
+                .collect();
+            client_builder = client_builder.tls_certs_only(roots);
+        }
         if let Some((host, addr)) = pinned {
             client_builder = client_builder.resolve(&host, addr);
         }

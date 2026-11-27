@@ -19,6 +19,8 @@ use crate::services::crypto::{get_hash, get_pubkey_from_user_id, sign_ed25519, v
 use crate::services::utils::{get_current_timestamp, to_canonical_json};
 use serde::{Deserialize, Serialize};
 
+pub const CURRENT_SEAL_VERSION: u32 = 1;
+
 /// Cryptographically signed envelope of the seal (wire format for uploads).
 ///
 /// Contains the signed payload (`SealPayload`) and the Ed25519 signature
@@ -63,7 +65,7 @@ impl WalletSeal {
         let now = get_current_timestamp();
 
         let payload = SealPayload {
-            version: 1,
+            version: CURRENT_SEAL_VERSION,
             user_id: user_id.to_string(),
             epoch: 0,
             epoch_start_time: now.clone(),
@@ -152,12 +154,19 @@ impl WalletSeal {
         local_instance_id: &str,
     ) -> Result<SealValidationResult, VoucherCoreError> {
         // 1. Check version
-        if self.payload.version != 1 {
+        if self.payload.version > CURRENT_SEAL_VERSION {
+            return Err(crate::Error::UnsupportedFutureFormat {
+                component: "seal".to_string(),
+                found: self.payload.version,
+                max_supported: CURRENT_SEAL_VERSION,
+            });
+        }
+        if self.payload.version != CURRENT_SEAL_VERSION {
             return Err(crate::Error::Wallet(
                 crate::error::WalletError::InvariantViolation {
                     message: format!(
-                        "Unsupported seal version: {}. Expected: 1",
-                        self.payload.version
+                        "Unsupported seal version: {}. Expected: {}",
+                        self.payload.version, CURRENT_SEAL_VERSION
                     ),
                 },
             ));
@@ -271,7 +280,7 @@ impl WalletSeal {
         };
 
         let payload = SealPayload {
-            version: 1,
+            version: CURRENT_SEAL_VERSION,
             user_id: user_id.to_string(),
             epoch: new_epoch,
             epoch_start_time: now.clone(),
@@ -1166,5 +1175,42 @@ mod tests {
             WalletSeal::compare_seals_with_chain(&s3_orig, &chain_s3_orig, &cur_e1, &chain_e1),
             SealSyncState::ForkDetected
         );
+    }
+
+    #[test]
+    fn seal_verify_integrity_rejects_future_version_with_typed_error() {
+        // Invariant: seals from a newer schema version (> CURRENT_SEAL_VERSION) yield
+        // `Error::UnsupportedFutureFormat` so clients can display an upgrade prompt, while version 0
+        // fails as WalletError::InvariantViolation and version 1 passes.
+        let identity = test_identity();
+        let valid_seal =
+            WalletSeal::create_initial(&identity.user_id, &identity, &get_hash("init"), "inst-1")
+                .unwrap();
+        assert_eq!(
+            valid_seal
+                .verify_integrity(&identity.user_id, &identity.user_id, "inst-1")
+                .unwrap(),
+            SealValidationResult::Valid
+        );
+
+        let mut future_seal = valid_seal.clone();
+        future_seal.payload.version = CURRENT_SEAL_VERSION + 1;
+        assert!(matches!(
+            future_seal.verify_integrity(&identity.user_id, &identity.user_id, "inst-1"),
+            Err(crate::Error::UnsupportedFutureFormat {
+                ref component,
+                found: 2,
+                max_supported: 1,
+            }) if component == "seal"
+        ));
+
+        let mut zero_seal = valid_seal;
+        zero_seal.payload.version = 0;
+        assert!(matches!(
+            zero_seal.verify_integrity(&identity.user_id, &identity.user_id, "inst-1"),
+            Err(crate::Error::Wallet(
+                crate::error::WalletError::InvariantViolation { .. }
+            ))
+        ));
     }
 }

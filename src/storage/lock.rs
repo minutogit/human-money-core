@@ -11,8 +11,22 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
 use sysinfo::{Pid, System};
+
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+fn is_pid_alive(pid_val: u32) -> bool {
+    let mut s = System::new();
+    s.refresh_processes();
+    s.process(Pid::from_u32(pid_val)).is_some()
+}
+
+/// On WASM there are no OS processes; on Android the app runs single-process in its sandbox,
+/// OS `flock` on `.wallet.transaction.lock` already guards active operations, and SELinux restricts `/proc`.
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
+fn is_pid_alive(_pid_val: u32) -> bool {
+    false
+}
 
 use super::StorageError;
 use crate::storage::file_storage::{FileStorage, create_dir_all_restricted};
@@ -253,16 +267,11 @@ pub(crate) fn acquire_lock(storage: &FileStorage) -> Result<bool, StorageError> 
                         if pid_val == current_pid {
                             return Ok(false);
                         }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        {
-                            let mut s = System::new();
-                            s.refresh_processes();
-                            if s.process(Pid::from_u32(pid_val)).is_some() {
-                                return Err(StorageError::LockFailed(format!(
-                                    "Wallet is already in use by another process (PID: {}).",
-                                    pid_val
-                                )));
-                            }
+                        if is_pid_alive(pid_val) {
+                            return Err(StorageError::LockFailed(format!(
+                                "Wallet is already in use by another process (PID: {}).",
+                                pid_val
+                            )));
                         }
                         eprintln!("Stale lock from dead PID {} found and removed.", pid_val);
                     }

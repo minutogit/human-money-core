@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 pub const INTEGRITY_FILE_NAME: &str = "storage_integrity.json";
+pub const CURRENT_STORAGE_INTEGRITY_VERSION: u32 = 1;
 
 /// The cryptographically signed record of storage integrity.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -37,7 +38,7 @@ impl LocalIntegrityRecord {
         let seal_hash = current_seal.compute_hash()?;
 
         let payload = IntegrityPayload {
-            version: 1,
+            version: CURRENT_STORAGE_INTEGRITY_VERSION,
             seal_hash,
             item_hashes,
             timestamp: get_current_timestamp(),

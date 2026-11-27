@@ -69,7 +69,26 @@ fn validate(payload: &BackupManifestPayload, key: &[u8; 32]) -> Result<(), Error
     if payload.blob_map.len() > 4096 {
         return Err(invalid("Backup inventory exceeds file limit"));
     }
-    if payload.format_version != 1 || payload.integrity.payload.version != 1 {
+    if payload.format_version > crate::models::backup::CURRENT_BACKUP_FORMAT_VERSION {
+        return Err(Error::UnsupportedFutureFormat {
+            component: "backup".to_string(),
+            found: payload.format_version,
+            max_supported: crate::models::backup::CURRENT_BACKUP_FORMAT_VERSION,
+        });
+    }
+    if payload.integrity.payload.version
+        > crate::models::storage_integrity::CURRENT_STORAGE_INTEGRITY_VERSION
+    {
+        return Err(Error::UnsupportedFutureFormat {
+            component: "storage_integrity".to_string(),
+            found: payload.integrity.payload.version,
+            max_supported: crate::models::storage_integrity::CURRENT_STORAGE_INTEGRITY_VERSION,
+        });
+    }
+    if payload.format_version != crate::models::backup::CURRENT_BACKUP_FORMAT_VERSION
+        || payload.integrity.payload.version
+            != crate::models::storage_integrity::CURRENT_STORAGE_INTEGRITY_VERSION
+    {
         return Err(invalid("Unsupported backup version"));
     }
     let name = &payload.profile_name;
@@ -400,7 +419,7 @@ impl AppService {
         }
         let integrity = StorageIntegrityRecord::create_record(identity, &seal, hashes)?;
         let payload = BackupManifestPayload {
-            format_version: 1,
+            format_version: crate::models::backup::CURRENT_BACKUP_FORMAT_VERSION,
             profile_name,
             folder_name,
             seal: seal.clone(),
@@ -1233,6 +1252,49 @@ mod tests {
                 .sync_state,
             Some(crate::models::seal::SealSyncState::ForkDetected)
         );
+    }
+
+    #[test]
+    fn backup_validate_rejects_future_format_version_with_typed_error() {
+        // Invariant: backups or integrity payloads produced by a newer schema version fail with
+        // `Error::UnsupportedFutureFormat` instead of generic corruption errors, while version 0
+        // remains rejected as invalid format and version 1 passes.
+        let (_dir, mut app) = setup();
+        let backup = app
+            .create_differential_backup(None, BackupProtection::MnemonicOnly, Some("1234"))
+            .unwrap();
+        let key = credentials_key(&backup.encrypted_manifest_bytes, &mnemonic()).unwrap();
+        let valid_payload = open_with_key(&backup.encrypted_manifest_bytes, &key).unwrap();
+        assert!(validate(&valid_payload, &key).is_ok());
+
+        let mut future_backup = valid_payload.clone();
+        future_backup.format_version = 2;
+        assert!(matches!(
+            validate(&future_backup, &key),
+            Err(Error::UnsupportedFutureFormat {
+                ref component,
+                found: 2,
+                max_supported: 1,
+            }) if component == "backup"
+        ));
+
+        let mut future_integrity = valid_payload.clone();
+        future_integrity.integrity.payload.version = 2;
+        assert!(matches!(
+            validate(&future_integrity, &key),
+            Err(Error::UnsupportedFutureFormat {
+                ref component,
+                found: 2,
+                max_supported: 1,
+            }) if component == "storage_integrity"
+        ));
+
+        let mut zero_backup = valid_payload;
+        zero_backup.format_version = 0;
+        assert!(matches!(
+            validate(&zero_backup, &key),
+            Err(Error::Storage(StorageError::IntegrityViolation(_)))
+        ));
     }
     proptest::proptest! {
         #[test]
