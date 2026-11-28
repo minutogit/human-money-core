@@ -538,6 +538,7 @@ fn execute_step(
                 signer_actor.app.create_detached_signature_response_bundle(
                     &voucher_to_sign,
                     endorsement_role,
+                    None,
                     true,
                     resp_config,
                     Some(&signer_actor.password),

@@ -128,6 +128,7 @@ fn create_detached_sig_for_voucher(
         .create_detached_signature_response_bundle(
             &req_bundle.voucher,
             "guarantor",
+            None,
             true,
             ContainerConfig::TargetDid(id_creator.to_string(), PrivacyMode::TrialDecryption),
             Some(signer_pw),
@@ -935,6 +936,7 @@ fn test_process_and_attach_signature_selects_exact_standard_and_rolls_back_misma
         .create_detached_signature_response_bundle(
             &voucher,
             "guarantor",
+            None,
             true,
             ContainerConfig::TargetDid(creator_id, PrivacyMode::TrialDecryption),
             Some("pwd"),

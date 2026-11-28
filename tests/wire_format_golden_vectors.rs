@@ -280,3 +280,37 @@ fn verify_voucher_hash_checks_integrity_and_schema_version() {
         }
     );
 }
+
+#[test]
+fn voucher_signature_optional_statement_wire_roundtrip_and_omission() {
+    let base = Voucher::from_json_str(FROZEN_VOUCHER_V1_JSON).unwrap();
+    // Frozen vector without `statement` must omit `"statement"` when re-serialized
+    let serialized = base.to_json_string().unwrap();
+    assert!(!serialized.contains("\"statement\""));
+
+    // Attached signature carrying `statement` round-trips cleanly and binds to signature_id
+    let detached = human_money_core::models::signature::DetachedSignature::Signature(
+        human_money_core::VoucherSignature {
+            role: "approver".to_string(),
+            statement: Some("  Registry #2026-42  ".to_string()),
+            ..Default::default()
+        },
+    )
+    .complete_and_sign(
+        &ACTORS.bob.identity,
+        None,
+        &base.voucher_id,
+        &base.transactions[0].t_id,
+    )
+    .expect("detached signature with valid statement must sign");
+
+    let sig = detached.inner();
+    assert_eq!(sig.statement.as_deref(), Some("Registry #2026-42"));
+
+    let json = serde_json::to_string(&detached).unwrap();
+    let decoded: human_money_core::models::signature::DetachedSignature =
+        serde_json::from_str(&json).unwrap();
+    decoded
+        .validate(&base.transactions[0].t_id)
+        .expect("round-tripped detached signature with statement must validate");
+}

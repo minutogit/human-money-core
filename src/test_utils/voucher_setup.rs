@@ -328,6 +328,7 @@ pub fn create_voucher_for_manipulation(
         signature_time: creation_date_str.clone(),
         role: "creator".to_string(),
         details: None,
+        statement: None,
     };
 
     creator_sig_obj.signature_id = creator_sig_obj

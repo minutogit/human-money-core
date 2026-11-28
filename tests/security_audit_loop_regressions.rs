@@ -2052,6 +2052,7 @@ fn setup_guarantor_claim_bundle(
         .create_detached_signature_response_bundle(
             &v_init,
             "guarantor",
+            None,
             true,
             ContainerConfig::TargetDid(alice_id, PrivacyMode::TrialDecryption),
             Some(PW),

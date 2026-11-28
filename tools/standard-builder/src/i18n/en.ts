@@ -228,11 +228,48 @@ export const en: Translations = {
   fieldAllowedSignatureRoles: {
     label: 'Allowed Signature Roles',
     tooltipTitle: 'Permitted Co-Signer Roles',
-    tooltipWhat: 'Role identifiers allowed for additional signers (e.g., "guarantor", "auditor", "trustee", "witness").',
-    tooltipWhy: 'Ensures co-signers act only within their authorized legal capacity.',
+    tooltipWhat: 'Standardized co-signer roles ("guarantor", "approver", "witness", "auditor", "trustee", "notary") or custom lowercase role identifiers.',
+    tooltipWhy: 'Ensures co-signers act only within their authorized capacity and lets wallets clearly separate liability from non-liable approval/verification.',
     tooltipImpact: 'Signatures with unlisted roles will be rejected as invalid.',
-    helpText: 'Allowed roles for extra signers (e.g. guarantor, auditor, witness).',
+    helpText: 'Select canonical roles or add a custom lowercase role.',
     placeholder: 'e.g. guarantor',
+    customRoleLabel: 'Add custom role (optional)',
+    customRolePlaceholder: 'e.g. guild_master',
+    addCustomRoleBtn: 'Add',
+    liabilityYes: 'Liability',
+    liabilityNo: 'No liability',
+    roles: {
+      guarantor: {
+        label: 'Guarantor (guarantor)',
+        desc: 'Backs the voucher with personal default liability (Tx_claim).',
+        carriesLiability: true,
+      },
+      approver: {
+        label: 'Approver (approver)',
+        desc: 'Authorizes issuance or quotas (e.g. municipality/association) without liability.',
+        carriesLiability: false,
+      },
+      witness: {
+        label: 'Witness (witness)',
+        desc: 'Attests identity or execution without financial liability.',
+        carriesLiability: false,
+      },
+      auditor: {
+        label: 'Auditor (auditor)',
+        desc: 'Verifies backing reserves or creditworthiness without liability.',
+        carriesLiability: false,
+      },
+      trustee: {
+        label: 'Trustee (trustee)',
+        desc: 'Holds collateral or escrow assets in custody for the standard.',
+        carriesLiability: false,
+      },
+      notary: {
+        label: 'Notary (notary)',
+        desc: 'Provides formal/public notarial certification without financial liability.',
+        carriesLiability: false,
+      },
+    },
   },
 
   // Phase 2 - Section 3: CEL Custom Rules

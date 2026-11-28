@@ -275,6 +275,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let response_bundle_from_g1 = service_g1.create_detached_signature_response_bundle(
         &created_voucher,
         "guarantor",
+        None,
         true,
         ContainerConfig::TargetDid(creator_id.clone(), PrivacyMode::TrialDecryption),
         Some(password),
@@ -316,6 +317,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let response_bundle_from_g2 = service_g2.create_detached_signature_response_bundle(
         &created_voucher,
         "guarantor",
+        None,
         true,
         ContainerConfig::TargetDid(creator_id.clone(), PrivacyMode::TrialDecryption),
         Some(password),

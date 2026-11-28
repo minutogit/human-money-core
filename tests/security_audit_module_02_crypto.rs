@@ -288,6 +288,7 @@ mod security_audit_module_02 {
             signature_time: "2026-01-01T00:00:00Z".to_string(),
             role: "guarantor".to_string(),
             details: None,
+            statement: None,
         };
         sig.signature_id = get_hash_from_slices(&[
             to_canonical_json(&sig)
@@ -417,6 +418,7 @@ mod security_audit_module_02 {
             signature_time: "2026-01-01T00:00:00Z".to_string(),
             role: "creator".to_string(),
             details: None,
+            statement: None,
         };
         sig.signature_id = get_hash_from_slices(&[
             to_canonical_json(&sig)

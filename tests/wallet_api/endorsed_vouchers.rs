@@ -102,6 +102,7 @@ mod tests {
             .create_detached_signature_response_bundle(
                 &voucher_to_sign,
                 "guarantor",
+                None,
                 true,
                 ContainerConfig::TargetDid(
                     ACTORS.alice.user_id.clone(),
@@ -176,6 +177,7 @@ mod tests {
             .create_detached_signature_response_bundle(
                 &voucher_to_sign,
                 "guarantor",
+                None,
                 true,
                 ContainerConfig::TargetDid(
                     ACTORS.alice.user_id.clone(),
@@ -226,6 +228,7 @@ mod tests {
             .create_detached_signature_response_bundle(
                 &voucher_to_sign,
                 "guarantor",
+                None,
                 true,
                 ContainerConfig::TargetDid(
                     ACTORS.alice.user_id.clone(),

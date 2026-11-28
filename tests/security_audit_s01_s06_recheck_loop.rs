@@ -95,6 +95,7 @@ fn s02_r2_detached_signature_rejects_mixed_case_and_whitespace_roles() {
         role: "guarantor".to_string(),
         signature_time: "2026-11-22T00:00:00Z".into(),
         details: None,
+        statement: None,
     })
     .complete_and_sign(&signer, None, "v-1", "init-1")
     .expect("canonical lowercase role 'guarantor' must sign cleanly");
@@ -117,6 +118,7 @@ fn s02_r2_detached_signature_rejects_mixed_case_and_whitespace_roles() {
             role: bad_role.to_string(),
             signature_time: "2026-11-22T00:00:00Z".into(),
             details: None,
+            statement: None,
         });
         let sign_res = sig_obj
             .clone()
@@ -2127,6 +2129,7 @@ fn s04_r4_multi_transfer_canonical_recipient_and_deterministic_sig_attach() {
         role: "additional".to_string(),
         signature_time: "2026-11-22T00:00:00Z".into(),
         details: None,
+        statement: None,
     })
     .complete_and_sign(
         &bob.identity,
@@ -2613,6 +2616,7 @@ mod open_points_and_removals {
             .create_detached_signature_response_bundle(
                 &foreign_v,
                 "guarantor",
+                None,
                 false,
                 ContainerConfig::TargetDid(bob_id, PrivacyMode::TrialDecryption),
                 Some(pw),
@@ -2772,6 +2776,7 @@ mod open_points_and_removals {
             role: "additional".to_string(),
             signature_time: "2026-11-22T00:00:00Z".into(),
             details: None,
+            statement: None,
         })
         .complete_and_sign(
             &bob_slow.identity,

@@ -766,6 +766,7 @@ fn build_backdated_anchored_spent_bundle(
         signature_time: t_init,
         role: "creator".to_string(),
         details: None,
+        statement: None,
     };
     creator_sig.signature_id = creator_sig.calculate_signature_id(&init_tx_hash).unwrap();
     let csig_bytes = human_money_core::services::crypto::sign_ed25519(

@@ -1,4 +1,5 @@
 use chrono::{Duration, Utc};
+use human_money_core::L2TransferMode;
 use human_money_core::error::{ValidationError, VoucherCoreError, WalletError};
 use human_money_core::models::profile::PublicProfile;
 use human_money_core::models::signature::DetachedSignature;
@@ -11,7 +12,9 @@ use human_money_core::services::crypto::{
     get_hash_from_slices, get_prefix_from_user_id, sign_ed25519,
 };
 use human_money_core::services::geo::{compute_geo_proximity, decode_geohash, haversine_km};
-use human_money_core::services::utils::{add_iso8601_duration, parse_timestamp_ms, to_canonical_json};
+use human_money_core::services::utils::{
+    add_iso8601_duration, parse_timestamp_ms, to_canonical_json,
+};
 use human_money_core::services::voucher_validation::{
     validate_voucher_against_standard, validate_voucher_structure, verify_signatures,
 };
@@ -19,10 +22,7 @@ use human_money_core::set_signature_bypass;
 use human_money_core::test_utils::{
     ACTORS, MINUTO_STANDARD, REGULAR_TEST_STANDARD, create_custom_standard, setup_in_memory_wallet,
 };
-use human_money_core::L2TransferMode;
-use human_money_core::wallet::coin_selection::{
-    StandardSelectionRules, rank_vouchers_with_rules,
-};
+use human_money_core::wallet::coin_selection::{StandardSelectionRules, rank_vouchers_with_rules};
 use human_money_core::wallet::instance::VoucherStatus;
 use human_money_core::wallet::types::{MultiTransferRequest, SourceTransfer};
 use rand::RngCore;
@@ -64,7 +64,8 @@ fn test_public_profile_geo_validation_on_voucher_and_detached_signature() {
 
     // Valid: 0..=3 lowercase Base32 geohashes len 2..=5
     let valid_v = make_regular_voucher(alice, vec!["u0".into(), "u0t".into(), "u0t8x".into()]);
-    validate_voucher_against_standard(&valid_v, std_def).expect("valid geo must pass L1 validation");
+    validate_voucher_against_standard(&valid_v, std_def)
+        .expect("valid geo must pass L1 validation");
 
     // Invalid: >3 entries, uppercase, forbidden Base32 chars (a, i, l, o), len 1, len 6, duplicates, free text
     let invalid_cases: Vec<Vec<String>> = vec![
@@ -314,52 +315,152 @@ fn test_v8_closure_hierarchy_firewall_filter_and_newcomer_protection() {
 
     wallet.add_voucher_instance(
         "01-creator-fw".into(),
-        build_synthetic_voucher("v1", &std_uuid, &bob_id, None, &charlie_id, &vu_in_fw, 2, vec![], vec![]),
+        build_synthetic_voucher(
+            "v1",
+            &std_uuid,
+            &bob_id,
+            None,
+            &charlie_id,
+            &vu_in_fw,
+            2,
+            vec![],
+            vec![],
+        ),
         VoucherStatus::Active,
     );
     wallet.add_voucher_instance(
         "02-creator".into(),
-        build_synthetic_voucher("v2", &std_uuid, &bob_id, None, &charlie_id, &vu_normal, 2, vec![], vec![]),
+        build_synthetic_voucher(
+            "v2",
+            &std_uuid,
+            &bob_id,
+            None,
+            &charlie_id,
+            &vu_normal,
+            2,
+            vec![],
+            vec![],
+        ),
         VoucherStatus::Active,
     );
     wallet.add_voucher_instance(
         "03-guarantor-fw".into(),
-        build_synthetic_voucher("v3", &std_uuid, &charlie_id, Some(&bob_id), &charlie_id, &vu_in_fw, 2, vec![], vec![]),
+        build_synthetic_voucher(
+            "v3",
+            &std_uuid,
+            &charlie_id,
+            Some(&bob_id),
+            &charlie_id,
+            &vu_in_fw,
+            2,
+            vec![],
+            vec![],
+        ),
         VoucherStatus::Active,
     );
     wallet.add_voucher_instance(
         "04-guarantor".into(),
-        build_synthetic_voucher("v4", &std_uuid, &charlie_id, Some(&bob_id), &charlie_id, &vu_normal, 2, vec![], vec![]),
+        build_synthetic_voucher(
+            "v4",
+            &std_uuid,
+            &charlie_id,
+            Some(&bob_id),
+            &charlie_id,
+            &vu_normal,
+            2,
+            vec![],
+            vec![],
+        ),
         VoucherStatus::Active,
     );
     wallet.add_voucher_instance(
         "05-boomerang".into(),
-        build_synthetic_voucher("v5", &std_uuid, &charlie_id, None, &bob_id, &vu_normal, 2, vec![], vec![]),
+        build_synthetic_voucher(
+            "v5",
+            &std_uuid,
+            &charlie_id,
+            None,
+            &bob_id,
+            &vu_normal,
+            2,
+            vec![],
+            vec![],
+        ),
         VoucherStatus::Active,
     );
     wallet.add_voucher_instance(
         "06-wot".into(),
-        build_synthetic_voucher("v6", &std_uuid, &charlie_id, None, &g1_id, &vu_normal, 2, vec![], vec![]),
+        build_synthetic_voucher(
+            "v6",
+            &std_uuid,
+            &charlie_id,
+            None,
+            &g1_id,
+            &vu_normal,
+            2,
+            vec![],
+            vec![],
+        ),
         VoucherStatus::Active,
     );
     wallet.add_voucher_instance(
         "07-geo-creator".into(),
-        build_synthetic_voucher("v7", &std_uuid, &charlie_id, None, &g1_id, &vu_normal, 2, vec!["u0t8".into()], vec![]),
+        build_synthetic_voucher(
+            "v7",
+            &std_uuid,
+            &charlie_id,
+            None,
+            &g1_id,
+            &vu_normal,
+            2,
+            vec!["u0t8".into()],
+            vec![],
+        ),
         VoucherStatus::Active,
     );
     wallet.add_voucher_instance(
         "08-geo-guarantor".into(),
-        build_synthetic_voucher("v8", &std_uuid, &charlie_id, Some(&g1_id), &g1_id, &vu_normal, 2, vec![], vec!["u0t8".into()]),
+        build_synthetic_voucher(
+            "v8",
+            &std_uuid,
+            &charlie_id,
+            Some(&g1_id),
+            &g1_id,
+            &vu_normal,
+            2,
+            vec![],
+            vec!["u0t8".into()],
+        ),
         VoucherStatus::Active,
     );
     wallet.add_voucher_instance(
         "09-eigen-fw".into(),
-        build_synthetic_voucher("v9", &std_uuid, &alice.user_id, None, &alice.user_id, &vu_in_fw, 1, vec![], vec![]),
+        build_synthetic_voucher(
+            "v9",
+            &std_uuid,
+            &alice.user_id,
+            None,
+            &alice.user_id,
+            &vu_in_fw,
+            1,
+            vec![],
+            vec![],
+        ),
         VoucherStatus::Active,
     );
     wallet.add_voucher_instance(
         "10-expired".into(),
-        build_synthetic_voucher("v10", &std_uuid, &bob_id, None, &charlie_id, &vu_expired, 2, vec![], vec![]),
+        build_synthetic_voucher(
+            "v10",
+            &std_uuid,
+            &bob_id,
+            None,
+            &charlie_id,
+            &vu_expired,
+            2,
+            vec![],
+            vec![],
+        ),
         VoucherStatus::Active,
     );
 
@@ -379,7 +480,10 @@ fn test_v8_closure_hierarchy_firewall_filter_and_newcomer_protection() {
         Some(&rec_geo),
     );
 
-    let order: Vec<&str> = ranked.iter().map(|r| r.local_instance_id.as_str()).collect();
+    let order: Vec<&str> = ranked
+        .iter()
+        .map(|r| r.local_instance_id.as_str())
+        .collect();
     assert_eq!(
         order,
         vec![
@@ -413,17 +517,47 @@ fn test_v8_closure_hierarchy_firewall_filter_and_newcomer_protection() {
     let vu_1d = (now + Duration::days(1)).to_rfc3339();
     w_age.add_voucher_instance(
         "local-aging".into(),
-        build_synthetic_voucher("va1", &std_uuid, &charlie_id, None, &g1_id, &vu_1d, 2, vec!["u0t8".into()], vec![]),
+        build_synthetic_voucher(
+            "va1",
+            &std_uuid,
+            &charlie_id,
+            None,
+            &g1_id,
+            &vu_1d,
+            2,
+            vec!["u0t8".into()],
+            vec![],
+        ),
         VoucherStatus::Active,
     );
     w_age.add_voucher_instance(
         "local-fresh".into(),
-        build_synthetic_voucher("va2", &std_uuid, &charlie_id, None, &g1_id, &vu_normal, 2, vec!["u0t8".into()], vec![]),
+        build_synthetic_voucher(
+            "va2",
+            &std_uuid,
+            &charlie_id,
+            None,
+            &g1_id,
+            &vu_normal,
+            2,
+            vec!["u0t8".into()],
+            vec![],
+        ),
         VoucherStatus::Active,
     );
     w_age.add_voucher_instance(
         "unknown-aging".into(),
-        build_synthetic_voucher("va3", &std_uuid, &charlie_id, None, &g1_id, &vu_1d, 2, vec![], vec![]),
+        build_synthetic_voucher(
+            "va3",
+            &std_uuid,
+            &charlie_id,
+            None,
+            &g1_id,
+            &vu_1d,
+            2,
+            vec![],
+            vec![],
+        ),
         VoucherStatus::Active,
     );
     let ranked_age = rank_vouchers_with_rules(
@@ -437,8 +571,14 @@ fn test_v8_closure_hierarchy_firewall_filter_and_newcomer_protection() {
         None,
         Some(&rec_geo),
     );
-    let age_order: Vec<&str> = ranked_age.iter().map(|r| r.local_instance_id.as_str()).collect();
-    assert_eq!(age_order, vec!["local-aging", "local-fresh", "unknown-aging"]);
+    let age_order: Vec<&str> = ranked_age
+        .iter()
+        .map(|r| r.local_instance_id.as_str())
+        .collect();
+    assert_eq!(
+        age_order,
+        vec!["local-aging", "local-fresh", "unknown-aging"]
+    );
     assert!(
         ranked_age[2].breakdown.s_age >= 240,
         "unknown near-expiry keeps continuous s_age >= 240, got {}",
@@ -461,43 +601,123 @@ fn test_v8_equal_expiry_closure_order_and_consolidation_firewall() {
     // Equal valid_until ensures pure V8 closure order + consolidation firewall exclusion.
     wallet.add_voucher_instance(
         "01-creator-consolidation-fw".into(),
-        build_synthetic_voucher("ve1", &std_uuid, &bob_id, None, &charlie_id, &vu_normal, CONSOLIDATION_ZONE_THRESHOLD, vec![], vec![]),
+        build_synthetic_voucher(
+            "ve1",
+            &std_uuid,
+            &bob_id,
+            None,
+            &charlie_id,
+            &vu_normal,
+            CONSOLIDATION_ZONE_THRESHOLD,
+            vec![],
+            vec![],
+        ),
         VoucherStatus::Active,
     );
     wallet.add_voucher_instance(
         "02-creator".into(),
-        build_synthetic_voucher("ve2", &std_uuid, &bob_id, None, &charlie_id, &vu_normal, 2, vec![], vec![]),
+        build_synthetic_voucher(
+            "ve2",
+            &std_uuid,
+            &bob_id,
+            None,
+            &charlie_id,
+            &vu_normal,
+            2,
+            vec![],
+            vec![],
+        ),
         VoucherStatus::Active,
     );
     wallet.add_voucher_instance(
         "03-guarantor-consolidation-fw".into(),
-        build_synthetic_voucher("ve3", &std_uuid, &charlie_id, Some(&bob_id), &charlie_id, &vu_normal, CONSOLIDATION_ZONE_THRESHOLD, vec![], vec![]),
+        build_synthetic_voucher(
+            "ve3",
+            &std_uuid,
+            &charlie_id,
+            Some(&bob_id),
+            &charlie_id,
+            &vu_normal,
+            CONSOLIDATION_ZONE_THRESHOLD,
+            vec![],
+            vec![],
+        ),
         VoucherStatus::Active,
     );
     wallet.add_voucher_instance(
         "04-guarantor".into(),
-        build_synthetic_voucher("ve4", &std_uuid, &charlie_id, Some(&bob_id), &charlie_id, &vu_normal, 2, vec![], vec![]),
+        build_synthetic_voucher(
+            "ve4",
+            &std_uuid,
+            &charlie_id,
+            Some(&bob_id),
+            &charlie_id,
+            &vu_normal,
+            2,
+            vec![],
+            vec![],
+        ),
         VoucherStatus::Active,
     );
     wallet.add_voucher_instance(
         "05-boomerang".into(),
-        build_synthetic_voucher("ve5", &std_uuid, &charlie_id, None, &bob_id, &vu_normal, 2, vec![], vec![]),
+        build_synthetic_voucher(
+            "ve5",
+            &std_uuid,
+            &charlie_id,
+            None,
+            &bob_id,
+            &vu_normal,
+            2,
+            vec![],
+            vec![],
+        ),
         VoucherStatus::Active,
     );
     wallet.add_voucher_instance(
         "06-wot-only".into(),
-        build_synthetic_voucher("ve6", &std_uuid, &charlie_id, None, &g1_id, &vu_normal, 2, vec![], vec![]),
+        build_synthetic_voucher(
+            "ve6",
+            &std_uuid,
+            &charlie_id,
+            None,
+            &g1_id,
+            &vu_normal,
+            2,
+            vec![],
+            vec![],
+        ),
         VoucherStatus::Active,
     );
     wallet.add_voucher_instance(
         "07-geo-only".into(),
-        build_synthetic_voucher("ve7", &std_uuid, &charlie_id, None, &g1_id, &vu_normal, 2, vec!["u0t8".into()], vec![]),
+        build_synthetic_voucher(
+            "ve7",
+            &std_uuid,
+            &charlie_id,
+            None,
+            &g1_id,
+            &vu_normal,
+            2,
+            vec!["u0t8".into()],
+            vec![],
+        ),
         VoucherStatus::Active,
     );
     // Own voucher in consolidation zone MUST be excluded by Circulation Firewall even when valid far in future.
     wallet.add_voucher_instance(
         "08-eigen-consolidation-fw".into(),
-        build_synthetic_voucher("ve8", &std_uuid, &alice.user_id, None, &alice.user_id, &vu_normal, CONSOLIDATION_ZONE_THRESHOLD, vec![], vec![]),
+        build_synthetic_voucher(
+            "ve8",
+            &std_uuid,
+            &alice.user_id,
+            None,
+            &alice.user_id,
+            &vu_normal,
+            CONSOLIDATION_ZONE_THRESHOLD,
+            vec![],
+            vec![],
+        ),
         VoucherStatus::Active,
     );
 
@@ -514,7 +734,10 @@ fn test_v8_equal_expiry_closure_order_and_consolidation_firewall() {
         Some(&rec_geo),
     );
 
-    let order: Vec<&str> = ranked.iter().map(|r| r.local_instance_id.as_str()).collect();
+    let order: Vec<&str> = ranked
+        .iter()
+        .map(|r| r.local_instance_id.as_str())
+        .collect();
     assert_eq!(
         order,
         vec![
@@ -544,12 +767,32 @@ fn test_v8_soft_combine_exact_math() {
 
     wallet.add_voucher_instance(
         "guarantor-wot-geo".into(),
-        build_synthetic_voucher("vs1", &std_uuid, &charlie_id, Some(&bob_id), &charlie_id, &vu_normal, 2, vec!["u0t8".into()], vec![]),
+        build_synthetic_voucher(
+            "vs1",
+            &std_uuid,
+            &charlie_id,
+            Some(&bob_id),
+            &charlie_id,
+            &vu_normal,
+            2,
+            vec!["u0t8".into()],
+            vec![],
+        ),
         VoucherStatus::Active,
     );
     wallet.add_voucher_instance(
         "wot-and-geo".into(),
-        build_synthetic_voucher("vs2", &std_uuid, &charlie_id, None, &g1_id, &vu_normal, 2, vec!["u0t8".into()], vec![]),
+        build_synthetic_voucher(
+            "vs2",
+            &std_uuid,
+            &charlie_id,
+            None,
+            &g1_id,
+            &vu_normal,
+            2,
+            vec!["u0t8".into()],
+            vec![],
+        ),
         VoucherStatus::Active,
     );
 
@@ -569,13 +812,19 @@ fn test_v8_soft_combine_exact_math() {
         Some(&rec_geo),
     );
 
-    let g_soft = ranked.iter().find(|r| r.local_instance_id == "guarantor-wot-geo").unwrap();
+    let g_soft = ranked
+        .iter()
+        .find(|r| r.local_instance_id == "guarantor-wot-geo")
+        .unwrap();
     assert_eq!(g_soft.breakdown.s_closure, 8_500);
     assert_eq!(g_soft.breakdown.s_wot, 4_000);
     assert_eq!(g_soft.breakdown.s_geo, 900);
     assert_eq!(g_soft.breakdown.s_routing, 8_927); // 8500 + round(0.10 * 4270)
 
-    let w_soft = ranked.iter().find(|r| r.local_instance_id == "wot-and-geo").unwrap();
+    let w_soft = ranked
+        .iter()
+        .find(|r| r.local_instance_id == "wot-and-geo")
+        .unwrap();
     assert_eq!(w_soft.breakdown.s_closure, 0);
     assert_eq!(w_soft.breakdown.s_wot, 4_000);
     assert_eq!(w_soft.breakdown.s_geo, 900);
@@ -664,21 +913,26 @@ fn create_backdated_signed_voucher(
     };
 
     let creator_prefix = get_prefix_from_user_id(&creator.user_id);
-    let (gen_sec, gen_pub) =
-        derive_ephemeral_key_pair(&creator.signing_key, &nonce_bytes, "genesis", creator_prefix)
-            .unwrap();
+    let (gen_sec, gen_pub) = derive_ephemeral_key_pair(
+        &creator.signing_key,
+        &nonce_bytes,
+        "genesis",
+        creator_prefix,
+    )
+    .unwrap();
     let gen_pub_str = bs58::encode(gen_pub.to_bytes()).into_string();
     init_tx.sender_ephemeral_pub = Some(gen_pub_str.clone());
 
-    let holder = derive_holder_ephemeral_key(&creator.signing_key, &nonce_bytes, creator_prefix)
-        .unwrap();
+    let holder =
+        derive_holder_ephemeral_key(&creator.signing_key, &nonce_bytes, creator_prefix).unwrap();
     init_tx.receiver_ephemeral_pub_hash = Some(get_hash(holder.verifying_key().to_bytes()));
     init_tx.t_id = get_hash(to_canonical_json(&init_tx).unwrap());
 
     let t_id_32 = decode_bs58_fixed::<32>(&init_tx.t_id, "t_id").unwrap();
     let sender_pub_32 = decode_bs58_fixed::<32>(&gen_pub_str, "sender_pub").unwrap();
-    let enc_ts = human_money_core::services::conflict_manager::encrypt_transaction_timestamp(&init_tx)
-        .unwrap();
+    let enc_ts =
+        human_money_core::services::conflict_manager::encrypt_transaction_timestamp(&init_tx)
+            .unwrap();
     let created_ms = parse_timestamp_ms(&init_tx.t_time).unwrap();
     let payload_hash = human_money_core::services::l2_gateway::calculate_l2_payload_hash_raw(
         human_money_core::services::l2_gateway::TRAP_NONE_PLACEHOLDER,
@@ -706,6 +960,7 @@ fn create_backdated_signed_voucher(
         signature_time: creation_str,
         role: "creator".to_string(),
         details: None,
+        statement: None,
     };
     creator_sig.signature_id = creator_sig.calculate_signature_id(&init_tx_hash).unwrap();
     creator_sig.signature = bs58::encode(
@@ -755,7 +1010,10 @@ fn setup_expired_voucher_for_bob(
     bob_status: VoucherStatus,
 ) -> (
     human_money_core::models::voucher_standard_definition::VoucherStandardDefinition,
-    HashMap<String, human_money_core::models::voucher_standard_definition::VoucherStandardDefinition>,
+    HashMap<
+        String,
+        human_money_core::models::voucher_standard_definition::VoucherStandardDefinition,
+    >,
     human_money_core::Wallet,
     human_money_core::Wallet,
     String,
@@ -911,59 +1169,64 @@ fn test_post_expiry_courtesy_redeem_succeeds_for_full_amount_to_creator() {
         let (_std_def, standards_map, mut alice_w, mut bob_w, bob_lid) =
             setup_expired_voucher_for_bob(initial_status);
 
-    let redeem_res = bob_w
-        .execute_multi_transfer_and_bundle(
-            bob,
-            &standards_map,
-            MultiTransferRequest {
-                recipient_id: alice.user_id.clone(),
-                sources: vec![SourceTransfer {
-                    local_instance_id: bob_lid,
-                    amount_to_send: "60.00".into(),
-                }],
-                notes: Some("Courtesy redeem".into()),
-                sender_profile_name: None,
-                use_privacy_mode: None,
-                wot_sync_json: None,
-                contact_card_json: None,
-            },
-            None,
-        )
-        .expect("post-expiry courtesy redeem to creator must succeed");
+        let redeem_res = bob_w
+            .execute_multi_transfer_and_bundle(
+                bob,
+                &standards_map,
+                MultiTransferRequest {
+                    recipient_id: alice.user_id.clone(),
+                    sources: vec![SourceTransfer {
+                        local_instance_id: bob_lid,
+                        amount_to_send: "60.00".into(),
+                    }],
+                    notes: Some("Courtesy redeem".into()),
+                    sender_profile_name: None,
+                    use_privacy_mode: None,
+                    wot_sync_json: None,
+                    contact_card_json: None,
+                },
+                None,
+            )
+            .expect("post-expiry courtesy redeem to creator must succeed");
 
-    let bob_archived_id = bob_w
-        .voucher_store
-        .vouchers
-        .iter()
-        .find(|(_, inst)| {
-            inst.voucher
+        let bob_archived_id = bob_w
+            .voucher_store
+            .vouchers
+            .iter()
+            .find(|(_, inst)| {
+                inst.voucher
+                    .transactions
+                    .last()
+                    .is_some_and(|tx| tx.t_type == "redeem")
+            })
+            .map(|(k, _)| k.clone())
+            .expect("Bob must have archived redeem voucher");
+        assert_eq!(
+            bob_w.voucher_store.vouchers[&bob_archived_id].status,
+            VoucherStatus::Archived
+        );
+
+        let recv_alice = alice_w
+            .process_encrypted_transaction_bundle(
+                alice,
+                &redeem_res.bundle_bytes,
+                None,
+                &standards_map,
+            )
+            .expect("creator must accept valid post-expiry courtesy redeem bundle");
+        let alice_redeemed_lid = &recv_alice.involved_vouchers[0];
+        assert_eq!(
+            alice_w.voucher_store.vouchers[alice_redeemed_lid].status,
+            VoucherStatus::Archived
+        );
+        assert_eq!(
+            alice_w.voucher_store.vouchers[alice_redeemed_lid]
+                .voucher
                 .transactions
                 .last()
-                .is_some_and(|tx| tx.t_type == "redeem")
-        })
-        .map(|(k, _)| k.clone())
-        .expect("Bob must have archived redeem voucher");
-    assert_eq!(
-        bob_w.voucher_store.vouchers[&bob_archived_id].status,
-        VoucherStatus::Archived
-    );
-
-    let recv_alice = alice_w
-        .process_encrypted_transaction_bundle(alice, &redeem_res.bundle_bytes, None, &standards_map)
-        .expect("creator must accept valid post-expiry courtesy redeem bundle");
-    let alice_redeemed_lid = &recv_alice.involved_vouchers[0];
-    assert_eq!(
-        alice_w.voucher_store.vouchers[alice_redeemed_lid].status,
-        VoucherStatus::Archived
-    );
-    assert_eq!(
-        alice_w.voucher_store.vouchers[alice_redeemed_lid]
-            .voucher
-            .transactions
-            .last()
-            .unwrap()
-            .t_type,
-        "redeem"
-    );
+                .unwrap()
+                .t_type,
+            "redeem"
+        );
     }
 }

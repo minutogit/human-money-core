@@ -67,7 +67,11 @@ pub use models::seal::{
 pub use models::secure_container::{
     ContainerConfig, EncryptionType, PayloadType, PrivacyMode, SecureContainer,
 };
-pub use models::signature::{MAX_ANCHOR_DELEGATIONS_JSON_BYTES, SigningRequestBundle};
+pub use models::signature::{
+    KnownSignatureRole, MAX_ANCHOR_DELEGATIONS_JSON_BYTES, MAX_SIGNATURE_STATEMENT_BYTES,
+    MAX_SIGNATURE_STATEMENT_CHARS, RoleCategory, SignatureRoleMetadata, SigningRequestBundle,
+    validate_and_normalize_signature_statement,
+};
 pub use models::storage_integrity::{
     IntegrityPayload, IntegrityReport, LocalIntegrityRecord, StorageIntegrityRecord,
 };
@@ -87,7 +91,10 @@ pub use wallet::instance::{ValidationFailureReason, VoucherInstance, VoucherStat
 pub use services::mnemonic::MnemonicLanguage;
 pub use storage::file_storage::{FileStorage, StorageBlobEntry, StorageTier, StorageUsageSummary};
 pub use storage::{AccessMode, AuthMethod, SecondaryScope, StorageError};
-pub use wallet::{L2TransferMode, Wallet};
+pub use wallet::{
+    EndorsementCounterpartySummary, EndorsementDirection, EndorsementGroup, EndorsementOverview,
+    EndorsementStatus, EndorsementVoucherEntry, L2TransferMode, Wallet,
+};
 
 // Archive
 pub use archive::file_archive::FileVoucherArchive;

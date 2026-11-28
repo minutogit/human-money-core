@@ -414,6 +414,10 @@ pub enum ValidationError {
     /// Per-voucher `required_signatures` violates the standard's allowed roles or signature bounds.
     #[error("Invalid required_signatures configuration: {0}")]
     InvalidRequiredSignatures(String),
+
+    /// A `VoucherSignature.statement` exceeds bounds, contains forbidden control/BiDi characters, or is unnormalized.
+    #[error("Invalid signature statement: {0}")]
+    InvalidSignatureStatement(String),
 }
 
 impl From<GetPubkeyError> for ValidationError {

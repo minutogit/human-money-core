@@ -60,7 +60,7 @@ Every \`standard.toml\` is strictly divided into two zones:
 * \`validity_duration_range\` *(Array[String], Required)*: ISO 8601 durations \`[Min, Max]\`, e.g. \`["P1Y", "P5Y"]\`.
 * \`issuance_minimum_validity_duration\` *(String, Required)*: Circulation firewall. Minimum remaining validity upon creation/initial issue, e.g. \`"P1Y"\`.
 * \`additional_signatures_range\` *(Array[Integer], Required)*: \`[Min, Max]\` Required additional signatures (e.g. guarantors, auditors, witnesses), e.g. \`[2, 2]\` or \`[0, 0]\`.
-* \`allowed_signature_roles\` *(Array[String], Required)*: Roles for additional signatures, e.g. \`["guarantor"]\`, \`["auditor"]\`.
+* \`allowed_signature_roles\` *(Array[String], Required)*: Canonical co-signer roles (\`"guarantor"\` = financial liability / Tx_claim; \`"approver"\` = municipal/association quota approval without liability; \`"witness"\` = identity/event attestation without liability; \`"auditor"\` = technical/reserve audit without liability; \`"trustee"\` = collateral custody; \`"notary"\` = formal certification without liability) or custom lowercase roles.
 * \`round_up_validity_to\` *(String ISO 8601, Optional)*: Target date anchor (\`"P1D"\`, \`"P1M"\`, \`"P3M"\`, \`"P6M"\`, \`"P1Y"\`). E.g. \`"P1Y"\` (rounding to end of year).
 
 ### 2.5 \`[immutable.custom_rules.<rule_name>]\` (CEL Deep-Inspection)

@@ -185,6 +185,9 @@ pub fn verify_signatures(
         if let Some(ref details) = signature_obj.details {
             details.validate_geo()?;
         }
+        crate::models::signature::validate_attached_signature_statement(
+            signature_obj.statement.as_deref(),
+        )?;
 
         is_signature_valid(signature_obj, &pk, &voucher.voucher_id, bound_hash)?;
 
@@ -316,6 +319,7 @@ pub fn evaluate_signature_impact(
         role: role.to_string(),
         details: Some(profile.clone()),
         voucher_id: voucher.voucher_id.clone(),
+        statement: None,
     };
     hyp_voucher.signatures.push(dummy_sig);
 
@@ -614,7 +618,8 @@ mod tests {
         ));
 
         // Sum exceeds max_sigs (3 + 3 = 6 > 5)
-        let exceeds_max = BTreeMap::from([("guarantor".to_string(), 3), ("witness".to_string(), 3)]);
+        let exceeds_max =
+            BTreeMap::from([("guarantor".to_string(), 3), ("witness".to_string(), 3)]);
         assert!(matches!(
             validate_required_signatures_policy(&exceeds_max, &standard),
             Err(VoucherCoreError::Validation(
@@ -645,12 +650,13 @@ mod tests {
         use crate::models::voucher::{NewVoucherData, ValueDefinition};
         use crate::test_utils::{ACTORS, create_custom_standard};
 
-        let (standard, std_hash) = create_custom_standard(&crate::test_utils::REGULAR_TEST_STANDARD.0, |s| {
-            s.immutable.issuance.additional_signatures_range = vec![1, 10];
-            s.immutable.issuance.allowed_signature_roles =
-                vec!["guarantor".to_string(), "witness".to_string()];
-            s.immutable.custom_rules.clear();
-        });
+        let (standard, std_hash) =
+            create_custom_standard(&crate::test_utils::REGULAR_TEST_STANDARD.0, |s| {
+                s.immutable.issuance.additional_signatures_range = vec![1, 10];
+                s.immutable.issuance.allowed_signature_roles =
+                    vec!["guarantor".to_string(), "witness".to_string()];
+                s.immutable.custom_rules.clear();
+            });
 
         let alice = &ACTORS.alice.identity;
         let data = NewVoucherData {
@@ -936,8 +942,7 @@ mod tests {
             ..Default::default()
         };
 
-        let mut voucher =
-            Voucher::create(alice, &standard, &std_hash, data).expect("create min3");
+        let mut voucher = Voucher::create(alice, &standard, &std_hash, data).expect("create min3");
         let t_id = voucher.transactions[0].t_id.clone();
 
         // 1 guarantor satisfies required_signatures (1) yet fails global min_sigs (3)

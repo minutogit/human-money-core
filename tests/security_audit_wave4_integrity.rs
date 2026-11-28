@@ -206,6 +206,7 @@ fn wh4_04_501_init_without_attributed_creator_must_fail_validation() {
                 gender: Some(gender.to_string()),
                 ..Default::default()
             }),
+            statement: None,
         };
         sig.signature_id = get_hash_from_slices(&[
             to_canonical_json(&sig)

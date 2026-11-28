@@ -301,6 +301,10 @@ pub struct VoucherSignature {
     /// Optional detailed profile information about the signer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub details: Option<PublicProfile>,
+
+    /// Optional short signer statement (e.g. reference number, quota/audit note; max 200 chars).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub statement: Option<String>,
 }
 
 impl VoucherSignature {
@@ -728,6 +732,7 @@ impl Voucher {
             signature_time: creation_date_str.clone(),
             role: "creator".to_string(),
             details: None,
+            statement: None,
         };
 
         creator_sig_obj.signature_id = creator_sig_obj.calculate_signature_id(&init_tx_hash)?;

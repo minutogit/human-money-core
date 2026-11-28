@@ -51,9 +51,25 @@ export const FeaturesIssuanceForm: React.FC<FeaturesIssuanceFormProps> = ({
     updateFeatures('allowed_t_types', arr);
   };
 
-  const handleRolesChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const arr = e.target.value.split(',').map((s) => s.trim()).filter(Boolean);
-    updateIssuance('allowed_signature_roles', arr);
+  const [customRoleInput, setCustomRoleInput] = React.useState('');
+  const CANONICAL_ROLES = ['guarantor', 'approver', 'witness', 'auditor', 'trustee', 'notary'] as const;
+
+  const toggleRole = (role: string) => {
+    const current = issuance.allowed_signature_roles;
+    if (current.includes(role)) {
+      updateIssuance('allowed_signature_roles', current.filter((r) => r !== role));
+    } else {
+      updateIssuance('allowed_signature_roles', [...current, role]);
+    }
+  };
+
+  const handleAddCustomRole = () => {
+    const normalized = customRoleInput.trim().toLowerCase();
+    if (!normalized) return;
+    if (!issuance.allowed_signature_roles.includes(normalized)) {
+      updateIssuance('allowed_signature_roles', [...issuance.allowed_signature_roles, normalized]);
+    }
+    setCustomRoleInput('');
   };
 
   return (
@@ -249,17 +265,86 @@ export const FeaturesIssuanceForm: React.FC<FeaturesIssuanceFormProps> = ({
             </div>
 
             {/* Allowed Signature Roles */}
-            <div className="form-group">
+            <div className="form-group" style={{ gridColumn: '1 / -1' }}>
               <label>
                 <span>{t.fieldAllowedSignatureRoles.label}</span>
                 <FieldTooltip explanation={t.fieldAllowedSignatureRoles} zone="immutable" />
               </label>
-              <input
-                type="text"
-                value={issuance.allowed_signature_roles.join(', ')}
-                onChange={handleRolesChange}
-                placeholder={t.fieldAllowedSignatureRoles.placeholder}
-              />
+              <div className="archetype-chips" style={{ marginTop: '0.25rem', marginBottom: '0.6rem' }}>
+                {CANONICAL_ROLES.map((roleKey) => {
+                  const active = issuance.allowed_signature_roles.includes(roleKey);
+                  const roleMeta = t.fieldAllowedSignatureRoles.roles[roleKey];
+                  return (
+                    <button
+                      key={roleKey}
+                      type="button"
+                      className="chip-btn"
+                      title={roleMeta?.desc}
+                      onClick={() => toggleRole(roleKey)}
+                      style={
+                        active
+                          ? {
+                              background: roleMeta?.carriesLiability
+                                ? 'rgba(245, 158, 11, 0.2)'
+                                : 'rgba(56, 189, 248, 0.2)',
+                              borderColor: roleMeta?.carriesLiability
+                                ? '#f59e0b'
+                                : 'var(--accent-primary)',
+                            }
+                          : undefined
+                      }
+                    >
+                      <span>{roleMeta?.label ?? roleKey}</span>
+                      <span className="chip-badge">
+                        {roleMeta?.carriesLiability
+                          ? t.fieldAllowedSignatureRoles.liabilityYes
+                          : t.fieldAllowedSignatureRoles.liabilityNo}
+                      </span>
+                    </button>
+                  );
+                })}
+                {issuance.allowed_signature_roles
+                  .filter((r) => !(CANONICAL_ROLES as readonly string[]).includes(r))
+                  .map((customRole) => (
+                    <button
+                      key={customRole}
+                      type="button"
+                      className="chip-btn"
+                      onClick={() => toggleRole(customRole)}
+                      style={{
+                        background: 'rgba(148, 163, 184, 0.2)',
+                        borderColor: '#94a3b8',
+                      }}
+                    >
+                      <span>{customRole}</span>
+                      <span className="chip-badge">&times;</span>
+                    </button>
+                  ))}
+              </div>
+              <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', marginBottom: '0.35rem' }}>
+                <input
+                  type="text"
+                  value={customRoleInput}
+                  onChange={(e) => setCustomRoleInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleAddCustomRole();
+                    }
+                  }}
+                  placeholder={t.fieldAllowedSignatureRoles.customRolePlaceholder}
+                  aria-label={t.fieldAllowedSignatureRoles.customRoleLabel}
+                  style={{ flex: 1 }}
+                />
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={handleAddCustomRole}
+                  disabled={!customRoleInput.trim()}
+                >
+                  {t.fieldAllowedSignatureRoles.addCustomRoleBtn}
+                </button>
+              </div>
               <span className="help-text">{t.fieldAllowedSignatureRoles.helpText}</span>
             </div>
 

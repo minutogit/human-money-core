@@ -499,6 +499,17 @@ pub fn verify_standard(toml_content: &str) -> Result<String, JsError> {
     serde_json::to_string(&result).map_err(|e| JsError::new(&format!("JSON response error: {}", e)))
 }
 
+/// Returns canonical signature role metadata (guarantor, approver, witness, auditor, trustee, notary) as JSON.
+#[wasm_bindgen]
+pub fn get_known_signature_roles() -> Result<String, JsError> {
+    let roles: Vec<human_money_core::SignatureRoleMetadata> =
+        human_money_core::KnownSignatureRole::all_additional()
+            .iter()
+            .map(|r| r.metadata())
+            .collect();
+    serde_json::to_string(&roles).map_err(|e| JsError::new(&format!("JSON serialization error: {}", e)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

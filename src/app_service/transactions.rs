@@ -939,6 +939,7 @@ impl AppService {
         &mut self,
         voucher_to_sign: &Voucher,
         role: &str,
+        statement: Option<&str>,
         include_details: bool,
         config: ContainerConfig,
         password: Option<&str>,
@@ -948,22 +949,33 @@ impl AppService {
             // Create wrapper object with metadata
             let signature_data = DetachedSignature::Signature(VoucherSignature {
                 role: role.to_string(),
+                statement: statement.map(str::to_string),
                 ..Default::default()
             });
 
             // Create signature
-            let bundle_bytes = match temp_wallet.create_detached_signature_response(
-                identity,
-                voucher_to_sign,
-                signature_data,
-                include_details,
-                config,
-            ) {
-                Ok(bytes) => bytes,
+            let (bundle_bytes, signed_sig) = match temp_wallet
+                .create_detached_signature_response_inner(
+                    identity,
+                    voucher_to_sign,
+                    signature_data,
+                    include_details,
+                    config,
+                ) {
+                Ok(res) => res,
                 Err(e) => return TransactionOutcome::Rollback(e),
             };
 
-            // Store witnessed voucher in local wallet
+            // Store endorsed voucher copy in local wallet WITH our newly created signature attached
+            let mut endorsed_voucher = voucher_to_sign.clone();
+            if !endorsed_voucher
+                .signatures
+                .iter()
+                .any(|s| s.signature_id == signed_sig.signature_id)
+            {
+                endorsed_voucher.signatures.push(signed_sig);
+            }
+
             use crate::services::crypto::get_hash_from_slices;
             let voucher_id_bytes = voucher_to_sign.voucher_id.as_bytes();
             let signer_id_bytes = temp_wallet.profile.user_id.as_bytes();
@@ -971,7 +983,7 @@ impl AppService {
             let local_id = get_hash_from_slices(&[voucher_id_bytes, signer_id_bytes, role_bytes]);
             temp_wallet.add_voucher_instance(
                 local_id,
-                voucher_to_sign.clone(),
+                endorsed_voucher,
                 crate::wallet::instance::VoucherStatus::Endorsed {
                     role: role.to_string(),
                 },
@@ -1327,5 +1339,11 @@ impl AppService {
                 recipient_geo,
             )
         })?
+    }
+
+    /// Returns a deduplicated overview of all given and received co-signatures in the wallet.
+    pub fn get_endorsement_overview(&self) -> Result<crate::wallet::EndorsementOverview, Error> {
+        let now = crate::services::utils::get_current_timestamp();
+        self.with_wallet(|wallet| wallet.get_endorsement_overview(&now))?
     }
 }

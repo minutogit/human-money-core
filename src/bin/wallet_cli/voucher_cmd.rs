@@ -237,9 +237,13 @@ pub enum SignCommand {
         #[arg(long)]
         out: PathBuf,
 
-        /// Signature role (e.g. "guarantor", "notary"). Defaults to "guarantor".
+        /// Signature role (e.g. "guarantor", "approver", "witness", "auditor", "trustee", "notary"). Defaults to "guarantor".
         #[arg(long, default_value = "guarantor")]
         role: String,
+
+        /// Optional short signer statement (e.g. reference number or audit note, max 200 chars).
+        #[arg(long)]
+        statement: Option<String>,
 
         /// Include signer public profile details in the signature.
         #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
@@ -811,6 +815,7 @@ pub fn handle_sign(ctx: &CliContext, cmd: SignCommand) -> Result<()> {
             input,
             out,
             role,
+            statement,
             include_details,
             cleartext,
             container_password,
@@ -848,6 +853,7 @@ pub fn handle_sign(ctx: &CliContext, cmd: SignCommand) -> Result<()> {
                 .create_detached_signature_response_bundle(
                     &voucher,
                     &role,
+                    statement.as_deref(),
                     include_details,
                     config,
                     Some(&pwd),

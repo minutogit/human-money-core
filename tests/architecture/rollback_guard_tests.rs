@@ -259,6 +259,7 @@ mod tests {
             signature_time: t_init,
             role: "creator".to_string(),
             details: None,
+            statement: None,
         };
         creator_sig.signature_id = creator_sig.calculate_signature_id(&init_tx_hash).unwrap();
         let csig_bytes = sign_ed25519(

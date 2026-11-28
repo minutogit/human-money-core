@@ -127,6 +127,7 @@ fn endorse_via_signing_workflow(
     let response = service_victim.create_detached_signature_response_bundle(
         voucher,
         "guarantor",
+        None,
         false,
         ContainerConfig::TargetDid(attacker.user_id.clone(), PrivacyMode::TrialDecryption),
         Some(PASSWORD),

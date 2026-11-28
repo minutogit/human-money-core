@@ -228,11 +228,48 @@ export const de: Translations = {
   fieldAllowedSignatureRoles: {
     label: 'Erlaubte Signatur-Rollen',
     tooltipTitle: 'Erlaubte Rollen für Mitunterzeichner',
-    tooltipWhat: 'Bezeichnung der zulässigen Rollen für Zusatzsignaturen (z. B. "guarantor", "auditor", "trustee", "witness").',
-    tooltipWhy: 'Stellt sicher, dass Unterzeichner nur in ihrer autorisierten Funktion (z.B. als Bürge, Revisor oder Notar) signieren.',
-    tooltipImpact: 'Signaturen mit nicht autorisierten Rollenbezeichnungen werden als ungültig zurückgewiesen.',
-    helpText: 'Erlaubte Rollen für Zusatzsignaturen (z. B. guarantor, auditor, witness).',
+    tooltipWhat: 'Standardisierte Rollen für Zusatzsignaturen ("guarantor", "approver", "witness", "auditor", "trustee", "notary") oder eigene Rollenbezeichner.',
+    tooltipWhy: 'Stellt sicher, dass Mitunterzeichner nur in ihrer vorgesehenen Funktion signieren und Wallets Haftung vs. bloße Freigabe/Prüfung sauber trennen.',
+    tooltipImpact: 'Signaturen mit nicht aufgeführten Rollen werden als ungültig zurückgewiesen.',
+    helpText: 'Wähle kanonische Rollen oder ergänze eine eigene Rolle (Kleinschreibung).',
     placeholder: 'z.B. guarantor',
+    customRoleLabel: 'Eigene Rolle hinzufügen (optional)',
+    customRolePlaceholder: 'z.B. guild_master',
+    addCustomRoleBtn: 'Hinzufügen',
+    liabilityYes: 'Haftung',
+    liabilityNo: 'Ohne Haftung',
+    roles: {
+      guarantor: {
+        label: 'Bürge (guarantor)',
+        desc: 'Übernimmt bei Ausfall des Ausstellers persönliche Haftung (Tx_claim).',
+        carriesLiability: true,
+      },
+      approver: {
+        label: 'Freigabestelle (approver)',
+        desc: 'Genehmigt Schöpfung/Kontingente (z. B. Stadt oder Verein) ohne eigene Haftung.',
+        carriesLiability: false,
+      },
+      witness: {
+        label: 'Zeuge (witness)',
+        desc: 'Bezeugt Identität oder Vorgang ohne finanzielle Haftung.',
+        carriesLiability: false,
+      },
+      auditor: {
+        label: 'Prüfer (auditor)',
+        desc: 'Bestätigt fachliche Deckung, Bestand oder Bonität ohne eigene Haftung.',
+        carriesLiability: false,
+      },
+      trustee: {
+        label: 'Treuhänder (trustee)',
+        desc: 'Verwahrt hinterlegte Deckungsgüter oder Pfand für den Standard.',
+        carriesLiability: false,
+      },
+      notary: {
+        label: 'Notar (notary)',
+        desc: 'Amtliche/notarielle Beglaubigung ohne finanzielle Haftung.',
+        carriesLiability: false,
+      },
+    },
   },
 
   // Phase 2 - Section 3: CEL Custom Rules

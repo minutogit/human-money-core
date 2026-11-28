@@ -151,6 +151,7 @@ fn test_signature_count_limits() {
         signature_time: voucher.creation_date.clone(),
         role: "guarantor".to_string(), // A non-exempt (non-"creator") role
         details: None,
+        statement: None,
     };
     voucher.signatures.push(dummy_sig);
 

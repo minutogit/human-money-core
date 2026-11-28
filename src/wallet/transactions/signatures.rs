@@ -116,6 +116,24 @@ impl Wallet {
         include_details: bool,
         config: ContainerConfig,
     ) -> Result<Vec<u8>, VoucherCoreError> {
+        let (bytes, _) = self.create_detached_signature_response_inner(
+            identity,
+            voucher_to_sign,
+            signature_data,
+            include_details,
+            config,
+        )?;
+        Ok(bytes)
+    }
+
+    pub(crate) fn create_detached_signature_response_inner(
+        &self,
+        identity: &UserIdentity,
+        voucher_to_sign: &Voucher,
+        signature_data: DetachedSignature,
+        include_details: bool,
+        config: ContainerConfig,
+    ) -> Result<(Vec<u8>, crate::models::voucher::VoucherSignature), VoucherCoreError> {
         self.assert_not_known_offender(&identity.user_id)?;
         if let Some(creator_id) = voucher_to_sign.creator_profile.id.as_deref() {
             self.assert_not_known_offender(creator_id)?;
@@ -153,7 +171,7 @@ impl Wallet {
             PayloadType::DetachedSignature,
         )?;
 
-        Ok(serde_json::to_vec(&container)?)
+        Ok((serde_json::to_vec(&container)?, signed_signature.into_inner()))
     }
 
     /// Processes a `SecureContainer` containing a `DetachedSignature`
@@ -184,7 +202,7 @@ impl Wallet {
                 )),
             ));
         }
-        let container: SecureContainer = serde_json::from_slice(container_bytes)?;
+        let container = SecureContainer::from_json_bytes(container_bytes)?;
         let payload = container.open(Some(identity), password)?;
 
         // HMSEC-SA06-09: Rebind the integrity id `i` to the received bytes

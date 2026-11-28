@@ -248,6 +248,7 @@ fn s02_f2_verify_signatures_rejects_mismatched_signature_voucher_id() {
             signature_time: voucher.creation_date.clone(),
             role: "guarantor".to_string(),
             details: None,
+            statement: None,
         },
         &bob.signing_key,
         &init_t_id,
@@ -286,6 +287,7 @@ fn s02_f2_verify_signatures_rejects_whitespace_obfuscated_signer_and_creator_ids
             signature_time: base_voucher.creation_date.clone(),
             role: "guarantor".to_string(),
             details: None,
+            statement: None,
         },
         &bob.signing_key,
         &init_t_id,
@@ -351,6 +353,7 @@ fn s02_f3_detached_signature_rejects_non_canonical_signer_and_creator_role() {
                 signature_time: voucher.creation_date.clone(),
                 role: "guarantor".to_string(),
                 details: None,
+                statement: None,
             },
             &bob.signing_key,
             &init_t_id,
@@ -391,6 +394,7 @@ fn s02_f3_detached_signature_rejects_non_canonical_signer_and_creator_role() {
                 signature_time: voucher.creation_date.clone(),
                 role: bad_role.to_string(),
                 details: None,
+                statement: None,
             },
             &bob.signing_key,
             &init_t_id,
@@ -888,10 +892,7 @@ fn s02_f10_evaluate_signature_impact_matches_real_profile_fields_without_false_p
             .expect("evaluate_signature_impact must succeed");
 
     assert!(
-        impact
-            .gentle_hints
-            .iter()
-            .any(|h| h.contains("geo")),
+        impact.gentle_hints.iter().any(|h| h.contains("geo")),
         "S02-F10: expected hint for real field 'geo', got {:?}",
         impact.gentle_hints
     );

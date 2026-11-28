@@ -439,6 +439,7 @@ fn api_app_service_full_signature_workflow() {
         .create_detached_signature_response_bundle(
             &voucher_to_sign,
             "notary", // Role (based on `create_additional_signature_data`)
+            None,
             true,     // include_details
             ContainerConfig::TargetDid(
                 service_creator
@@ -631,6 +632,7 @@ fn attach_guarantor_signature_via_service(
         .create_detached_signature_response_bundle(
             &request_bundle.voucher,
             "guarantor",
+            None,
             true,
             ContainerConfig::TargetDid(creator_id, PrivacyMode::TrialDecryption),
             Some(password),
@@ -950,6 +952,7 @@ fn api_app_service_symmetric_signature_workflow() {
         .create_detached_signature_response_bundle(
             &voucher_to_sign,
             "notary",
+            None,
             true,
             ContainerConfig::Password(container_password.to_string()),
             Some(wallet_password),
@@ -1557,7 +1560,10 @@ fn test_remove_signature_non_existent_voucher_id() {
     ));
 }
 
-fn open_guarantor_standard_toml() -> (human_money_core::models::voucher_standard_definition::VoucherStandardDefinition, String) {
+fn open_guarantor_standard_toml() -> (
+    human_money_core::models::voucher_standard_definition::VoucherStandardDefinition,
+    String,
+) {
     let (open_std, _) = test_utils::create_custom_standard(&REGULAR_TEST_STANDARD.0, |s| {
         s.immutable.identity.uuid = "open-guarantor-test-uuid".to_string();
         s.immutable.issuance.additional_signatures_range = vec![1, 10];
@@ -1576,9 +1582,15 @@ fn test_per_voucher_required_signatures_fail_closed_creation() {
     let dir_creator = tempdir().expect("tempdir creator");
     let password = "password123";
     let (open_std, open_std_toml) = open_guarantor_standard_toml();
-    let (mut svc_creator, _) =
-        test_utils::setup_service_with_profile(dir_creator.path(), &ACTORS.alice, "Alice", password);
-    let creator_id = svc_creator.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let (mut svc_creator, _) = test_utils::setup_service_with_profile(
+        dir_creator.path(),
+        &ACTORS.alice,
+        "Alice",
+        password,
+    );
+    let creator_id = svc_creator
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
 
     let mut data = NewVoucherData {
         creator_profile: PublicProfile {
@@ -1633,9 +1645,15 @@ fn test_per_voucher_required_signatures_incomplete_to_active_lifecycle() {
         open_std_toml.clone(),
     )]);
 
-    let (mut svc_creator, _) =
-        test_utils::setup_service_with_profile(dir_creator.path(), &ACTORS.alice, "Alice", password);
-    let creator_id = svc_creator.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let (mut svc_creator, _) = test_utils::setup_service_with_profile(
+        dir_creator.path(),
+        &ACTORS.alice,
+        "Alice",
+        password,
+    );
+    let creator_id = svc_creator
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
     let (mut svc_g1, _) =
         test_utils::setup_service_with_profile(dir_g1.path(), &ACTORS.guarantor1, "G1", password);
     let g1_id = svc_g1.with_wallet(|w| w.get_user_id().to_string()).unwrap();
@@ -1647,7 +1665,9 @@ fn test_per_voucher_required_signatures_incomplete_to_active_lifecycle() {
     let g3_id = svc_g3.with_wallet(|w| w.get_user_id().to_string()).unwrap();
     let (svc_bob, _) =
         test_utils::setup_service_with_profile(dir_bob.path(), &ACTORS.bob, "Bob", password);
-    let bob_id = svc_bob.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let bob_id = svc_bob
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
 
     let valid_data = NewVoucherData {
         creator_profile: PublicProfile {
@@ -1690,6 +1710,7 @@ fn test_per_voucher_required_signatures_incomplete_to_active_lifecycle() {
             .create_detached_signature_response_bundle(
                 &opened.voucher,
                 "guarantor",
+                None,
                 false,
                 ContainerConfig::TargetDid(creator_id.clone(), PrivacyMode::TrialDecryption),
                 Some(password),
@@ -1725,7 +1746,9 @@ fn test_per_voucher_required_signatures_incomplete_to_active_lifecycle() {
     };
     assert!(matches!(
         svc_creator.create_transfer_bundle(transfer_req.clone(), &std_map, None, Some(password)),
-        Err(VoucherCoreError::VoucherNotActive(VoucherStatus::Incomplete { .. }))
+        Err(VoucherCoreError::VoucherNotActive(
+            VoucherStatus::Incomplete { .. }
+        ))
     ));
 
     let g2_sig_id = d2

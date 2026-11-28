@@ -1357,6 +1357,7 @@ fn detached_signature_requires_full_access_and_rejects_known_offender_creator() 
         .create_detached_signature_response_bundle(
             &voucher,
             "guarantor",
+            None,
             true,
             ContainerConfig::TargetDid(creator_uid.clone(), PrivacyMode::TrialDecryption),
             Some("123456"),
@@ -1381,6 +1382,7 @@ fn detached_signature_requires_full_access_and_rejects_known_offender_creator() 
             .create_detached_signature_response_bundle(
                 &voucher,
                 "guarantor",
+                None,
                 true,
                 ContainerConfig::TargetDid(creator_uid.clone(), PrivacyMode::TrialDecryption),
                 Some("pw"),
@@ -1396,6 +1398,7 @@ fn detached_signature_requires_full_access_and_rejects_known_offender_creator() 
         .create_detached_signature_response_bundle(
             &voucher,
             "guarantor",
+            None,
             true,
             ContainerConfig::TargetDid(creator_uid, PrivacyMode::TrialDecryption),
             Some("pw"),

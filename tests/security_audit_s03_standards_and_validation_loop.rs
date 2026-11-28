@@ -556,6 +556,7 @@ fn s03_f4_validation_rejects_spoofed_standard_name_and_whitespace_test_prefix() 
         signature_time: voucher.creation_date.clone(),
         role: "creator".to_string(),
         details: None,
+        statement: None,
     };
     csig.signature_id = csig.calculate_signature_id(&init_tx_hash).unwrap();
     csig.signature =

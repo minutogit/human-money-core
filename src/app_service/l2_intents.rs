@@ -1000,6 +1000,7 @@ mod tests {
             .create_detached_signature_response_bundle(
                 &v_init,
                 "guarantor",
+                None,
                 true,
                 crate::models::secure_container::ContainerConfig::TargetDid(
                     alice_uid,

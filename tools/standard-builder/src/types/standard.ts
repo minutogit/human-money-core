@@ -426,4 +426,58 @@ en = "Physical delivery from 100g or cash settlement at current LBMA silver fixi
 de = "Physisch eingelagert im Hochsicherheitslager Zürich, quartalsweise auditiert durch unabhängige Wirtschaftsprüfer."
 en = "Physically stored in high-security vaults in Zurich, audited quarterly by independent auditors."`,
   },
+  {
+    id: 'municipal-approval',
+    name: 'Regionalwährung (Stadt-/Vereinsfreigabe)',
+    badge: 'Freigabe ohne Haftung',
+    description: 'Bürger schöpfen selbst; Stadt oder Verein gibt Kontingente per approver-Signatur frei (keine Bürgschaft).',
+    toml: `[immutable.identity]
+uuid = "567e8901-e89b-12d3-a456-426614174004"
+name = "Stadt-Taler"
+abbreviation = "ST"
+
+[immutable.blueprint]
+unit = "Taler"
+primary_redemption_type = "goods_or_services"
+collateral_type = "municipal_quota"
+
+[immutable.features]
+allow_partial_transfers = true
+balances_are_summable = true
+amount_decimal_places = 2
+privacy_mode = "flexible"
+allowed_t_types = ["init", "transfer", "split"]
+
+[immutable.issuance]
+validity_duration_range = ["P1Y", "P5Y"]
+issuance_minimum_validity_duration = "P6M"
+additional_signatures_range = [1, 1]
+allowed_signature_roles = ["approver"]
+round_up_validity_to = "P1Y"
+
+[immutable.custom_rules.municipal_approver]
+expression = "Voucher.signatures.exists(s, s.role == 'approver' && s.signer_id == 'did:key:z6Mki8QqVMb66hjtTwcceVXbZuSHTk61jqiprRvEhuotZmSA')"
+message = "Voucher must be approved by the registered municipal or association office."
+
+[mutable.metadata]
+issuer_name = "Stadt-Taler Verein e.V."
+homepage_url = "https://stadt-taler.example"
+keywords = ["regionalwaehrung", "verein", "kommune", "approver"]
+
+[mutable.app_config]
+default_validity_duration = "P2Y"
+server_history_retention = "P3M"
+
+[mutable.i18n.descriptions]
+de = "Regionalgutschein über {{amount}} Taler, freigegeben durch die registrierte Ausgabestelle."
+en = "Regional voucher worth {{amount}} Taler, approved by the registered local registry."
+
+[mutable.i18n.footnotes]
+de = "Freigabe durch die Ausgabestelle begründet keine finanzielle Haftung der Freigabestelle."
+en = "Approval by the registry does not constitute financial liability of the approver."
+
+[mutable.i18n.collateral_descriptions]
+de = "Gedeckt durch die angebotenen Waren und Dienstleistungen der teilnehmenden Betriebe."
+en = "Backed by goods and services of participating local businesses."`,
+  },
 ];

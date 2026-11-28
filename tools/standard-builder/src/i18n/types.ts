@@ -140,7 +140,14 @@ export interface Translations {
   };
   fieldIssuanceMinValidity: FieldExplanation;
   fieldAdditionalSignaturesRange: FieldExplanation;
-  fieldAllowedSignatureRoles: FieldExplanation;
+  fieldAllowedSignatureRoles: FieldExplanation & {
+    customRoleLabel: string;
+    customRolePlaceholder: string;
+    addCustomRoleBtn: string;
+    liabilityYes: string;
+    liabilityNo: string;
+    roles: Record<string, { label: string; desc: string; carriesLiability: boolean }>;
+  };
 
   // Phase 2 - Section 3: CEL Custom Rules
   celHeaderTitle: string;
