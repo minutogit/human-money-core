@@ -946,7 +946,11 @@ fn shortlist_candidate_sums(
         picked.insert(total_selected);
     }
 
-    let remaining: Vec<Decimal> = all.iter().copied().filter(|c| !picked.contains(c)).collect();
+    let remaining: Vec<Decimal> = all
+        .iter()
+        .copied()
+        .filter(|c| !picked.contains(c))
+        .collect();
     let slots = MAX_ROUND_UP_CANDIDATE_CHECKS.saturating_sub(picked.len());
     if slots > 0 && !remaining.is_empty() {
         let step = (remaining.len() as f64) / (slots as f64);
@@ -1040,7 +1044,7 @@ fn pick_spaced_round_up_options(
 
     let upper_opt = rest
         .iter()
-        .filter(|o| o.amount - mid.amount >= min_gap)
+        .filter(|o| o.amount > mid.amount && o.amount - mid.amount >= min_gap)
         .min_by_key(|o| {
             (
                 o.voucher_count,
@@ -1818,8 +1822,7 @@ mod tests {
             ]
         );
         for opt in &plan.round_up_options {
-            let roundtrip =
-                prepare_transfer(&wallet, opt.amount, Some("std-ru"), &bob_id).unwrap();
+            let roundtrip = prepare_transfer(&wallet, opt.amount, Some("std-ru"), &bob_id).unwrap();
             assert!(!roundtrip.needs_split);
             assert_eq!(roundtrip.selected.len(), opt.voucher_count);
         }
@@ -1934,7 +1937,10 @@ mod tests {
         assert!(plan_trap.needs_split);
         assert_eq!(plan_trap.selected[0].local_instance_id, "creator-10");
         assert!(
-            plan_trap.round_up_options.iter().all(|o| o.amount != dec!(20)),
+            plan_trap
+                .round_up_options
+                .iter()
+                .all(|o| o.amount != dec!(20)),
             "20.00 must be rejected when Stage 2 would drop creator-10 for 4x5"
         );
         for opt in &plan_trap.round_up_options {
@@ -2089,8 +2095,9 @@ mod tests {
         let bob_id = ACTORS.bob.identity.user_id.clone();
         let mut wallet = setup_in_memory_wallet(alice);
 
-        // 6 vouchers of 1.00 each, target = 4.50: total_selected = 5.00 (5 vouchers), while 6.00 requires
-        // 6 > ROUND_UP_MAX_FREE_VOUCHERS (4) free vouchers, so 6.00 must NOT be offered.
+        // 6 vouchers of 1.00 each, target = 4.80 (upper_bound = 6.00): total_selected = 5.00 (5 vouchers)
+        // succeeds via total_selected, while 6.00 is inside +25% yet requires 6 > ROUND_UP_MAX_FREE_VOUCHERS (4)
+        // free vouchers and must NOT be assembled by the DP loop.
         for i in 1..=6 {
             wallet.add_voucher_instance(
                 format!("u-{}", i),
@@ -2098,7 +2105,7 @@ mod tests {
                 crate::wallet::instance::VoucherStatus::Active,
             );
         }
-        let plan = prepare_transfer(&wallet, dec!(4.50), Some("std-cap"), &bob_id).unwrap();
+        let plan = prepare_transfer(&wallet, dec!(4.80), Some("std-cap"), &bob_id).unwrap();
         assert!(plan.needs_split);
         assert_eq!(
             plan.round_up_options
@@ -2108,33 +2115,42 @@ mod tests {
             vec![dec!(5.00)]
         );
 
-        // Prefix protection boundary inside safe_band (gap 1300 > safe_band 1100, <= TRUST_BAND_MARGIN 1500):
-        // High-score 10.00 (creator 11000) + 10.00 (wot 0) vs 10.00 (wot 0) + 10.00 (wot 0):
-        // when target = 18.50 and split_rv has score 9800 (gap = 1200 > 1100), prefix must still be kept.
+        // safe_band boundary (TRUST_BAND_MARGIN - ROUND_UP_FIT_MARGIN = 1100):
+        // v-top (100.00, WoT 4000) splits for target 18.50.
+        // v-edge (20.00, WoT 2700, gap 1300 > 1100, <= 1500) must be excluded.
+        // v-safe (22.00, WoT 2900, gap 1100 == 1100) must be included.
         let mut w_band = setup_in_memory_wallet(alice);
         w_band.add_voucher_instance(
-            "pref-10".to_string(),
-            make_test_voucher("vp", "std-sb", "10.00", Some(&bob_id)),
+            "v-top".to_string(),
+            make_test_voucher("vt", "std-sb", "100.00", None),
             crate::wallet::instance::VoucherStatus::Active,
         );
         w_band.add_voucher_instance(
-            "free-10".to_string(),
-            make_test_voucher("vf", "std-sb", "10.00", None),
+            "v-edge".to_string(),
+            make_test_voucher("ve", "std-sb", "20.00", None),
+            crate::wallet::instance::VoucherStatus::Active,
+        );
+        w_band.add_voucher_instance(
+            "v-safe".to_string(),
+            make_test_voucher("vs", "std-sb", "22.00", None),
             crate::wallet::instance::VoucherStatus::Active,
         );
         let mut wot_sb = HashMap::new();
-        wot_sb.insert("free-10".to_string(), 6_000);
-        let plan_sb = prepare_transfer_with_wot(
-            &w_band,
-            dec!(18.50),
-            Some("std-sb"),
-            &bob_id,
-            Some(&wot_sb),
-        )
-        .unwrap();
+        wot_sb.insert("v-top".to_string(), 4_000);
+        wot_sb.insert("v-edge".to_string(), 2_700);
+        wot_sb.insert("v-safe".to_string(), 2_900);
+        let plan_sb =
+            prepare_transfer_with_wot(&w_band, dec!(18.50), Some("std-sb"), &bob_id, Some(&wot_sb))
+                .unwrap();
         assert!(plan_sb.needs_split);
-        assert_eq!(plan_sb.round_up_options.len(), 1);
-        assert_eq!(plan_sb.round_up_options[0].amount, dec!(20.00));
+        assert_eq!(
+            plan_sb.round_up_options,
+            vec![RoundUpOption {
+                amount: dec!(22.00),
+                delta: dec!(3.50),
+                voucher_count: 1,
+            }]
+        );
     }
 
     proptest::proptest! {
