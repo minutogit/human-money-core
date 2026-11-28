@@ -564,15 +564,6 @@ impl AppService {
         }
     }
 
-    pub(super) fn verify_seal_on_login(
-        storage: &FileStorage,
-        password: &str,
-        local_instance_id: &str,
-    ) -> Result<(), Error> {
-        let auth = AuthMethod::Password(password);
-        Self::verify_seal_on_login_with_auth(storage, &auth, local_instance_id)
-    }
-
     pub(super) fn verify_raw_state_matches_seal(
         storage: &FileStorage,
         auth: &AuthMethod<'_>,

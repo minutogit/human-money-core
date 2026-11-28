@@ -9,7 +9,6 @@ use crate::Error;
 use crate::models::profile::PublicProfile;
 use crate::models::seal::{LocalSealRecord, SyncStatus, WalletSeal};
 use crate::models::storage_integrity::StorageIntegrityRecord;
-use crate::services::crypto::{generate_mnemonic, validate_mnemonic_phrase};
 use crate::services::mnemonic::MnemonicLanguage;
 use crate::storage::{AccessMode, AuthMethod, FileStorage, SecondaryScope, WalletLockGuard};
 use crate::wallet::Wallet;
@@ -129,7 +128,7 @@ impl AppService {
     ///
     /// This method is static and can be called without a loaded wallet.
     pub fn generate_mnemonic(word_count: u32, language: MnemonicLanguage) -> Result<String, Error> {
-        generate_mnemonic(word_count as usize, language).map_err(|e| Error::Crypto(e.to_string()))
+        crate::services::mnemonic::MnemonicProcessor::generate(word_count as usize, language)
     }
 
     /// Returns the word list for a specific language.
@@ -141,7 +140,7 @@ impl AppService {
     ///
     /// This method is static and can be called without a loaded wallet.
     pub fn validate_mnemonic(mnemonic: &str, language: MnemonicLanguage) -> Result<(), Error> {
-        validate_mnemonic_phrase(mnemonic, language).map_err(|e| Error::Crypto(e.to_string()))
+        crate::services::mnemonic::MnemonicProcessor::validate(mnemonic, language)
     }
 
     /// Creates a completely new user profile and wallet and stores it encrypted.
@@ -330,21 +329,22 @@ impl AppService {
 
         // Lock before recovery, authentication gates, or wallet reads.
         let mut login_guard = crate::storage::WalletLockGuard::new(&storage)?;
-        storage.recover_wallet_transaction(&AuthMethod::Password(password))?;
+        let derived_pk = zeroize::Zeroizing::new(
+            storage
+                .derive_key_for_session(password)
+                .map_err(|e| Error::Crypto(format!("Login failed (check password): {}", e)))?,
+        );
+        let auth = AuthMethod::SessionKey(*derived_pk);
+        storage.recover_wallet_transaction(&auth)?;
 
-        let (mut wallet, identity) = Wallet::load(
-            &storage,
-            &AuthMethod::Password(password),
-            local_instance_id.clone(),
-        )
-        .map_err(|e| Error::Crypto(format!("Login failed (check password): {}", e)))?;
+        let (mut wallet, identity) = Wallet::load(&storage, &auth, local_instance_id.clone())
+            .map_err(|e| Error::Crypto(format!("Login failed (check password): {}", e)))?;
 
         // --- WALLET SEAL: Load seal and verify RAW state hash ---
-        Self::verify_seal_on_login(&storage, password, &local_instance_id)?;
+        Self::verify_seal_on_login_with_auth(&storage, &auth, &local_instance_id)?;
         // --- WALLET SEAL: Pre-Check END ---
 
         // --- EVENT FLUSH ---
-        let auth = AuthMethod::Password(password);
         if !wallet.pending_events.is_empty() {
             Self::persist_lifecycle_wallet_and_seal(&mut storage, &mut wallet, &identity, &auth)?;
         }
@@ -772,7 +772,12 @@ impl AppService {
 
         let mut storage = FileStorage::new(profile_path);
         let mut login_guard = crate::storage::WalletLockGuard::new(&storage)?;
-        let auth = AuthMethod::Secondary(secondary_secret);
+        let derived_sk = zeroize::Zeroizing::new(
+            storage
+                .derive_secondary_key_for_session(secondary_secret)
+                .map_err(|e| Error::Crypto(format!("Secondary login failed: {}", e)))?,
+        );
+        let auth = AuthMethod::SecondarySessionKey(*derived_sk);
         storage.recover_wallet_transaction(&auth)?;
 
         let (mut wallet, identity) = Wallet::load(&storage, &auth, local_instance_id.clone())
@@ -1330,8 +1335,7 @@ impl AppService {
         match (&vault.mnemonic_entropy, vault.mnemonic_language) {
             (Some(entropy), Some(lang)) => {
                 let phrase =
-                    crate::services::mnemonic::MnemonicProcessor::from_entropy(entropy, lang)
-                        .map_err(|e| Error::Crypto(e.to_string()))?;
+                    crate::services::mnemonic::MnemonicProcessor::from_entropy(entropy, lang)?;
                 Ok(Some((phrase, lang, vault.has_bip39_passphrase)))
             }
             _ => Ok(None),
@@ -1467,5 +1471,62 @@ mod tests {
                 .unwrap(),
             b"v"
         );
+    }
+
+    #[test]
+    fn test_validate_mnemonic_german_no_double_crypto_prefix() {
+        let valid = AppService::generate_mnemonic(12, MnemonicLanguage::German)
+            .expect("German 12-word mnemonic generation must succeed");
+        AppService::validate_mnemonic(&valid, MnemonicLanguage::German)
+            .expect("Freshly generated German mnemonic must validate");
+
+        let mut words: Vec<&str> = valid.split_whitespace().collect();
+        words[0] = "ungueltig";
+        let broken = words.join(" ");
+
+        let err = AppService::validate_mnemonic(&broken, MnemonicLanguage::German)
+            .expect_err("Invalid German word must fail validation");
+        assert!(
+            matches!(&err, Error::Crypto(msg) if msg == "Ungültiges Wort Nummer 1"),
+            "Expected exact single-wrapped Error::Crypto, got: {err:?}"
+        );
+        assert_eq!(
+            err.to_string(),
+            "Cryptography error: Ungültiges Wort Nummer 1",
+            "Formatted error must not duplicate 'Cryptography error:' prefix"
+        );
+    }
+
+    #[test]
+    fn test_login_with_secondary_accepts_valid_and_rejects_wrong_secret() {
+        let dir = tempdir().unwrap();
+        let (mut app, _) =
+            setup_service_with_profile(dir.path(), &ACTORS.alice, "SecLogin", "pw123");
+        let folder = app.list_profiles().unwrap()[0].folder_name.clone();
+        let device_id = "test-id".to_string();
+
+        app.enable_secondary_auth(
+            "pw123",
+            "sec-pin-ok",
+            crate::storage::SecondaryScope::DailyPay,
+        )
+        .expect("enabling secondary auth must succeed");
+        app.logout();
+
+        let granted = app
+            .login_with_secondary(&folder, "sec-pin-ok", true, device_id.clone())
+            .expect("valid secondary credential must unlock DailyPay");
+        assert_eq!(granted, AccessMode::DailyPay);
+        assert_eq!(app.get_access_mode().unwrap(), AccessMode::DailyPay);
+
+        app.logout();
+        let err = app
+            .login_with_secondary(&folder, "sec-pin-wrong", true, device_id)
+            .expect_err("wrong secondary credential must fail closed");
+        assert!(
+            matches!(&err, Error::Crypto(msg) if msg.contains("Secondary login failed")),
+            "Expected Secondary login failed Crypto error, got: {err:?}"
+        );
+        assert!(matches!(app.state, AppState::Locked));
     }
 }
