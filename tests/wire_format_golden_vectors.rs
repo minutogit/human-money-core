@@ -1,7 +1,9 @@
 use human_money_core::models::backup::{BackupManifestPayload, CURRENT_BACKUP_FORMAT_VERSION};
 use human_money_core::models::profile::TransactionBundle;
 use human_money_core::models::seal::{CURRENT_SEAL_VERSION, SealValidationResult, WalletSeal};
-use human_money_core::models::secure_container::{CURRENT_CONTAINER_SCHEMA_VERSION, SecureContainer};
+use human_money_core::models::secure_container::{
+    CURRENT_CONTAINER_SCHEMA_VERSION, SecureContainer,
+};
 use human_money_core::models::signature::SigningRequestBundle;
 use human_money_core::models::voucher::CURRENT_VOUCHER_SCHEMA_VERSION;
 use human_money_core::models::voucher_standard_definition::{
@@ -27,9 +29,10 @@ const FROZEN_BACKUP_MANIFEST_V1_JSON: &str = r#"{"format_version":1,"profile_nam
 
 #[test]
 fn golden_v1_standards_parse_and_verify() {
-    let (minuto, minuto_hash) =
-        VoucherStandardDefinition::from_toml(include_str!("../voucher_standards/minuto_v1/standard.toml"))
-            .expect("built-in minuto_v1 standard must parse and verify");
+    let (minuto, minuto_hash) = VoucherStandardDefinition::from_toml(include_str!(
+        "../voucher_standards/minuto_v1/standard.toml"
+    ))
+    .expect("built-in minuto_v1 standard must parse and verify");
     assert_eq!(minuto.schema_version, CURRENT_STANDARD_SCHEMA_VERSION);
     assert_eq!(minuto.immutable.identity.uuid, "MINUTO-V1-2025-09");
     assert!(!minuto_hash.is_empty());
@@ -48,8 +51,8 @@ fn golden_v1_standards_parse_and_verify() {
 
 #[test]
 fn golden_v1_frozen_vectors_deserialize_and_verify() {
-    let voucher = Voucher::from_json_str(FROZEN_VOUCHER_V1_JSON)
-        .expect("frozen v1 voucher must deserialize");
+    let voucher =
+        Voucher::from_json_str(FROZEN_VOUCHER_V1_JSON).expect("frozen v1 voucher must deserialize");
     assert_eq!(voucher.schema_version, CURRENT_VOUCHER_SCHEMA_VERSION);
     validate_voucher_against_standard(&voucher, &REGULAR_TEST_STANDARD.0)
         .expect("frozen v1 voucher must verify against standard without re-serialization");
@@ -200,7 +203,8 @@ fn reject_future_and_zero_container_versions_and_ciphers() {
         }
     );
 
-    let base_container = SecureContainer::from_json_bytes(FROZEN_CONTAINER_V1_JSON.as_bytes()).unwrap();
+    let base_container =
+        SecureContainer::from_json_bytes(FROZEN_CONTAINER_V1_JSON.as_bytes()).unwrap();
     let base_header: serde_json::Value =
         serde_json::from_slice(&decode_base64(&base_container.protected).unwrap()).unwrap();
 
@@ -238,8 +242,11 @@ fn reject_future_and_zero_container_versions_and_ciphers() {
 
 #[test]
 fn reject_future_and_zero_voucher_standard_versions() {
-    let future_toml = include_str!("../voucher_standards/minuto_v1/standard.toml")
-        .replacen("schema_version = 1", "schema_version = 2\nfuture_section = true", 1);
+    let future_toml = include_str!("../voucher_standards/minuto_v1/standard.toml").replacen(
+        "schema_version = 1",
+        "schema_version = 2\nfuture_section = true",
+        1,
+    );
     assert_eq!(
         VoucherStandardDefinition::from_toml(&future_toml).unwrap_err(),
         VoucherCoreError::UnsupportedFutureFormat {
@@ -249,8 +256,11 @@ fn reject_future_and_zero_voucher_standard_versions() {
         }
     );
 
-    let zero_toml = include_str!("../voucher_standards/minuto_v1/standard.toml")
-        .replacen("schema_version = 1", "schema_version = 0", 1);
+    let zero_toml = include_str!("../voucher_standards/minuto_v1/standard.toml").replacen(
+        "schema_version = 1",
+        "schema_version = 0",
+        1,
+    );
     assert!(matches!(
         VoucherStandardDefinition::from_toml(&zero_toml).unwrap_err(),
         VoucherCoreError::InvalidPayload(_)

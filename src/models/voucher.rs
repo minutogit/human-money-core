@@ -1697,7 +1697,9 @@ impl Voucher {
     /// Checks whether `user_id` matches any signed guarantor on this voucher (prefix/SAI-tolerant).
     pub fn is_guarantor_user_id(&self, user_id: &str) -> bool {
         self.signatures.iter().any(|sig| {
-            if sig.role != "guarantor" {
+            let allows_claim = crate::models::signature::KnownSignatureRole::parse(&sig.role)
+                .is_some_and(|r| r.allows_claim());
+            if !allows_claim {
                 return false;
             }
             if sig.signer_id == user_id {

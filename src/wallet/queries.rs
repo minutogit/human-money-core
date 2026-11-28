@@ -849,9 +849,10 @@ impl Wallet {
             })?
             .with_timezone(&chrono::Utc);
 
-        let own_pk_bytes = crate::services::crypto::ValidatedUserId::parse_exact(&self.profile.user_id)?
-            .public_key()
-            .to_bytes();
+        let own_pk_bytes =
+            crate::services::crypto::ValidatedUserId::parse_exact(&self.profile.user_id)?
+                .public_key()
+                .to_bytes();
 
         // 1. Group all wallet instances deterministically by `voucher_id`.
         let mut buckets: BTreeMap<&str, Vec<&crate::wallet::instance::VoucherInstance>> =
@@ -887,6 +888,8 @@ impl Wallet {
             received_active: Decimal,
             received_active_count: u32,
             draft_count: u32,
+            received_active_voucher_ids: BTreeSet<String>,
+            draft_voucher_ids: BTreeSet<String>,
             counterparties: BTreeMap<String, CounterpartyAccum>,
             all_entries: Vec<EndorsementVoucherEntry>,
         }
@@ -895,6 +898,12 @@ impl Wallet {
         let mut own_incomplete_drafts_count: u32 = 0;
 
         for instances in buckets.into_values() {
+            if instances
+                .iter()
+                .all(|i| matches!(i.status, VoucherStatus::Quarantined { .. }))
+            {
+                continue;
+            }
             let Some(rep) = pick_representative_instance(&instances) else {
                 continue;
             };
@@ -904,9 +913,12 @@ impl Wallet {
                 .map(|dt| dt.with_timezone(&chrono::Utc) <= now_dt)
                 .unwrap_or(false);
 
-            // Deduplicate terminal outflow transactions across split/archived instances of the same voucher_id.
+            // Deduplicate terminal outflow transactions across non-quarantined instances of the same voucher_id.
             let mut terminal_txs: BTreeMap<&str, Decimal> = BTreeMap::new();
             for inst in &instances {
+                if matches!(inst.status, VoucherStatus::Quarantined { .. }) {
+                    continue;
+                }
                 for tx in &inst.voucher.transactions {
                     if tx.t_type == "redeem" || tx.t_type == "claim" {
                         if let Ok(amt) = Decimal::from_str(&tx.amount) {
@@ -921,21 +933,25 @@ impl Wallet {
                 .fold(Decimal::ZERO, |acc, v| acc.saturating_add(v));
             let is_fully_redeemed = nominal > Decimal::ZERO && redeemed_sum >= nominal;
 
-            let creator_id_opt = voucher
-                .creator_profile
-                .id
-                .as_deref()
-                .or_else(|| voucher.transactions.first().and_then(|tx| tx.sender_id.as_deref()));
+            let creator_id_opt = voucher.creator_profile.id.as_deref().or_else(|| {
+                voucher
+                    .transactions
+                    .first()
+                    .and_then(|tx| tx.sender_id.as_deref())
+            });
             let creator_pk = creator_id_opt.and_then(resolve_pubkey_bytes);
             let is_own_voucher = creator_pk == Some(own_pk_bytes);
 
             let mut pending_entries: Vec<(String, String, EndorsementVoucherEntry)> = Vec::new();
 
             if is_own_voucher {
-                let has_circulated_or_active = instances.iter().any(|inst| {
-                    !matches!(inst.status, VoucherStatus::Incomplete { .. })
-                        || inst.voucher.transactions.len() > 1
-                });
+                let has_circulated_or_active = instances
+                    .iter()
+                    .filter(|inst| !matches!(inst.status, VoucherStatus::Quarantined { .. }))
+                    .any(|inst| {
+                        !matches!(inst.status, VoucherStatus::Incomplete { .. })
+                            || inst.voucher.transactions.len() > 1
+                    });
                 if matches!(rep.status, VoucherStatus::Incomplete { .. })
                     && !has_circulated_or_active
                     && !is_expired
@@ -965,14 +981,15 @@ impl Wallet {
                             continue;
                         }
                         let key_hex = hex::encode(signer_pk);
-                        let role = sig.role.trim().to_string();
+                        let role = sig.role.trim().to_ascii_lowercase();
+                        if role.is_empty() || role == "creator" {
+                            continue;
+                        }
                         if !seen_sigs.insert((key_hex.clone(), role.clone())) {
                             continue;
                         }
-                        let counterparty_name = sig
-                            .details
-                            .as_ref()
-                            .and_then(format_public_profile_name);
+                        let counterparty_name =
+                            sig.details.as_ref().and_then(format_public_profile_name);
                         pending_entries.push((
                             key_hex,
                             role.clone(),
@@ -998,14 +1015,20 @@ impl Wallet {
                 let mut own_roles: BTreeMap<String, Option<&VoucherSignature>> = BTreeMap::new();
                 for inst in &instances {
                     if let VoucherStatus::Endorsed { role } = &inst.status {
-                        own_roles.entry(role.trim().to_string()).or_insert(None);
+                        let role_key = role.trim().to_ascii_lowercase();
+                        if !role_key.is_empty() && role_key != "creator" {
+                            own_roles.entry(role_key).or_insert(None);
+                        }
                     }
                     for sig in &inst.voucher.signatures {
                         if sig.role.eq_ignore_ascii_case("creator") {
                             continue;
                         }
                         if resolve_pubkey_bytes(&sig.signer_id) == Some(own_pk_bytes) {
-                            let role_key = sig.role.trim().to_string();
+                            let role_key = sig.role.trim().to_ascii_lowercase();
+                            if role_key.is_empty() {
+                                continue;
+                            }
                             if let Some(slot) = own_roles.get_mut(&role_key) {
                                 if slot.is_none() {
                                     *slot = Some(sig);
@@ -1022,7 +1045,10 @@ impl Wallet {
 
                 let (counterparty_key_hex, counterparty_did) = match (creator_pk, creator_id_opt) {
                     (Some(pk), Some(did)) => (hex::encode(pk), did.to_string()),
-                    _ => ("unknown".to_string(), creator_id_opt.unwrap_or("unknown").to_string()),
+                    _ => (
+                        "unknown".to_string(),
+                        creator_id_opt.unwrap_or("unknown").to_string(),
+                    ),
                 };
                 let counterparty_name = format_public_profile_name(&voucher.creator_profile);
                 let entry_status = if is_expired || is_fully_redeemed {
@@ -1086,25 +1112,28 @@ impl Wallet {
                     received_active: Decimal::ZERO,
                     received_active_count: 0,
                     draft_count: 0,
+                    received_active_voucher_ids: BTreeSet::new(),
+                    draft_voucher_ids: BTreeSet::new(),
                     counterparties: BTreeMap::new(),
                     all_entries: Vec::new(),
                 });
 
-                let cp = group
-                    .counterparties
-                    .entry(cp_key_hex)
-                    .or_insert_with(|| CounterpartyAccum {
-                        did: entry.counterparty_did.clone(),
-                        name: entry.counterparty_name.clone(),
-                        given_active: Decimal::ZERO,
-                        given_active_count: 0,
-                        received_active: Decimal::ZERO,
-                        received_active_count: 0,
-                        draft_count: 0,
-                        earliest_active_valid_until: None,
-                        latest_active_valid_until: None,
-                        entries: Vec::new(),
-                    });
+                let cp =
+                    group
+                        .counterparties
+                        .entry(cp_key_hex)
+                        .or_insert_with(|| CounterpartyAccum {
+                            did: entry.counterparty_did.clone(),
+                            name: entry.counterparty_name.clone(),
+                            given_active: Decimal::ZERO,
+                            given_active_count: 0,
+                            received_active: Decimal::ZERO,
+                            received_active_count: 0,
+                            draft_count: 0,
+                            earliest_active_valid_until: None,
+                            latest_active_valid_until: None,
+                            entries: Vec::new(),
+                        });
                 if cp.name.is_none() && entry.counterparty_name.is_some() {
                     cp.name = entry.counterparty_name.clone();
                 }
@@ -1119,8 +1148,14 @@ impl Wallet {
                                 cp.given_active_count += 1;
                             }
                             EndorsementDirection::Received => {
-                                group.received_active = group.received_active.saturating_add(nominal);
-                                group.received_active_count += 1;
+                                if group
+                                    .received_active_voucher_ids
+                                    .insert(entry.voucher_id.clone())
+                                {
+                                    group.received_active =
+                                        group.received_active.saturating_add(nominal);
+                                    group.received_active_count += 1;
+                                }
                                 cp.received_active = cp.received_active.saturating_add(nominal);
                                 cp.received_active_count += 1;
                             }
@@ -1132,7 +1167,15 @@ impl Wallet {
                         );
                     }
                     EndorsementStatus::Draft => {
-                        group.draft_count += 1;
+                        let count_draft_in_group = match entry.direction {
+                            EndorsementDirection::Given => true,
+                            EndorsementDirection::Received => {
+                                group.draft_voucher_ids.insert(entry.voucher_id.clone())
+                            }
+                        };
+                        if count_draft_in_group {
+                            group.draft_count += 1;
+                        }
                         cp.draft_count += 1;
                     }
                     EndorsementStatus::ExpiredOrSettled => {}
@@ -1147,11 +1190,31 @@ impl Wallet {
             .into_values()
             .map(|mut g| {
                 let role_meta = SignatureRoleMetadata::for_role(&g.role);
+                let mut name_by_pk: BTreeMap<[u8; 32], String> = BTreeMap::new();
+                for cp in g.counterparties.values() {
+                    if let (Some(name), Some(pk)) = (&cp.name, resolve_pubkey_bytes(&cp.did)) {
+                        name_by_pk.entry(pk).or_insert_with(|| name.clone());
+                    }
+                }
+                for entry in &mut g.all_entries {
+                    if entry.counterparty_name.is_none() {
+                        if let Some(pk) = resolve_pubkey_bytes(&entry.counterparty_did) {
+                            if let Some(name) = name_by_pk.get(&pk) {
+                                entry.counterparty_name = Some(name.clone());
+                            }
+                        }
+                    }
+                }
                 sort_endorsement_entries(&mut g.all_entries);
                 let mut counterparties: Vec<EndorsementCounterpartySummary> = g
                     .counterparties
                     .into_iter()
                     .map(|(key_hex, mut cp)| {
+                        for entry in &mut cp.entries {
+                            if entry.counterparty_name.is_none() {
+                                entry.counterparty_name = cp.name.clone();
+                            }
+                        }
                         sort_endorsement_entries(&mut cp.entries);
                         let net = cp.received_active.saturating_sub(cp.given_active);
                         EndorsementCounterpartySummary {
@@ -1235,14 +1298,11 @@ fn pick_representative_instance<'a>(
             VoucherStatus::Quarantined { .. } => 5,
         }
     };
-    instances
-        .iter()
-        .copied()
-        .min_by(|a, b| {
-            status_prio(&a.status)
-                .cmp(&status_prio(&b.status))
-                .then_with(|| a.local_instance_id.cmp(&b.local_instance_id))
-        })
+    instances.iter().copied().min_by(|a, b| {
+        status_prio(&a.status)
+            .cmp(&status_prio(&b.status))
+            .then_with(|| a.local_instance_id.cmp(&b.local_instance_id))
+    })
 }
 
 fn resolve_pubkey_bytes(user_id: &str) -> Option<[u8; 32]> {

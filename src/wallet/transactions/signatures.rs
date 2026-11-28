@@ -171,7 +171,10 @@ impl Wallet {
             PayloadType::DetachedSignature,
         )?;
 
-        Ok((serde_json::to_vec(&container)?, signed_signature.into_inner()))
+        Ok((
+            serde_json::to_vec(&container)?,
+            signed_signature.into_inner(),
+        ))
     }
 
     /// Processes a `SecureContainer` containing a `DetachedSignature`

@@ -280,6 +280,9 @@ impl SigningRequestBundle {
     /// Enforces fail-closed invariants on `anchor_manifest` and `anchor_delegations_json`
     /// and normalizes empty/whitespace delegation strings to `None`.
     pub fn validate_and_normalize(&mut self) -> Result<(), VoucherCoreError> {
+        for sig in &self.voucher.signatures {
+            validate_attached_signature_statement(sig.statement.as_deref())?;
+        }
         self.anchor_delegations_json =
             normalize_anchor_delegations_json(self.anchor_delegations_json.as_deref())?;
 

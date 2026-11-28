@@ -822,7 +822,10 @@ pub fn verify_transaction_basics(
             )
             .into());
         }
-        if !voucher.signatures.iter().any(|s| s.role == "guarantor") {
+        if !voucher.signatures.iter().any(|s| {
+            crate::models::signature::KnownSignatureRole::parse(&s.role)
+                .is_some_and(|r| r.allows_claim())
+        }) {
             return Err(ValidationError::InvalidClaimRecipient {
                 recipient: tx.recipient_id.clone(),
             }

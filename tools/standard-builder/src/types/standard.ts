@@ -237,7 +237,7 @@ allow_partial_transfers = true
 balances_are_summable = true
 amount_decimal_places = 0
 privacy_mode = "flexible"
-allowed_t_types = ["init", "transfer", "split"]
+allowed_t_types = ["init", "transfer", "split", "redeem"]
 
 [immutable.issuance]
 validity_duration_range = ["P1Y", "P10Y"]
@@ -292,7 +292,7 @@ allow_partial_transfers = true
 balances_are_summable = true
 amount_decimal_places = 2
 privacy_mode = "public"
-allowed_t_types = ["init", "transfer", "split"]
+allowed_t_types = ["init", "transfer", "split", "redeem"]
 
 [immutable.issuance]
 validity_duration_range = ["P1Y", "P3Y"]
@@ -342,7 +342,7 @@ allow_partial_transfers = true
 balances_are_summable = true
 amount_decimal_places = 2
 privacy_mode = "stealth"
-allowed_t_types = ["init", "transfer", "split"]
+allowed_t_types = ["init", "transfer", "split", "redeem"]
 
 [immutable.issuance]
 validity_duration_range = ["P1Y", "P5Y"]
@@ -396,7 +396,7 @@ allow_partial_transfers = true
 balances_are_summable = true
 amount_decimal_places = 3
 privacy_mode = "flexible"
-allowed_t_types = ["init", "transfer", "split"]
+allowed_t_types = ["init", "transfer", "split", "redeem"]
 
 [immutable.issuance]
 validity_duration_range = ["P1Y", "P10Y"]
@@ -446,7 +446,7 @@ allow_partial_transfers = true
 balances_are_summable = true
 amount_decimal_places = 2
 privacy_mode = "flexible"
-allowed_t_types = ["init", "transfer", "split"]
+allowed_t_types = ["init", "transfer", "split", "redeem"]
 
 [immutable.issuance]
 validity_duration_range = ["P1Y", "P5Y"]

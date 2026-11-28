@@ -229,33 +229,33 @@ pub fn parse_and_diagnose_standard(raw_input: &str) -> Result<String, JsError> {
     let mut warnings = Vec::new();
 
     // 1. Parse into VoucherStandardDefinition
-    let standard_opt: Option<VoucherStandardDefinition> =
-        if let Err(future_err) = probe_future_toml_schema_version(
+    let standard_opt: Option<VoucherStandardDefinition> = if let Err(future_err) =
+        probe_future_toml_schema_version(
             &clean_toml,
             "VoucherStandardDefinition",
             CURRENT_STANDARD_SCHEMA_VERSION,
         ) {
-            errors.push(future_err.to_string());
-            None
-        } else {
-            match toml::from_str::<VoucherStandardDefinition>(&clean_toml) {
-                Ok(std) => {
-                    if std.schema_version != CURRENT_STANDARD_SCHEMA_VERSION {
-                        errors.push(format!(
-                            "Ungültige schema_version: {} (erwartet {})",
-                            std.schema_version, CURRENT_STANDARD_SCHEMA_VERSION
-                        ));
-                        None
-                    } else {
-                        Some(std)
-                    }
-                }
-                Err(err) => {
-                    errors.push(format!("TOML-Schemafehler: {}", err));
+        errors.push(future_err.to_string());
+        None
+    } else {
+        match toml::from_str::<VoucherStandardDefinition>(&clean_toml) {
+            Ok(std) => {
+                if std.schema_version != CURRENT_STANDARD_SCHEMA_VERSION {
+                    errors.push(format!(
+                        "Ungültige schema_version: {} (erwartet {})",
+                        std.schema_version, CURRENT_STANDARD_SCHEMA_VERSION
+                    ));
                     None
+                } else {
+                    Some(std)
                 }
             }
-        };
+            Err(err) => {
+                errors.push(format!("TOML-Schemafehler: {}", err));
+                None
+            }
+        }
+    };
 
     if let Some(standard) = standard_opt {
         // 2. Compute logic hash
@@ -507,7 +507,8 @@ pub fn get_known_signature_roles() -> Result<String, JsError> {
             .iter()
             .map(|r| r.metadata())
             .collect();
-    serde_json::to_string(&roles).map_err(|e| JsError::new(&format!("JSON serialization error: {}", e)))
+    serde_json::to_string(&roles)
+        .map_err(|e| JsError::new(&format!("JSON serialization error: {}", e)))
 }
 
 #[cfg(test)]
