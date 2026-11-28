@@ -923,3 +923,239 @@ fn endorsement_overview_ignores_quarantined_redeem_and_deduplicates_multi_guaran
         "quarantined redeem branch must not mark active liability as settled"
     );
 }
+
+#[test]
+fn endorsement_overview_all_totals_deduplicate_multi_guarantor_drafts() {
+    let dir = tempdir().unwrap();
+    let pw = "pw-all-dedup";
+    let (mut alice, _) =
+        setup_service_with_profile(&dir.path().join("a"), &ACTORS.alice, "Alice", pw);
+    let (mut bob, _) = setup_service_with_profile(&dir.path().join("b"), &ACTORS.bob, "Bob", pw);
+    let (mut carol, _) =
+        setup_service_with_profile(&dir.path().join("c"), &ACTORS.guarantor1, "Carol", pw);
+    let std_map = HashMap::from([(
+        REGULAR_TEST_STANDARD.0.immutable.identity.uuid.clone(),
+        REGULAR_TEST_STANDARD_TOML.clone(),
+    )]);
+
+    // 1. Active received voucher (from Bob): 25.123456789 (9 decimals)
+    let v_active_rx = make_voucher_for_actor(
+        &mut alice,
+        &REGULAR_TEST_STANDARD_TOML,
+        "25.12",
+        "P2Y",
+        false,
+        BTreeMap::new(),
+        pw,
+    );
+    attach_detached_sig(
+        &mut alice,
+        &mut bob,
+        &v_active_rx,
+        "guarantor",
+        None,
+        &std_map,
+        pw,
+    );
+    {
+        let (w_a, _) = alice.get_unlocked_mut_for_test();
+        let inst = w_a
+            .voucher_store
+            .vouchers
+            .values_mut()
+            .find(|i| i.voucher.voucher_id == v_active_rx.voucher_id)
+            .unwrap();
+        inst.voucher.nominal_value.amount = "25.123456789".to_string();
+        inst.status = VoucherStatus::Active;
+    }
+
+    // 2. Draft (Incomplete) received voucher signed by BOTH Bob and Carol: 100.000000001 (9 decimals)
+    // Must count ONCE in group.received_all_total / received_all_count, and once per counterparty.
+    let v_draft_rx = make_voucher_for_actor(
+        &mut alice,
+        &REGULAR_TEST_STANDARD_TOML,
+        "100.00",
+        "P2Y",
+        false,
+        BTreeMap::from([("guarantor".to_string(), 3)]),
+        pw,
+    );
+    attach_detached_sig(
+        &mut alice,
+        &mut bob,
+        &v_draft_rx,
+        "guarantor",
+        None,
+        &std_map,
+        pw,
+    );
+    attach_detached_sig(
+        &mut alice,
+        &mut carol,
+        &v_draft_rx,
+        "guarantor",
+        None,
+        &std_map,
+        pw,
+    );
+    {
+        let (w_a, _) = alice.get_unlocked_mut_for_test();
+        let inst = w_a
+            .voucher_store
+            .vouchers
+            .values_mut()
+            .find(|i| i.voucher.voucher_id == v_draft_rx.voucher_id)
+            .unwrap();
+        inst.voucher.nominal_value.amount = "100.000000001".to_string();
+        assert!(matches!(inst.status, VoucherStatus::Incomplete { .. }));
+    }
+
+    let now = human_money_core::services::utils::get_current_timestamp();
+    let overview = alice
+        .with_wallet(|w| w.get_endorsement_overview(&now))
+        .unwrap()
+        .unwrap();
+    assert_eq!(overview.groups.len(), 1);
+    let g = &overview.groups[0];
+
+    assert_eq!(g.received_active_total, "25.123456789");
+    assert_eq!(g.received_active_count, 1);
+    assert_eq!(g.received_all_total, "125.12345679");
+    assert_eq!(g.received_all_count, 2);
+
+    let bob_uid = bob.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let carol_uid = carol.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+
+    let bob_cp = g
+        .counterparties
+        .iter()
+        .find(|c| c.counterparty_did == bob_uid)
+        .expect("Bob counterparty missing");
+    assert_eq!(bob_cp.received_all_amount, "125.12345679");
+    assert_eq!(bob_cp.received_all_count, 2);
+    assert_eq!(bob_cp.net_all_balance, "125.12345679");
+
+    let carol_cp = g
+        .counterparties
+        .iter()
+        .find(|c| c.counterparty_did == carol_uid)
+        .expect("Carol counterparty missing");
+    assert_eq!(carol_cp.received_active_amount, "0");
+    assert_eq!(carol_cp.net_active_balance, "0");
+    assert_eq!(carol_cp.received_all_amount, "100.000000001");
+    assert_eq!(carol_cp.received_all_count, 1);
+    assert_eq!(carol_cp.net_all_balance, "100.000000001");
+}
+
+#[test]
+fn endorsement_overview_all_totals_track_expired_given_and_negative_net_balance() {
+    let dir = tempdir().unwrap();
+    let pw = "pw-all-negative";
+    let (mut alice, _) =
+        setup_service_with_profile(&dir.path().join("a"), &ACTORS.alice, "Alice", pw);
+    let (mut bob, _) = setup_service_with_profile(&dir.path().join("b"), &ACTORS.bob, "Bob", pw);
+    let std_map = HashMap::from([(
+        REGULAR_TEST_STANDARD.0.immutable.identity.uuid.clone(),
+        REGULAR_TEST_STANDARD_TOML.clone(),
+    )]);
+
+    // 1. Active received voucher (from Bob): 25.123456789
+    let v_active_rx = make_voucher_for_actor(
+        &mut alice,
+        &REGULAR_TEST_STANDARD_TOML,
+        "25.12",
+        "P2Y",
+        false,
+        BTreeMap::new(),
+        pw,
+    );
+    attach_detached_sig(
+        &mut alice,
+        &mut bob,
+        &v_active_rx,
+        "guarantor",
+        None,
+        &std_map,
+        pw,
+    );
+    {
+        let (w_a, _) = alice.get_unlocked_mut_for_test();
+        let inst = w_a
+            .voucher_store
+            .vouchers
+            .values_mut()
+            .find(|i| i.voucher.voucher_id == v_active_rx.voucher_id)
+            .unwrap();
+        inst.voucher.nominal_value.amount = "25.123456789".to_string();
+        inst.status = VoucherStatus::Active;
+    }
+
+    // 2. Given active (10.000000003) + given expired (140.500000002) from Bob
+    let mut v_given_active = make_voucher_for_actor(
+        &mut bob,
+        &REGULAR_TEST_STANDARD_TOML,
+        "10.00",
+        "P2Y",
+        false,
+        BTreeMap::new(),
+        pw,
+    );
+    v_given_active.nominal_value.amount = "10.000000003".to_string();
+
+    let mut v_given_expired = make_voucher_for_actor(
+        &mut bob,
+        &REGULAR_TEST_STANDARD_TOML,
+        "40.50",
+        "P2Y",
+        false,
+        BTreeMap::new(),
+        pw,
+    );
+    v_given_expired.nominal_value.amount = "140.500000002".to_string();
+    v_given_expired.valid_until = "2020-01-01T00:00:00Z".to_string();
+
+    {
+        let (w_a, _) = alice.get_unlocked_mut_for_test();
+        w_a.add_voucher_instance(
+            "given-active-1".to_string(),
+            v_given_active,
+            VoucherStatus::Endorsed {
+                role: "guarantor".to_string(),
+            },
+        );
+        w_a.add_voucher_instance(
+            "given-expired-1".to_string(),
+            v_given_expired,
+            VoucherStatus::Endorsed {
+                role: "guarantor".to_string(),
+            },
+        );
+    }
+
+    let now = human_money_core::services::utils::get_current_timestamp();
+    let overview = alice
+        .with_wallet(|w| w.get_endorsement_overview(&now))
+        .unwrap()
+        .unwrap();
+    assert_eq!(overview.groups.len(), 1);
+    let g = &overview.groups[0];
+
+    assert_eq!(g.given_active_total, "10.000000003");
+    assert_eq!(g.given_active_count, 1);
+    assert_eq!(g.given_all_total, "150.500000005");
+    assert_eq!(g.given_all_count, 2);
+
+    let bob_uid = bob.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let bob_cp = g
+        .counterparties
+        .iter()
+        .find(|c| c.counterparty_did == bob_uid)
+        .expect("Bob counterparty missing");
+    assert_eq!(bob_cp.given_active_amount, "10.000000003");
+    assert_eq!(bob_cp.net_active_balance, "15.123456786");
+    assert_eq!(bob_cp.given_all_amount, "150.500000005");
+    assert_eq!(bob_cp.given_all_count, 2);
+    assert_eq!(bob_cp.received_all_amount, "25.123456789");
+    assert_eq!(bob_cp.received_all_count, 1);
+    assert_eq!(bob_cp.net_all_balance, "-125.376543216");
+}

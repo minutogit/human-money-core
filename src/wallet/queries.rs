@@ -871,6 +871,10 @@ impl Wallet {
             given_active_count: u32,
             received_active: Decimal,
             received_active_count: u32,
+            given_all: Decimal,
+            given_all_count: u32,
+            received_all: Decimal,
+            received_all_count: u32,
             draft_count: u32,
             earliest_active_valid_until: Option<String>,
             latest_active_valid_until: Option<String>,
@@ -887,8 +891,13 @@ impl Wallet {
             given_active_count: u32,
             received_active: Decimal,
             received_active_count: u32,
+            given_all: Decimal,
+            given_all_count: u32,
+            received_all: Decimal,
+            received_all_count: u32,
             draft_count: u32,
             received_active_voucher_ids: BTreeSet<String>,
+            received_all_voucher_ids: BTreeSet<String>,
             draft_voucher_ids: BTreeSet<String>,
             counterparties: BTreeMap<String, CounterpartyAccum>,
             all_entries: Vec<EndorsementVoucherEntry>,
@@ -1111,8 +1120,13 @@ impl Wallet {
                     given_active_count: 0,
                     received_active: Decimal::ZERO,
                     received_active_count: 0,
+                    given_all: Decimal::ZERO,
+                    given_all_count: 0,
+                    received_all: Decimal::ZERO,
+                    received_all_count: 0,
                     draft_count: 0,
                     received_active_voucher_ids: BTreeSet::new(),
+                    received_all_voucher_ids: BTreeSet::new(),
                     draft_voucher_ids: BTreeSet::new(),
                     counterparties: BTreeMap::new(),
                     all_entries: Vec::new(),
@@ -1129,6 +1143,10 @@ impl Wallet {
                             given_active_count: 0,
                             received_active: Decimal::ZERO,
                             received_active_count: 0,
+                            given_all: Decimal::ZERO,
+                            given_all_count: 0,
+                            received_all: Decimal::ZERO,
+                            received_all_count: 0,
                             draft_count: 0,
                             earliest_active_valid_until: None,
                             latest_active_valid_until: None,
@@ -1136,6 +1154,26 @@ impl Wallet {
                         });
                 if cp.name.is_none() && entry.counterparty_name.is_some() {
                     cp.name = entry.counterparty_name.clone();
+                }
+
+                match entry.direction {
+                    EndorsementDirection::Given => {
+                        group.given_all = group.given_all.saturating_add(nominal);
+                        group.given_all_count += 1;
+                        cp.given_all = cp.given_all.saturating_add(nominal);
+                        cp.given_all_count += 1;
+                    }
+                    EndorsementDirection::Received => {
+                        if group
+                            .received_all_voucher_ids
+                            .insert(entry.voucher_id.clone())
+                        {
+                            group.received_all = group.received_all.saturating_add(nominal);
+                            group.received_all_count += 1;
+                        }
+                        cp.received_all = cp.received_all.saturating_add(nominal);
+                        cp.received_all_count += 1;
+                    }
                 }
 
                 match entry.status {
@@ -1217,6 +1255,7 @@ impl Wallet {
                         }
                         sort_endorsement_entries(&mut cp.entries);
                         let net = cp.received_active.saturating_sub(cp.given_active);
+                        let net_all = cp.received_all.saturating_sub(cp.given_all);
                         EndorsementCounterpartySummary {
                             counterparty_key_hex: key_hex,
                             counterparty_did: cp.did,
@@ -1226,6 +1265,11 @@ impl Wallet {
                             received_active_amount: cp.received_active.normalize().to_string(),
                             received_active_count: cp.received_active_count,
                             net_active_balance: net.normalize().to_string(),
+                            given_all_amount: cp.given_all.normalize().to_string(),
+                            given_all_count: cp.given_all_count,
+                            received_all_amount: cp.received_all.normalize().to_string(),
+                            received_all_count: cp.received_all_count,
+                            net_all_balance: net_all.normalize().to_string(),
                             draft_count: cp.draft_count,
                             earliest_active_valid_until: cp.earliest_active_valid_until,
                             latest_active_valid_until: cp.latest_active_valid_until,
@@ -1263,6 +1307,10 @@ impl Wallet {
                     given_active_count: g.given_active_count,
                     received_active_total: g.received_active.normalize().to_string(),
                     received_active_count: g.received_active_count,
+                    given_all_total: g.given_all.normalize().to_string(),
+                    given_all_count: g.given_all_count,
+                    received_all_total: g.received_all.normalize().to_string(),
+                    received_all_count: g.received_all_count,
                     draft_count: g.draft_count,
                     counterparties,
                     all_entries: g.all_entries,
