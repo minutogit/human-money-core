@@ -8,9 +8,11 @@ use human_money_core::models::voucher_standard_definition::{
     CURRENT_STANDARD_SCHEMA_VERSION, VoucherStandardDefinition,
 };
 use human_money_core::services::crypto::decode_base64;
-use human_money_core::services::voucher_validation::validate_voucher_against_standard;
+use human_money_core::services::voucher_validation::{
+    validate_voucher_against_standard, verify_voucher_hash,
+};
 use human_money_core::test_utils::{ACTORS, REGULAR_TEST_STANDARD};
-use human_money_core::{Voucher, VoucherCoreError};
+use human_money_core::{ValidationError, Voucher, VoucherCoreError};
 use serde_json::json;
 
 const FROZEN_VOUCHER_V1_JSON: &str = r#"{"schema_version":1,"voucher_standard":{"name":"RegularTaler","uuid":"REGULAR-TEST-V1","standard_definition_hash":"8WWQhRYxK6mAxo87KdQocti9ynZ1EJPEUVFDn5yKRbPi"},"voucher_id":"F9w7xxSDMhsd4Bgjj13a69TJfxQ4MPNqQNwZ52TNUQPd","voucher_nonce":"Ua6or9uf6ec1gnNQHV66Hy","creation_date":"2026-11-27T23:47:16.764234Z","valid_until":"2031-11-27T23:47:16.764234Z","non_redeemable_test_voucher":false,"layer2_anchor":null,"nominal_value":{"unit":"Taler","amount":"25.00","abbreviation":"Taler"},"creator":{"id":"is:PxY@did:key:z6MkvRKs41kdAkhKhTmbycTtKNB4mqretp6GREoLwiPv7vSR"},"transactions":[{"t_id":"B9uKNfYiH634HVT8riZxoBouX9L5inX4brQ2cJN2UuRE","t_type":"init","t_time":"2026-11-27T23:47:16.764234Z","prev_hash":"35BSJdmP4obS4QWNwtjAiyjTHJfkVRhn1Vp4Yy83wYkJ","receiver_ephemeral_pub_hash":"8JqwjdTg7fjf3iNYVDbWrZUj6HYew95FPJovTnopLj55","sender_id":"is:PxY@did:key:z6MkvRKs41kdAkhKhTmbycTtKNB4mqretp6GREoLwiPv7vSR","sender_identity_signature":"UGEfcdpw71RnoK5EjPN8Pu7DRaEQF5qGCWisQJeBWjWro7Gsyv5KybiPzW7Qen6yjQKtAskc8FE9ymDm9v79zdU","recipient_id":"is:PxY@did:key:z6MkvRKs41kdAkhKhTmbycTtKNB4mqretp6GREoLwiPv7vSR","amount":"25.00","sender_ephemeral_pub":"BacpGF6CKn5mfLLptZqfbSc5Uh3AkMaoF7Kg58apGJhQ","layer2_signature":"49WBLKrQzzFiQf4BKsqZU3JZTe5uhBrcJjJ1YowfjfmvmHAi9a3TTmviwiPpiELSVLmUW4pE5Hu3RLGnVcJwHm3W","deletable_at":"2032-02-27T23:47:16.764234Z"}],"signatures":[{"voucher_id":"F9w7xxSDMhsd4Bgjj13a69TJfxQ4MPNqQNwZ52TNUQPd","signature_id":"9NuxbAJXYLSwhyxUua2VpFGxb6Bgs3KEmyYYX3vJM85k","signer_id":"is:PxY@did:key:z6MkvRKs41kdAkhKhTmbycTtKNB4mqretp6GREoLwiPv7vSR","signature":"4HgCoZ8H7Yqd9SjcuXGEbJ4VRzJVkPFJwvdrQACcUE7mzAjFfRUa5sRWKrXnVECnytUpmbit8etroZaAjk4FN6CL","signature_time":"2026-11-27T23:47:16.764234Z","role":"creator"}]}"#;
@@ -91,8 +93,7 @@ fn golden_v1_frozen_vectors_deserialize_and_verify() {
 }
 
 #[test]
-fn reject_future_v2_and_zero_versions_with_exact_errors() {
-    // 1. Top-level Voucher v2 and v0
+fn reject_future_and_zero_voucher_bundle_and_signing_req_versions() {
     let mut voucher_v2: serde_json::Value = serde_json::from_str(FROZEN_VOUCHER_V1_JSON).unwrap();
     voucher_v2["schema_version"] = json!(2);
     voucher_v2["future_l1_field"] = json!("new-field");
@@ -112,7 +113,6 @@ fn reject_future_v2_and_zero_versions_with_exact_errors() {
         VoucherCoreError::InvalidPayload(_)
     ));
 
-    // 2. Top-level TransactionBundle v2 and nested Voucher v2 inside TransactionBundle v1
     let mut bundle_v2: serde_json::Value = serde_json::from_str(FROZEN_BUNDLE_V1_JSON).unwrap();
     bundle_v2["schema_version"] = json!(2);
     bundle_v2["future_bundle_ext"] = json!(true);
@@ -145,7 +145,6 @@ fn reject_future_v2_and_zero_versions_with_exact_errors() {
         VoucherCoreError::InvalidPayload(_)
     ));
 
-    // 3. Nested Voucher v2 inside SigningRequestBundle v1
     let signing_req_nested_v2 = json!({
         "voucher": voucher_v2
     });
@@ -158,8 +157,10 @@ fn reject_future_v2_and_zero_versions_with_exact_errors() {
             max_supported: 1,
         }
     );
+}
 
-    // 4. SecureContainer v2, v0, and unknown future cipher suite
+#[test]
+fn reject_future_and_zero_container_versions_and_ciphers() {
     let mut container_v2: serde_json::Value =
         serde_json::from_str(FROZEN_CONTAINER_V1_JSON).unwrap();
     container_v2["schema_version"] = json!(2);
@@ -199,7 +200,44 @@ fn reject_future_v2_and_zero_versions_with_exact_errors() {
         }
     );
 
-    // 5. VoucherStandardDefinition TOML v2 and v0
+    let base_container = SecureContainer::from_json_bytes(FROZEN_CONTAINER_V1_JSON.as_bytes()).unwrap();
+    let base_header: serde_json::Value =
+        serde_json::from_slice(&decode_base64(&base_container.protected).unwrap()).unwrap();
+
+    for weak_enc in ["", "none"] {
+        let mut weak_c = base_container.clone();
+        let mut h = base_header.clone();
+        h["enc"] = json!(weak_enc);
+        weak_c.protected =
+            human_money_core::services::crypto::encode_base64(h.to_string().as_bytes());
+        assert!(
+            matches!(
+                weak_c.open(Some(&ACTORS.alice.identity), None).unwrap_err(),
+                VoucherCoreError::ContainerValidation(ref msg) if msg.contains("alg/enc/typ")
+            ),
+            "enc='{weak_enc}' must yield ContainerValidation, not UnsupportedFutureFormat"
+        );
+    }
+
+    let mut future_enc_c = base_container;
+    let mut future_enc_h = base_header;
+    future_enc_h["enc"] = json!("XChaCha20-PQ");
+    future_enc_c.protected =
+        human_money_core::services::crypto::encode_base64(future_enc_h.to_string().as_bytes());
+    assert_eq!(
+        future_enc_c
+            .open(Some(&ACTORS.alice.identity), None)
+            .unwrap_err(),
+        VoucherCoreError::UnsupportedFutureFormat {
+            component: "secure_container_crypto".to_string(),
+            found: 2,
+            max_supported: 1,
+        }
+    );
+}
+
+#[test]
+fn reject_future_and_zero_voucher_standard_versions() {
     let future_toml = include_str!("../voucher_standards/minuto_v1/standard.toml")
         .replacen("schema_version = 1", "schema_version = 2\nfuture_section = true", 1);
     assert_eq!(
@@ -217,4 +255,28 @@ fn reject_future_v2_and_zero_versions_with_exact_errors() {
         VoucherStandardDefinition::from_toml(&zero_toml).unwrap_err(),
         VoucherCoreError::InvalidPayload(_)
     ));
+}
+
+#[test]
+fn verify_voucher_hash_checks_integrity_and_schema_version() {
+    let valid = Voucher::from_json_str(FROZEN_VOUCHER_V1_JSON).unwrap();
+    verify_voucher_hash(&valid).expect("frozen v1 voucher must pass verify_voucher_hash");
+
+    let mut tampered = valid.clone();
+    tampered.voucher_id = "11111111111111111111111111111111111111111111".to_string();
+    assert_eq!(
+        verify_voucher_hash(&tampered).unwrap_err(),
+        VoucherCoreError::Validation(ValidationError::InvalidVoucherHash)
+    );
+
+    let mut future_in_mem = valid;
+    future_in_mem.schema_version = 2;
+    assert_eq!(
+        verify_voucher_hash(&future_in_mem).unwrap_err(),
+        VoucherCoreError::UnsupportedFutureFormat {
+            component: "voucher".to_string(),
+            found: 2,
+            max_supported: 1,
+        }
+    );
 }
