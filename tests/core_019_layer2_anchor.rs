@@ -22,7 +22,7 @@ fn build_signed_minuto_voucher(layer2_anchor: Option<[u8; 32]>) -> Voucher {
         last_name: Some("Creator".to_string()),
         gender: Some("2".to_string()),
         address: Some(Address::default()),
-        geo: vec!["u33dc".to_string()],
+        geo: vec!["52.52:13.4:5".to_string()],
         ..Default::default()
     });
     data.layer2_anchor = layer2_anchor;

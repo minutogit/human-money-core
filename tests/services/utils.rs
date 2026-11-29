@@ -470,7 +470,7 @@ fn create_base_voucher(creator_id: &str, amount: &str) -> Voucher {
             email: None,
             url: None,
             gender: Some("9".to_string()),
-            geo: vec!["s000".to_string()],
+            geo: vec!["0:0:5".to_string()],
             ..Default::default()
         },
         layer2_anchor: None,

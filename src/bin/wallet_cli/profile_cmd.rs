@@ -107,7 +107,7 @@ pub enum ProfileCommand {
         #[arg(long)]
         phone: Option<String>,
 
-        /// Optional comma-separated routing geohashes (up to 3 lowercase Base32 geohashes, len 2..=5).
+        /// Optional comma-separated routing geo circles (up to 3 canonical `lat:lon:radius_km`, radius 1..=500).
         #[arg(long)]
         geo: Option<String>,
 
@@ -169,7 +169,7 @@ pub enum ProfileCommand {
         #[arg(long)]
         phone: Option<String>,
 
-        /// Comma-separated routing geohashes (up to 3 lowercase Base32 geohashes, len 2..=5; pass "" to clear).
+        /// Comma-separated routing geo circles (up to 3 canonical `lat:lon:radius_km`, radius 1..=500; pass "" to clear).
         #[arg(long)]
         geo: Option<String>,
 

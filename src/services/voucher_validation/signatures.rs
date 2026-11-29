@@ -2,7 +2,7 @@ use crate::error::{ValidationError, VoucherCoreError};
 use crate::models::profile::PublicProfile;
 use crate::models::voucher::{Voucher, VoucherSignature};
 use crate::models::voucher_standard_definition::VoucherStandardDefinition;
-use crate::services::crypto::{ValidatedUserId, verify_ed25519};
+use crate::services::crypto::{verify_ed25519, ValidatedUserId};
 use ed25519_dalek::{Signature, VerifyingKey as EdPublicKey};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -483,8 +483,9 @@ mod tests {
         custom_rules.insert(
             "require_geo".to_string(),
             DynamicRule {
-                expression: "Voucher.signatures.exists(s, 'u33dc' in s.details.geo)".to_string(),
-                message: "Geo region u33dc is required.".to_string(),
+                expression: "Voucher.signatures.exists(s, '52.52:13.4:5' in s.details.geo)"
+                    .to_string(),
+                message: "Geo region 52.52:13.4:5 is required.".to_string(),
             },
         );
 
@@ -528,16 +529,12 @@ mod tests {
         let impact = evaluate_signature_impact(&voucher, &standard, "guarantor", &profile).unwrap();
 
         assert!(impact.is_allowed_role);
-        assert!(
-            impact
-                .fatal_conflicts
-                .contains(&"Males are not allowed.".to_string())
-        );
-        assert!(
-            !impact
-                .resolved_rules
-                .contains(&"A female profile is required.".to_string())
-        );
+        assert!(impact
+            .fatal_conflicts
+            .contains(&"Males are not allowed.".to_string()));
+        assert!(!impact
+            .resolved_rules
+            .contains(&"A female profile is required.".to_string()));
         assert!(impact.gentle_hints.iter().any(|h| h.contains("gender")));
     }
 
@@ -548,7 +545,7 @@ mod tests {
 
         let mut profile = PublicProfile::default();
         profile.gender = Some("Female".to_string());
-        profile.geo = vec!["u33dc".to_string()];
+        profile.geo = vec!["52.52:13.4:5".to_string()];
 
         let impact = evaluate_signature_impact(&voucher, &standard, "guarantor", &profile).unwrap();
 
@@ -556,16 +553,12 @@ mod tests {
         assert!(impact.fatal_conflicts.is_empty());
         assert!(impact.gentle_hints.is_empty());
         assert_eq!(impact.resolved_rules.len(), 2);
-        assert!(
-            impact
-                .resolved_rules
-                .contains(&"A female profile is required.".to_string())
-        );
-        assert!(
-            impact
-                .resolved_rules
-                .contains(&"Geo region u33dc is required.".to_string())
-        );
+        assert!(impact
+            .resolved_rules
+            .contains(&"A female profile is required.".to_string()));
+        assert!(impact
+            .resolved_rules
+            .contains(&"Geo region 52.52:13.4:5 is required.".to_string()));
     }
 
     #[test]
@@ -574,7 +567,7 @@ mod tests {
         let voucher = create_test_voucher();
         let profile = PublicProfile {
             gender: Some("Other".to_string()),
-            geo: vec!["u281z".to_string()],
+            geo: vec!["48.14:11.58:20".to_string()],
             ..Default::default()
         };
 
@@ -584,21 +577,17 @@ mod tests {
         assert!(impact.fatal_conflicts.is_empty());
         assert!(impact.resolved_rules.is_empty());
         assert_eq!(impact.gentle_hints.len(), 2);
-        assert!(
-            impact
-                .gentle_hints
-                .contains(&"Note: An open rule checks for your gender".to_string())
-        );
-        assert!(
-            impact
-                .gentle_hints
-                .contains(&"Note: An open rule checks for your geo".to_string())
-        );
+        assert!(impact
+            .gentle_hints
+            .contains(&"Note: An open rule checks for your gender".to_string()));
+        assert!(impact
+            .gentle_hints
+            .contains(&"Note: An open rule checks for your geo".to_string()));
 
         // Partial profile: resolves `gender` rule, leaving only `geo` open so hints stay scoped
         let partial_profile = PublicProfile {
             gender: Some("Female".to_string()),
-            geo: vec!["u281z".to_string()],
+            geo: vec!["48.14:11.58:20".to_string()],
             ..Default::default()
         };
         let partial_impact =
@@ -692,7 +681,7 @@ mod tests {
         use crate::models::profile::UserIdentity;
         use crate::models::signature::DetachedSignature;
         use crate::models::voucher::{NewVoucherData, ValueDefinition};
-        use crate::test_utils::{ACTORS, create_custom_standard};
+        use crate::test_utils::{create_custom_standard, ACTORS};
 
         let (standard, std_hash) =
             create_custom_standard(&crate::test_utils::REGULAR_TEST_STANDARD.0, |s| {
@@ -820,7 +809,7 @@ mod tests {
     #[test]
     fn test_verify_signatures_creator_priority_before_role_bounds() {
         use crate::models::voucher::{NewVoucherData, ValueDefinition};
-        use crate::test_utils::{ACTORS, create_custom_standard};
+        use crate::test_utils::{create_custom_standard, ACTORS};
 
         let (standard, std_hash) =
             create_custom_standard(&crate::test_utils::REGULAR_TEST_STANDARD.0, |s| {
@@ -893,7 +882,7 @@ mod tests {
     #[test]
     fn test_verify_signatures_upper_bound_rejects_excess() {
         use crate::models::voucher::{NewVoucherData, ValueDefinition};
-        use crate::test_utils::{ACTORS, create_custom_standard};
+        use crate::test_utils::{create_custom_standard, ACTORS};
 
         let (standard, std_hash) =
             create_custom_standard(&crate::test_utils::REGULAR_TEST_STANDARD.0, |s| {
@@ -960,7 +949,7 @@ mod tests {
     #[test]
     fn test_verify_signatures_global_min_above_role_requirement() {
         use crate::models::voucher::{NewVoucherData, ValueDefinition};
-        use crate::test_utils::{ACTORS, create_custom_standard};
+        use crate::test_utils::{create_custom_standard, ACTORS};
 
         let (standard, std_hash) =
             create_custom_standard(&crate::test_utils::REGULAR_TEST_STANDARD.0, |s| {
@@ -1135,7 +1124,7 @@ mod tests {
     #[test]
     fn test_evaluate_signature_impact_blocks_max_and_duplicate_signer() {
         use crate::models::voucher::{NewVoucherData, ValueDefinition};
-        use crate::test_utils::{ACTORS, create_custom_standard};
+        use crate::test_utils::{create_custom_standard, ACTORS};
 
         let (standard, std_hash) =
             create_custom_standard(&crate::test_utils::REGULAR_TEST_STANDARD.0, |s| {

@@ -336,7 +336,7 @@ pub struct PublicProfile {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub phone: Option<String>,
 
-    /// Up to 3 lowercase Base32 geohashes (length 2..=5) indicating coarse routing regions.
+    /// Up to 3 canonical geo circles (`lat:lon:radius_km`) indicating coarse routing regions.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub geo: Vec<String>,
 
@@ -357,7 +357,7 @@ pub struct PublicProfile {
 }
 
 impl PublicProfile {
-    /// Validates `geo` entries (at most 3 unique lowercase Base32 geohashes of length 2..=5).
+    /// Validates `geo` entries (at most 3 unique canonical `lat:lon:radius_km` circles).
     pub fn validate_geo(&self) -> Result<(), crate::error::ValidationError> {
         crate::services::geo::validate_geo_list(&self.geo)
     }
@@ -390,7 +390,7 @@ pub struct UserProfile {
     /// Comfort-layer ~1 km coordinates (marketplace / local maps only, never placed on L1 vouchers).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub coordinates: Option<String>,
-    /// Up to 3 lowercase Base32 geohashes (length 2..=5) for L1 vouchers and payment requests.
+    /// Up to 3 canonical geo circles (`lat:lon:radius_km`) for L1 vouchers and payment requests.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub geo: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

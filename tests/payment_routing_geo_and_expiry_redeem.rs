@@ -1,17 +1,18 @@
 use chrono::{Duration, Utc};
-use human_money_core::L2TransferMode;
 use human_money_core::error::{ValidationError, VoucherCoreError, WalletError};
 use human_money_core::models::profile::PublicProfile;
 use human_money_core::models::signature::DetachedSignature;
 use human_money_core::models::voucher::{
-    CONSOLIDATION_ZONE_THRESHOLD, Collateral, NewVoucherData, Transaction, ValueDefinition,
-    Voucher, VoucherSignature, VoucherStandard,
+    Collateral, NewVoucherData, Transaction, ValueDefinition, Voucher, VoucherSignature,
+    VoucherStandard, CONSOLIDATION_ZONE_THRESHOLD,
 };
 use human_money_core::services::crypto::{
     decode_bs58_fixed, derive_ephemeral_key_pair, derive_holder_ephemeral_key, get_hash,
     get_hash_from_slices, get_prefix_from_user_id, sign_ed25519,
 };
-use human_money_core::services::geo::{compute_geo_proximity, decode_geohash, haversine_km};
+use human_money_core::services::geo::{
+    canonicalize_geo_circle, compute_geo_proximity, haversine_km, parse_geo_circle,
+};
 use human_money_core::services::utils::{
     add_iso8601_duration, parse_timestamp_ms, to_canonical_json,
 };
@@ -20,11 +21,12 @@ use human_money_core::services::voucher_validation::{
 };
 use human_money_core::set_signature_bypass;
 use human_money_core::test_utils::{
-    ACTORS, MINUTO_STANDARD, REGULAR_TEST_STANDARD, create_custom_standard, setup_in_memory_wallet,
+    create_custom_standard, setup_in_memory_wallet, ACTORS, MINUTO_STANDARD, REGULAR_TEST_STANDARD,
 };
-use human_money_core::wallet::coin_selection::{StandardSelectionRules, rank_vouchers_with_rules};
+use human_money_core::wallet::coin_selection::{rank_vouchers_with_rules, StandardSelectionRules};
 use human_money_core::wallet::instance::VoucherStatus;
 use human_money_core::wallet::types::{MultiTransferRequest, SourceTransfer};
+use human_money_core::L2TransferMode;
 use rand::RngCore;
 use rust_decimal_macros::dec;
 use std::collections::HashMap;
@@ -62,23 +64,52 @@ fn test_public_profile_geo_validation_on_voucher_and_detached_signature() {
     let bob = &ACTORS.bob.identity;
     let (std_def, std_hash) = &*REGULAR_TEST_STANDARD;
 
-    // Valid: 0..=3 lowercase Base32 geohashes len 2..=5
-    let valid_v = make_regular_voucher(alice, vec!["u0".into(), "u0t".into(), "u0t8x".into()]);
+    // Valid: 0..=3 canonical geo circles (`lat:lon:radius_km`)
+    let valid_v = make_regular_voucher(
+        alice,
+        vec![
+            "51.11:10.95:5".into(),
+            "-33.87:151.21:20".into(),
+            "0:0:1".into(),
+        ],
+    );
     validate_voucher_against_standard(&valid_v, std_def)
         .expect("valid geo must pass L1 validation");
 
-    // Invalid: >3 entries, uppercase, forbidden Base32 chars (a, i, l, o), len 1, len 6, duplicates, free text
+    let valid_edge = make_regular_voucher(alice, vec!["90:180:500".into(), "-90:-0.05:1".into()]);
+    validate_voucher_against_standard(&valid_edge, std_def)
+        .expect("boundary canonical geo must pass L1 validation");
+
+    // Invalid: geohashes, non-canonical trailing zeros, -0, leading zeros, +, >2 decimals, -180 lon,
+    // out-of-range lat/lon/radius, duplicates, >3 entries, free text
     let invalid_cases: Vec<Vec<String>> = vec![
         vec!["Berlin".into()],
-        vec!["U33DC".into()],
-        vec!["u33da".into()],
-        vec!["u33di".into()],
-        vec!["u33dl".into()],
-        vec!["u33do".into()],
-        vec!["u".into()],
-        vec!["u33dc1".into()],
-        vec!["u33d".into(), "u33d".into()],
-        vec!["u0".into(), "u1".into(), "u2".into(), "u3".into()],
+        vec!["u1pf".into()],
+        vec!["u33dc".into()],
+        vec!["51.10:10.90:5".into()],
+        vec!["51.0:10:5".into()],
+        vec!["-0:10:5".into()],
+        vec!["-0.00:10:5".into()],
+        vec!["051.1:10:5".into()],
+        vec!["+51.1:10:5".into()],
+        vec![".5:10:5".into()],
+        vec!["51.:10:5".into()],
+        vec!["51.111:10.95:5".into()],
+        vec!["90.01:10:5".into()],
+        vec!["-90.01:10:5".into()],
+        vec!["51.1:-180:5".into()],
+        vec!["51.1:180.01:5".into()],
+        vec!["51.1:10.9:0".into()],
+        vec!["51.1:10.9:501".into()],
+        vec!["51.1:10.9:05".into()],
+        vec!["51.1:10.9:5:1".into()],
+        vec!["51.11:10.95:5".into(), "51.11:10.95:5".into()],
+        vec![
+            "51:10:5".into(),
+            "52:11:5".into(),
+            "53:12:5".into(),
+            "54:13:5".into(),
+        ],
     ];
 
     for bad_geo in invalid_cases {
@@ -180,50 +211,125 @@ fn test_public_profile_geo_validation_on_voucher_and_detached_signature() {
 }
 
 #[test]
-fn test_geo_coarse_cap_length_neutrality_and_antimeridian_pole_safety() {
-    // 1. Coarse-voucher exploit cap: len=2 creator vs len=4 recipient <= 0.33
-    let h_coarse = compute_geo_proximity(&["u0t8".into()], &["u0".into()], 1.0);
+fn test_geo_coarse_cap_radius_tiers_gebesee_symmetry_and_antimeridian_pole_safety() {
+    // 1. Coarse-voucher exploit cap: r=300 km <= 0.33, r=80 km <= 0.75, r=5 vs r=20 vs r=25 == 1.00
+    let h_macro = compute_geo_proximity(&["51.11:10.93:5".into()], &["51:11:300".into()], 1.0);
     assert!(
-        h_coarse <= 0.33 + 1e-12,
-        "len=2 must be capped at 0.33, got {}",
-        h_coarse
+        h_macro <= 0.33 + 1e-12,
+        "r=300 km must be capped at 0.33, got {}",
+        h_macro
     );
-    let s_geo_coarse = (900.0 * h_coarse).round() as i64;
+    let s_geo_macro = (900.0 * h_macro).round() as i64;
     assert!(
-        s_geo_coarse <= 297,
-        "s_geo for len=2 must be <= 297, got {}",
-        s_geo_coarse
-    );
-
-    // 2. Length neutrality: len=4 and len=5 at identical region both yield h_max = 1.00
-    let h_len4 = compute_geo_proximity(&["u0t8".into()], &["u0t8".into()], 1.0);
-    let h_len5 = compute_geo_proximity(&["u0t89".into()], &["u0t89".into()], 1.0);
-    assert!(
-        (h_len4 - 1.0).abs() < 1e-12,
-        "len=4 exact match must be 1.0, got {}",
-        h_len4
-    );
-    assert!(
-        (h_len5 - 1.0).abs() < 1e-12,
-        "len=5 exact match must be 1.0, got {}",
-        h_len5
+        s_geo_macro <= 297,
+        "s_geo for r=300 km must be <= 297, got {}",
+        s_geo_macro
     );
 
-    // 3. Antimeridian wrap: 179.5° vs -179.5° is 1° (~111 km at equator), NOT 359° (~20,000 km)
+    let h_mid_edge =
+        compute_geo_proximity(&["51.11:10.93:5".into()], &["51.11:10.93:100".into()], 1.0);
+    assert!(
+        (h_mid_edge - 0.75).abs() < 1e-12,
+        "r=100 km exact match must be 0.75, got {}",
+        h_mid_edge
+    );
+    let h_mid_over =
+        compute_geo_proximity(&["51.11:10.93:5".into()], &["51.11:10.93:101".into()], 1.0);
+    assert!(
+        (h_mid_over - 0.33).abs() < 1e-12,
+        "r=101 km exact match must drop to 0.33, got {}",
+        h_mid_over
+    );
+
+    // 2. Local tier fairness: r=5, r=20, and r=25 at identical center all yield h_max = 1.00; r=26 drops to 0.75
+    for r in [5, 20, 25] {
+        let h_local = compute_geo_proximity(
+            &[format!("51.11:10.93:{r}")],
+            &[format!("51.11:10.93:{r}")],
+            1.0,
+        );
+        assert!(
+            (h_local - 1.0).abs() < 1e-12,
+            "r={r} km exact match must be 1.0, got {}",
+            h_local
+        );
+    }
+    let h_26 = compute_geo_proximity(&["51.11:10.93:5".into()], &["51.11:10.93:26".into()], 1.0);
+    assert!(
+        (h_26 - 0.75).abs() < 1e-12,
+        "r=26 km must cap at 0.75, got {}",
+        h_26
+    );
+
+    // 3. Gebesee symmetry regression: smooth decay for 5 km circles & symmetric 300 km macro coverage
+    let gebesee = vec!["51.11:10.93:5".to_string()];
+    let h_erfurt = compute_geo_proximity(&gebesee, &["50.98:11.03:5".into()], 1.0);
+    let h_weimar = compute_geo_proximity(&gebesee, &["50.98:11.33:5".into()], 1.0);
+    let h_jena = compute_geo_proximity(&gebesee, &["50.93:11.59:5".into()], 1.0);
+    let h_munich = compute_geo_proximity(&gebesee, &["48.14:11.58:5".into()], 1.0);
+    assert!((h_erfurt - 0.9776).abs() < 0.005 && h_erfurt > h_weimar);
+    assert!((h_weimar - 0.7762).abs() < 0.005 && h_weimar > h_jena);
+    assert!((h_jena - 0.4961).abs() < 0.005 && h_jena > h_munich);
+    assert!(h_munich < 0.02);
+
+    // Macro circle centered near Gebesee covers Erfurt and Jena symmetrically with full tier cap (0.33)
+    let macro_thuringia = vec!["51:11:300".to_string()];
+    let h_macro_ef = compute_geo_proximity(&macro_thuringia, &["50.98:11.03:5".into()], 1.0);
+    let h_macro_jena = compute_geo_proximity(&macro_thuringia, &["50.93:11.59:5".into()], 1.0);
+    assert!((h_macro_ef - 0.33).abs() < 1e-12);
+    assert!((h_macro_jena - 0.33).abs() < 1e-12);
+
+    // 4. Canonicalizer normalization & non-finite guards
+    assert_eq!(
+        canonicalize_geo_circle(-0.001, -180.0, 20).as_deref(),
+        Some("0:180:20")
+    );
+    assert_eq!(
+        canonicalize_geo_circle(51.1001, 10.9001, 5).as_deref(),
+        Some("51.1:10.9:5")
+    );
+    assert_eq!(canonicalize_geo_circle(51.11, 10.93, 0), None);
+    assert_eq!(canonicalize_geo_circle(51.11, 10.93, 501), None);
+    assert_eq!(canonicalize_geo_circle(f64::NAN, 10.93, 5), None);
+    assert_eq!(canonicalize_geo_circle(51.11, f64::INFINITY, 5), None);
+
+    // 5. Empty/invalid/zero-multiplier guards on compute_geo_proximity
+    assert_eq!(compute_geo_proximity(&[], &["51:11:5".into()], 1.0), 0.0);
+    assert_eq!(compute_geo_proximity(&["51:11:5".into()], &[], 1.0), 0.0);
+    assert_eq!(
+        compute_geo_proximity(&["51:11:5".into()], &["51:11:5".into()], 0.0),
+        0.0
+    );
+    assert_eq!(
+        compute_geo_proximity(&["bad".into()], &["51:11:5".into()], 1.0),
+        0.0
+    );
+    assert_eq!(
+        compute_geo_proximity(&["51:11:5".into()], &["bad".into()], 1.0),
+        0.0
+    );
+
+    // 6. Antimeridian wrap & antipodes: 179.5° vs -179.5° is 1° (~111 km), 0° vs 180° is half-circumference (~20,015 km)
     let dist_antimeridian = haversine_km(0.0, 179.5, 0.0, -179.5);
     assert!(
         (dist_antimeridian - 111.19).abs() < 2.0,
         "Antimeridian distance must wrap to ~111 km, got {}",
         dist_antimeridian
     );
-    let g_east = decode_geohash("xbpb").unwrap();
-    let g_west = decode_geohash("8000").unwrap();
-    assert!(haversine_km(g_east.lat, g_east.lon, g_west.lat, g_west.lon) < 500.0);
+    let dist_antipode = haversine_km(0.0, 0.0, 0.0, 180.0);
+    assert!(
+        (dist_antipode - std::f64::consts::PI * 6371.0).abs() < 1.0,
+        "Antipode distance must be half Earth circumference, got {}",
+        dist_antipode
+    );
+    let g_east = parse_geo_circle("0:179.5:5").unwrap();
+    let g_west = parse_geo_circle("0:-179.5:5").unwrap();
+    assert!(haversine_km(g_east.lat, g_east.lon, g_west.lat, g_west.lon) < 120.0);
 
-    // 4. Pole stability: no NaN near ±90°
+    // 7. Pole stability: no NaN near ±90°
     let dist_pole = haversine_km(89.9999, -179.9, 89.9999, 179.9);
     assert!(dist_pole.is_finite() && dist_pole < 1.0);
-    let h_pole = compute_geo_proximity(&["zzzzz".into()], &["bpbpb".into()], 1.0);
+    let h_pole = compute_geo_proximity(&["90:180:5".into()], &["-90:180:5".into()], 1.0);
     assert!(h_pole.is_finite() && (0.0..=1.0).contains(&h_pole));
 }
 
@@ -413,7 +519,7 @@ fn test_v8_closure_hierarchy_firewall_filter_and_newcomer_protection() {
             &g1_id,
             &vu_normal,
             2,
-            vec!["u0t8".into()],
+            vec!["51.11:10.93:5".into()],
             vec![],
         ),
         VoucherStatus::Active,
@@ -429,7 +535,7 @@ fn test_v8_closure_hierarchy_firewall_filter_and_newcomer_protection() {
             &vu_normal,
             2,
             vec![],
-            vec!["u0t8".into()],
+            vec!["51.11:10.93:5".into()],
         ),
         VoucherStatus::Active,
     );
@@ -467,7 +573,7 @@ fn test_v8_closure_hierarchy_firewall_filter_and_newcomer_protection() {
     let mut bonuses = HashMap::new();
     bonuses.insert("06-wot".to_string(), 4_000);
 
-    let rec_geo = vec!["u0t8".to_string()];
+    let rec_geo = vec!["51.11:10.93:5".to_string()];
     let ranked = rank_vouchers_with_rules(
         &wallet,
         Some(alice),
@@ -525,7 +631,7 @@ fn test_v8_closure_hierarchy_firewall_filter_and_newcomer_protection() {
             &g1_id,
             &vu_1d,
             2,
-            vec!["u0t8".into()],
+            vec!["51.11:10.93:5".into()],
             vec![],
         ),
         VoucherStatus::Active,
@@ -540,7 +646,7 @@ fn test_v8_closure_hierarchy_firewall_filter_and_newcomer_protection() {
             &g1_id,
             &vu_normal,
             2,
-            vec!["u0t8".into()],
+            vec!["51.11:10.93:5".into()],
             vec![],
         ),
         VoucherStatus::Active,
@@ -596,7 +702,7 @@ fn test_v8_equal_expiry_closure_order_and_consolidation_firewall() {
     let mut wallet = setup_in_memory_wallet(alice);
     let std_uuid = "std-v8-eq".to_string();
     let vu_normal = (Utc::now() + Duration::days(365)).to_rfc3339();
-    let rec_geo = vec!["u0t8".to_string()];
+    let rec_geo = vec!["51.11:10.93:5".to_string()];
 
     // Equal valid_until ensures pure V8 closure order + consolidation firewall exclusion.
     wallet.add_voucher_instance(
@@ -699,7 +805,7 @@ fn test_v8_equal_expiry_closure_order_and_consolidation_firewall() {
             &g1_id,
             &vu_normal,
             2,
-            vec!["u0t8".into()],
+            vec!["51.11:10.93:5".into()],
             vec![],
         ),
         VoucherStatus::Active,
@@ -763,7 +869,7 @@ fn test_v8_soft_combine_exact_math() {
     let mut wallet = setup_in_memory_wallet(alice);
     let std_uuid = "std-v8-soft".to_string();
     let vu_normal = (Utc::now() + Duration::days(365)).to_rfc3339();
-    let rec_geo = vec!["u0t8".to_string()];
+    let rec_geo = vec!["51.11:10.93:5".to_string()];
 
     wallet.add_voucher_instance(
         "guarantor-wot-geo".into(),
@@ -775,7 +881,7 @@ fn test_v8_soft_combine_exact_math() {
             &charlie_id,
             &vu_normal,
             2,
-            vec!["u0t8".into()],
+            vec!["51.11:10.93:5".into()],
             vec![],
         ),
         VoucherStatus::Active,
@@ -790,7 +896,7 @@ fn test_v8_soft_combine_exact_math() {
             &g1_id,
             &vu_normal,
             2,
-            vec!["u0t8".into()],
+            vec!["51.11:10.93:5".into()],
             vec![],
         ),
         VoucherStatus::Active,
@@ -878,7 +984,7 @@ fn create_backdated_signed_voucher(
             first_name: Some("Alice".into()),
             last_name: Some("Creator".into()),
             gender: Some("2".into()),
-            geo: vec!["u0t8".into()],
+            geo: vec!["51.11:10.93:5".into()],
             ..Default::default()
         },
         transactions: vec![],

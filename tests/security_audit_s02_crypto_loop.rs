@@ -850,7 +850,7 @@ fn s02_f10_evaluate_signature_impact_matches_real_profile_fields_without_false_p
         "geo_and_address".to_string(),
         DynamicRule {
             expression:
-                "Voucher.signatures.exists(s, has(s.details) && has(s.details.geo) && 'u33dc' in s.details.geo && s.details['address'] == 'Berlin')"
+                "Voucher.signatures.exists(s, has(s.details) && has(s.details.geo) && '52.52:13.4:5' in s.details.geo && s.details['address'] == 'Berlin')"
                     .to_string(),
             message: "Geo region and address required.".to_string(),
         },

@@ -36,7 +36,7 @@ fn create_test_voucher(identity: &UserIdentity) -> Voucher {
             email: None,
             url: None,
             gender: Some("9".to_string()),
-            geo: vec!["s000".to_string()],
+            geo: vec!["0:0:5".to_string()],
             ..Default::default()
         },
         nominal_value: ValueDefinition {

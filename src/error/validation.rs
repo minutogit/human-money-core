@@ -407,7 +407,7 @@ pub enum ValidationError {
         min_required: String,
     },
 
-    /// A `PublicProfile.geo` list contains invalid geohashes, duplicates, or exceeds 3 entries.
+    /// A `PublicProfile.geo` list contains invalid geo circles (`lat:lon:radius_km`), duplicates, or exceeds 3 entries.
     #[error("Invalid geo field: {0}")]
     InvalidGeo(String),
 
