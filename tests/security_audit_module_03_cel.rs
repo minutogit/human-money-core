@@ -554,10 +554,10 @@ fn finding04_import_same_uuid_divergent_content_must_not_overwrite_installed_sta
     );
 }
 
-/// CONTROL: re-importing BYTE-IDENTICAL content for an already-installed UUID
-/// remains a legitimate idempotent operation (must stay Ok after remediation).
+/// Re-importing BYTE-IDENTICAL content for an already-installed UUID
+/// must be rejected with `StandardAlreadyInstalled` without overwriting disk bytes.
 #[test]
-fn control_reimport_of_identical_standard_content_stays_allowed() {
+fn reimport_of_identical_standard_content_returns_already_installed() {
     let dir = tempfile::tempdir().expect("tempdir failed");
     let standards_dir = dir.path().join("voucher_standards");
     let app = AppService::new(dir.path()).expect("AppService::new failed");
@@ -569,10 +569,24 @@ fn control_reimport_of_identical_standard_content_stays_allowed() {
         .expect("initial import failed");
 
     let second = app.import_voucher_standard(toml_a.as_bytes(), None, None, &standards_dir);
+    assert!(
+        matches!(
+            second,
+            Err(human_money_core::Error::App(
+                human_money_core::error::AppError::StandardAlreadyInstalled {
+                    ref uuid,
+                    revision: 1,
+                }
+            )) if uuid == "audit-m03-0004-ctrl-uuid"
+        ),
+        "Identical re-import must fail with StandardAlreadyInstalled; got {second:?}"
+    );
+    let installed_file = standards_dir
+        .join("audit-m03-0004-ctrl-uuid")
+        .join("standard.toml");
     assert_eq!(
-        second.as_deref(),
-        Ok("audit-m03-0004-ctrl-uuid"),
-        "Idempotent re-import of identical standard content must remain allowed"
+        fs::read_to_string(&installed_file).expect("installed standard still readable"),
+        toml_a
     );
 }
 

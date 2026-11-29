@@ -126,6 +126,10 @@ pub enum AppError {
     )]
     StandardImmutableConflict { uuid: String },
 
+    /// Standard is already installed at the exact same version and content.
+    #[error("Standard '{uuid}' revision {revision} is already installed.")]
+    StandardAlreadyInstalled { uuid: String, revision: u64 },
+
     /// Invalid standard ID for deletion.
     #[error("Invalid standard ID for deletion.")]
     InvalidStandardIdForDeletion,

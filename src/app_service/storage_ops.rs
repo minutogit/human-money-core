@@ -58,6 +58,84 @@ fn write_standard_file_atomic(dest: &Path, data: &[u8]) -> Result<(), Error> {
     write_res
 }
 
+fn find_installed_standard_by_uuid(
+    target_dir: &Path,
+    standard_uuid: &str,
+) -> Result<Option<std::path::PathBuf>, Error> {
+    match fs::symlink_metadata(target_dir) {
+        Ok(meta) => {
+            if !meta.is_dir() {
+                return Err(Error::Storage(
+                    crate::storage::StorageError::IntegrityViolation(format!(
+                        "Standards target '{}' is a symlink or non-directory",
+                        target_dir.display()
+                    )),
+                ));
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(Error::from(e)),
+    }
+
+    let mut children: Vec<std::path::PathBuf> = fs::read_dir(target_dir)?
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .collect();
+    children.sort();
+
+    let mut alias_match: Option<std::path::PathBuf> = None;
+
+    for child_path in children {
+        let is_exact_folder = child_path.file_name().and_then(|n| n.to_str()) == Some(standard_uuid);
+        let child_meta = match fs::symlink_metadata(&child_path) {
+            Ok(m) => m,
+            Err(_) => continue,
+        };
+        if !child_meta.is_dir() {
+            if is_exact_folder {
+                return Err(Error::Storage(
+                    crate::storage::StorageError::IntegrityViolation(format!(
+                        "Standard folder '{}' is a symlink or non-directory",
+                        child_path.display()
+                    )),
+                ));
+            }
+            continue;
+        }
+
+        let candidate = child_path.join("standard.toml");
+        match fs::symlink_metadata(&candidate) {
+            Ok(fmeta) => {
+                if !fmeta.file_type().is_file() {
+                    if is_exact_folder {
+                        return Err(Error::Storage(
+                            crate::storage::StorageError::IntegrityViolation(format!(
+                                "Standard file '{}' is a symlink or non-regular file",
+                                candidate.display()
+                            )),
+                        ));
+                    }
+                    continue;
+                }
+                if is_exact_folder {
+                    return Ok(Some(candidate));
+                }
+                if alias_match.is_none()
+                    && let Ok(content) = fs::read_to_string(&candidate)
+                    && let Ok((def, _)) = VoucherStandardDefinition::from_toml(&content)
+                    && def.immutable.identity.uuid == standard_uuid
+                {
+                    alias_match = Some(candidate);
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) if is_exact_folder => return Err(Error::from(e)),
+            Err(_) => continue,
+        }
+    }
+
+    Ok(alias_match)
+}
+
 impl AppService {
     // --- Seal & Integrity (from seal_handler) ---
 
@@ -800,69 +878,61 @@ impl AppService {
             }));
         }
 
-        let standard_folder = target_dir.join(&standard_uuid);
-        match fs::symlink_metadata(&standard_folder) {
-            Ok(meta) => {
-                if !meta.is_dir() {
-                    return Err(Error::Storage(
-                        crate::storage::StorageError::IntegrityViolation(format!(
-                            "Standard folder '{}' is a symlink or non-directory",
-                            standard_folder.display()
-                        )),
-                    ));
-                }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                crate::storage::file_storage::create_dir_all_restricted(&standard_folder)?;
-            }
-            Err(e) => return Err(Error::from(e)),
-        }
+        let existing_file_path = find_installed_standard_by_uuid(target_dir, &standard_uuid)?;
 
-        let file_path = standard_folder.join("standard.toml");
-
-        match fs::symlink_metadata(&file_path) {
-            Ok(meta) => {
-                if !meta.file_type().is_file() {
-                    return Err(Error::Storage(
-                        crate::storage::StorageError::IntegrityViolation(format!(
-                            "Standard file '{}' is a symlink or non-regular file",
-                            file_path.display()
-                        )),
-                    ));
-                }
-                let existing_content = fs::read_to_string(&file_path).map_err(|e| {
-                    crate::storage::StorageError::Io(format!(
-                        "Installed standard.toml for uuid '{}' exists but cannot be read: {}",
-                        standard_uuid, e
-                    ))
-                })?;
-                if existing_content == toml_str {
-                    return Ok(standard_uuid);
-                }
-                let (installed_standard, installed_logic_hash) =
-                    VoucherStandardDefinition::from_toml(&existing_content)?;
-                if installed_logic_hash != incoming_logic_hash {
+        let target_file_path = if let Some(file_path) = existing_file_path {
+            let existing_content = fs::read_to_string(&file_path).map_err(|e| {
+                crate::storage::StorageError::Io(format!(
+                    "Installed standard.toml for uuid '{}' exists but cannot be read: {}",
+                    standard_uuid, e
+                ))
+            })?;
+            let (installed_standard, installed_logic_hash) =
+                VoucherStandardDefinition::from_toml(&existing_content)?;
+            if installed_logic_hash != incoming_logic_hash {
+                return Err(Error::App(
+                    crate::error::AppError::StandardImmutableConflict {
+                        uuid: standard_uuid,
+                    },
+                ));
+            }
+            if verified_standard.mutable.revision == installed_standard.mutable.revision {
+                let is_identical = existing_content == toml_str
+                    || (installed_standard.mutable == verified_standard.mutable
+                        && installed_standard.signature == verified_standard.signature);
+                if is_identical {
                     return Err(Error::App(
-                        crate::error::AppError::StandardImmutableConflict {
+                        crate::error::AppError::StandardAlreadyInstalled {
                             uuid: standard_uuid,
+                            revision: installed_standard.mutable.revision,
                         },
                     ));
                 }
-                if verified_standard.mutable.revision <= installed_standard.mutable.revision {
-                    return Err(Error::App(
-                        crate::error::AppError::StandardRevisionDowngrade {
-                            uuid: standard_uuid,
-                            installed_revision: installed_standard.mutable.revision,
-                            incoming_revision: verified_standard.mutable.revision,
-                        },
-                    ));
-                }
+                return Err(Error::App(
+                    crate::error::AppError::StandardRevisionDowngrade {
+                        uuid: standard_uuid,
+                        installed_revision: installed_standard.mutable.revision,
+                        incoming_revision: verified_standard.mutable.revision,
+                    },
+                ));
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(Error::from(e)),
-        }
+            if verified_standard.mutable.revision < installed_standard.mutable.revision {
+                return Err(Error::App(
+                    crate::error::AppError::StandardRevisionDowngrade {
+                        uuid: standard_uuid,
+                        installed_revision: installed_standard.mutable.revision,
+                        incoming_revision: verified_standard.mutable.revision,
+                    },
+                ));
+            }
+            file_path
+        } else {
+            let standard_folder = target_dir.join(&standard_uuid);
+            crate::storage::file_storage::create_dir_all_restricted(&standard_folder)?;
+            standard_folder.join("standard.toml")
+        };
 
-        write_standard_file_atomic(&file_path, toml_str.as_bytes())?;
+        write_standard_file_atomic(&target_file_path, toml_str.as_bytes())?;
 
         Ok(standard_uuid)
     }
@@ -2259,5 +2329,55 @@ signature = "placeholder"
         let persisted =
             fs::read_to_string(target_standards_dir.join(&uuid).join("standard.toml")).unwrap();
         assert_eq!(persisted, rev2_toml);
+    }
+
+    #[test]
+    fn test_import_standard_rejects_identical_reimport_including_non_uuid_builtin_folder() {
+        let base: VoucherStandardDefinition = toml::from_str(SAMPLE_TOML).unwrap();
+        let (rev1_def, _) = crate::test_utils::create_custom_standard(&base, |s| {
+            s.mutable.revision = 1;
+        });
+        let rev1_toml = toml::to_string(&rev1_def).unwrap();
+        let uuid = rev1_def.immutable.identity.uuid.clone();
+
+        let (app, temp_dir) = setup_test_app();
+        let target_standards_dir = temp_dir.path().join("voucher_standards");
+        let builtin_dir = target_standards_dir.join("freetaler_v1");
+        fs::create_dir_all(&builtin_dir).unwrap();
+        fs::write(builtin_dir.join("standard.toml"), &rev1_toml).unwrap();
+
+        // Identical re-import when standard lives in a non-UUID folder (e.g. `freetaler_v1/`)
+        // must fail with StandardAlreadyInstalled and must NOT create a duplicate UUID folder.
+        let dup_err = app
+            .import_voucher_standard(rev1_toml.as_bytes(), None, None, &target_standards_dir)
+            .unwrap_err();
+        assert!(
+            matches!(
+                dup_err,
+                Error::App(crate::error::AppError::StandardAlreadyInstalled {
+                    uuid: ref u,
+                    revision: 1,
+                }) if u == &uuid
+            ),
+            "expected StandardAlreadyInstalled, got: {dup_err:?}"
+        );
+        assert!(
+            !target_standards_dir.join(&uuid).exists(),
+            "duplicate UUID folder must not be created when built-in folder already holds the UUID"
+        );
+
+        // Positive control: newer revision (rev 2) updates the existing `freetaler_v1/standard.toml` in place.
+        let (rev2_def, _) = crate::test_utils::create_custom_standard(&base, |s| {
+            s.mutable.revision = 2;
+            s.mutable.metadata.issuer_name = "Updated Builtin Issuer".to_string();
+        });
+        let rev2_toml = toml::to_string(&rev2_def).unwrap();
+        let updated_uuid = app
+            .import_voucher_standard(rev2_toml.as_bytes(), None, None, &target_standards_dir)
+            .expect("rev 2 upgrade on existing non-UUID folder must succeed");
+        assert_eq!(updated_uuid, uuid);
+        assert!(!target_standards_dir.join(&uuid).exists());
+        let updated_disk = fs::read_to_string(builtin_dir.join("standard.toml")).unwrap();
+        assert_eq!(updated_disk, rev2_toml);
     }
 }
