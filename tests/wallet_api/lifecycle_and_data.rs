@@ -399,6 +399,132 @@ mod tests {
         );
     }
 
+    #[test]
+    fn test_reset_local_password_with_mnemonic_preserves_fork_lock_and_epoch_while_unlocked_recovers()
+     {
+        let dir = tempdir().unwrap();
+
+        // Positive control: unlocked profile (no lock_reason) resets password, advances epoch, and unlocks.
+        let unlocked_dir = dir.path().join("unlocked");
+        let (mut unlocked_service, unlocked_profile) = test_utils::setup_service_with_profile(
+            &unlocked_dir,
+            &ACTORS.test_user,
+            "Unlocked",
+            PASSWORD,
+        );
+        unlocked_service.logout();
+        let unlocked_res = unlocked_service
+            .reset_local_password_with_mnemonic(
+                &unlocked_profile.folder_name,
+                &ACTORS.test_user.mnemonic,
+                ACTORS.test_user.passphrase,
+                "new_password_unlocked",
+                MnemonicLanguage::English,
+                "test-id".to_string(),
+            )
+            .expect("unlocked password reset must succeed");
+        assert_eq!(unlocked_res, None);
+        assert!(
+            unlocked_service.is_wallet_unlocked(),
+            "unlocked profile must remain unlocked after reset without prior lock"
+        );
+        assert_eq!(
+            unlocked_service
+                .check_integrity(Some("new_password_unlocked"))
+                .unwrap(),
+            human_money_core::models::storage_integrity::IntegrityReport::Valid
+        );
+
+        // Security invariant: fork-locked profile resets password atomically while keeping lock_reason,
+        // seal epoch unchanged, and leaving AppService locked.
+        let locked_dir = dir.path().join("locked");
+        let (mut locked_service, locked_profile) =
+            test_utils::setup_service_with_profile(&locked_dir, &ACTORS.alice, "Locked", PASSWORD);
+        locked_service
+            .persist_seal_lock_reason(
+                human_money_core::models::seal::SealLockReason::ForkDetected,
+                Some(PASSWORD),
+            )
+            .unwrap();
+        let storage_before = human_money_core::storage::FileStorage::new(
+            locked_dir.join(&locked_profile.folder_name),
+        );
+        let seal_before = storage_before
+            .load_seal(&human_money_core::storage::AuthMethod::Password(PASSWORD))
+            .unwrap()
+            .expect("seal before reset must exist");
+        locked_service.logout();
+
+        let locked_res = locked_service
+            .reset_local_password_with_mnemonic(
+                &locked_profile.folder_name,
+                &ACTORS.alice.mnemonic,
+                ACTORS.alice.passphrase,
+                "new_password_locked",
+                MnemonicLanguage::English,
+                "test-id".to_string(),
+            )
+            .expect("lock-preserving password reset must persist new password and return lock");
+        assert_eq!(
+            locked_res,
+            Some(human_money_core::models::seal::SealLockReason::ForkDetected)
+        );
+        assert!(
+            !locked_service.is_wallet_unlocked(),
+            "fork-locked profile must NOT remain unlocked in memory"
+        );
+
+        let seal_after = storage_before
+            .load_seal(&human_money_core::storage::AuthMethod::Password(
+                "new_password_locked",
+            ))
+            .unwrap()
+            .expect("seal must be readable with new password");
+        assert_eq!(
+            seal_after.lock_reason,
+            Some(human_money_core::models::seal::SealLockReason::ForkDetected),
+            "SealLockReason::ForkDetected must remain latched after password reset"
+        );
+        assert_eq!(
+            seal_after.seal.payload.epoch, seal_before.seal.payload.epoch,
+            "seal epoch must NOT advance when lock_reason is preserved"
+        );
+
+        let login_old_err = locked_service
+            .login(
+                &locked_profile.folder_name,
+                PASSWORD,
+                false,
+                "test-id".to_string(),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(
+                login_old_err,
+                human_money_core::Error::Crypto(_)
+                    | human_money_core::Error::SymmetricEncryption(_)
+                    | human_money_core::Error::Storage(_)
+            ),
+            "old password must no longer decrypt profile; got {login_old_err:?}"
+        );
+
+        let login_new_err = locked_service
+            .login(
+                &locked_profile.folder_name,
+                "new_password_locked",
+                false,
+                "test-id".to_string(),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(
+                login_new_err,
+                human_money_core::Error::WalletLockedDueToFork
+            ),
+            "login with new password must fail with WalletLockedDueToFork; got {login_new_err:?}"
+        );
+    }
+
     /* * START: New test section (from Test Plan 5)
      * NOTE: Tests 1-3 are already covered above (test_data_encryption_...).
      * We add the new tests for session management here.

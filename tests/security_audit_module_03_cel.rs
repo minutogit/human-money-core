@@ -590,6 +590,77 @@ fn reimport_of_identical_standard_content_returns_already_installed() {
     );
 }
 
+#[test]
+fn reimport_with_sibling_folder_formatting_change_returns_already_installed_and_same_rev_mutation_fails_downgrade()
+ {
+    let dir = tempfile::tempdir().expect("tempdir failed");
+    let standards_dir = dir.path().join("voucher_standards");
+    let app = AppService::new(dir.path()).expect("AppService::new failed");
+    let issuer = test_issuer();
+
+    let unrelated_toml = signed_standard_toml("unrelated-standard-uuid", "Unrelated", 2, &issuer);
+    app.import_voucher_standard(unrelated_toml.as_bytes(), None, None, &standards_dir)
+        .expect("unrelated sibling import failed");
+
+    let target_uuid = "audit-m03-0004-mut-uuid";
+    let toml_a = signed_standard_toml(target_uuid, "Target Standard", 2, &issuer);
+    app.import_voucher_standard(toml_a.as_bytes(), None, None, &standards_dir)
+        .expect("target import failed");
+
+    // Re-importing logically identical TOML with extra whitespace alongside an existing sibling folder
+    // must still detect the target standard and reject with StandardAlreadyInstalled.
+    let toml_a_whitespace = format!("\n{toml_a}\n");
+    let identical_res =
+        app.import_voucher_standard(toml_a_whitespace.as_bytes(), None, None, &standards_dir);
+    assert!(
+        matches!(
+            identical_res,
+            Err(human_money_core::Error::App(
+                human_money_core::error::AppError::StandardAlreadyInstalled {
+                    ref uuid,
+                    revision: 1,
+                }
+            )) if uuid == target_uuid
+        ),
+        "Whitespace-changed identical re-import must fail with StandardAlreadyInstalled; got {identical_res:?}"
+    );
+
+    // Re-importing the SAME revision with altered mutable metadata (description) must fail with StandardRevisionDowngrade.
+    let mut modified_body = standard_body(target_uuid, "Target Standard", 2).replace(
+        "description = \"Audit probe test standard\"",
+        "description = \"Altered mutable description at same revision\"",
+    );
+    let mut def: human_money_core::VoucherStandardDefinition =
+        toml::from_str(&modified_body).expect("modified body must parse");
+    def.immutable.identity.issuer_id = issuer.user_id.clone();
+    def.signature = None;
+    let canonical_json = to_canonical_json(&def).expect("canonicalization failed");
+    let sig_hash = get_hash(canonical_json.as_bytes());
+    let sig = sign_ed25519(&issuer.signing_key, sig_hash.as_bytes());
+    def.signature = Some(
+        human_money_core::models::voucher_standard_definition::SignatureBlock {
+            signature: bs58::encode(sig.to_bytes()).into_string(),
+        },
+    );
+    modified_body = toml::to_string(&def).expect("toml serialization failed");
+
+    let downgraded_res =
+        app.import_voucher_standard(modified_body.as_bytes(), None, None, &standards_dir);
+    assert!(
+        matches!(
+            downgraded_res,
+            Err(human_money_core::Error::App(
+                human_money_core::error::AppError::StandardRevisionDowngrade {
+                    ref uuid,
+                    installed_revision: 1,
+                    incoming_revision: 1,
+                }
+            )) if uuid == target_uuid
+        ),
+        "Same-revision mutable change must fail with StandardRevisionDowngrade; got {downgraded_res:?}"
+    );
+}
+
 // ===========================================================================
 // FINDING AUDIT-M03-006 — numeric domain drift in json_to_cel
 // (triaged FALSE POSITIVE / PROTECTED — regression controls)

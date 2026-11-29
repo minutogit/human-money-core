@@ -85,7 +85,8 @@ fn find_installed_standard_by_uuid(
     let mut alias_match: Option<std::path::PathBuf> = None;
 
     for child_path in children {
-        let is_exact_folder = child_path.file_name().and_then(|n| n.to_str()) == Some(standard_uuid);
+        let is_exact_folder =
+            child_path.file_name().and_then(|n| n.to_str()) == Some(standard_uuid);
         let child_meta = match fs::symlink_metadata(&child_path) {
             Ok(m) => m,
             Err(_) => continue,
@@ -127,8 +128,6 @@ fn find_installed_standard_by_uuid(
                     alias_match = Some(candidate);
                 }
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) if is_exact_folder => return Err(Error::from(e)),
             Err(_) => continue,
         }
     }
@@ -791,8 +790,9 @@ impl AppService {
                     })
                 })?
             }
-            Err(e @ Error::UnsupportedFutureFormat { .. })
-            | Err(e @ Error::InvalidPayload(_)) => return Err(e),
+            Err(e @ Error::UnsupportedFutureFormat { .. }) | Err(e @ Error::InvalidPayload(_)) => {
+                return Err(e);
+            }
             Err(_) => String::from_utf8(container_bytes.to_vec()).map_err(|e| {
                 Error::App(crate::error::AppError::InvalidUtf8InStandardFile {
                     reason: e.to_string(),
@@ -859,8 +859,9 @@ impl AppService {
                     })
                 })?
             }
-            Err(e @ Error::UnsupportedFutureFormat { .. })
-            | Err(e @ Error::InvalidPayload(_)) => return Err(e),
+            Err(e @ Error::UnsupportedFutureFormat { .. }) | Err(e @ Error::InvalidPayload(_)) => {
+                return Err(e);
+            }
             Err(_) => String::from_utf8(container_bytes.to_vec()).map_err(|e| {
                 Error::App(crate::error::AppError::InvalidUtf8InStandardFile {
                     reason: e.to_string(),
@@ -897,9 +898,8 @@ impl AppService {
                 ));
             }
             if verified_standard.mutable.revision == installed_standard.mutable.revision {
-                let is_identical = existing_content == toml_str
-                    || (installed_standard.mutable == verified_standard.mutable
-                        && installed_standard.signature == verified_standard.signature);
+                let is_identical = installed_standard.mutable == verified_standard.mutable
+                    && installed_standard.signature == verified_standard.signature;
                 if is_identical {
                     return Err(Error::App(
                         crate::error::AppError::StandardAlreadyInstalled {

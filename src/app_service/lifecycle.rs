@@ -402,7 +402,8 @@ impl AppService {
         Ok(())
     }
 
-    /// Recovers a wallet using the mnemonic phrase and sets a new password.
+    /// Recovers a wallet using the mnemonic phrase and sets a new password, clearing any lock reason
+    /// and advancing the seal epoch.
     ///
     /// # Arguments
     /// * `folder_name` - The anonymous folder name of the profile to recover.
@@ -418,6 +419,55 @@ impl AppService {
         language: MnemonicLanguage,
         local_instance_id: String,
     ) -> Result<(), Error> {
+        self.recover_wallet_and_set_new_password_inner(
+            folder_name,
+            mnemonic,
+            passphrase,
+            new_password,
+            language,
+            local_instance_id,
+            false,
+        )
+        .map(|_| ())
+    }
+
+    /// Resets the local profile password using mnemonic credentials inside an atomic wallet
+    /// transaction while preserving any pre-existing `SealLockReason` (such as `ForkDetected` or
+    /// `SupersededByHandover`) and its seal epoch without unlocking the wallet into memory.
+    ///
+    /// Returns `Ok(Some(lock_reason))` if a pre-existing seal lock was preserved on disk, or
+    /// `Ok(None)` if no lock existed (in which case the profile is recovered and unlocked).
+    pub fn reset_local_password_with_mnemonic(
+        &mut self,
+        folder_name: &str,
+        mnemonic: &str,
+        passphrase: Option<&str>,
+        new_password: &str,
+        language: MnemonicLanguage,
+        local_instance_id: String,
+    ) -> Result<Option<crate::models::seal::SealLockReason>, Error> {
+        self.recover_wallet_and_set_new_password_inner(
+            folder_name,
+            mnemonic,
+            passphrase,
+            new_password,
+            language,
+            local_instance_id,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn recover_wallet_and_set_new_password_inner(
+        &mut self,
+        folder_name: &str,
+        mnemonic: &str,
+        passphrase: Option<&str>,
+        new_password: &str,
+        language: MnemonicLanguage,
+        local_instance_id: String,
+        preserve_lock_reason: bool,
+    ) -> Result<Option<crate::models::seal::SealLockReason>, Error> {
         Self::validate_profile_folder_name(folder_name)?;
         let profile_path = self.base_storage_path.join(folder_name);
         if !profile_path.exists() {
@@ -446,10 +496,15 @@ impl AppService {
             })?;
 
         // 2. Load any pre-existing seal fail-closed BEFORE mutating password/profile so a corrupt
-        // or tampered seal.enc cannot silently reset the epoch counter back to 1.
+        // or tampered seal.enc cannot silently reset the epoch counter or drop a seal lock.
         let existing_seal = storage.load_seal(&auth_method)?;
+        let preserved_lock_reason = if preserve_lock_reason {
+            existing_seal.as_ref().and_then(|r| r.lock_reason.clone())
+        } else {
+            None
+        };
 
-        // 3. Wrap multi-file password reset, seal epoch recovery, and integrity update in an
+        // 3. Wrap multi-file password reset, seal update, and integrity update in an
         // undo-journaled WalletTransaction.
         let initial_gen = storage.read_generation()?;
         let tx = storage.begin_wallet_transaction(&auth_method)?;
@@ -461,53 +516,65 @@ impl AppService {
             Wallet::reset_password(&mut storage, &identity, new_password)?;
 
             let auth_for_seal = AuthMethod::Password(new_password);
-            let merkle_root =
-                crate::models::seal::calculate_voucher_merkle_root(&wallet.voucher_store.vouchers);
-            let own_fp_hash = crate::storage::seal_service::SealService::calculate_state_hash(
-                &wallet.own_fingerprints,
-            )?;
-            let next_epoch = existing_seal
-                .as_ref()
-                .map_or(1, |r| (r.seal.payload.epoch as u64) + 1);
-            let comp_hash =
-                crate::storage::seal_service::SealService::calculate_comprehensive_state_hash(
-                    next_epoch,
-                    0,
-                    &merkle_root,
-                    &own_fp_hash,
+            let sealed_record = if preserved_lock_reason.is_some() {
+                // Keep the locked seal, epoch, recent_seals, and lock_reason completely intact,
+                // re-encrypted under the new password within the same atomic transaction.
+                let existing_record = existing_seal
+                    .as_ref()
+                    .expect("preserved_lock_reason implies existing_seal");
+                storage.save_seal(&auth_for_seal, existing_record)?;
+                existing_record.seal.clone()
+            } else {
+                let merkle_root = crate::models::seal::calculate_voucher_merkle_root(
+                    &wallet.voucher_store.vouchers,
                 );
+                let own_fp_hash = crate::storage::seal_service::SealService::calculate_state_hash(
+                    &wallet.own_fingerprints,
+                )?;
+                let next_epoch = existing_seal
+                    .as_ref()
+                    .map_or(1, |r| (r.seal.payload.epoch as u64) + 1);
+                let comp_hash =
+                    crate::storage::seal_service::SealService::calculate_comprehensive_state_hash(
+                        next_epoch,
+                        0,
+                        &merkle_root,
+                        &own_fp_hash,
+                    );
 
-            let recovered_seal = WalletSeal::recover_epoch(
-                existing_seal.as_ref().map(|r| &r.seal),
-                &identity.user_id,
-                &identity,
-                &comp_hash,
-                &local_instance_id,
-            )?;
-            let mut recent_seals = existing_seal
-                .as_ref()
-                .map(|r| r.recent_seals.clone())
-                .unwrap_or_default();
+                let recovered_seal = WalletSeal::recover_epoch(
+                    existing_seal.as_ref().map(|r| &r.seal),
+                    &identity.user_id,
+                    &identity,
+                    &comp_hash,
+                    &local_instance_id,
+                )?;
+                let mut recent_seals = existing_seal
+                    .as_ref()
+                    .map(|r| r.recent_seals.clone())
+                    .unwrap_or_default();
 
-            let mut new_record = LocalSealRecord {
-                seal: recovered_seal.clone(),
-                sync_status: SyncStatus::PendingUpload,
-                lock_reason: None, // Recovery lifts any fork/lock reason!
-                recent_seals: Vec::new(),
+                let mut new_record = LocalSealRecord {
+                    seal: recovered_seal.clone(),
+                    sync_status: SyncStatus::PendingUpload,
+                    lock_reason: None, // Explicit recovery lifts any fork/lock reason!
+                    recent_seals: Vec::new(),
+                };
+                new_record.recent_seals = std::mem::take(&mut recent_seals);
+                if new_record.recent_seals.is_empty()
+                    && let Some(prev) = existing_seal.as_ref()
+                {
+                    new_record.push_seal(prev.seal.clone());
+                }
+                new_record.push_seal(recovered_seal.clone());
+                storage.save_seal(&auth_for_seal, &new_record)?;
+                new_record.seal
             };
-            new_record.recent_seals = std::mem::take(&mut recent_seals);
-            if new_record.recent_seals.is_empty()
-                && let Some(prev) = existing_seal.as_ref()
-            {
-                new_record.push_seal(prev.seal.clone());
-            }
-            new_record.push_seal(recovered_seal.clone());
-            storage.save_seal(&auth_for_seal, &new_record)?;
 
             // --- INTEGRITY UPDATE ---
             let item_hashes = storage.get_all_item_hashes()?;
             let integrity_record =
-                StorageIntegrityRecord::create_record(&identity, &new_record.seal, item_hashes)?;
+                StorageIntegrityRecord::create_record(&identity, &sealed_record, item_hashes)?;
             storage.save_integrity(&integrity_record)?;
 
             if storage.read_generation()? == initial_gen {
@@ -524,6 +591,12 @@ impl AppService {
             return Err(err);
         }
 
+        if let Some(lock_reason) = preserved_lock_reason {
+            drop(recovery_guard);
+            self.logout();
+            return Ok(Some(lock_reason));
+        }
+
         // Acquire lock
         storage.lock()?;
         recovery_guard.keep_session_lock();
@@ -538,7 +611,7 @@ impl AppService {
             base_access_mode: AccessMode::Full,
         });
 
-        Ok(())
+        Ok(None)
     }
 
     /// Locks the wallet and removes sensitive data (private key, session key) from memory.
