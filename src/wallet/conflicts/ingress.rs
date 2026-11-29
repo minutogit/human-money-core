@@ -889,9 +889,8 @@ impl Wallet {
         }
 
         // --- Role determination (victim vs. witness) ---
-        // REFINEMENT: We are only a victim if we have NO active voucher for this
-        // conflict tag, but at least one exists (which is now in quarantine).
-        let mut has_active = false;
+        // Any locally quarantined branch means this wallet suffered a double-spend hit (Victim),
+        // even if the Earliest-Wins branch also remains Active locally.
         let mut has_quarantined = false;
 
         for tx in &proof.conflicting_transactions {
@@ -908,15 +907,17 @@ impl Wallet {
                 if !same_input {
                     continue;
                 }
-                if matches!(instance.status, VoucherStatus::Active) {
-                    has_active = true;
-                } else if matches!(instance.status, VoucherStatus::Quarantined { .. }) {
+                if matches!(instance.status, VoucherStatus::Quarantined { .. }) {
                     has_quarantined = true;
+                    break;
                 }
+            }
+            if has_quarantined {
+                break;
             }
         }
 
-        let conflict_role = if has_quarantined && !has_active {
+        let conflict_role = if has_quarantined {
             crate::models::conflict::ConflictRole::Victim
         } else {
             crate::models::conflict::ConflictRole::Witness

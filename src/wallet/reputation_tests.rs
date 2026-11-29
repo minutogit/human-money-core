@@ -252,6 +252,7 @@ mod tests {
             },
             ..Default::default()
         };
+        instance.voucher.voucher_id = "v-conflict-role-test".to_string();
         instance.voucher.transactions.push(Transaction {
             t_id: tx_id_victim.to_string(),
             ..Default::default()
@@ -290,16 +291,19 @@ mod tests {
             "The user must be identified as Victim since their local voucher is affected and quarantined without an active winning branch."
         );
 
-        // When an active winning branch coexists, role must classify as Witness.
+        // When an active winning branch coexists with a quarantined branch, the user is still a
+        // double-victim (Victim) while the Active Earliest-Wins branch stays spendable (Option B).
         let mut active_winner = crate::wallet::instance::VoucherInstance {
             local_instance_id: "inst_active_winner".to_string(),
             status: VoucherStatus::Active,
             ..Default::default()
         };
+        active_winner.voucher.voucher_id = "v-conflict-role-test".to_string();
         active_winner.voucher.transactions.push(Transaction {
             t_id: "tx_foreign_456".to_string(),
             ..Default::default()
         });
+        let active_winner_voucher = active_winner.voucher.clone();
         wallet
             .voucher_store
             .vouchers
@@ -312,8 +316,26 @@ mod tests {
                 .get(&proof.proof_id)
                 .unwrap()
                 .conflict_role,
+            ConflictRole::Victim,
+            "Double-victim with coexisting Active + Quarantined branches must classify as Victim."
+        );
+        wallet
+            .assert_no_upstream_conflict(&active_winner_voucher)
+            .expect("Earliest-Wins Active branch must remain spendable for double-victim");
+
+        // Positive control: wallet holding only an Active branch (no quarantined branch) is Witness.
+        wallet.voucher_store.vouchers.remove("inst_1");
+        wallet.proof_store.proofs.clear();
+        wallet.handle_conflicts_and_quarantine(&[], Some(proof.clone()), &mut events);
+        assert_eq!(
+            wallet
+                .proof_store
+                .proofs
+                .get(&proof.proof_id)
+                .unwrap()
+                .conflict_role,
             ConflictRole::Witness,
-            "Coexisting Active branch must classify conflict role as Witness."
+            "Wallet with no locally quarantined branch must classify conflict role as Witness."
         );
     }
 

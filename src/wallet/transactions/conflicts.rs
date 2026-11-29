@@ -36,7 +36,8 @@ impl Wallet {
             );
 
             // --- Role determination (victim vs. witness) ---
-            let mut has_active = false;
+            // Any locally quarantined branch means this wallet suffered a double-spend hit (Victim),
+            // even if the Earliest-Wins branch also remains Active locally.
             let mut has_quarantined = false;
 
             for tx in &proof.conflicting_transactions {
@@ -49,15 +50,17 @@ impl Wallet {
                     {
                         continue;
                     }
-                    if matches!(instance.status, VoucherStatus::Active) {
-                        has_active = true;
-                    } else if matches!(instance.status, VoucherStatus::Quarantined { .. }) {
+                    if matches!(instance.status, VoucherStatus::Quarantined { .. }) {
                         has_quarantined = true;
+                        break;
                     }
+                }
+                if has_quarantined {
+                    break;
                 }
             }
 
-            let conflict_role = if has_quarantined && !has_active {
+            let conflict_role = if has_quarantined {
                 crate::models::conflict::ConflictRole::Victim
             } else {
                 crate::models::conflict::ConflictRole::Witness
@@ -332,6 +335,59 @@ impl Wallet {
         Ok(false)
     }
 
+    /// Returns `true` when this wallet locally holds BOTH an `Active` Earliest-Wins branch matching
+    /// `voucher` AND a competing `Quarantined` branch of the same proof (so the victim keeps their
+    /// valid branch spendable while the duplicate remains quarantined).
+    fn is_local_earliest_wins_survivor(
+        &self,
+        voucher: &Voucher,
+        tx_ids: &std::collections::HashSet<&str>,
+        proof: &crate::models::conflict::ProofOfDoubleSpend,
+    ) -> bool {
+        let proof_tx_ids: std::collections::HashSet<&str> = proof
+            .conflicting_transactions
+            .iter()
+            .map(|tx| tx.t_id.as_str())
+            .chain(proof.fingerprints.iter().map(|fp| fp.t_id.as_str()))
+            .collect();
+        let voucher_conflicting_tids: std::collections::HashSet<&str> =
+            tx_ids.intersection(&proof_tx_ids).copied().collect();
+        if voucher_conflicting_tids.is_empty() {
+            return false;
+        }
+
+        let mut has_active_this_branch = false;
+        let mut has_quarantined_other_branch = false;
+
+        for inst in self.voucher_store.vouchers.values() {
+            let matches_voucher_tx = inst
+                .voucher
+                .transactions
+                .iter()
+                .any(|tx| voucher_conflicting_tids.contains(tx.t_id.as_str()));
+            if matches!(inst.status, VoucherStatus::Quarantined { .. }) {
+                if matches_voucher_tx {
+                    return false;
+                }
+                if inst
+                    .voucher
+                    .transactions
+                    .iter()
+                    .any(|tx| proof_tx_ids.contains(tx.t_id.as_str()))
+                {
+                    has_quarantined_other_branch = true;
+                }
+            } else if matches!(inst.status, VoucherStatus::Active)
+                && inst.voucher.voucher_id == voucher.voucher_id
+                && matches_voucher_tx
+            {
+                has_active_this_branch = true;
+            }
+        }
+
+        has_active_this_branch && has_quarantined_other_branch
+    }
+
     /// Defense-in-depth spend gate blocking outgoing transfers/claims when any hop in `voucher`
     /// is referenced by an unresolved, non-overridden `Victim` double-spend proof.
     ///
@@ -349,7 +405,7 @@ impl Wallet {
             .filter_map(|tx| tx.trap_data.as_ref().map(|td| td.ds_tag.as_str()))
             .collect();
         let has_blocking_victim_proof = self.proof_store.proofs.values().any(|entry| {
-            !entry.local_override
+            let matches_voucher = !entry.local_override
                 && entry.conflict_role == crate::models::conflict::ConflictRole::Victim
                 && (entry.proof.conflicting_transactions.iter().any(|tx| {
                     tx_ids.contains(tx.t_id.as_str())
@@ -359,7 +415,9 @@ impl Wallet {
                             .is_some_and(|td| ds_tags.contains(td.ds_tag.as_str()))
                 }) || entry.proof.fingerprints.iter().any(|fp| {
                     tx_ids.contains(fp.t_id.as_str()) || ds_tags.contains(fp.ds_tag.as_str())
-                }))
+                }));
+            matches_voucher
+                && !self.is_local_earliest_wins_survivor(voucher, &tx_ids, &entry.proof)
         });
         if has_blocking_victim_proof {
             return Err(VoucherCoreError::VoucherInQuarantine);

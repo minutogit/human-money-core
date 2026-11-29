@@ -357,11 +357,10 @@ fn test_integration_detects_victim_role() {
     );
 }
 
-/// Tests whether a user is correctly identified as a WITNESS.
-/// Scenario: Alice receives two payments for the same amount, one of which is a double spend.
-/// She retains an active voucher and is therefore only a witness to the fraud attempt.
+/// Tests whether a user receiving both competing branches of a double spend is classified as
+/// `Victim`, while retaining spendability on the `Active` Earliest-Wins survivor (Option B).
 #[test]
-fn test_integration_detects_witness_role_on_split_win() {
+fn test_integration_detects_victim_role_and_keeps_active_survivor_on_split_win() {
     // --- 1-2. Setup Alice, Bob & Bob's voucher ---
     let (
         _dir_alice,
@@ -445,14 +444,49 @@ fn test_integration_detects_witness_role_on_split_win() {
 
     // --- 5. ASSERT ---
     let conflicts = service_alice.list_conflicts().unwrap();
-    let Some(witness_conflict) = conflicts
-        .iter()
-        .find(|c| c.conflict_role == ConflictRole::Witness)
-    else {
-        panic!("Alice must be identified as Witness, got conflicts: {conflicts:?}");
-    };
-    assert_eq!(witness_conflict.conflict_role, ConflictRole::Witness);
     assert_eq!(conflicts.len(), 1);
+    assert_eq!(
+        conflicts[0].conflict_role,
+        ConflictRole::Victim,
+        "Alice receiving both double-spend branches must be classified as Victim, got: {conflicts:?}"
+    );
+    service_alice
+        .with_wallet(|w| {
+            let active: Vec<_> = w
+                .voucher_store
+                .vouchers
+                .values()
+                .filter(|v| {
+                    matches!(
+                        v.status,
+                        human_money_core::wallet::instance::VoucherStatus::Active
+                    )
+                })
+                .collect();
+            let quarantined: Vec<_> = w
+                .voucher_store
+                .vouchers
+                .values()
+                .filter(|v| {
+                    matches!(
+                        v.status,
+                        human_money_core::wallet::instance::VoucherStatus::Quarantined { .. }
+                    )
+                })
+                .collect();
+            assert_eq!(active.len(), 1, "expected 1 Active Earliest-Wins survivor");
+            assert_eq!(quarantined.len(), 1, "expected 1 Quarantined duplicate branch");
+            w.assert_no_upstream_conflict(&active[0].voucher)
+                .expect("Active Earliest-Wins survivor must remain spendable");
+            assert!(
+                matches!(
+                    w.assert_no_upstream_conflict(&quarantined[0].voucher),
+                    Err(human_money_core::error::VoucherCoreError::VoucherInQuarantine)
+                ),
+                "Quarantined branch must remain blocked"
+            );
+        })
+        .unwrap();
 }
 
 /// Tests whether a user is correctly identified as a VICTIM when they ONLY possess the losing voucher

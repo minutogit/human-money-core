@@ -1930,3 +1930,82 @@ fn s01_q1_invariant_6_immune_atomic_endorsement_merging_and_app_service_full_acc
     assert_eq!(summary[0].endorsement_count, 1);
     assert!(summary[0].local_override);
 }
+
+#[test]
+fn s01_r2_double_victim_keeps_active_survivor_spendable_and_blocks_quarantined_branch() {
+    let offender = &ACTORS.hacker.identity;
+    let victim = &ACTORS.victim.identity;
+    let mut wallet = setup_in_memory_wallet(&ACTORS.alice.identity);
+
+    let proof = build_verified_sst_proof(211, offender, victim);
+    let tx_a = proof.conflicting_transactions[0].clone();
+    let tx_b = proof.conflicting_transactions[1].clone();
+
+    let mut active_voucher = Voucher::default();
+    active_voucher.voucher_id = "double-victim-voucher-1".into();
+    active_voucher.transactions.push(tx_a.clone());
+
+    let mut quarantined_voucher = Voucher::default();
+    quarantined_voucher.voucher_id = "double-victim-voucher-1".into();
+    quarantined_voucher.transactions.push(tx_b.clone());
+
+    wallet.voucher_store.vouchers.insert(
+        "lid-active".into(),
+        VoucherInstance {
+            voucher: active_voucher.clone(),
+            status: VoucherStatus::Active,
+            local_instance_id: "lid-active".into(),
+        },
+    );
+    wallet.voucher_store.vouchers.insert(
+        "lid-quarantined".into(),
+        VoucherInstance {
+            voucher: quarantined_voucher.clone(),
+            status: VoucherStatus::Quarantined {
+                reason: "Double-spend fork duplicate".into(),
+            },
+            local_instance_id: "lid-quarantined".into(),
+        },
+    );
+
+    wallet
+        .import_proof(proof.clone())
+        .expect("Importing SST proof for double-victim wallet must succeed");
+
+    let stored = wallet
+        .proof_store
+        .proofs
+        .get(&proof.proof_id)
+        .expect("Imported proof must be stored");
+    assert_eq!(
+        stored.conflict_role,
+        ConflictRole::Victim,
+        "Wallet holding both Active survivor and Quarantined duplicate must be classified as Victim, not Witness"
+    );
+
+    wallet
+        .assert_no_upstream_conflict(&active_voucher)
+        .expect("Earliest-Wins Active survivor must remain spendable for double-victim");
+
+    let q_err = wallet.assert_no_upstream_conflict(&quarantined_voucher);
+    assert!(
+        matches!(q_err, Err(human_money_core::error::VoucherCoreError::VoucherInQuarantine)),
+        "Quarantined branch must remain blocked, got {q_err:?}"
+    );
+
+    // An unrelated branch sharing only ds_tag (not on the Active Earliest-Wins t_id) must remain blocked.
+    let mut foreign_sibling = Voucher::default();
+    foreign_sibling.voucher_id = "double-victim-voucher-1".into();
+    foreign_sibling.transactions.push(Transaction {
+        t_id: "tx-unrecorded-third-fork".into(),
+        prev_hash: proof.fork_point_prev_hash.clone(),
+        t_type: "transfer".into(),
+        trap_data: tx_a.trap_data.clone(),
+        ..Default::default()
+    });
+    let sib_err = wallet.assert_no_upstream_conflict(&foreign_sibling);
+    assert!(
+        matches!(sib_err, Err(human_money_core::error::VoucherCoreError::VoucherInQuarantine)),
+        "Unrecognized fork branch sharing ds_tag must remain blocked, got {sib_err:?}"
+    );
+}
