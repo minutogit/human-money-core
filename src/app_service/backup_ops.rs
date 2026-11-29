@@ -699,24 +699,28 @@ impl AppService {
             let mut candidate = AppService::new(&self.base_storage_path)?;
             let activation = (|| {
                 candidate.login(&folder_name, new_local_password, false, local_instance_id)?;
-                let mut profiles = self.list_profiles()?;
-                let mut target_name = payload.profile_name.clone();
-                if profiles.iter().any(|p| p.profile_name == target_name) {
-                    let mut disambiguated = format!("{} (Restored)", payload.profile_name);
-                    let mut counter = 2;
-                    while profiles.iter().any(|p| p.profile_name == disambiguated) {
-                        disambiguated = format!("{} (Restored {})", payload.profile_name, counter);
-                        counter += 1;
+                self.with_profiles_index_lock(|| {
+                    let mut profiles = self.list_profiles()?;
+                    let mut target_name = payload.profile_name.clone();
+                    if profiles.iter().any(|p| p.profile_name == target_name) {
+                        let mut disambiguated = format!("{} (Restored)", payload.profile_name);
+                        let mut counter = 2;
+                        while profiles.iter().any(|p| p.profile_name == disambiguated) {
+                            disambiguated =
+                                format!("{} (Restored {})", payload.profile_name, counter);
+                            counter += 1;
+                        }
+                        target_name = disambiguated;
                     }
-                    target_name = disambiguated;
-                }
-                profiles.push(ProfileInfo {
-                    profile_name: target_name,
-                    folder_name: folder_name.clone(),
-                });
-                let index_storage = FileStorage::new(self.base_storage_path.clone());
-                index_storage
-                    .write_atomic("profiles.json", &serde_json::to_vec_pretty(&profiles)?)?;
+                    profiles.push(ProfileInfo {
+                        profile_name: target_name,
+                        folder_name: folder_name.clone(),
+                    });
+                    let index_storage = FileStorage::new(self.base_storage_path.clone());
+                    index_storage
+                        .write_atomic("profiles.json", &serde_json::to_vec_pretty(&profiles)?)?;
+                    Ok(())
+                })?;
                 self.logout();
                 self.state = std::mem::replace(&mut candidate.state, AppState::Locked);
                 Ok::<_, Error>(RestoreOutcome {
@@ -726,7 +730,7 @@ impl AppService {
             })();
             if activation.is_err() {
                 candidate.logout();
-                // A failed index write leaves a recoverable orphan, never replaces an existing profile.
+                let _ = fs::remove_dir_all(&target);
             }
             activation
         })();
@@ -1295,6 +1299,62 @@ mod tests {
             validate(&zero_backup, &key),
             Err(Error::Storage(StorageError::IntegrityViolation(_)))
         ));
+    }
+
+    #[test]
+    fn restore_backup_cleans_up_orphan_dir_when_profiles_index_update_fails() {
+        let (dir, mut app) = setup();
+        let backup = app
+            .create_differential_backup(None, BackupProtection::MnemonicOnly, Some("1234"))
+            .unwrap();
+        let profiles_before: Vec<(String, String)> = app
+            .list_profiles()
+            .unwrap()
+            .into_iter()
+            .map(|p| (p.profile_name, p.folder_name))
+            .collect();
+        let entries_before: std::collections::HashSet<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+
+        crate::storage::file_storage::inject_write_fault_once("profiles.json");
+        let err = app
+            .restore_backup(
+                &backup.encrypted_manifest_bytes,
+                &backup.put_blobs,
+                mnemonic(),
+                "newpw123",
+                "device-b".into(),
+            )
+            .expect_err("injected profiles.json write failure must fail restore_backup");
+        assert!(matches!(err, Error::Storage(StorageError::Io(_))));
+
+        // Ensure profiles.json was untouched and no orphan restore_<uuid> directory remains.
+        let profiles_after: Vec<(String, String)> = app
+            .list_profiles()
+            .unwrap()
+            .into_iter()
+            .map(|p| (p.profile_name, p.folder_name))
+            .collect();
+        assert_eq!(profiles_after, profiles_before);
+        let leftover_restores: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| {
+                let name = e.ok()?.file_name();
+                let s = name.to_string_lossy().to_string();
+                if s.starts_with("restore_") && !entries_before.contains(&name) {
+                    Some(s)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert!(
+            leftover_restores.is_empty(),
+            "failed restore_backup must clean up orphan dirs, found: {:?}",
+            leftover_restores
+        );
     }
     proptest::proptest! {
         #[test]

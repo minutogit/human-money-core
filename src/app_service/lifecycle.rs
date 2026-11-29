@@ -17,8 +17,61 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 const PROFILES_INDEX_FILE: &str = "profiles.json";
+#[cfg(not(target_arch = "wasm32"))]
+const PROFILES_INDEX_LOCK_FILE: &str = ".profiles.lock";
+const MAX_PROFILE_NAME_CHARS: usize = 80;
+
+#[cfg(not(target_arch = "wasm32"))]
+static PROFILES_INDEX_PROCESS_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 impl AppService {
+    /// Serializes read-modify-write operations on `profiles.json` across threads and processes.
+    pub(crate) fn with_profiles_index_lock<T>(
+        &self,
+        f: impl FnOnce() -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use std::io::ErrorKind;
+            let _proc_guard = PROFILES_INDEX_PROCESS_MUTEX
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+            crate::storage::file_storage::create_dir_all_restricted(&self.base_storage_path)
+                .map_err(Error::from)?;
+            let lock_path = self.base_storage_path.join(PROFILES_INDEX_LOCK_FILE);
+            match fs::symlink_metadata(&lock_path) {
+                Ok(meta) if !meta.file_type().is_file() => {
+                    return Err(crate::storage::StorageError::IntegrityViolation(format!(
+                        "Refusing non-regular profiles lock file or symlink at {}",
+                        lock_path.display()
+                    ))
+                    .into());
+                }
+                Ok(_) => {}
+                Err(err) if err.kind() == ErrorKind::NotFound => {}
+                Err(err) => return Err(Error::from(err)),
+            }
+
+            let mut opts = fs::OpenOptions::new();
+            opts.read(true).write(true).create(true).truncate(false);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            let lock_file = opts.open(&lock_path).map_err(Error::from)?;
+            lock_file.lock().map_err(Error::from)?;
+            // Hold `lock_file` and `_proc_guard` until `f()` completes.
+            let res = f();
+            drop(lock_file);
+            res
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            f()
+        }
+    }
     fn persist_lifecycle_wallet_and_seal(
         storage: &mut FileStorage,
         wallet: &mut Wallet,
@@ -176,7 +229,7 @@ impl AppService {
             }));
         }
 
-        let mut profiles = self.list_profiles()?;
+        let profiles = self.list_profiles()?;
         if profiles.iter().any(|p| p.profile_name == profile_name) {
             return Err(Error::ProfileAlreadyExists(format!(
                 "A profile with the name '{}' already exists.",
@@ -247,14 +300,27 @@ impl AppService {
             storage.save_integrity(&initial_integrity)?;
             // --- WALLET SEAL END ---
 
-            // Add the new profile to the index file
-            profiles.push(ProfileInfo {
-                profile_name: profile_name.to_string(),
-                folder_name,
-            });
-            let updated_index = serde_json::to_string_pretty(&profiles)?;
-            FileStorage::new(self.base_storage_path.clone())
-                .write_atomic(PROFILES_INDEX_FILE, updated_index.as_bytes())?;
+            // Add the new profile to the index file under the profiles index lock.
+            self.with_profiles_index_lock(|| {
+                let mut current_profiles = self.list_profiles()?;
+                if current_profiles
+                    .iter()
+                    .any(|p| p.profile_name == profile_name)
+                {
+                    return Err(Error::ProfileAlreadyExists(format!(
+                        "A profile with the name '{}' already exists.",
+                        profile_name
+                    )));
+                }
+                current_profiles.push(ProfileInfo {
+                    profile_name: profile_name.to_string(),
+                    folder_name,
+                });
+                let updated_index = serde_json::to_string_pretty(&current_profiles)?;
+                FileStorage::new(self.base_storage_path.clone())
+                    .write_atomic(PROFILES_INDEX_FILE, updated_index.as_bytes())?;
+                Ok(())
+            })?;
 
             Ok(())
         })();
@@ -1179,20 +1245,23 @@ impl AppService {
             ))
         })?;
 
-        // 3. Remove profile from the index (profiles.json) atomically.
-        let mut profiles = self.list_profiles()?;
-        let original_len = profiles.len();
-        profiles.retain(|p| p.folder_name != folder_name);
+        // 3. Remove profile from the index (profiles.json) atomically under the index lock.
+        self.with_profiles_index_lock(|| {
+            let mut profiles = self.list_profiles()?;
+            let original_len = profiles.len();
+            profiles.retain(|p| p.folder_name != folder_name);
 
-        if profiles.len() == original_len {
-            return Err(Error::ProfileNotFound(
-                "Profile not found in index.".to_string(),
-            ));
-        }
+            if profiles.len() == original_len {
+                return Err(Error::ProfileNotFound(
+                    "Profile not found in index.".to_string(),
+                ));
+            }
 
-        let updated_index = serde_json::to_string_pretty(&profiles)?;
-        FileStorage::new(self.base_storage_path.clone())
-            .write_atomic(PROFILES_INDEX_FILE, updated_index.as_bytes())?;
+            let updated_index = serde_json::to_string_pretty(&profiles)?;
+            FileStorage::new(self.base_storage_path.clone())
+                .write_atomic(PROFILES_INDEX_FILE, updated_index.as_bytes())?;
+            Ok(())
+        })?;
 
         // 4. Physically delete directory while holding lock (Windows drops handle before dir removal).
         #[cfg(not(windows))]
@@ -1223,6 +1292,58 @@ impl AppService {
         }
 
         Ok(())
+    }
+
+    /// Renames a local profile display name in `profiles.json` without changing its
+    /// anonymous folder or touching encrypted wallet files.
+    pub fn rename_profile(
+        &self,
+        folder_name: &str,
+        new_profile_name: &str,
+    ) -> Result<ProfileInfo, Error> {
+        Self::validate_profile_folder_name(folder_name)?;
+        let trimmed = new_profile_name.trim();
+        if trimmed.is_empty() {
+            return Err(Error::ValidationFailed(
+                "Profile name must not be empty.".to_string(),
+            ));
+        }
+        if trimmed.chars().count() > MAX_PROFILE_NAME_CHARS {
+            return Err(Error::ValidationFailed(format!(
+                "Profile name must not exceed {} characters.",
+                MAX_PROFILE_NAME_CHARS
+            )));
+        }
+        if trimmed.chars().any(char::is_control) {
+            return Err(Error::ValidationFailed(
+                "Profile name must not contain control characters.".to_string(),
+            ));
+        }
+
+        self.with_profiles_index_lock(|| {
+            let mut profiles = self.list_profiles()?;
+            if profiles
+                .iter()
+                .any(|p| p.folder_name != folder_name && p.profile_name == trimmed)
+            {
+                return Err(Error::ProfileAlreadyExists(format!(
+                    "A profile with the name '{}' already exists.",
+                    trimmed
+                )));
+            }
+
+            let entry = profiles
+                .iter_mut()
+                .find(|p| p.folder_name == folder_name)
+                .ok_or_else(|| Error::ProfileNotFound("Profile not found in index.".to_string()))?;
+            entry.profile_name = trimmed.to_string();
+            let updated = entry.clone();
+
+            let updated_index = serde_json::to_string_pretty(&profiles)?;
+            FileStorage::new(self.base_storage_path.clone())
+                .write_atomic(PROFILES_INDEX_FILE, updated_index.as_bytes())?;
+            Ok(updated)
+        })
     }
 
     /// Verifies profile password and returns the user ID (DID).
@@ -1601,5 +1722,166 @@ mod tests {
             "Expected Secondary login failed Crypto error, got: {err:?}"
         );
         assert!(matches!(app.state, AppState::Locked));
+    }
+
+    #[test]
+    fn test_rename_profile_validation_and_persistence() {
+        let dir = tempdir().unwrap();
+        let (app, _) = setup_service_with_profile(dir.path(), &ACTORS.alice, "Alice", "pw123");
+        let mut bob_app = AppService::new(dir.path()).unwrap();
+        bob_app
+            .create_profile(
+                "Bob",
+                &ACTORS.bob.mnemonic,
+                None,
+                Some("bo"),
+                "pw456",
+                MnemonicLanguage::English,
+                "test-id".to_string(),
+                true,
+            )
+            .unwrap();
+        drop(bob_app);
+
+        let profiles_before = app.list_profiles().unwrap();
+        let alice_folder = profiles_before
+            .iter()
+            .find(|p| p.profile_name == "Alice")
+            .unwrap()
+            .folder_name
+            .clone();
+
+        // Happy path + trimming
+        let renamed = app
+            .rename_profile(&alice_folder, "  Alice Renamed  ")
+            .expect("valid rename must succeed");
+        assert_eq!(renamed.profile_name, "Alice Renamed");
+        assert_eq!(renamed.folder_name, alice_folder);
+
+        // Persists across reload and leaves folder/wallet intact
+        let mut reloaded = AppService::new(dir.path()).unwrap();
+        let listed = reloaded.list_profiles().unwrap();
+        assert!(
+            listed
+                .iter()
+                .any(|p| p.folder_name == alice_folder && p.profile_name == "Alice Renamed")
+        );
+        reloaded
+            .login(&alice_folder, "pw123", false, "test-id".to_string())
+            .expect("wallet login still works after profile rename");
+        reloaded.logout();
+
+        // Exact max boundary (80 chars) must succeed
+        let exact_max = "a".repeat(80);
+        let renamed_max = app
+            .rename_profile(&alice_folder, &exact_max)
+            .expect("exact 80-char profile name must succeed");
+        assert_eq!(renamed_max.profile_name, exact_max);
+
+        // Reject empty / whitespace / overlong / control chars / duplicate / missing
+        assert!(matches!(
+            app.rename_profile(&alice_folder, "   "),
+            Err(Error::ValidationFailed(_))
+        ));
+        let overlong = "a".repeat(81);
+        assert!(matches!(
+            app.rename_profile(&alice_folder, &overlong),
+            Err(Error::ValidationFailed(_))
+        ));
+        assert!(matches!(
+            app.rename_profile(&alice_folder, "Alice\nBad"),
+            Err(Error::ValidationFailed(_))
+        ));
+        assert!(matches!(
+            app.rename_profile(&alice_folder, "Bob"),
+            Err(Error::ProfileAlreadyExists(_))
+        ));
+        assert!(matches!(
+            app.rename_profile("nonexistent_folder", "NewName"),
+            Err(Error::ProfileNotFound(_))
+        ));
+
+        #[cfg(unix)]
+        {
+            let lock_path = dir.path().join(PROFILES_INDEX_LOCK_FILE);
+            fs::remove_file(&lock_path).expect("remove profiles lock before symlink test");
+            std::os::unix::fs::symlink(dir.path().join("profiles.json"), &lock_path).unwrap();
+            assert!(matches!(
+                app.rename_profile(&alice_folder, "AfterSymlink"),
+                Err(Error::Storage(
+                    crate::storage::StorageError::IntegrityViolation(_)
+                ))
+            ));
+        }
+    }
+
+    #[test]
+    fn test_profiles_index_lock_concurrent_updates() {
+        let dir = tempdir().unwrap();
+        let (app_a, _) = setup_service_with_profile(dir.path(), &ACTORS.alice, "Alpha", "pw123");
+        let mut app_b = AppService::new(dir.path()).unwrap();
+        app_b
+            .create_profile(
+                "Beta",
+                &ACTORS.bob.mnemonic,
+                None,
+                Some("bo"),
+                "pw456",
+                MnemonicLanguage::English,
+                "test-id".to_string(),
+                true,
+            )
+            .unwrap();
+
+        let profiles = app_a.list_profiles().unwrap();
+        let folder_a = profiles
+            .iter()
+            .find(|p| p.profile_name == "Alpha")
+            .unwrap()
+            .folder_name
+            .clone();
+        let folder_b = profiles
+            .iter()
+            .find(|p| p.profile_name == "Beta")
+            .unwrap()
+            .folder_name
+            .clone();
+        drop(app_a);
+        drop(app_b);
+
+        let path_a = dir.path().to_path_buf();
+        let path_b = dir.path().to_path_buf();
+        let fa = folder_a.clone();
+        let fb = folder_b.clone();
+
+        let t1 = std::thread::spawn(move || {
+            let svc = AppService::new(&path_a).unwrap();
+            for i in 0..10 {
+                svc.rename_profile(&fa, &format!("Alpha-{i}")).unwrap();
+            }
+        });
+        let t2 = std::thread::spawn(move || {
+            let svc = AppService::new(&path_b).unwrap();
+            for i in 0..10 {
+                svc.rename_profile(&fb, &format!("Beta-{i}")).unwrap();
+            }
+        });
+
+        t1.join().unwrap();
+        t2.join().unwrap();
+
+        let checker = AppService::new(dir.path()).unwrap();
+        let final_profiles = checker.list_profiles().unwrap();
+        assert_eq!(final_profiles.len(), 2);
+        assert!(
+            final_profiles
+                .iter()
+                .any(|p| p.folder_name == folder_a && p.profile_name == "Alpha-9")
+        );
+        assert!(
+            final_profiles
+                .iter()
+                .any(|p| p.folder_name == folder_b && p.profile_name == "Beta-9")
+        );
     }
 }

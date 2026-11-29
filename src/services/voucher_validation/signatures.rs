@@ -289,6 +289,8 @@ fn is_signature_valid(
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SignatureImpact {
     pub is_allowed_role: bool,
+    pub max_signatures_reached: bool,
+    pub already_signed: bool,
     pub fatal_conflicts: Vec<String>,
     pub resolved_rules: Vec<String>,
     pub gentle_hints: Vec<String>,
@@ -310,6 +312,46 @@ pub fn evaluate_signature_impact(
     // Check if role is allowed
     let allowed_roles = &standard.immutable.issuance.allowed_signature_roles;
     let is_allowed_role = allowed_roles.contains(&role.to_string());
+
+    let additional_sig_count = voucher
+        .signatures
+        .iter()
+        .filter(|s| s.role != "creator")
+        .count();
+    let max_sigs = standard
+        .immutable
+        .issuance
+        .additional_signatures_range
+        .get(1)
+        .copied()
+        .unwrap_or(0) as usize;
+    let max_signatures_reached = additional_sig_count >= max_sigs;
+
+    let candidate_raw_id = profile
+        .id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
+    let candidate_pk = candidate_raw_id
+        .and_then(|id| ValidatedUserId::parse_exact(id).ok())
+        .map(|parsed| parsed.public_key().to_bytes());
+    let already_signed = if let Some(pk_bytes) = candidate_pk {
+        voucher.signatures.iter().any(|sig| {
+            ValidatedUserId::parse_exact(&sig.signer_id)
+                .map(|p| p.public_key().to_bytes() == pk_bytes)
+                .unwrap_or_else(|_| candidate_raw_id == Some(sig.signer_id.as_str()))
+        }) || voucher
+            .creator_profile
+            .id
+            .as_deref()
+            .and_then(|cid| ValidatedUserId::parse_exact(cid).ok())
+            .is_some_and(|p| p.public_key().to_bytes() == pk_bytes)
+    } else if let Some(raw_id) = candidate_raw_id {
+        voucher.signatures.iter().any(|sig| sig.signer_id == raw_id)
+            || voucher.creator_profile.id.as_deref() == Some(raw_id)
+    } else {
+        false
+    };
 
     let dummy_sig = VoucherSignature {
         signature_id: "dummy_id".to_string(),
@@ -381,6 +423,8 @@ pub fn evaluate_signature_impact(
 
     Ok(SignatureImpact {
         is_allowed_role,
+        max_signatures_reached,
+        already_signed,
         fatal_conflicts,
         resolved_rules,
         gentle_hints,
@@ -977,5 +1021,290 @@ mod tests {
             &t_id,
         ));
         verify_signatures(&voucher, &standard).expect("exact global min_sigs=3 must pass");
+    }
+
+    #[test]
+    fn test_freetaler_v1_zero_to_twelve_guarantors_and_thirteen_rejected() {
+        use crate::models::profile::UserIdentity;
+        use crate::models::voucher::{NewVoucherData, ValueDefinition};
+        use crate::models::voucher_standard_definition::BUILTIN_FREETALER_V1_TOML;
+        use crate::test_utils::ACTORS;
+
+        let make_signer = |seed_byte: u8| -> UserIdentity {
+            let signing_key = ed25519_dalek::SigningKey::from_bytes(&[seed_byte; 32]);
+            let public_key = signing_key.verifying_key();
+            let user_id = crate::services::crypto::create_user_id(&public_key, None).unwrap();
+            UserIdentity {
+                signing_key,
+                public_key,
+                user_id,
+                mnemonic_entropy: None,
+                mnemonic_language: None,
+                has_bip39_passphrase: false,
+            }
+        };
+
+        let (standard, std_hash) = VoucherStandardDefinition::from_toml(BUILTIN_FREETALER_V1_TOML)
+            .expect("builtin freetaler_v1 must parse and verify");
+        assert_eq!(
+            standard.immutable.issuance.additional_signatures_range,
+            vec![0, 12]
+        );
+
+        let alice = &ACTORS.alice.identity;
+        let base_data = || NewVoucherData {
+            validity_duration: Some("P1Y".to_string()),
+            non_redeemable_test_voucher: true,
+            nominal_value: ValueDefinition {
+                unit: standard.immutable.blueprint.unit.clone(),
+                amount: "10.00".to_string(),
+                abbreviation: standard.immutable.blueprint.abbreviation.clone(),
+                ..Default::default()
+            },
+            creator_profile: PublicProfile {
+                id: Some(alice.user_id.clone()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        // 0 guarantors passes immediately
+        let v0 = Voucher::create(alice, &standard, &std_hash, base_data()).expect("create 0");
+        verify_signatures(&v0, &standard).expect("0 guarantors valid for freetaler_v1");
+
+        // 13 guarantors in required_signatures is rejected by policy
+        let mut d13 = base_data();
+        d13.required_signatures = BTreeMap::from([("guarantor".to_string(), 13)]);
+        assert!(matches!(
+            Voucher::create(alice, &standard, &std_hash, d13),
+            Err(VoucherCoreError::Validation(
+                ValidationError::InvalidRequiredSignatures(_)
+            ))
+        ));
+
+        // 12 guarantors: incomplete at 11, valid at 12, rejected at 13
+        let mut d12 = base_data();
+        d12.required_signatures = BTreeMap::from([("guarantor".to_string(), 12)]);
+        let mut v12 = Voucher::create(alice, &standard, &std_hash, d12).expect("create 12");
+        let t_id = v12.transactions[0].t_id.clone();
+
+        for idx in 0..12u8 {
+            let signer = make_signer(idx + 50);
+            v12.signatures.push(test_sign_detached(
+                &signer,
+                "guarantor",
+                &v12.voucher_id,
+                &t_id,
+            ));
+            if idx < 11 {
+                assert!(matches!(
+                    verify_signatures(&v12, &standard),
+                    Err(VoucherCoreError::Validation(
+                        ValidationError::CountOutOfBounds {
+                            ref field,
+                            min: 12,
+                            max: 12,
+                            ..
+                        }
+                    )) if field == "required_signatures.guarantor"
+                ));
+            }
+        }
+        verify_signatures(&v12, &standard).expect("12 guarantors must pass");
+
+        let extra_signer = make_signer(99);
+        v12.signatures.push(test_sign_detached(
+            &extra_signer,
+            "guarantor",
+            &v12.voucher_id,
+            &t_id,
+        ));
+        assert!(matches!(
+            verify_signatures(&v12, &standard),
+            Err(VoucherCoreError::Validation(
+                ValidationError::CountOutOfBounds {
+                    ref field,
+                    min: 0,
+                    max: 12,
+                    found: 13,
+                }
+            )) if field == "additional_signatures"
+        ));
+    }
+
+    #[test]
+    fn test_evaluate_signature_impact_blocks_max_and_duplicate_signer() {
+        use crate::models::voucher::{NewVoucherData, ValueDefinition};
+        use crate::test_utils::{ACTORS, create_custom_standard};
+
+        let (standard, std_hash) =
+            create_custom_standard(&crate::test_utils::REGULAR_TEST_STANDARD.0, |s| {
+                s.immutable.issuance.additional_signatures_range = vec![0, 1];
+                s.immutable.issuance.allowed_signature_roles = vec!["guarantor".to_string()];
+                s.immutable.custom_rules.clear();
+            });
+
+        let alice = &ACTORS.alice.identity;
+        let bob = &ACTORS.bob.identity;
+        let charlie = &ACTORS.charlie.identity;
+
+        let data = NewVoucherData {
+            validity_duration: Some("P3Y".to_string()),
+            nominal_value: ValueDefinition {
+                unit: standard.immutable.blueprint.unit.clone(),
+                amount: "20.00".to_string(),
+                ..Default::default()
+            },
+            creator_profile: PublicProfile {
+                id: Some(alice.user_id.clone()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let mut voucher = Voucher::create(alice, &standard, &std_hash, data).expect("create");
+        let t_id = voucher.transactions[0].t_id.clone();
+
+        // Creator is already signed; Bob is eligible and limit not yet reached.
+        let creator_impact = evaluate_signature_impact(
+            &voucher,
+            &standard,
+            "guarantor",
+            &PublicProfile {
+                id: Some(alice.user_id.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(creator_impact.already_signed);
+        assert!(!creator_impact.max_signatures_reached);
+
+        let bob_before = evaluate_signature_impact(
+            &voucher,
+            &standard,
+            "guarantor",
+            &PublicProfile {
+                id: Some(bob.user_id.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(!bob_before.already_signed);
+        assert!(!bob_before.max_signatures_reached);
+
+        // After Bob signs (max = 1), Bob (even without prefix) is already_signed, and Charlie hits max.
+        voucher.signatures.push(test_sign_detached(
+            bob,
+            "guarantor",
+            &voucher.voucher_id,
+            &t_id,
+        ));
+        let bob_did_only = bob
+            .user_id
+            .split('@')
+            .nth(1)
+            .unwrap_or(&bob.user_id)
+            .to_string();
+        let bob_after = evaluate_signature_impact(
+            &voucher,
+            &standard,
+            "guarantor",
+            &PublicProfile {
+                id: Some(bob_did_only),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(bob_after.already_signed);
+        assert!(bob_after.max_signatures_reached);
+
+        let charlie_after = evaluate_signature_impact(
+            &voucher,
+            &standard,
+            "guarantor",
+            &PublicProfile {
+                id: Some(charlie.user_id.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(!charlie_after.already_signed);
+        assert!(charlie_after.max_signatures_reached);
+    }
+
+    #[test]
+    fn test_evaluate_signature_impact_already_signed_fallbacks() {
+        use crate::test_utils::ACTORS;
+
+        let standard = create_test_standard();
+        let bob = &ACTORS.bob.identity;
+
+        let sig_only_voucher = Voucher {
+            voucher_id: "vid-sig-only".to_string(),
+            signatures: vec![VoucherSignature {
+                signer_id: "raw-signer".to_string(),
+                role: "guarantor".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert!(
+            evaluate_signature_impact(
+                &sig_only_voucher,
+                &standard,
+                "guarantor",
+                &PublicProfile {
+                    id: Some("raw-signer".to_string()),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .already_signed
+        );
+
+        let creator_only_voucher = Voucher {
+            voucher_id: "vid-creator-only".to_string(),
+            creator_profile: PublicProfile {
+                id: Some("raw-creator".to_string()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(
+            evaluate_signature_impact(
+                &creator_only_voucher,
+                &standard,
+                "guarantor",
+                &PublicProfile {
+                    id: Some("raw-creator".to_string()),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .already_signed
+        );
+
+        let valid_did_profile = PublicProfile {
+            id: Some(bob.user_id.clone()),
+            ..Default::default()
+        };
+        let did_creator_only = Voucher {
+            voucher_id: "vid-did-creator-only".to_string(),
+            creator_profile: PublicProfile {
+                id: Some(bob.user_id.clone()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(
+            evaluate_signature_impact(
+                &did_creator_only,
+                &standard,
+                "guarantor",
+                &valid_did_profile
+            )
+            .unwrap()
+            .already_signed
+        );
     }
 }
