@@ -311,16 +311,11 @@ fn release_lock_at(lock_file_path: &Path) -> Result<(), StorageError> {
                 && pid_val > 0
                 && pid_val != std::process::id()
             {
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    let mut s = System::new();
-                    s.refresh_processes();
-                    if s.process(Pid::from_u32(pid_val)).is_some() {
-                        return Err(StorageError::LockFailed(format!(
-                            "Refusing to release wallet lock held by another live process (PID: {}).",
-                            pid_val
-                        )));
-                    }
+                if is_pid_alive(pid_val) {
+                    return Err(StorageError::LockFailed(format!(
+                        "Refusing to release wallet lock held by another live process (PID: {}).",
+                        pid_val
+                    )));
                 }
             }
         }
