@@ -2,7 +2,7 @@ use crate::error::{ValidationError, VoucherCoreError};
 use crate::models::profile::PublicProfile;
 use crate::models::voucher::{Voucher, VoucherSignature};
 use crate::models::voucher_standard_definition::VoucherStandardDefinition;
-use crate::services::crypto::{verify_ed25519, ValidatedUserId};
+use crate::services::crypto::{ValidatedUserId, verify_ed25519};
 use ed25519_dalek::{Signature, VerifyingKey as EdPublicKey};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -296,17 +296,20 @@ pub struct SignatureImpact {
     pub gentle_hints: Vec<String>,
 }
 
-/// Evaluates the hypothetical impact of adding a signature with the given role and profile
+/// Evaluates the hypothetical impact of adding a signature with the given role,
+/// signer identity (`signer_id`), and optional normalized `details` payload.
 pub fn evaluate_signature_impact(
     voucher: &Voucher,
     standard: &VoucherStandardDefinition,
     role: &str,
-    profile: &PublicProfile,
+    signer_id: Option<&str>,
+    details: Option<&PublicProfile>,
 ) -> Result<SignatureImpact, VoucherCoreError> {
     // Step 1 (Status Quo): Call get_failing_custom_rules on the unmodified voucher (List A).
     let failing_status_quo = super::rules::get_failing_custom_rules(voucher, standard)?;
 
-    // Step 2 (Hypothesis): Clone voucher. Append a dummy VoucherSignature
+    // Step 2 (Hypothesis): Clone voucher. Append a synthetic VoucherSignature matching
+    // the exact shape produced by `DetachedSignature::complete_and_sign`.
     let mut hyp_voucher = voucher.clone();
 
     // Check if role is allowed
@@ -327,11 +330,7 @@ pub fn evaluate_signature_impact(
         .unwrap_or(0) as usize;
     let max_signatures_reached = additional_sig_count >= max_sigs;
 
-    let candidate_raw_id = profile
-        .id
-        .as_deref()
-        .map(str::trim)
-        .filter(|id| !id.is_empty());
+    let candidate_raw_id = signer_id.map(str::trim).filter(|id| !id.is_empty());
     let candidate_pk = candidate_raw_id
         .and_then(|id| ValidatedUserId::parse_exact(id).ok())
         .map(|parsed| parsed.public_key().to_bytes());
@@ -356,10 +355,10 @@ pub fn evaluate_signature_impact(
     let dummy_sig = VoucherSignature {
         signature_id: "dummy_id".to_string(),
         signature: "dummy_sig".to_string(),
-        signer_id: "dummy_signer".to_string(),
+        signer_id: candidate_raw_id.unwrap_or("dummy_signer").to_string(),
         signature_time: crate::services::utils::get_current_timestamp(),
         role: role.to_string(),
-        details: Some(profile.clone()),
+        details: details.cloned(),
         voucher_id: voucher.voucher_id.clone(),
         statement: None,
     };
@@ -377,10 +376,21 @@ pub fn evaluate_signature_impact(
         }
     }
 
-    // resolved_rules: Rules in List A that are NOT in List B.
+    // resolved_rules: Rules in List A that are NOT in List B and did NOT turn into a CEL error.
+    let errored_rule_messages: HashSet<&str> = standard
+        .immutable
+        .custom_rules
+        .iter()
+        .filter(|(rule_name, _)| {
+            let prefix = format!("CEL Error in {rule_name}:");
+            failing_hyp.iter().any(|entry| entry.starts_with(&prefix))
+        })
+        .map(|(_, rule_def)| rule_def.message.as_str())
+        .collect();
+
     let mut resolved_rules = Vec::new();
     for rule in &failing_status_quo {
-        if !failing_hyp.contains(rule) {
+        if !failing_hyp.contains(rule) && !errored_rule_messages.contains(rule.as_str()) {
             resolved_rules.push(rule.clone());
         }
     }
@@ -526,15 +536,21 @@ mod tests {
         let mut profile = PublicProfile::default();
         profile.gender = Some("Male".to_string());
 
-        let impact = evaluate_signature_impact(&voucher, &standard, "guarantor", &profile).unwrap();
+        let impact =
+            evaluate_signature_impact(&voucher, &standard, "guarantor", None, Some(&profile))
+                .unwrap();
 
         assert!(impact.is_allowed_role);
-        assert!(impact
-            .fatal_conflicts
-            .contains(&"Males are not allowed.".to_string()));
-        assert!(!impact
-            .resolved_rules
-            .contains(&"A female profile is required.".to_string()));
+        assert!(
+            impact
+                .fatal_conflicts
+                .contains(&"Males are not allowed.".to_string())
+        );
+        assert!(
+            !impact
+                .resolved_rules
+                .contains(&"A female profile is required.".to_string())
+        );
         assert!(impact.gentle_hints.iter().any(|h| h.contains("gender")));
     }
 
@@ -547,18 +563,24 @@ mod tests {
         profile.gender = Some("Female".to_string());
         profile.geo = vec!["52.52:13.4:5".to_string()];
 
-        let impact = evaluate_signature_impact(&voucher, &standard, "guarantor", &profile).unwrap();
+        let impact =
+            evaluate_signature_impact(&voucher, &standard, "guarantor", None, Some(&profile))
+                .unwrap();
 
         assert!(impact.is_allowed_role);
         assert!(impact.fatal_conflicts.is_empty());
         assert!(impact.gentle_hints.is_empty());
         assert_eq!(impact.resolved_rules.len(), 2);
-        assert!(impact
-            .resolved_rules
-            .contains(&"A female profile is required.".to_string()));
-        assert!(impact
-            .resolved_rules
-            .contains(&"Geo region 52.52:13.4:5 is required.".to_string()));
+        assert!(
+            impact
+                .resolved_rules
+                .contains(&"A female profile is required.".to_string())
+        );
+        assert!(
+            impact
+                .resolved_rules
+                .contains(&"Geo region 52.52:13.4:5 is required.".to_string())
+        );
     }
 
     #[test]
@@ -571,18 +593,24 @@ mod tests {
             ..Default::default()
         };
 
-        let impact = evaluate_signature_impact(&voucher, &standard, "auditor", &profile).unwrap();
+        let impact =
+            evaluate_signature_impact(&voucher, &standard, "auditor", None, Some(&profile))
+                .unwrap();
 
         assert!(!impact.is_allowed_role);
         assert!(impact.fatal_conflicts.is_empty());
         assert!(impact.resolved_rules.is_empty());
         assert_eq!(impact.gentle_hints.len(), 2);
-        assert!(impact
-            .gentle_hints
-            .contains(&"Note: An open rule checks for your gender".to_string()));
-        assert!(impact
-            .gentle_hints
-            .contains(&"Note: An open rule checks for your geo".to_string()));
+        assert!(
+            impact
+                .gentle_hints
+                .contains(&"Note: An open rule checks for your gender".to_string())
+        );
+        assert!(
+            impact
+                .gentle_hints
+                .contains(&"Note: An open rule checks for your geo".to_string())
+        );
 
         // Partial profile: resolves `gender` rule, leaving only `geo` open so hints stay scoped
         let partial_profile = PublicProfile {
@@ -590,8 +618,14 @@ mod tests {
             geo: vec!["48.14:11.58:20".to_string()],
             ..Default::default()
         };
-        let partial_impact =
-            evaluate_signature_impact(&voucher, &standard, "guarantor", &partial_profile).unwrap();
+        let partial_impact = evaluate_signature_impact(
+            &voucher,
+            &standard,
+            "guarantor",
+            None,
+            Some(&partial_profile),
+        )
+        .unwrap();
         assert!(partial_impact.is_allowed_role);
         assert!(partial_impact.fatal_conflicts.is_empty());
         assert_eq!(
@@ -681,7 +715,7 @@ mod tests {
         use crate::models::profile::UserIdentity;
         use crate::models::signature::DetachedSignature;
         use crate::models::voucher::{NewVoucherData, ValueDefinition};
-        use crate::test_utils::{create_custom_standard, ACTORS};
+        use crate::test_utils::{ACTORS, create_custom_standard};
 
         let (standard, std_hash) =
             create_custom_standard(&crate::test_utils::REGULAR_TEST_STANDARD.0, |s| {
@@ -809,7 +843,7 @@ mod tests {
     #[test]
     fn test_verify_signatures_creator_priority_before_role_bounds() {
         use crate::models::voucher::{NewVoucherData, ValueDefinition};
-        use crate::test_utils::{create_custom_standard, ACTORS};
+        use crate::test_utils::{ACTORS, create_custom_standard};
 
         let (standard, std_hash) =
             create_custom_standard(&crate::test_utils::REGULAR_TEST_STANDARD.0, |s| {
@@ -882,7 +916,7 @@ mod tests {
     #[test]
     fn test_verify_signatures_upper_bound_rejects_excess() {
         use crate::models::voucher::{NewVoucherData, ValueDefinition};
-        use crate::test_utils::{create_custom_standard, ACTORS};
+        use crate::test_utils::{ACTORS, create_custom_standard};
 
         let (standard, std_hash) =
             create_custom_standard(&crate::test_utils::REGULAR_TEST_STANDARD.0, |s| {
@@ -949,7 +983,7 @@ mod tests {
     #[test]
     fn test_verify_signatures_global_min_above_role_requirement() {
         use crate::models::voucher::{NewVoucherData, ValueDefinition};
-        use crate::test_utils::{create_custom_standard, ACTORS};
+        use crate::test_utils::{ACTORS, create_custom_standard};
 
         let (standard, std_hash) =
             create_custom_standard(&crate::test_utils::REGULAR_TEST_STANDARD.0, |s| {
@@ -1124,7 +1158,7 @@ mod tests {
     #[test]
     fn test_evaluate_signature_impact_blocks_max_and_duplicate_signer() {
         use crate::models::voucher::{NewVoucherData, ValueDefinition};
-        use crate::test_utils::{create_custom_standard, ACTORS};
+        use crate::test_utils::{ACTORS, create_custom_standard};
 
         let (standard, std_hash) =
             create_custom_standard(&crate::test_utils::REGULAR_TEST_STANDARD.0, |s| {
@@ -1155,29 +1189,15 @@ mod tests {
         let t_id = voucher.transactions[0].t_id.clone();
 
         // Creator is already signed; Bob is eligible and limit not yet reached.
-        let creator_impact = evaluate_signature_impact(
-            &voucher,
-            &standard,
-            "guarantor",
-            &PublicProfile {
-                id: Some(alice.user_id.clone()),
-                ..Default::default()
-            },
-        )
-        .unwrap();
+        let creator_impact =
+            evaluate_signature_impact(&voucher, &standard, "guarantor", Some(&alice.user_id), None)
+                .unwrap();
         assert!(creator_impact.already_signed);
         assert!(!creator_impact.max_signatures_reached);
 
-        let bob_before = evaluate_signature_impact(
-            &voucher,
-            &standard,
-            "guarantor",
-            &PublicProfile {
-                id: Some(bob.user_id.clone()),
-                ..Default::default()
-            },
-        )
-        .unwrap();
+        let bob_before =
+            evaluate_signature_impact(&voucher, &standard, "guarantor", Some(&bob.user_id), None)
+                .unwrap();
         assert!(!bob_before.already_signed);
         assert!(!bob_before.max_signatures_reached);
 
@@ -1194,16 +1214,9 @@ mod tests {
             .nth(1)
             .unwrap_or(&bob.user_id)
             .to_string();
-        let bob_after = evaluate_signature_impact(
-            &voucher,
-            &standard,
-            "guarantor",
-            &PublicProfile {
-                id: Some(bob_did_only),
-                ..Default::default()
-            },
-        )
-        .unwrap();
+        let bob_after =
+            evaluate_signature_impact(&voucher, &standard, "guarantor", Some(&bob_did_only), None)
+                .unwrap();
         assert!(bob_after.already_signed);
         assert!(bob_after.max_signatures_reached);
 
@@ -1211,10 +1224,8 @@ mod tests {
             &voucher,
             &standard,
             "guarantor",
-            &PublicProfile {
-                id: Some(charlie.user_id.clone()),
-                ..Default::default()
-            },
+            Some(&charlie.user_id),
+            None,
         )
         .unwrap();
         assert!(!charlie_after.already_signed);
@@ -1242,10 +1253,8 @@ mod tests {
                 &sig_only_voucher,
                 &standard,
                 "guarantor",
-                &PublicProfile {
-                    id: Some("raw-signer".to_string()),
-                    ..Default::default()
-                },
+                Some("raw-signer"),
+                None,
             )
             .unwrap()
             .already_signed
@@ -1264,19 +1273,13 @@ mod tests {
                 &creator_only_voucher,
                 &standard,
                 "guarantor",
-                &PublicProfile {
-                    id: Some("raw-creator".to_string()),
-                    ..Default::default()
-                },
+                Some("raw-creator"),
+                None,
             )
             .unwrap()
             .already_signed
         );
 
-        let valid_did_profile = PublicProfile {
-            id: Some(bob.user_id.clone()),
-            ..Default::default()
-        };
         let did_creator_only = Voucher {
             voucher_id: "vid-did-creator-only".to_string(),
             creator_profile: PublicProfile {
@@ -1290,7 +1293,8 @@ mod tests {
                 &did_creator_only,
                 &standard,
                 "guarantor",
-                &valid_did_profile
+                Some(&bob.user_id),
+                None,
             )
             .unwrap()
             .already_signed

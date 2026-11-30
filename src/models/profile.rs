@@ -709,34 +709,93 @@ mod tests {
     #[test]
     fn normalize_for_signature_preserves_every_single_profile_field() {
         use super::PublicProfile;
-        type ProfileMutator = (&'static str, fn(&mut PublicProfile));
+        type FieldCheck = (
+            &'static str,
+            fn(&mut PublicProfile),
+            fn(&PublicProfile) -> bool,
+        );
 
-        let mutators: &[ProfileMutator] = &[
-            ("first_name", |p| p.first_name = Some("Ada".into())),
-            ("last_name", |p| p.last_name = Some("Lovelace".into())),
-            ("organization", |p| p.organization = Some("Co-op".into())),
-            ("community", |p| p.community = Some("Regio".into())),
-            ("address", |p| {
-                p.address = Some(crate::models::voucher::Address {
-                    city: "Freiburg".into(),
-                    ..Default::default()
-                });
-            }),
-            ("gender", |p| p.gender = Some("2".into())),
-            ("email", |p| p.email = Some("a@b.org".into())),
-            ("phone", |p| p.phone = Some("+49123".into())),
-            ("geo", |p| p.geo = vec!["47.9990:7.8421:10".into()]),
-            ("url", |p| p.url = Some("https://example.org".into())),
-            ("service_offer", |p| p.service_offer = Some("Bread".into())),
-            ("needs", |p| p.needs = Some("Wood".into())),
-            ("picture_url", |p| p.picture_url = Some("https://x/p.png".into())),
+        let checks: &[FieldCheck] = &[
+            (
+                "first_name",
+                |p| p.first_name = Some("Ada".into()),
+                |p| p.first_name.as_deref() == Some("Ada"),
+            ),
+            (
+                "last_name",
+                |p| p.last_name = Some("Lovelace".into()),
+                |p| p.last_name.as_deref() == Some("Lovelace"),
+            ),
+            (
+                "organization",
+                |p| p.organization = Some("Co-op".into()),
+                |p| p.organization.as_deref() == Some("Co-op"),
+            ),
+            (
+                "community",
+                |p| p.community = Some("Regio".into()),
+                |p| p.community.as_deref() == Some("Regio"),
+            ),
+            (
+                "address",
+                |p| {
+                    p.address = Some(crate::models::voucher::Address {
+                        city: "Freiburg".into(),
+                        ..Default::default()
+                    });
+                },
+                |p| p.address.as_ref().map(|a| a.city.as_str()) == Some("Freiburg"),
+            ),
+            (
+                "gender",
+                |p| p.gender = Some("2".into()),
+                |p| p.gender.as_deref() == Some("2"),
+            ),
+            (
+                "email",
+                |p| p.email = Some("a@b.org".into()),
+                |p| p.email.as_deref() == Some("a@b.org"),
+            ),
+            (
+                "phone",
+                |p| p.phone = Some("+49123".into()),
+                |p| p.phone.as_deref() == Some("+49123"),
+            ),
+            (
+                "geo",
+                |p| p.geo = vec!["47.9990:7.8421:10".into()],
+                |p| p.geo == vec!["47.9990:7.8421:10".to_string()],
+            ),
+            (
+                "url",
+                |p| p.url = Some("https://example.org".into()),
+                |p| p.url.as_deref() == Some("https://example.org"),
+            ),
+            (
+                "service_offer",
+                |p| p.service_offer = Some("Bread".into()),
+                |p| p.service_offer.as_deref() == Some("Bread"),
+            ),
+            (
+                "needs",
+                |p| p.needs = Some("Wood".into()),
+                |p| p.needs.as_deref() == Some("Wood"),
+            ),
+            (
+                "picture_url",
+                |p| p.picture_url = Some("https://x/p.png".into()),
+                |p| p.picture_url.as_deref() == Some("https://x/p.png"),
+            ),
         ];
-        for (label, set_field) in mutators {
+        for (label, set_field, verify_field) in checks {
             let mut p = PublicProfile::default();
             set_field(&mut p);
+            let normalized = p
+                .normalize_for_signature()
+                .unwrap_or_else(|| panic!("single-field PublicProfile ({label}) must remain Some"));
             assert!(
-                p.normalize_for_signature().is_some(),
-                "single-field PublicProfile ({label}) must remain Some"
+                verify_field(&normalized),
+                "normalized PublicProfile dropped or altered field ({label}): {normalized:?}"
             );
         }
     }
@@ -752,7 +811,11 @@ mod tests {
             ("zip_code", |a| a.zip_code = "79098".into(), "79098"),
             ("city", |a| a.city = "Freiburg".into(), "Freiburg"),
             ("country", |a| a.country = "DE".into(), "DE"),
-            ("full_address", |a| a.full_address = "PO Box 42".into(), "PO Box 42"),
+            (
+                "full_address",
+                |a| a.full_address = "PO Box 42".into(),
+                "PO Box 42",
+            ),
         ];
         for (label, set_field, expected) in cases {
             let mut a = Address::default();

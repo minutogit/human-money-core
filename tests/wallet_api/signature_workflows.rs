@@ -1874,10 +1874,12 @@ fn setup_minuto_signing_pair(
 fn test_evaluate_signature_suitability_uses_caller_signer_details_snapshot() {
     let dir_c = tempdir().unwrap();
     let dir_g = tempdir().unwrap();
-    let (_, svc_guarantor, _, voucher) = setup_minuto_signing_pair(dir_c.path(), dir_g.path(), "pw");
+    let (_, svc_guarantor, _, voucher) =
+        setup_minuto_signing_pair(dir_c.path(), dir_g.path(), "pw");
     let minuto_toml = generate_signed_standard_toml("voucher_standards/minuto_v1/standard.toml");
 
-    // None MUST NOT falsely resolve the gender rule from the wallet's stored profile.
+    // None MUST NOT falsely resolve the gender rule and MUST surface the real CEL
+    // NoSuchKey("details") fatal conflict matching an actual details:None signature.
     let impact_none = svc_guarantor
         .evaluate_signature_suitability(&voucher, "guarantor", &minuto_toml, None)
         .unwrap();
@@ -1885,8 +1887,15 @@ fn test_evaluate_signature_suitability_uses_caller_signer_details_snapshot() {
         impact_none.resolved_rules.is_empty(),
         "None signer_details must not resolve gender rule from hidden wallet profile: {impact_none:?}"
     );
+    assert!(
+        impact_none
+            .fatal_conflicts
+            .iter()
+            .any(|msg| msg.contains("NoSuchKey") && msg.contains("details")),
+        "None signer_details must surface the real CEL NoSuchKey(\"details\") conflict: {impact_none:?}"
+    );
 
-    // Explicit snapshot with gender="1" MUST resolve the Minuto guarantor rule.
+    // Explicit snapshot with gender="1" MUST resolve the Minuto male guarantor rule cleanly.
     let selective = PublicProfile {
         gender: Some("1".into()),
         ..Default::default()
@@ -1895,8 +1904,19 @@ fn test_evaluate_signature_suitability_uses_caller_signer_details_snapshot() {
         .evaluate_signature_suitability(&voucher, "guarantor", &minuto_toml, Some(selective))
         .unwrap();
     assert!(
-        !impact_selective.resolved_rules.is_empty(),
-        "Selective signer_details with gender='1' must resolve the Minuto guarantor rule"
+        impact_selective.fatal_conflicts.is_empty(),
+        "Selective signer_details with gender='1' must have zero fatal conflicts: {impact_selective:?}"
+    );
+    assert_eq!(
+        impact_selective.resolved_rules.len(),
+        1,
+        "Selective signer_details with gender='1' must resolve exactly 1 rule: {impact_selective:?}"
+    );
+    assert!(
+        impact_selective.resolved_rules[0].contains("männlicher")
+            || impact_selective.resolved_rules[0].contains("male"),
+        "Expected male guarantor rule resolution, got: {:?}",
+        impact_selective.resolved_rules
     );
 }
 

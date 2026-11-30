@@ -887,9 +887,14 @@ fn s02_f10_evaluate_signature_impact_matches_real_profile_fields_without_false_p
         ..Default::default()
     };
 
-    let impact =
-        evaluate_signature_impact(&voucher, &standard, "guarantor", &PublicProfile::default())
-            .expect("evaluate_signature_impact must succeed");
+    let impact = evaluate_signature_impact(
+        &voucher,
+        &standard,
+        "guarantor",
+        None,
+        Some(&PublicProfile::default()),
+    )
+    .expect("evaluate_signature_impact must succeed");
 
     assert!(
         impact.gentle_hints.iter().any(|h| h.contains("geo")),

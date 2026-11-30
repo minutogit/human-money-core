@@ -897,7 +897,8 @@ impl AppService {
             }
 
             // Strict canonical SigningRequestBundle deserialization (zero legacy bare-Voucher fallback).
-            let mut bundle = crate::models::signature::SigningRequestBundle::from_json_bytes(&payload)?;
+            let mut bundle =
+                crate::models::signature::SigningRequestBundle::from_json_bytes(&payload)?;
 
             // SECURITY (AUDIT-00-WILDCARD-37 / S05-F6 / P1-OP-07): Fail closed whenever creator_profile.id is missing,
             // and verify container envelope signature against the creator identity.
@@ -1102,10 +1103,9 @@ impl AppService {
         })
     }
 
-    /// Evaluates the impact of a proposed signature (role and the user's current profile)
     /// Evaluates the hypothetical impact of adding a signature with the given role and
-    /// caller-selected `signer_details` (`None` evaluates an anonymous/minimal signature
-    /// with only the wallet's `user_id` for duplicate-signer detection).
+    /// caller-selected `signer_details` (`None` evaluates a signature with `details: None`,
+    /// mirroring `create_detached_signature_response_bundle`).
     ///
     /// # Returns
     /// The `SignatureImpact` detailing if the role is allowed, and any resulting conflicts, resolved rules, or gentle hints.
@@ -1119,16 +1119,14 @@ impl AppService {
         let (verified_standard, _) = VoucherStandardDefinition::from_toml(standard_toml_content)?;
 
         let user_id = self.with_wallet(|w| w.profile.user_id.clone())?;
-        let mut eval_profile = signer_details
-            .and_then(PublicProfile::normalize_for_signature)
-            .unwrap_or_default();
-        eval_profile.id = Some(user_id);
+        let normalized_details = signer_details.and_then(PublicProfile::normalize_for_signature);
 
         voucher_validation::evaluate_signature_impact(
             voucher,
             &verified_standard,
             role,
-            &eval_profile,
+            Some(user_id.as_str()),
+            normalized_details.as_ref(),
         )
     }
 
