@@ -61,6 +61,13 @@ impl AppService {
                 opts.mode(0o600);
             }
             let lock_file = opts.open(&lock_path).map_err(Error::from)?;
+            #[cfg(target_os = "android")]
+            if let Err(err) = lock_file.lock() {
+                if err.kind() != ErrorKind::Unsupported {
+                    return Err(Error::from(err));
+                }
+            }
+            #[cfg(not(target_os = "android"))]
             lock_file.lock().map_err(Error::from)?;
             // Hold `lock_file` and `_proc_guard` until `f()` completes.
             let res = f();

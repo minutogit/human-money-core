@@ -159,10 +159,28 @@ impl WalletLockGuard {
                 opts.mode(0o600);
             }
             let file = opts.open(&tx_lock_path)?;
-            file.try_lock().map_err(|e| {
-                StorageError::LockFailed(format!("Wallet transaction is busy: {e}"))
-            })?;
-            Ok::<_, StorageError>(file)
+            let locked_file = match file.try_lock() {
+                Ok(()) => Some(file),
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    return Err(StorageError::LockFailed(
+                        "Wallet transaction is busy: lock is held by another instance".to_string(),
+                    ));
+                }
+                #[cfg(target_os = "android")]
+                Err(std::fs::TryLockError::Error(io_err)) => {
+                    eprintln!(
+                        "Warning: OS flock unavailable on Android ({io_err}); relying on in-process lock"
+                    );
+                    None
+                }
+                #[cfg(not(target_os = "android"))]
+                Err(std::fs::TryLockError::Error(io_err)) => {
+                    return Err(StorageError::LockFailed(format!(
+                        "Wallet transaction lock I/O error: {io_err}"
+                    )));
+                }
+            };
+            Ok::<_, StorageError>(locked_file)
         })();
         #[cfg(not(target_arch = "wasm32"))]
         let transaction_lock = match transaction_lock {
@@ -181,9 +199,9 @@ impl WalletLockGuard {
                 // Unlock the open file description explicitly before removing from
                 // the process table so concurrent fork()/execve() cannot extend the flock.
                 #[cfg(not(target_arch = "wasm32"))]
-                {
-                    let _ = transaction_lock.unlock();
-                    drop(transaction_lock);
+                if let Some(file) = transaction_lock {
+                    let _ = file.unlock();
+                    drop(file);
                 }
                 if let Ok(mut table) = PROCESS_LOCK_TABLE.lock() {
                     table.remove(&canonical_path);
@@ -198,7 +216,7 @@ impl WalletLockGuard {
             canonical_path,
             was_already_locked: !is_newly_locked,
             #[cfg(not(target_arch = "wasm32"))]
-            _transaction_lock: Some(transaction_lock),
+            _transaction_lock: transaction_lock,
         })
     }
 }
