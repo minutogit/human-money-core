@@ -103,7 +103,7 @@ impl Wallet {
     /// * `identity` - The identity of the signer.
     /// * `voucher_to_sign` - The voucher to be signed (validated by client).
     /// * `signature_data` - Signature metadata prepared by the client.
-    /// * `include_details` - Whether the signer's `PublicProfile` data should be embedded.
+    /// * `signer_details` - Optional caller-selected `PublicProfile` fields to embed.
     /// * `config` - The encryption configuration (TargetDid, Password, or Cleartext).
     ///
     /// # Returns
@@ -113,14 +113,14 @@ impl Wallet {
         identity: &UserIdentity,
         voucher_to_sign: &Voucher,
         signature_data: DetachedSignature,
-        include_details: bool,
+        signer_details: Option<crate::models::profile::PublicProfile>,
         config: ContainerConfig,
     ) -> Result<Vec<u8>, VoucherCoreError> {
         let (bytes, _) = self.create_detached_signature_response_inner(
             identity,
             voucher_to_sign,
             signature_data,
-            include_details,
+            signer_details,
             config,
         )?;
         Ok(bytes)
@@ -131,7 +131,7 @@ impl Wallet {
         identity: &UserIdentity,
         voucher_to_sign: &Voucher,
         signature_data: DetachedSignature,
-        include_details: bool,
+        signer_details: Option<crate::models::profile::PublicProfile>,
         config: ContainerConfig,
     ) -> Result<(Vec<u8>, crate::models::voucher::VoucherSignature), VoucherCoreError> {
         self.assert_not_known_offender(&identity.user_id)?;
@@ -139,12 +139,9 @@ impl Wallet {
             self.assert_not_known_offender(creator_id)?;
         }
 
-        // Assemble optional profile details
-        let details = if include_details {
-            Some(self.profile.to_public_profile_with_id(false))
-        } else {
-            None
-        };
+        // Normalize caller-selected profile details (clears redundant id, drops empty payloads).
+        let details =
+            signer_details.and_then(crate::models::profile::PublicProfile::normalize_for_signature);
 
         // HMC-SEC-06-04: The voucher originates from an external signing
         // request. Indexing `transactions[0]` directly on unvalidated remote

@@ -128,7 +128,7 @@ fn endorse_via_signing_workflow(
         voucher,
         "guarantor",
         None,
-        false,
+        None,
         ContainerConfig::TargetDid(attacker.user_id.clone(), PrivacyMode::TrialDecryption),
         Some(PASSWORD),
     );

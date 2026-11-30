@@ -164,7 +164,10 @@ fn test_detached_signature_reception_in_process_bundle() {
             guarantor1,
             &voucher,
             sig1_data,
-            true,
+            Some(human_money_core::models::profile::PublicProfile {
+                gender: Some("1".to_string()),
+                ..Default::default()
+            }),
             ContainerConfig::TargetDid(alice.user_id.clone(), PrivacyMode::TrialDecryption),
         )
         .unwrap();
@@ -200,7 +203,10 @@ fn test_detached_signature_reception_in_process_bundle() {
             guarantor2,
             &voucher_with_g1,
             sig2_data,
-            true,
+            Some(human_money_core::models::profile::PublicProfile {
+                gender: Some("2".to_string()),
+                ..Default::default()
+            }),
             ContainerConfig::TargetDid(alice.user_id.clone(), PrivacyMode::TrialDecryption),
         )
         .unwrap();

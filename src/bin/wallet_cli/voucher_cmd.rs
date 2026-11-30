@@ -849,12 +849,18 @@ pub fn handle_sign(ctx: &CliContext, cmd: SignCommand) -> Result<()> {
                 ContainerConfig::TargetDid(creator_did, PrivacyMode::TrialDecryption)
             };
 
+            let signer_details = if include_details {
+                Some(app.with_wallet(|w| w.profile.to_public_profile_with_id(false))?)
+            } else {
+                None
+            };
+
             let resp_bytes = app
                 .create_detached_signature_response_bundle(
                     &voucher,
                     &role,
                     statement.as_deref(),
-                    include_details,
+                    signer_details,
                     config,
                     Some(&pwd),
                 )

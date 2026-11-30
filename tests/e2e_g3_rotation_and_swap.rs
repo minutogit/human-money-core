@@ -826,7 +826,7 @@ fn attach_guarantor(
             &opened_req.voucher,
             "guarantor",
             None,
-            false,
+            None,
             human_money_core::models::secure_container::ContainerConfig::TargetDid(
                 issuer_id,
                 human_money_core::models::secure_container::PrivacyMode::TrialDecryption,

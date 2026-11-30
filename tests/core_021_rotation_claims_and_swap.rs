@@ -1353,12 +1353,15 @@ fn detached_signature_requires_full_access_and_rejects_known_offender_creator() 
         .login_with_secondary(&signer_folder, "123456", false, "test-id".into())
         .unwrap();
     assert_eq!(granted, AccessMode::DailyPay);
+    let signer_details = app_signer
+        .with_wallet(|w| w.profile.to_public_profile_with_id(false))
+        .unwrap();
     let err_daily = app_signer
         .create_detached_signature_response_bundle(
             &voucher,
             "guarantor",
             None,
-            true,
+            Some(signer_details.clone()),
             ContainerConfig::TargetDid(creator_uid.clone(), PrivacyMode::TrialDecryption),
             Some("123456"),
         )
@@ -1383,7 +1386,7 @@ fn detached_signature_requires_full_access_and_rejects_known_offender_creator() 
                 &voucher,
                 "guarantor",
                 None,
-                true,
+                Some(signer_details.clone()),
                 ContainerConfig::TargetDid(creator_uid.clone(), PrivacyMode::TrialDecryption),
                 Some("pw"),
             )
@@ -1399,7 +1402,7 @@ fn detached_signature_requires_full_access_and_rejects_known_offender_creator() 
             &voucher,
             "guarantor",
             None,
-            true,
+            Some(signer_details),
             ContainerConfig::TargetDid(creator_uid, PrivacyMode::TrialDecryption),
             Some("pw"),
         )

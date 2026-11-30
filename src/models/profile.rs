@@ -361,6 +361,79 @@ impl PublicProfile {
     pub fn validate_geo(&self) -> Result<(), crate::error::ValidationError> {
         crate::services::geo::validate_geo_list(&self.geo)
     }
+
+    /// Normalizes a caller-supplied `PublicProfile` for embedding inside a detached
+    /// `VoucherSignature`: clears redundant `id`, trims empty strings and empty
+    /// addresses, and returns `None` when no meaningful field remains.
+    pub fn normalize_for_signature(self) -> Option<Self> {
+        let trim_opt = |opt: Option<String>| -> Option<String> {
+            opt.and_then(|s| {
+                let trimmed = s.trim();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed.to_string())
+                }
+            })
+        };
+
+        let first_name = trim_opt(self.first_name);
+        let last_name = trim_opt(self.last_name);
+        let organization = trim_opt(self.organization);
+        let community = trim_opt(self.community);
+        let address = self.address.and_then(Address::normalized_non_empty);
+        let gender = trim_opt(self.gender);
+        let email = trim_opt(self.email);
+        let phone = trim_opt(self.phone);
+        let geo: Vec<String> = self
+            .geo
+            .into_iter()
+            .map(|entry| entry.trim().to_string())
+            .filter(|entry| !entry.is_empty())
+            .collect();
+        let url = trim_opt(self.url);
+        let service_offer = trim_opt(self.service_offer);
+        let needs = trim_opt(self.needs);
+        let picture_url = trim_opt(self.picture_url);
+
+        let has_any_content = first_name.is_some()
+            || last_name.is_some()
+            || organization.is_some()
+            || community.is_some()
+            || address.is_some()
+            || gender.is_some()
+            || email.is_some()
+            || phone.is_some()
+            || !geo.is_empty()
+            || url.is_some()
+            || service_offer.is_some()
+            || needs.is_some()
+            || picture_url.is_some();
+
+        if !has_any_content {
+            return None;
+        }
+
+        Some(Self {
+            protocol_version: Some(
+                trim_opt(self.protocol_version).unwrap_or_else(|| "v1".to_string()),
+            ),
+            id: None,
+            first_name,
+            last_name,
+            organization,
+            community,
+            address,
+            gender,
+            email,
+            phone,
+            geo,
+            url,
+            service_offer,
+            needs,
+            picture_url,
+        })
+    }
 }
 
 /// The main structure representing the entire state of a user wallet.
@@ -575,5 +648,119 @@ mod tests {
                 .l2_checkout_purchases
                 .contains_key("pending-expired")
         );
+    }
+
+    #[test]
+    fn normalize_for_signature_clears_id_trims_fields_and_collapses_empty_payloads() {
+        use super::PublicProfile;
+        use crate::models::voucher::Address;
+
+        let empty_profile = PublicProfile {
+            protocol_version: Some("v1".into()),
+            id: Some("did:key:z6MkRedundant".into()),
+            first_name: Some("   ".into()),
+            address: Some(Address {
+                street: " ".into(),
+                house_number: "".into(),
+                zip_code: "\t".into(),
+                city: "".into(),
+                country: "".into(),
+                full_address: "  ".into(),
+            }),
+            geo: vec![" ".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            empty_profile.normalize_for_signature(),
+            None,
+            "whitespace-only profile + redundant id must collapse to None"
+        );
+
+        let selective = PublicProfile {
+            protocol_version: None,
+            id: Some("did:key:z6MkMustBeStripped".into()),
+            first_name: Some("  Ada ".into()),
+            last_name: Some("".into()),
+            address: Some(Address {
+                street: "".into(),
+                house_number: "".into(),
+                zip_code: " 79098 ".into(),
+                city: " Freiburg ".into(),
+                country: "".into(),
+                full_address: ", , ".into(),
+            }),
+            gender: Some(" 2 ".into()),
+            ..Default::default()
+        };
+        let normalized = selective
+            .normalize_for_signature()
+            .expect("non-empty profile must remain Some");
+        assert_eq!(normalized.protocol_version.as_deref(), Some("v1"));
+        assert_eq!(normalized.id, None);
+        assert_eq!(normalized.first_name.as_deref(), Some("Ada"));
+        assert_eq!(normalized.last_name, None);
+        assert_eq!(normalized.gender.as_deref(), Some("2"));
+        let addr = normalized.address.expect("non-empty address must be kept");
+        assert_eq!(addr.zip_code, "79098");
+        assert_eq!(addr.city, "Freiburg");
+        assert_eq!(addr.full_address, "79098 Freiburg");
+    }
+
+    #[test]
+    fn normalize_for_signature_preserves_every_single_profile_field() {
+        use super::PublicProfile;
+        type ProfileMutator = (&'static str, fn(&mut PublicProfile));
+
+        let mutators: &[ProfileMutator] = &[
+            ("first_name", |p| p.first_name = Some("Ada".into())),
+            ("last_name", |p| p.last_name = Some("Lovelace".into())),
+            ("organization", |p| p.organization = Some("Co-op".into())),
+            ("community", |p| p.community = Some("Regio".into())),
+            ("address", |p| {
+                p.address = Some(crate::models::voucher::Address {
+                    city: "Freiburg".into(),
+                    ..Default::default()
+                });
+            }),
+            ("gender", |p| p.gender = Some("2".into())),
+            ("email", |p| p.email = Some("a@b.org".into())),
+            ("phone", |p| p.phone = Some("+49123".into())),
+            ("geo", |p| p.geo = vec!["47.9990:7.8421:10".into()]),
+            ("url", |p| p.url = Some("https://example.org".into())),
+            ("service_offer", |p| p.service_offer = Some("Bread".into())),
+            ("needs", |p| p.needs = Some("Wood".into())),
+            ("picture_url", |p| p.picture_url = Some("https://x/p.png".into())),
+        ];
+        for (label, set_field) in mutators {
+            let mut p = PublicProfile::default();
+            set_field(&mut p);
+            assert!(
+                p.normalize_for_signature().is_some(),
+                "single-field PublicProfile ({label}) must remain Some"
+            );
+        }
+    }
+
+    #[test]
+    fn normalized_address_preserves_every_single_component_and_formats_full_address() {
+        use crate::models::voucher::Address;
+        type AddressCase = (&'static str, fn(&mut Address), &'static str);
+
+        let cases: &[AddressCase] = &[
+            ("street", |a| a.street = "Main St".into(), "Main St"),
+            ("house_number", |a| a.house_number = "7a".into(), "7a"),
+            ("zip_code", |a| a.zip_code = "79098".into(), "79098"),
+            ("city", |a| a.city = "Freiburg".into(), "Freiburg"),
+            ("country", |a| a.country = "DE".into(), "DE"),
+            ("full_address", |a| a.full_address = "PO Box 42".into(), "PO Box 42"),
+        ];
+        for (label, set_field, expected) in cases {
+            let mut a = Address::default();
+            set_field(&mut a);
+            let normalized = a
+                .normalized_non_empty()
+                .unwrap_or_else(|| panic!("single-component Address ({label}) must remain Some"));
+            assert_eq!(normalized.full_address, *expected, "mismatch for {label}");
+        }
     }
 }

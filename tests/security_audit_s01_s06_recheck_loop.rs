@@ -2617,7 +2617,7 @@ mod open_points_and_removals {
                 &foreign_v,
                 "guarantor",
                 None,
-                false,
+                None,
                 ContainerConfig::TargetDid(bob_id, PrivacyMode::TrialDecryption),
                 Some(pw),
             )

@@ -535,11 +535,14 @@ fn execute_step(
                 let resp_config =
                     ContainerConfig::TargetDid(creator_user_id, PrivacyMode::TrialDecryption);
 
+                let signer_details = signer_actor
+                    .app
+                    .with_wallet(|w| w.profile.to_public_profile_with_id(false))?;
                 signer_actor.app.create_detached_signature_response_bundle(
                     &voucher_to_sign,
                     endorsement_role,
                     None,
-                    true,
+                    Some(signer_details),
                     resp_config,
                     Some(&signer_actor.password),
                 )?

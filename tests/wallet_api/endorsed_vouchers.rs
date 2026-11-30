@@ -98,12 +98,15 @@ mod tests {
         // Bob signs the voucher (this stores it as Endorsed)
         // Note: In practice, this would occur via the signing request workflow,
         // but for this test we simulate direct invocation.
+        let bob_details = service_b
+            .with_wallet(|w| w.profile.to_public_profile_with_id(false))
+            .unwrap();
         let _signature_bundle = service_b
             .create_detached_signature_response_bundle(
                 &voucher_to_sign,
                 "guarantor",
                 None,
-                true,
+                Some(bob_details),
                 ContainerConfig::TargetDid(
                     ACTORS.alice.user_id.clone(),
                     PrivacyMode::TrialDecryption,
@@ -173,12 +176,15 @@ mod tests {
             .unwrap();
         let voucher_to_sign = voucher_details.voucher;
 
+        let bob_details = service_b
+            .with_wallet(|w| w.profile.to_public_profile_with_id(false))
+            .unwrap();
         let _signature_bundle = service_b
             .create_detached_signature_response_bundle(
                 &voucher_to_sign,
                 "guarantor",
                 None,
-                true,
+                Some(bob_details),
                 ContainerConfig::TargetDid(
                     ACTORS.alice.user_id.clone(),
                     PrivacyMode::TrialDecryption,
@@ -224,12 +230,15 @@ mod tests {
         let voucher_to_sign = voucher_details.voucher;
 
         // Bob signs Alice's voucher
+        let bob_details = service_b
+            .with_wallet(|w| w.profile.to_public_profile_with_id(false))
+            .unwrap();
         let _signature_bundle = service_b
             .create_detached_signature_response_bundle(
                 &voucher_to_sign,
                 "guarantor",
                 None,
-                true,
+                Some(bob_details),
                 ContainerConfig::TargetDid(
                     ACTORS.alice.user_id.clone(),
                     PrivacyMode::TrialDecryption,

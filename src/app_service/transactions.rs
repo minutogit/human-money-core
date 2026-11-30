@@ -10,6 +10,7 @@ use crate::Error;
 use crate::archive::FileVoucherArchive;
 use crate::error::ValidationError;
 use crate::models::conflict::ResolutionEndorsement;
+use crate::models::profile::PublicProfile;
 use crate::models::secure_container::ContainerConfig;
 use crate::models::signature::DetachedSignature;
 use crate::models::voucher::{NewVoucherData, Voucher, VoucherSignature};
@@ -940,7 +941,7 @@ impl AppService {
         voucher_to_sign: &Voucher,
         role: &str,
         statement: Option<&str>,
-        include_details: bool,
+        signer_details: Option<PublicProfile>,
         config: ContainerConfig,
         password: Option<&str>,
     ) -> Result<Vec<u8>, Error> {
@@ -959,7 +960,7 @@ impl AppService {
                     identity,
                     voucher_to_sign,
                     signature_data,
-                    include_details,
+                    signer_details,
                     config,
                 ) {
                 Ok(res) => res,
@@ -1102,6 +1103,9 @@ impl AppService {
     }
 
     /// Evaluates the impact of a proposed signature (role and the user's current profile)
+    /// Evaluates the hypothetical impact of adding a signature with the given role and
+    /// caller-selected `signer_details` (`None` evaluates an anonymous/minimal signature
+    /// with only the wallet's `user_id` for duplicate-signer detection).
     ///
     /// # Returns
     /// The `SignatureImpact` detailing if the role is allowed, and any resulting conflicts, resolved rules, or gentle hints.
@@ -1110,12 +1114,22 @@ impl AppService {
         voucher: &Voucher,
         role: &str,
         standard_toml_content: &str,
+        signer_details: Option<PublicProfile>,
     ) -> Result<voucher_validation::SignatureImpact, Error> {
         let (verified_standard, _) = VoucherStandardDefinition::from_toml(standard_toml_content)?;
 
-        let profile = self.with_wallet(|w| w.profile.to_public_profile())?;
+        let user_id = self.with_wallet(|w| w.profile.user_id.clone())?;
+        let mut eval_profile = signer_details
+            .and_then(PublicProfile::normalize_for_signature)
+            .unwrap_or_default();
+        eval_profile.id = Some(user_id);
 
-        voucher_validation::evaluate_signature_impact(voucher, &verified_standard, role, &profile)
+        voucher_validation::evaluate_signature_impact(
+            voucher,
+            &verified_standard,
+            role,
+            &eval_profile,
+        )
     }
 
     /// Removes an additional signature (e.g. from guarantors or witnesses) from a voucher.

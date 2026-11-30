@@ -85,7 +85,7 @@ fn api_wallet_full_signature_workflow() {
     let alice = &ACTORS.alice;
     let bob = &ACTORS.bob;
     let mut alice_wallet = setup_in_memory_wallet(&alice.identity);
-    let bob_wallet = setup_in_memory_wallet(&bob.identity);
+    let mut bob_wallet = setup_in_memory_wallet(&bob.identity);
     let temp_dir = tempdir().expect("Failed to create temporary directory");
 
     let (voucher, local_id) = setup_voucher_for_alice(&mut alice_wallet, &alice.identity);
@@ -124,12 +124,14 @@ fn api_wallet_full_signature_workflow() {
         role: "guarantor".to_string(),
         ..Default::default()
     };
+    bob_wallet.profile.first_name = Some("Bob".to_string());
+    let bob_details = bob_wallet.profile.to_public_profile_with_id(false);
     let response_container_bytes = bob_wallet
         .create_detached_signature_response(
             &bob.identity,
             &voucher_from_alice,
             DetachedSignature::Signature(guarantor_metadata),
-            true, // include_details
+            Some(bob_details),
             ContainerConfig::TargetDid(
                 alice.identity.user_id.clone(),
                 PrivacyMode::TrialDecryption,
@@ -150,9 +152,14 @@ fn api_wallet_full_signature_workflow() {
     // 1: bob (guarantor)
     assert_eq!(instance.voucher.signatures.len(), 2);
     assert_eq!(instance.voucher.signatures[1].signer_id, bob.user_id);
-    // Check if the nested details (via `include_details: true`) are present
-    // (Bob's wallet profile is empty, so fields are None)
-    assert!(instance.voucher.signatures[1].details.is_some());
+    // Non-empty signer_details are embedded (without gender, so Minuto rule still rejects below)
+    assert_eq!(
+        instance.voucher.signatures[1]
+            .details
+            .as_ref()
+            .and_then(|d| d.first_name.as_deref()),
+        Some("Bob")
+    );
 
     let validation_result =
         voucher_validation::validate_voucher_against_standard(&instance.voucher, minuto_standard);
@@ -216,12 +223,13 @@ fn api_wallet_signature_fail_tampered_container() {
         role: "guarantor".to_string(),
         ..Default::default()
     };
+    let bob_details = bob_wallet.profile.to_public_profile_with_id(false);
     let response_bytes = bob_wallet
         .create_detached_signature_response(
             &bob.identity,
             &voucher,
             DetachedSignature::Signature(guarantor_metadata),
-            true, // include_details
+            Some(bob_details),
             ContainerConfig::TargetDid(
                 alice.identity.user_id.clone(),
                 PrivacyMode::TrialDecryption,
@@ -297,12 +305,13 @@ fn api_wallet_signature_fail_mismatched_voucher_id() {
         role: "guarantor".to_string(),
         ..Default::default()
     };
+    let bob_details = bob_wallet.profile.to_public_profile_with_id(false);
     let response_bytes = bob_wallet
         .create_detached_signature_response(
             &bob.identity,
             &voucher_b,
             DetachedSignature::Signature(guarantor_metadata),
-            true, // include_details
+            Some(bob_details),
             ContainerConfig::TargetDid(
                 alice.identity.user_id.clone(),
                 PrivacyMode::TrialDecryption,
@@ -435,12 +444,15 @@ fn api_app_service_full_signature_workflow() {
         debug_open_container(&request_bytes, guarantor_identity).unwrap()
     };
 
+    let guarantor_details = service_guarantor
+        .with_wallet(|w| w.profile.to_public_profile_with_id(false))
+        .unwrap();
     let response_bytes = service_guarantor
         .create_detached_signature_response_bundle(
             &voucher_to_sign,
             "notary", // Role (based on `create_additional_signature_data`)
             None,
-            true,     // include_details
+            Some(guarantor_details),
             ContainerConfig::TargetDid(
                 service_creator
                     .with_wallet(|w| w.get_user_id().to_string())
@@ -531,6 +543,7 @@ fn api_wallet_signature_roundtrip_minuto_required() {
     // We must populate Bob's wallet profile so the details arrive.
     bob_wallet.profile.first_name = Some("Bob".to_string());
     bob_wallet.profile.last_name = Some("Builder".to_string());
+    let bob_details = bob_wallet.profile.to_public_profile_with_id(false);
 
     // Bob creates the encrypted response with the signature
     let response_bytes = bob_wallet
@@ -538,7 +551,7 @@ fn api_wallet_signature_roundtrip_minuto_required() {
             &bob.identity,
             &voucher_for_signing,
             signature_data_enum,
-            true,
+            Some(bob_details),
             ContainerConfig::TargetDid(
                 alice.identity.user_id.clone(),
                 PrivacyMode::TrialDecryption,
@@ -628,12 +641,15 @@ fn attach_guarantor_signature_via_service(
     let creator_id = service_creator
         .with_wallet(|w| w.get_user_id().to_string())
         .unwrap();
+    let guarantor_details = service_guarantor
+        .with_wallet(|w| w.profile.to_public_profile_with_id(false))
+        .unwrap();
     let response_bytes = service_guarantor
         .create_detached_signature_response_bundle(
             &request_bundle.voucher,
             "guarantor",
             None,
-            true,
+            Some(guarantor_details),
             ContainerConfig::TargetDid(creator_id, PrivacyMode::TrialDecryption),
             Some(password),
         )
@@ -840,7 +856,7 @@ fn api_wallet_signature_roundtrip_silver_optional() {
             &bob.identity,
             &voucher_for_signing,
             signature_data_enum,
-            false, // include_details
+            None, // signer_details
             ContainerConfig::TargetDid(
                 alice.identity.user_id.clone(),
                 PrivacyMode::TrialDecryption,
@@ -948,12 +964,15 @@ fn api_app_service_symmetric_signature_workflow() {
     let voucher_to_sign = request_bundle.voucher;
 
     // 4. Guarantor creates a response also encrypted with the same PASSWORD
+    let guarantor_details = service_guarantor
+        .with_wallet(|w| w.profile.to_public_profile_with_id(false))
+        .unwrap();
     let response_bytes = service_guarantor
         .create_detached_signature_response_bundle(
             &voucher_to_sign,
             "notary",
             None,
-            true,
+            Some(guarantor_details),
             ContainerConfig::Password(container_password.to_string()),
             Some(wallet_password),
         )
@@ -1028,7 +1047,7 @@ fn test_remove_signature_success_incomplete_state() {
             &bob.identity,
             &voucher_for_signing,
             signature_data_enum,
-            false,
+            None,
             ContainerConfig::TargetDid(
                 alice.identity.user_id.clone(),
                 PrivacyMode::TrialDecryption,
@@ -1117,7 +1136,7 @@ fn test_remove_signature_fails_active_state() {
                 signer,
                 &voucher_for_signing,
                 signature_data_enum,
-                false,
+                None,
                 ContainerConfig::TargetDid(
                     alice.identity.user_id.clone(),
                     PrivacyMode::TrialDecryption,
@@ -1153,7 +1172,7 @@ fn test_remove_signature_fails_active_state() {
             &bob.identity,
             &voucher_for_signing,
             signature_data_enum,
-            false,
+            None,
             ContainerConfig::TargetDid(
                 alice.identity.user_id.clone(),
                 PrivacyMode::TrialDecryption,
@@ -1254,7 +1273,7 @@ fn test_remove_signature_triggers_status_downgrade() {
                 signer,
                 &voucher_for_signing,
                 signature_data_enum,
-                false,
+                None,
                 ContainerConfig::TargetDid(
                     alice.identity.user_id.clone(),
                     PrivacyMode::TrialDecryption,
@@ -1711,7 +1730,7 @@ fn test_per_voucher_required_signatures_incomplete_to_active_lifecycle() {
                 &opened.voucher,
                 "guarantor",
                 None,
-                false,
+                None,
                 ContainerConfig::TargetDid(creator_id.clone(), PrivacyMode::TrialDecryption),
                 Some(password),
             )
@@ -1770,4 +1789,194 @@ fn test_per_voucher_required_signatures_incomplete_to_active_lifecycle() {
     svc_creator
         .create_transfer_bundle(transfer_req, &std_map, None, Some(password))
         .expect("transfer must succeed once all 3 required guarantors signed");
+}
+
+fn setup_minuto_signing_pair(
+    dir_creator: &std::path::Path,
+    dir_guarantor: &std::path::Path,
+    password: &str,
+) -> (
+    human_money_core::app_service::AppService,
+    human_money_core::app_service::AppService,
+    String,
+    human_money_core::models::voucher::Voucher,
+) {
+    let (mut svc_creator, _) =
+        test_utils::setup_service_with_profile(dir_creator, &ACTORS.alice, "Alice", password);
+    let (mut svc_guarantor, _) =
+        test_utils::setup_service_with_profile(dir_guarantor, &ACTORS.bob, "Bob", password);
+
+    let mut full_private_profile = svc_guarantor
+        .with_wallet(|w| w.profile.to_public_profile())
+        .unwrap();
+    full_private_profile.first_name = Some("Bob".into());
+    full_private_profile.last_name = Some("Buerger".into());
+    full_private_profile.email = Some("private-bob@example.org".into());
+    full_private_profile.phone = Some("+49 170 9999999".into());
+    full_private_profile.service_offer = Some("Private Home Offer".into());
+    full_private_profile.gender = Some("1".into());
+    full_private_profile.address = Some(human_money_core::models::voucher::Address {
+        street: "Geheimweg".into(),
+        house_number: "42".into(),
+        zip_code: "79098".into(),
+        city: "Freiburg".into(),
+        country: "DE".into(),
+        full_address: "Geheimweg 42, 79098 Freiburg, DE".into(),
+    });
+    svc_guarantor
+        .update_public_profile(full_private_profile, Some(password))
+        .unwrap();
+
+    let minuto_std = &MINUTO_STANDARD.0;
+    let minuto_toml = generate_signed_standard_toml("voucher_standards/minuto_v1/standard.toml");
+    let voucher_data = NewVoucherData {
+        validity_duration: Some("P3Y".into()),
+        non_redeemable_test_voucher: false,
+        nominal_value: ValueDefinition {
+            unit: minuto_std.immutable.blueprint.unit.clone(),
+            amount: "60".into(),
+            abbreviation: minuto_std.immutable.blueprint.abbreviation.clone(),
+            description: None,
+        },
+        collateral: None,
+        creator_profile: PublicProfile {
+            first_name: Some("Alice".into()),
+            last_name: Some("Aussteller".into()),
+            ..Default::default()
+        },
+        layer2_anchor: None,
+        required_signatures: std::collections::BTreeMap::new(),
+    };
+    let _created = svc_creator
+        .create_new_voucher(&minuto_toml, voucher_data, Some(password))
+        .unwrap();
+    let local_id = svc_creator
+        .with_wallet(|w| w.voucher_store.vouchers.keys().next().unwrap().clone())
+        .unwrap();
+    let guarantor_id = svc_guarantor
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
+    let req = svc_creator
+        .create_signing_request_bundle(
+            &local_id,
+            ContainerConfig::TargetDid(guarantor_id, PrivacyMode::TrialDecryption),
+            None,
+            Some(password),
+        )
+        .unwrap();
+    let opened = svc_guarantor
+        .open_voucher_signing_request(&req, None)
+        .unwrap();
+    (svc_creator, svc_guarantor, local_id, opened.voucher)
+}
+
+#[test]
+fn test_evaluate_signature_suitability_uses_caller_signer_details_snapshot() {
+    let dir_c = tempdir().unwrap();
+    let dir_g = tempdir().unwrap();
+    let (_, svc_guarantor, _, voucher) = setup_minuto_signing_pair(dir_c.path(), dir_g.path(), "pw");
+    let minuto_toml = generate_signed_standard_toml("voucher_standards/minuto_v1/standard.toml");
+
+    // None MUST NOT falsely resolve the gender rule from the wallet's stored profile.
+    let impact_none = svc_guarantor
+        .evaluate_signature_suitability(&voucher, "guarantor", &minuto_toml, None)
+        .unwrap();
+    assert!(
+        impact_none.resolved_rules.is_empty(),
+        "None signer_details must not resolve gender rule from hidden wallet profile: {impact_none:?}"
+    );
+
+    // Explicit snapshot with gender="1" MUST resolve the Minuto guarantor rule.
+    let selective = PublicProfile {
+        gender: Some("1".into()),
+        ..Default::default()
+    };
+    let impact_selective = svc_guarantor
+        .evaluate_signature_suitability(&voucher, "guarantor", &minuto_toml, Some(selective))
+        .unwrap();
+    assert!(
+        !impact_selective.resolved_rules.is_empty(),
+        "Selective signer_details with gender='1' must resolve the Minuto guarantor rule"
+    );
+}
+
+#[test]
+fn test_selective_signer_details_embeds_only_chosen_fields_without_wallet_leak() {
+    let dir_c = tempdir().unwrap();
+    let dir_g = tempdir().unwrap();
+    let password = "pw";
+    let (mut svc_creator, mut svc_guarantor, local_id, voucher) =
+        setup_minuto_signing_pair(dir_c.path(), dir_g.path(), password);
+    let minuto_std = &MINUTO_STANDARD.0;
+    let minuto_toml = generate_signed_standard_toml("voucher_standards/minuto_v1/standard.toml");
+    let std_map = std::collections::HashMap::from([(
+        minuto_std.immutable.identity.uuid.clone(),
+        minuto_toml.to_string(),
+    )]);
+    let creator_id = svc_creator
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
+    let guarantor_id = svc_guarantor
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
+
+    let selective = PublicProfile {
+        id: Some("did:key:z6MkShouldBeCleared".into()),
+        first_name: Some("Bob".into()),
+        last_name: Some("Buerger".into()),
+        address: Some(human_money_core::models::voucher::Address {
+            street: "".into(),
+            house_number: "".into(),
+            zip_code: "79098".into(),
+            city: "Freiburg".into(),
+            country: "".into(),
+            full_address: "".into(),
+        }),
+        gender: Some("1".into()),
+        ..Default::default()
+    };
+
+    let resp = svc_guarantor
+        .create_detached_signature_response_bundle(
+            &voucher,
+            "guarantor",
+            Some("Kenne Alice persoenlich"),
+            Some(selective),
+            ContainerConfig::TargetDid(creator_id, PrivacyMode::TrialDecryption),
+            Some(password),
+        )
+        .unwrap();
+    svc_creator
+        .process_and_attach_signature(&resp, &std_map, None, Some(password))
+        .unwrap();
+
+    let updated = svc_creator
+        .with_wallet(|w| w.get_voucher_details(&local_id).unwrap())
+        .unwrap();
+    let sig = updated
+        .voucher
+        .signatures
+        .iter()
+        .find(|s| s.role == "guarantor" && s.signer_id == guarantor_id)
+        .expect("guarantor signature must be attached");
+    let embedded = sig
+        .details
+        .as_ref()
+        .expect("selective details must be embedded");
+    assert_eq!(embedded.id, None);
+    assert_eq!(embedded.first_name.as_deref(), Some("Bob"));
+    assert_eq!(embedded.last_name.as_deref(), Some("Buerger"));
+    assert_eq!(embedded.gender.as_deref(), Some("1"));
+    assert_eq!(embedded.email, None);
+    assert_eq!(embedded.phone, None);
+    assert_eq!(embedded.service_offer, None);
+    let addr = embedded
+        .address
+        .as_ref()
+        .expect("selected zip/city address must be present");
+    assert_eq!(addr.street, "");
+    assert_eq!(addr.house_number, "");
+    assert_eq!(addr.zip_code, "79098");
+    assert_eq!(addr.city, "Freiburg");
+    assert_eq!(addr.full_address, "79098 Freiburg");
 }

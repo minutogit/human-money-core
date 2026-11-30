@@ -124,12 +124,15 @@ fn create_detached_sig_for_voucher(
         .unwrap();
     let req_bundle: human_money_core::SigningRequestBundle =
         serde_json::from_slice(&payload).unwrap();
+    let signer_details = service_signer
+        .with_wallet(|w| w.profile.to_public_profile_with_id(false))
+        .unwrap();
     service_signer
         .create_detached_signature_response_bundle(
             &req_bundle.voucher,
             "guarantor",
             None,
-            true,
+            Some(signer_details),
             ContainerConfig::TargetDid(id_creator.to_string(), PrivacyMode::TrialDecryption),
             Some(signer_pw),
         )
@@ -932,12 +935,15 @@ fn test_process_and_attach_signature_selects_exact_standard_and_rolls_back_misma
         VoucherStatus::Incomplete { .. }
     ));
 
+    let g1_details = service_g1
+        .with_wallet(|w| w.profile.to_public_profile_with_id(false))
+        .unwrap();
     let sig_bytes = service_g1
         .create_detached_signature_response_bundle(
             &voucher,
             "guarantor",
             None,
-            true,
+            Some(g1_details),
             ContainerConfig::TargetDid(creator_id, PrivacyMode::TrialDecryption),
             Some("pwd"),
         )

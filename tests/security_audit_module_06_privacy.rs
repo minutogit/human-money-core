@@ -499,7 +499,7 @@ fn sa06_04_malformed_signing_request_must_not_panic_signer() {
         guarantor,
         &empty_voucher,
         signature_data,
-        false,
+        None,
         ContainerConfig::Cleartext,
     );
     assert!(
@@ -1185,12 +1185,13 @@ fn sa06_09b_detached_signature_must_rebind_container_integrity_id() {
             ..Default::default()
         })
     };
+    let bob_details = bob_wallet.profile.to_public_profile_with_id(false);
     let response_a = bob_wallet
         .create_detached_signature_response(
             bob,
             &voucher_a,
             sig_metadata(),
-            true,
+            Some(bob_details.clone()),
             ContainerConfig::TargetDid(
                 alice.user_id.clone(),
                 human_money_core::models::secure_container::PrivacyMode::TrialDecryption,
@@ -1202,7 +1203,7 @@ fn sa06_09b_detached_signature_must_rebind_container_integrity_id() {
             bob,
             &voucher_b,
             sig_metadata(),
-            true,
+            Some(bob_details),
             ContainerConfig::TargetDid(
                 alice.user_id.clone(),
                 human_money_core::models::secure_container::PrivacyMode::TrialDecryption,

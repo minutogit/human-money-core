@@ -67,12 +67,15 @@ fn attach_detached_sig(
     let creator_uid = creator
         .with_wallet(|w| w.get_user_id().to_string())
         .unwrap();
+    let signer_details = signer
+        .with_wallet(|w| w.profile.to_public_profile_with_id(false))
+        .unwrap();
     let resp = signer
         .create_detached_signature_response_bundle(
             voucher,
             role,
             statement,
-            true,
+            Some(signer_details),
             ContainerConfig::TargetDid(creator_uid, PrivacyMode::TrialDecryption),
             Some(pw),
         )
@@ -251,11 +254,14 @@ fn endorsed_archive_stores_own_signature_and_statement() {
     );
     let alice_uid = alice.with_wallet(|w| w.get_user_id().to_string()).unwrap();
 
+    let bob_details = bob
+        .with_wallet(|w| w.profile.to_public_profile_with_id(false))
+        .unwrap();
     bob.create_detached_signature_response_bundle(
         &v,
         "guarantor",
         Some("  Ref-B-42 "),
-        true,
+        Some(bob_details),
         ContainerConfig::TargetDid(alice_uid, PrivacyMode::TrialDecryption),
         Some(pw),
     )

@@ -272,11 +272,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("  -> Bürge 1 empfängt die Anfrage, signiert und sendet die Signatur zurück...");
     // The guarantor must extract the voucher from the bundle to sign it.
     // In a real app, guarantor's app would open the bundle. Here we simulate that.
+    let g1_details = service_g1.with_wallet(|w| w.profile.to_public_profile_with_id(false))?;
     let response_bundle_from_g1 = service_g1.create_detached_signature_response_bundle(
         &created_voucher,
         "guarantor",
         None,
-        true,
+        Some(g1_details),
         ContainerConfig::TargetDid(creator_id.clone(), PrivacyMode::TrialDecryption),
         Some(password),
     )?;
@@ -314,11 +315,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
 
     println!("  -> Bürge 2 empfängt, signiert und sendet zurück...");
+    let g2_details = service_g2.with_wallet(|w| w.profile.to_public_profile_with_id(false))?;
     let response_bundle_from_g2 = service_g2.create_detached_signature_response_bundle(
         &created_voucher,
         "guarantor",
         None,
-        true,
+        Some(g2_details),
         ContainerConfig::TargetDid(creator_id.clone(), PrivacyMode::TrialDecryption),
         Some(password),
     )?;

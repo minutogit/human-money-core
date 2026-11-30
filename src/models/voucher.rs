@@ -126,6 +126,60 @@ pub struct Address {
     pub full_address: String,
 }
 
+impl Address {
+    /// Trims all address components, rebuilds `full_address` cleanly from non-empty
+    /// parts, and returns `None` when every component is empty.
+    pub fn normalized_non_empty(self) -> Option<Self> {
+        let street = self.street.trim().to_string();
+        let house_number = self.house_number.trim().to_string();
+        let zip_code = self.zip_code.trim().to_string();
+        let city = self.city.trim().to_string();
+        let country = self.country.trim().to_string();
+        let raw_full = self.full_address.trim().to_string();
+
+        if street.is_empty()
+            && house_number.is_empty()
+            && zip_code.is_empty()
+            && city.is_empty()
+            && country.is_empty()
+            && raw_full.is_empty()
+        {
+            return None;
+        }
+
+        let street_line = [street.as_str(), house_number.as_str()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let city_line = [zip_code.as_str(), city.as_str()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let computed_full = [street_line.as_str(), city_line.as_str(), country.as_str()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(", ");
+
+        let full_address = if !computed_full.is_empty() {
+            computed_full
+        } else {
+            raw_full
+        };
+
+        Some(Self {
+            street,
+            house_number,
+            zip_code,
+            city,
+            country,
+            full_address,
+        })
+    }
+}
+
 /// Data for the identity trap (fraud detection).
 ///
 /// # V4 Protocol (Shared-Signature Trap / SST)

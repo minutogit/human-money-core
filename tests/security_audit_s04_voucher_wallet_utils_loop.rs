@@ -696,7 +696,7 @@ fn setup_endorsed_victim_for_s04_f3(
             &phantom,
             "guarantor",
             None,
-            false,
+            None,
             ContainerConfig::TargetDid(minter.user_id.clone(), PrivacyMode::TrialDecryption),
             Some(pw),
         )

@@ -2048,12 +2048,15 @@ fn setup_guarantor_claim_bundle(
         .unwrap();
 
     // Charlie signs as guarantor and Alice attaches the signature.
+    let charlie_details = charlie
+        .with_wallet(|w| w.profile.to_public_profile_with_id(false))
+        .unwrap();
     let g_sig_bundle = charlie
         .create_detached_signature_response_bundle(
             &v_init,
             "guarantor",
             None,
-            true,
+            Some(charlie_details),
             ContainerConfig::TargetDid(alice_id, PrivacyMode::TrialDecryption),
             Some(PW),
         )
