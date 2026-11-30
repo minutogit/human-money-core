@@ -54,16 +54,16 @@ impl Wallet {
         // --- Lock for vouchers in the (near) future ---
         Self::check_voucher_not_locked_until(&instance.voucher)?;
 
-        let validated_recipient = match crate::services::crypto::ValidatedUserId::parse(recipient_id)
-        {
-            Ok(v) => v,
-            Err(e) => {
-                if is_expired {
-                    return Err(VoucherCoreError::VoucherNotActive(VoucherStatus::Expired));
+        let validated_recipient =
+            match crate::services::crypto::ValidatedUserId::parse(recipient_id) {
+                Ok(v) => v,
+                Err(e) => {
+                    if is_expired {
+                        return Err(VoucherCoreError::VoucherNotActive(VoucherStatus::Expired));
+                    }
+                    return Err(e.into());
                 }
-                return Err(e.into());
-            }
-        };
+            };
 
         if is_expired && !instance.voucher.is_to_creator(validated_recipient.as_str()) {
             return Err(VoucherCoreError::VoucherNotActive(VoucherStatus::Expired));

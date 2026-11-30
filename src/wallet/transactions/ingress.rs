@@ -711,8 +711,7 @@ impl Wallet {
         }
 
         // If a signature container is received, handle it as a detached signature
-        if let Ok(deserialized_container) =
-            serde_json::from_slice::<SecureContainer>(container_bytes)
+        if let Ok(deserialized_container) = SecureContainer::from_json_bytes(container_bytes)
             && matches!(deserialized_container.c, PayloadType::DetachedSignature)
         {
             return self.handle_detached_signature_ingress(identity, container_bytes, registry);
