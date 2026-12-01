@@ -72,6 +72,62 @@ fn recompute_tid(tx: &mut Transaction) {
     }
 }
 
+fn owner_identity_for_hop(i: usize) -> &'static human_money_core::UserIdentity {
+    if i == 1 {
+        &ACTORS.alice.identity
+    } else {
+        match i % 3 {
+            0 => &ACTORS.bob.identity,
+            1 => &ACTORS.charlie.identity,
+            _ => &ACTORS.david.identity,
+        }
+    }
+}
+
+fn sender_key_for_hop(i: usize) -> human_money_core::services::crypto::EphemeralKey {
+    if i == 1 {
+        human_money_core::services::crypto::derive_owned_ephemeral_key(
+            &ACTORS.alice.identity.signing_key,
+            &[0x22u8; 32],
+        )
+        .unwrap()
+    } else {
+        let mut hop_seed = [0u8; 32];
+        hop_seed[0..8].copy_from_slice(&((i - 1) as u64).to_le_bytes());
+        hop_seed[8] = 0x55;
+        human_money_core::services::crypto::derive_owned_ephemeral_key(
+            &owner_identity_for_hop(i).signing_key,
+            &hop_seed,
+        )
+        .unwrap()
+    }
+}
+
+fn refresh_mutated_tip(voucher: &mut Voucher) {
+    let depth = voucher.transactions.len() - 1;
+    let sender_owner = owner_identity_for_hop(depth);
+    let sender_key = sender_key_for_hop(depth);
+    let last = voucher.transactions.last_mut().unwrap();
+    recompute_tid(last);
+    let ds_tag = human_money_core::services::crypto::get_ds_tag(
+        &last.prev_hash,
+        last.sender_ephemeral_pub.as_deref().unwrap(),
+    )
+    .unwrap();
+    last.trap_data = Some(
+        human_money_core::services::trap_manager::generate_sst_v5_proof(
+            &sender_owner.signing_key,
+            &sender_key.blinding_scalar().unwrap(),
+            &sender_key.public_point().unwrap(),
+            &sender_key.commitment_point().unwrap(),
+            &ds_tag,
+            &last.t_id,
+            "",
+        )
+        .unwrap(),
+    );
+}
+
 fn build_voucher(
     depth: usize,
     standard: VoucherStandardDefinition,
@@ -116,9 +172,16 @@ fn build_voucher(
     voucher.voucher_id = get_hash(to_canonical_json(&voucher).unwrap());
 
     let genesis_key = key_for_index(1);
-    let holder_key = key_for_index(2);
+    let holder_seed = [0x22u8; 32];
+    let holder_key = human_money_core::services::crypto::derive_owned_ephemeral_key(
+        &creator.signing_key,
+        &holder_seed,
+    )
+    .unwrap();
     let genesis_pub_str = bs58::encode(genesis_key.verifying_key().to_bytes()).into_string();
     let holder_hash = get_hash(holder_key.verifying_key().to_bytes());
+    let holder_commit_hash = get_hash(holder_key.commitment_bytes().unwrap());
+    let holder_h0 = bs58::encode(holder_key.blinding_scalar().unwrap().to_bytes()).into_string();
     let voucher_id_bytes = bs58::decode(&voucher.voucher_id).into_vec().unwrap();
     let nonce_decoded = bs58::decode(&voucher_nonce).into_vec().unwrap();
     let init_prev_hash = human_money_core::services::crypto::get_hash_from_slices(&[
@@ -136,27 +199,47 @@ fn build_voucher(
         amount: "100.00".to_string(),
         sender_remaining_amount: None,
         receiver_ephemeral_pub_hash: Some(holder_hash.clone()),
+        receiver_commitment_hash: Some(holder_commit_hash),
         sender_ephemeral_pub: Some(genesis_pub_str.clone()),
         privacy_guard: None,
         trap_data: None,
         layer2_signature: Some("dummy_sig".to_string()),
         deletable_at: Some(valid_until.clone()),
         change_ephemeral_pub_hash: None,
+        change_commitment_hash: None,
+        genesis_blinding_scalar: Some(holder_h0),
         sender_identity_signature: Some("dummy_id_sig".to_string()),
     };
     recompute_tid(&mut init_tx);
     voucher.transactions.push(init_tx);
 
     let mut prev_receiver_key = holder_key;
+    let mut prev_owner_sk = creator.signing_key.clone();
 
     for i in 1..=depth {
         let sender_key = prev_receiver_key;
+        let sender_owner_sk = prev_owner_sk;
         let sender_pub_bytes = sender_key.verifying_key().to_bytes();
         let sender_pub_str = bs58::encode(sender_pub_bytes).into_string();
-        let receiver_key = key_for_index(1000 + i);
+        let next_owner_id = match (i + 1) % 3 {
+            0 => &ACTORS.bob.identity,
+            1 => &ACTORS.charlie.identity,
+            _ => &ACTORS.david.identity,
+        };
+        let mut hop_seed = [0u8; 32];
+        hop_seed[0..8].copy_from_slice(&(i as u64).to_le_bytes());
+        hop_seed[8] = 0x55;
+        let receiver_key = human_money_core::services::crypto::derive_owned_ephemeral_key(
+            &next_owner_id.signing_key,
+            &hop_seed,
+        )
+        .unwrap();
         let receiver_hash = get_hash(receiver_key.verifying_key().to_bytes());
+        let receiver_commit_hash = get_hash(receiver_key.commitment_bytes().unwrap());
         let prev_tx = voucher.transactions.last().unwrap();
         let prev_hash = get_hash(to_canonical_json(prev_tx).unwrap());
+        let ds_tag =
+            human_money_core::services::crypto::get_ds_tag(&prev_hash, &sender_pub_str).unwrap();
         let t_time = t_time_for(i);
         let sender_id = if i == 1 {
             creator_id.clone()
@@ -173,17 +256,33 @@ fn build_voucher(
             amount: "100.00".to_string(),
             sender_remaining_amount: None,
             receiver_ephemeral_pub_hash: Some(receiver_hash.clone()),
+            receiver_commitment_hash: Some(receiver_commit_hash),
             sender_ephemeral_pub: Some(sender_pub_str.clone()),
             privacy_guard: None,
             trap_data: None,
             layer2_signature: Some("dummy_sig".to_string()),
             deletable_at: None,
             change_ephemeral_pub_hash: None,
+            change_commitment_hash: None,
+            genesis_blinding_scalar: None,
             sender_identity_signature: Some("dummy_id_sig".to_string()),
         };
         recompute_tid(&mut tx);
+        tx.trap_data = Some(
+            human_money_core::services::trap_manager::generate_sst_v5_proof(
+                &sender_owner_sk,
+                &sender_key.blinding_scalar().unwrap(),
+                &sender_key.public_point().unwrap(),
+                &sender_key.commitment_point().unwrap(),
+                &ds_tag,
+                &tx.t_id,
+                "",
+            )
+            .unwrap(),
+        );
         voucher.transactions.push(tx);
         prev_receiver_key = receiver_key;
+        prev_owner_sk = next_owner_id.signing_key.clone();
     }
 
     voucher
@@ -260,8 +359,9 @@ fn test_consolidation_split_forbidden() {
         last.sender_remaining_amount = Some("40.00".to_string());
         let change_key = key_for_index(9000 + 127);
         last.change_ephemeral_pub_hash = Some(get_hash(change_key.verifying_key().to_bytes()));
-        recompute_tid(last);
+        last.change_commitment_hash = Some(get_hash(b"depth-change-127"));
     }
+    refresh_mutated_tip(&mut voucher_127);
     let res_127 = verify(&voucher_127, &std);
     assert!(
         res_127.is_ok(),
@@ -278,8 +378,9 @@ fn test_consolidation_split_forbidden() {
         last.sender_remaining_amount = Some("40.00".to_string());
         let change_key = key_for_index(9000 + 128);
         last.change_ephemeral_pub_hash = Some(get_hash(change_key.verifying_key().to_bytes()));
-        recompute_tid(last);
+        last.change_commitment_hash = Some(get_hash(b"depth-change-128"));
     }
+    refresh_mutated_tip(&mut voucher_128);
     let res_128 = verify(&voucher_128, &std);
     match res_128 {
         Err(human_money_core::VoucherCoreError::Validation(
@@ -306,8 +407,9 @@ fn test_consolidation_split_forbidden() {
         last.sender_remaining_amount = Some("40.00".to_string());
         let change_key = key_for_index(9000 + 180);
         last.change_ephemeral_pub_hash = Some(get_hash(change_key.verifying_key().to_bytes()));
-        recompute_tid(last);
+        last.change_commitment_hash = Some(get_hash(b"depth-change-180"));
     }
+    refresh_mutated_tip(&mut voucher_180);
     let res_180 = verify(&voucher_180, &std);
     assert!(matches!(
         res_180,
@@ -343,8 +445,8 @@ fn test_issuer_recirculation_forbidden() {
     {
         let last = voucher_127.transactions.last_mut().unwrap();
         last.sender_id = Some(creator_id.clone());
-        recompute_tid(last);
     }
+    refresh_mutated_tip(&mut voucher_127);
     let res_127 = verify(&voucher_127, &std);
     assert!(
         res_127.is_ok(),
@@ -356,8 +458,8 @@ fn test_issuer_recirculation_forbidden() {
     {
         let last = voucher_128.transactions.last_mut().unwrap();
         last.sender_id = Some(creator_id.clone());
-        recompute_tid(last);
     }
+    refresh_mutated_tip(&mut voucher_128);
     let res_128 = verify(&voucher_128, &std);
     match res_128 {
         Err(human_money_core::VoucherCoreError::Validation(
@@ -444,8 +546,9 @@ fn test_min_transfer_amount() {
         last.sender_remaining_amount = Some("5.00".to_string());
         let change_key = key_for_index(8888);
         last.change_ephemeral_pub_hash = Some(get_hash(change_key.verifying_key().to_bytes()));
-        recompute_tid(last);
+        last.change_commitment_hash = Some(get_hash(b"depth-change-split-fail"));
     }
+    refresh_mutated_tip(&mut voucher_split_fail);
     let res_split_fail = verify(&voucher_split_fail, &std_min3);
     match res_split_fail {
         Err(human_money_core::VoucherCoreError::Validation(
@@ -474,8 +577,9 @@ fn test_min_transfer_amount() {
         last.sender_remaining_amount = Some("40.00".to_string());
         let change_key = key_for_index(7777);
         last.change_ephemeral_pub_hash = Some(get_hash(change_key.verifying_key().to_bytes()));
-        recompute_tid(last);
+        last.change_commitment_hash = Some(get_hash(b"depth-change-split-ok"));
     }
+    refresh_mutated_tip(&mut voucher_split_ok);
     let res_split_ok = verify(&voucher_split_ok, &std_min4);
     assert!(
         res_split_ok.is_ok(),
@@ -494,8 +598,9 @@ fn test_min_transfer_amount() {
         last.sender_remaining_amount = Some("95.00".to_string());
         let change_key = key_for_index(6666);
         last.change_ephemeral_pub_hash = Some(get_hash(change_key.verifying_key().to_bytes()));
-        recompute_tid(last);
+        last.change_commitment_hash = Some(get_hash(b"depth-change-split-amount-fail"));
     }
+    refresh_mutated_tip(&mut voucher_split_amount_fail);
     let res_split_amount_fail = verify(&voucher_split_amount_fail, &std_min5);
     assert!(matches!(
         res_split_amount_fail,
@@ -514,8 +619,9 @@ fn test_min_transfer_amount() {
         last.sender_remaining_amount = Some("99.00".to_string());
         let change_key = key_for_index(5555);
         last.change_ephemeral_pub_hash = Some(get_hash(change_key.verifying_key().to_bytes()));
-        recompute_tid(last);
+        last.change_commitment_hash = Some(get_hash(b"depth-change-small-none"));
     }
+    refresh_mutated_tip(&mut voucher_small_none);
     let res_small_none = verify(&voucher_small_none, &std_none);
     assert!(
         res_small_none.is_ok(),
@@ -537,8 +643,9 @@ fn test_min_transfer_and_consolidation_combined() {
         last.sender_remaining_amount = Some("5.00".to_string());
         let change_key = key_for_index(4444);
         last.change_ephemeral_pub_hash = Some(get_hash(change_key.verifying_key().to_bytes()));
-        recompute_tid(last);
+        last.change_commitment_hash = Some(get_hash(b"depth-change-combined"));
     }
+    refresh_mutated_tip(&mut voucher);
     let res = verify(&voucher, &std_min);
     assert!(matches!(
         res,

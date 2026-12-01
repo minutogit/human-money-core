@@ -36,8 +36,11 @@ mod tests {
 
         let make_fp = |key: &str, deletable_at: String| TransactionFingerprint {
             ds_tag: key.to_string(),
-            trap_r: String::new(),
-            trap_s: String::new(),
+            commitment_c: String::new(),
+            trap_p: String::new(),
+            sigma_c: String::new(),
+            sigma_z_x: String::new(),
+            sigma_z_h: String::new(),
             deletable_at,
             t_id: String::new(),
             encrypted_timestamp: 0,

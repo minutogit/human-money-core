@@ -938,8 +938,11 @@ fn sa05_08_setup_legacy_v2_store(
             layer2_signature: "control-l2-sig".to_string(),
             sender_ephemeral_pub: "control-ephemeral-pub".to_string(),
             deletable_at: "2030-01-01T00:00:00Z".to_string(),
-            trap_r: "control-trap-r".to_string(),
-            trap_s: "control-trap-s".to_string(),
+            commitment_c: "control-commit-c".to_string(),
+            trap_p: "control-trap-p".to_string(),
+            sigma_c: "control-sigma-c".to_string(),
+            sigma_z_x: "control-sigma-zx".to_string(),
+            sigma_z_h: "control-sigma-zh".to_string(),
             layer2_voucher_id: String::new(),
             privacy_guard_hash: String::new(),
         }],
@@ -1023,9 +1026,13 @@ fn sa05_08_legacy_v2_fingerprint_data_must_not_be_silently_degraded() {
         }
         Ok(own) => {
             for fingerprint in own.history.values().flatten() {
-                let shards_missing = fingerprint.trap_r.is_empty() || fingerprint.trap_s.is_empty();
+                let proof_missing = fingerprint.commitment_c.is_empty()
+                    || fingerprint.trap_p.is_empty()
+                    || fingerprint.sigma_c.is_empty()
+                    || fingerprint.sigma_z_x.is_empty()
+                    || fingerprint.sigma_z_h.is_empty();
                 assert!(
-                    !(!fingerprint.layer2_signature.is_empty() && shards_missing),
+                    !(!fingerprint.layer2_signature.is_empty() && proof_missing),
                     "HMSEC-SA05-08 VIOLATION: legacy V2 fingerprint loaded as degraded hybrid"
                 );
             }

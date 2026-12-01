@@ -195,18 +195,16 @@ mod tests {
         let proof_doc = u4
             .get_proof_of_double_spend(&row.proof_id)
             .expect("full proof must be retrievable");
-        let hint_did = proof_doc
-            .suspected_identity
-            .expect("suspected_identity must carry the extraction result");
-        let recovered_pk = human_money_core::services::crypto::get_pubkey_from_user_id(&hint_did)
-            .expect("Failed to extract pubkey from suspected_identity");
+        let recovered_pk =
+            human_money_core::services::crypto::get_pubkey_from_user_id(&proof_doc.offender_id)
+                .expect("Failed to extract pubkey from autonomously recovered offender_id");
         let attacker_pk = human_money_core::services::crypto::get_pubkey_from_user_id(&u1_id)
             .expect("Failed to extract pubkey from user1_id");
         assert_ne!(row.offender_id, "", "offender_id must never be empty");
         assert_eq!(
             recovered_pk.as_bytes(),
             attacker_pk.as_bytes(),
-            "Recovered pubkey in suspected_identity must match User 1"
+            "Autonomously recovered pubkey in offender_id must match User 1"
         );
         u4.logout();
     }

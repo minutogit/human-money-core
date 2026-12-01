@@ -78,7 +78,7 @@ fuzz_target!(|data: &[u8]| {
     // Part B: Sync Lock Wire Formats, Proofs & Checkout Verifiers
     // =========================================================================
 
-    // 1. Fixed 605-byte wire LockEntry decoding, Pro-Hop AEAD, and proof verification
+    // 1. Fixed 701-byte wire LockEntry decoding, Pro-Hop AEAD, and proof verification
     if let Ok(entry) = LockEntry::from_wire_bytes(data) {
         let dummy_anchor = [0x11u8; 32];
         let dummy_ds_tag = [0x22u8; 32];
@@ -91,6 +91,7 @@ fuzz_target!(|data: &[u8]| {
             None,
             None,
             0,
+            None,
             None,
         );
     }

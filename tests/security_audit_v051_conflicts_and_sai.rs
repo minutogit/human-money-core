@@ -66,7 +66,7 @@ use human_money_core::models::conflict::{
     ConflictRole, ProofOfDoubleSpend, ProofStoreEntry, TransactionFingerprint, TrustStatus,
 };
 use human_money_core::models::profile::TransactionBundleHeader;
-use human_money_core::models::voucher::{Transaction, TrapData, ValueDefinition, Voucher};
+use human_money_core::models::voucher::{Transaction, ValueDefinition, Voucher};
 use human_money_core::models::voucher_standard_definition::{
     PrivacyMode, VoucherStandardDefinition,
 };
@@ -75,7 +75,7 @@ use human_money_core::services::conflict_manager::{
 };
 use human_money_core::services::crypto::{self, create_user_id, sign_ed25519};
 use human_money_core::services::l2_gateway;
-use human_money_core::services::trap_manager::generate_sst_trap;
+use human_money_core::services::trap_manager::generate_sst_v5_proof;
 use human_money_core::services::utils::{self, to_canonical_json};
 use human_money_core::test_utils::{
     self, ACTORS, REGULAR_TEST_STANDARD, setup_in_memory_wallet, sign_proof_fingerprints,
@@ -99,10 +99,9 @@ fn build_test_proof(
 
     ProofOfDoubleSpend {
         fingerprints: Vec::new(),
-        victim_witnesses: Vec::new(),
+        relay_evidence: None,
         proof_id,
         offender_id: offender_id.to_string(),
-        suspected_identity: None,
         fork_point_prev_hash: fork_point_prev_hash.to_string(),
         conflicting_transactions: txs,
         deletable_at: (Utc::now() + Duration::days(90)).to_rfc3339(),
@@ -575,17 +574,33 @@ fn resign_spend_timestamp(
 
     let eph_str = tx.sender_ephemeral_pub.clone().unwrap();
     let eph_bytes = crypto::decode_bs58_fixed::<32>(&eph_str, "sender_ephemeral_pub").unwrap();
+    let old_ds_tag = tx.trap_data.as_ref().unwrap().ds_tag.clone();
+    let guard = l2_gateway::privacy_guard_commitment(tx.privacy_guard.as_deref());
+    tx.trap_data = Some(
+        generate_sst_v5_proof(
+            &owner.signing_key,
+            &holder.blinding_scalar().unwrap(),
+            &holder.public_point().unwrap(),
+            &holder.commitment_point().unwrap(),
+            &old_ds_tag,
+            &tx.t_id,
+            &guard,
+        )
+        .unwrap(),
+    );
     let trap = tx.trap_data.as_ref().unwrap();
     let enc_ts = conflict_manager::encrypt_transaction_timestamp(&tx).unwrap();
     let created_at_ms = utils::parse_timestamp_ms(&tx.t_time).unwrap();
-    let guard = l2_gateway::privacy_guard_commitment(tx.privacy_guard.as_deref());
     let l2_hash = l2_gateway::calculate_l2_payload_hash_raw(
         &vid,
         &trap.ds_tag,
         &t_id_raw,
         &eph_bytes,
-        &trap.trap_r,
-        &trap.trap_s,
+        &trap.commitment_c,
+        &trap.trap_p,
+        &trap.sigma_c,
+        &trap.sigma_z_x,
+        &trap.sigma_z_h,
         enc_ts,
         created_at_ms,
         None,
@@ -894,29 +909,43 @@ fn test_v051_04_proof_store_eviction_protects_known_offender_against_ephemeral_s
 
     let make_signed_soft_proof = |tag: &str, report_timestamp: String| {
         let fork_i = crypto::get_hash(format!("flood_fork_{tag}").as_bytes());
+        let tid1 = crypto::get_hash(format!("flood_tx1_{tag}").as_bytes());
+        let tid2 = crypto::get_hash(format!("flood_tx2_{tag}").as_bytes());
+        let trap1 = generate_sst_v5_proof(
+            &ACTORS.hacker.signing_key,
+            &eph_key.blinding_scalar().unwrap(),
+            &eph_key.public_point().unwrap(),
+            &eph_key.commitment_point().unwrap(),
+            &fork_i,
+            &tid1,
+            "",
+        )
+        .unwrap();
+        let trap2 = generate_sst_v5_proof(
+            &ACTORS.hacker.signing_key,
+            &eph_key.blinding_scalar().unwrap(),
+            &eph_key.public_point().unwrap(),
+            &eph_key.commitment_point().unwrap(),
+            &fork_i,
+            &tid2,
+            "",
+        )
+        .unwrap();
         let mut txs = vec![
             Transaction {
-                t_id: crypto::get_hash(format!("flood_tx1_{tag}").as_bytes()),
+                t_id: tid1,
                 t_type: "gossip_soft_placeholder".to_string(),
                 prev_hash: fork_i.clone(),
                 sender_ephemeral_pub: Some(eph_str.clone()),
-                trap_data: Some(TrapData {
-                    ds_tag: fork_i.clone(),
-                    trap_r: bs58::encode([1u8; 32]).into_string(),
-                    trap_s: bs58::encode([2u8; 32]).into_string(),
-                }),
+                trap_data: Some(trap1),
                 ..Default::default()
             },
             Transaction {
-                t_id: crypto::get_hash(format!("flood_tx2_{tag}").as_bytes()),
+                t_id: tid2,
                 t_type: "gossip_soft_placeholder".to_string(),
                 prev_hash: fork_i.clone(),
                 sender_ephemeral_pub: Some(eph_str.clone()),
-                trap_data: Some(TrapData {
-                    ds_tag: fork_i.clone(),
-                    trap_r: bs58::encode([3u8; 32]).into_string(),
-                    trap_s: bs58::encode([4u8; 32]).into_string(),
-                }),
+                trap_data: Some(trap2),
                 ..Default::default()
             },
         ];
@@ -976,27 +1005,42 @@ fn test_v051_04_import_proof_clamps_future_report_timestamp() {
     let eph_str = bs58::encode(eph_key.verifying_key().to_bytes()).into_string();
     let ds_tag = crypto::get_ds_tag(&fork, &eph_str).unwrap();
 
+    let t1 = bs58::encode([107u8; 32]).into_string();
+    let t2 = bs58::encode([108u8; 32]).into_string();
+    let trap1 = generate_sst_v5_proof(
+        &ACTORS.bob.signing_key,
+        &eph_key.blinding_scalar().unwrap(),
+        &eph_key.public_point().unwrap(),
+        &eph_key.commitment_point().unwrap(),
+        &ds_tag,
+        &t1,
+        "",
+    )
+    .unwrap();
+    let trap2 = generate_sst_v5_proof(
+        &ACTORS.bob.signing_key,
+        &eph_key.blinding_scalar().unwrap(),
+        &eph_key.public_point().unwrap(),
+        &eph_key.commitment_point().unwrap(),
+        &ds_tag,
+        &t2,
+        "",
+    )
+    .unwrap();
+
     let mut txs = vec![
         Transaction {
-            t_id: bs58::encode([107u8; 32]).into_string(),
+            t_id: t1,
             prev_hash: fork.clone(),
             sender_ephemeral_pub: Some(eph_str.clone()),
-            trap_data: Some(TrapData {
-                ds_tag: ds_tag.clone(),
-                trap_r: bs58::encode([11u8; 32]).into_string(),
-                trap_s: bs58::encode([12u8; 32]).into_string(),
-            }),
+            trap_data: Some(trap1),
             ..Default::default()
         },
         Transaction {
-            t_id: bs58::encode([108u8; 32]).into_string(),
+            t_id: t2,
             prev_hash: fork.clone(),
             sender_ephemeral_pub: Some(eph_str.clone()),
-            trap_data: Some(TrapData {
-                ds_tag,
-                trap_r: bs58::encode([13u8; 32]).into_string(),
-                trap_s: bs58::encode([14u8; 32]).into_string(),
-            }),
+            trap_data: Some(trap2),
             ..Default::default()
         },
     ];
@@ -1043,8 +1087,26 @@ fn test_v051_05_quarantine_pairs_ingress_deduplicates_across_time_and_respects_b
     let id1 = crypto::get_hash(b"test_spend_1");
     let id2 = crypto::get_hash(b"test_spend_2");
 
-    let (trap1, _) = generate_sst_trap(&sender.signing_key, &tag, &eph, &id1, "", &seed).unwrap();
-    let (trap2, _) = generate_sst_trap(&sender.signing_key, &tag, &eph, &id2, "", &seed).unwrap();
+    let trap1 = generate_sst_v5_proof(
+        &sender.signing_key,
+        &input.blinding_scalar().unwrap(),
+        &input.public_point().unwrap(),
+        &input.commitment_point().unwrap(),
+        &tag,
+        &id1,
+        "",
+    )
+    .unwrap();
+    let trap2 = generate_sst_v5_proof(
+        &sender.signing_key,
+        &input.blinding_scalar().unwrap(),
+        &input.public_point().unwrap(),
+        &input.commitment_point().unwrap(),
+        &tag,
+        &id2,
+        "",
+    )
+    .unwrap();
 
     let mut txs = vec![
         Transaction {
@@ -1129,23 +1191,45 @@ fn test_v051_05_quarantine_pairs_ingress_deduplicates_across_time_and_respects_b
 
     // Deliver 100 distinct validly signed pairs (200 entries) to hit MAX_FOREIGN_BUCKET_CAP (150)
     for i in 0..100usize {
+        let bulk_id_a = crypto::get_hash(format!("bulk_spend_{i}_a").as_bytes());
+        let bulk_id_b = crypto::get_hash(format!("bulk_spend_{i}_b").as_bytes());
+        let bulk_trap_a = generate_sst_v5_proof(
+            &sender.signing_key,
+            &input.blinding_scalar().unwrap(),
+            &input.public_point().unwrap(),
+            &input.commitment_point().unwrap(),
+            &tag,
+            &bulk_id_a,
+            "",
+        )
+        .unwrap();
+        let bulk_trap_b = generate_sst_v5_proof(
+            &sender.signing_key,
+            &input.blinding_scalar().unwrap(),
+            &input.public_point().unwrap(),
+            &input.commitment_point().unwrap(),
+            &tag,
+            &bulk_id_b,
+            "",
+        )
+        .unwrap();
         let mut bulk_txs = vec![
             Transaction {
-                t_id: crypto::get_hash(format!("bulk_spend_{i}_a").as_bytes()),
+                t_id: bulk_id_a,
                 prev_hash: tag.clone(),
                 t_type: "gossip_soft_placeholder".into(),
                 t_time: "2026-01-03T00:00:00Z".into(),
                 sender_ephemeral_pub: Some(eph_str.clone()),
-                trap_data: Some(trap1.clone()),
+                trap_data: Some(bulk_trap_a),
                 ..Default::default()
             },
             Transaction {
-                t_id: crypto::get_hash(format!("bulk_spend_{i}_b").as_bytes()),
+                t_id: bulk_id_b,
                 prev_hash: tag.clone(),
                 t_type: "gossip_soft_placeholder".into(),
                 t_time: "2026-01-04T00:00:00Z".into(),
                 sender_ephemeral_pub: Some(eph_str.clone()),
-                trap_data: Some(trap2.clone()),
+                trap_data: Some(bulk_trap_b),
                 ..Default::default()
             },
         ];
@@ -1190,10 +1274,14 @@ fn test_v051_06b_scan_and_rebuild_fingerprints_preserves_same_id_equivocation() 
     fp2.t_id = "same_tx_id".to_string();
     fp2.privacy_guard_hash = "guard_B".to_string();
 
+    let mut fp3 = TransactionFingerprint::default();
+    fp3.t_id = "distinct_tx_id".to_string();
+    fp3.privacy_guard_hash = "guard_C".to_string();
+
     wallet
         .known_fingerprints
         .local_history
-        .insert(hash_key.clone(), vec![fp1.clone(), fp2.clone()]);
+        .insert(hash_key.clone(), vec![fp1, fp2, fp3]);
 
     wallet
         .scan_and_rebuild_fingerprints()
@@ -1205,9 +1293,11 @@ fn test_v051_06b_scan_and_rebuild_fingerprints_preserves_same_id_equivocation() 
         .get(&hash_key)
         .expect("local_history entry must be preserved");
 
+    // SST V5 re-encryption neutrality: identical (ds_tag, E, t_id) deduplicates cleanly
+    // across guard re-encryption (fp1/fp2 -> 1 entry) while distinct t_ids stay preserved (2 total).
     assert_eq!(
         preserved.len(),
         2,
-        "scan_and_rebuild_fingerprints must preserve both Same-ID Equivocation fingerprints!"
+        "scan_and_rebuild_fingerprints must deduplicate same-t_id guard re-encryption while preserving distinct spends!"
     );
 }

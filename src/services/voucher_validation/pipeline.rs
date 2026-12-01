@@ -12,7 +12,7 @@
 //! 1. Standard-Definition & Nominalwerte (`ValidationError::*` — identity, hash, nominal, duration, rules, signatures)
 //! 2. Zeitgrenzen & Epoch-Zonen (`verify_not_far_in_future` / Epoch-Zone)
 //! 3. Privacy-Modus & Empfänger-Identität (`validate_privacy_mode` + `verify_incoming_voucher_security` recipient/privacy-guard checks)
-//! 4. SST-Witness & Shard-Struktur (`verify_sst_witness` & `validate_shard_structure`)
+//! 4. SST-V5-Sigma-Beweis & Commitment-Struktur (`verify_sst_v5_proof`)
 
 use std::collections::HashMap;
 
@@ -368,26 +368,36 @@ impl ValidationPipeline {
                 let bypass_missing_anchor = false;
 
                 if let Some(expected_recv_hash) = last_tx.receiver_ephemeral_pub_hash.as_deref() {
+                    let expected_commit_hash = last_tx
+                        .receiver_commitment_hash
+                        .as_deref()
+                        .ok_or_else(|| ValidationError::MissingReceiverCommitmentHash {
+                            t_id: last_tx.t_id.clone(),
+                        })?;
                     let seed_arr =
                         zeroize::Zeroizing::new(crate::services::crypto::decode_bs58_fixed::<32>(
                             &payload.next_key_seed,
                             "next_key_seed",
                         )?);
                     let mut matched = false;
-                    if let Ok(p_eph) = crate::services::crypto::derive_stealth_ephemeral_point(
+                    if let Ok((p_eph, c_eph)) = crate::services::crypto::derive_stealth_output_pair(
                         &identity.public_key,
                         &seed_arr,
                     ) {
                         let candidate_hash =
                             crate::services::crypto::get_hash(p_eph.compress().as_bytes());
-                        if candidate_hash == expected_recv_hash {
+                        let candidate_commit_hash =
+                            crate::services::crypto::get_hash(c_eph.compress().as_bytes());
+                        if candidate_hash == expected_recv_hash
+                            && candidate_commit_hash == expected_commit_hash
+                        {
                             matched = true;
                         }
                     }
                     if !matched {
                         return Err(VoucherCoreError::Validation(
                             ValidationError::SecurityViolation(
-                                "Decrypted recipient key seed does not match receiver_ephemeral_pub_hash"
+                                "Decrypted recipient key seed does not match receiver_ephemeral_pub_hash / receiver_commitment_hash"
                                     .to_string(),
                             ),
                         ));
@@ -484,75 +494,95 @@ impl ValidationPipeline {
         Ok(payloads)
     }
 
-    /// Step 4: SST-Witness Verification.
+    /// Step 4: SST V5 Verification & Input Seed Opening Check.
     ///
-    /// Reuses the `RecipientPayload` decrypted in Step 3 (`verify_transactions`
-    /// and `validate_shard_structure` already ran inside Step 1 via
-    /// `validate_voucher_structure`).
+    /// Historical and tip Sigma proofs (`verify_sst_v5_proof`) already run on every hop `1..=k`
+    /// in Step 1 (`chain::verify_transactions`). For encrypted handovers with `privacy_guard`,
+    /// Step 4 additionally binds `payload.input_key_seed` + `bundle.sender_id` to `(E_last, C_last)`
+    /// for WoT authorization consistency.
     fn step4_sst_witness_and_shard(
         bundle: &TransactionBundle,
         decrypted_payloads: &[Option<crate::models::voucher::RecipientPayload>],
     ) -> Result<(), VoucherCoreError> {
         for (voucher, maybe_payload) in bundle.vouchers.iter().zip(decrypted_payloads.iter()) {
-            // SST witness verification for the handover (last transaction)
             if let Some(last_tx) = voucher.transactions.last() {
                 if let Some(trap) = &last_tx.trap_data {
-                    if let Some(payload) = maybe_payload {
-                        // Witness completeness gate
-                        let missing_witness = || ValidationError::IncompleteSstWitness;
-                        let witness = crate::services::trap_manager::TrapWitness {
-                            r_sig: payload.trap_r_sig.clone().ok_or_else(missing_witness)?,
-                            s_sig: payload.trap_s_sig.clone().ok_or_else(missing_witness)?,
-                            m_r: payload.trap_m_r.clone().ok_or_else(missing_witness)?,
-                            m_s: payload.trap_m_s.clone().ok_or_else(missing_witness)?,
-                            input_seed: payload
-                                .input_key_seed
-                                .clone()
-                                .ok_or_else(missing_witness)?,
-                            k_trap: payload.trap_k_point.clone().ok_or_else(missing_witness)?,
-                            dleq_c: payload.dleq_c.clone().ok_or_else(missing_witness)?,
-                            dleq_s: payload.dleq_s.clone().ok_or_else(missing_witness)?,
-                        };
-                        let eph_pub_bytes = match crate::services::crypto::decode_bs58_fixed::<32>(
-                            last_tx
-                                .sender_ephemeral_pub
-                                .as_deref()
-                                .ok_or_else(|| ValidationError::MissingSenderEphemeralPubForSst)?,
-                            "sender_ephemeral_pub",
-                        ) {
-                            Ok(arr) => arr,
-                            Err(e) => {
-                                let msg = e.to_string();
-                                if msg.contains("must be 32 bytes")
-                                    || msg.contains("exceeds maximum")
-                                {
-                                    return Err(
-                                        ValidationError::SenderEphemeralPubWrongLength.into()
-                                    );
-                                } else {
-                                    return Err(
-                                        ValidationError::InvalidSenderEphemeralPubEncoding.into()
-                                    );
-                                }
+                    let eph_pub_bytes = match crate::services::crypto::decode_bs58_fixed::<32>(
+                        last_tx
+                            .sender_ephemeral_pub
+                            .as_deref()
+                            .ok_or(ValidationError::MissingSenderEphemeralPubForSst)?,
+                        "sender_ephemeral_pub",
+                    ) {
+                        Ok(arr) => arr,
+                        Err(e) => {
+                            let msg = e.to_string();
+                            if msg.contains("must be 32 bytes") || msg.contains("exceeds maximum") {
+                                return Err(ValidationError::SenderEphemeralPubWrongLength.into());
+                            } else {
+                                return Err(
+                                    ValidationError::InvalidSenderEphemeralPubEncoding.into()
+                                );
                             }
-                        };
+                        }
+                    };
 
-                        crate::services::trap_manager::verify_sst_witness(
-                            &witness,
-                            trap,
+                    crate::services::trap_manager::verify_sst_v5_proof(
+                        trap,
+                        &eph_pub_bytes,
+                        &trap.ds_tag,
+                        &last_tx.t_id,
+                        &crate::services::l2_gateway::privacy_guard_commitment(
+                            last_tx.privacy_guard.as_deref(),
+                        ),
+                    )?;
+
+                    if let Some(payload) = maybe_payload {
+                        let input_seed_b58 = payload
+                            .input_key_seed
+                            .as_deref()
+                            .ok_or(ValidationError::IncompleteSstWitness)?;
+                        let input_seed = zeroize::Zeroizing::new(
+                            crate::services::crypto::decode_bs58_fixed::<32>(
+                                input_seed_b58,
+                                "input_key_seed",
+                            )
+                            .map_err(|_| ValidationError::IncompleteSstWitness)?,
+                        );
+                        let sender_pk = crate::services::crypto::get_pubkey_from_user_id(
                             &payload.sender_permanent_did,
-                            &trap.ds_tag,
-                            &eph_pub_bytes,
-                            &last_tx.t_id,
-                            &crate::services::l2_gateway::privacy_guard_commitment(
-                                last_tx.privacy_guard.as_deref(),
-                            ),
                         )
                         .map_err(|e| {
                             ValidationError::SstWitnessVerificationFailed {
                                 reason: e.to_string(),
                             }
                         })?;
+                        let (expected_e, expected_c) =
+                            crate::services::crypto::derive_stealth_output_pair(
+                                &sender_pk,
+                                &input_seed,
+                            )
+                            .map_err(|e| {
+                                ValidationError::SstWitnessVerificationFailed {
+                                    reason: e.to_string(),
+                                }
+                            })?;
+                        let actual_c = crate::services::trap_manager::parse_point_bs58(
+                            &trap.commitment_c,
+                            "commitment_c",
+                        )
+                        .map_err(|e| ValidationError::SstWitnessVerificationFailed {
+                            reason: e.to_string(),
+                        })?
+                        .compress()
+                        .to_bytes();
+                        if expected_e.compress().to_bytes() != eph_pub_bytes
+                            || expected_c.compress().to_bytes() != actual_c
+                        {
+                            return Err(ValidationError::SstWitnessVerificationFailed {
+                                reason: "input_key_seed does not open (E, C) under claimed sender_permanent_did".to_string(),
+                            }.into());
+                        }
                     }
                 }
             }

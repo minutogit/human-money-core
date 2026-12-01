@@ -34,7 +34,7 @@ use human_money_core::services::crypto::{
 use human_money_core::services::dynamic_policy_engine::{DynamicPolicyEngine, PolicyEngineError};
 use human_money_core::services::l2_causality::create_output_proof;
 use human_money_core::services::l2_gateway;
-use human_money_core::services::trap_manager::{hash_to_scalar, sst_encoded_parts, sst_scalar};
+use human_money_core::services::trap_manager::{sst_encoded_parts, sst_scalar};
 use human_money_core::services::utils::set_mock_time;
 use human_money_core::services::voucher_validation::{
     validate_voucher_against_standard, verify_transaction_basics,
@@ -72,12 +72,14 @@ fn test_identity(signing_key: ed25519_dalek::SigningKey, prefix: Option<&str>) -
 
 #[test]
 fn s02_r1_sst_scalar_matches_encoded_parts_hash_deterministically() {
+    use sha2::{Digest, Sha512};
     let tag = b"HMC_TEST_STREAM_TAG";
     let parts: &[&[u8]] = &[b"alpha", b"", b"0123456789abcdef0123456789abcdef"];
+    let wide: [u8; 64] = Sha512::digest(sst_encoded_parts(tag, parts)).into();
     assert_eq!(
         sst_scalar(tag, parts),
-        hash_to_scalar(&sst_encoded_parts(tag, parts)),
-        "Streaming sst_scalar must remain bit-identical to hash_to_scalar(&sst_encoded_parts(...))"
+        curve25519_dalek::scalar::Scalar::from_bytes_mod_order_wide(&wide),
+        "Streaming sst_scalar must remain bit-identical to SHA-512 wide reduction over sst_encoded_parts"
     );
 }
 
@@ -502,8 +504,11 @@ fn s01_r1_assert_no_upstream_conflict_ignores_foreign_endorsements_and_checks_ds
         t_type: "transfer".into(),
         trap_data: Some(TrapData {
             ds_tag: "ds-tag-shared".into(),
-            trap_r: "r1".into(),
-            trap_s: "s1".into(),
+            commitment_c: "c1".into(),
+            trap_p: "p1".into(),
+            sigma_c: "sc1".into(),
+            sigma_z_x: "zx1".into(),
+            sigma_z_h: "zh1".into(),
         }),
         ..Default::default()
     });
@@ -555,8 +560,11 @@ fn s01_r1_assert_no_upstream_conflict_ignores_foreign_endorsements_and_checks_ds
                 t_type: "transfer".into(),
                 trap_data: Some(TrapData {
                     ds_tag: "ds-tag-shared".into(),
-                    trap_r: "r2".into(),
-                    trap_s: "s2".into(),
+                    commitment_c: "c2".into(),
+                    trap_p: "p2".into(),
+                    sigma_c: "sc2".into(),
+                    sigma_z_x: "zx2".into(),
+                    sigma_z_h: "zh2".into(),
                 }),
                 ..Default::default()
             },
@@ -566,8 +574,11 @@ fn s01_r1_assert_no_upstream_conflict_ignores_foreign_endorsements_and_checks_ds
                 t_type: "transfer".into(),
                 trap_data: Some(TrapData {
                     ds_tag: "ds-tag-shared".into(),
-                    trap_r: "r3".into(),
-                    trap_s: "s3".into(),
+                    commitment_c: "c3".into(),
+                    trap_p: "p3".into(),
+                    sigma_c: "sc3".into(),
+                    sigma_z_x: "zx3".into(),
+                    sigma_z_h: "zh3".into(),
                 }),
                 ..Default::default()
             },
@@ -742,6 +753,9 @@ fn s01_r2_genesis_competing_entry_builds_valid_fingerprint() {
         &gen_pub,
         "none",
         "none",
+        "none",
+        "none",
+        "none",
         123,
         created_ms,
         Some(del_str),
@@ -751,8 +765,11 @@ fn s01_r2_genesis_competing_entry_builds_valid_fingerprint() {
     let pt = l2_gateway::HopPlaintextPayload {
         is_genesis: true,
         l2_voucher_id: l2_gateway::extract_layer2_voucher_id_bytes(&voucher).unwrap(),
-        trap_r: [0u8; 32],
-        trap_s: [0u8; 32],
+        commitment_c: [0u8; 32],
+        trap_p: [0u8; 32],
+        sigma_c: [0u8; 32],
+        sigma_z_x: [0u8; 32],
+        sigma_z_h: [0u8; 32],
         privacy_guard_hash: None,
         encrypted_timestamp: 123,
         created_at_ms: created_ms,
@@ -868,7 +885,7 @@ fn s01_r2_l2_upstream_conflict_proof_roundtrips_peer_import_and_preserves_local_
         .unwrap()
         .bundle_bytes;
 
-    // 1. Direct victim Bob records upstream conflict -> VictimWitnessDisclosure + peer import.
+    // 1. Direct victim Bob records upstream conflict -> autonomous did:key extraction + peer import.
     assert!(
         bob.record_checkout_upstream_conflict(&bundle_bob, &competing_entry, 0, Some(pw))
             .unwrap()
@@ -878,7 +895,8 @@ fn s01_r2_l2_upstream_conflict_proof_roundtrips_peer_import_and_preserves_local_
     let direct_proof = bob
         .get_proof_of_double_spend(&bob_conflicts[0].proof_id)
         .unwrap();
-    assert_eq!(direct_proof.victim_witnesses.len(), 1);
+    let expected_alice_did = create_user_id(&ACTORS.alice.public_key, None).unwrap();
+    assert_eq!(direct_proof.offender_id, expected_alice_did);
     assert!(
         direct_proof
             .conflicting_transactions
@@ -911,7 +929,7 @@ fn s01_r2_l2_upstream_conflict_proof_roundtrips_peer_import_and_preserves_local_
         Some("settled-offline")
     );
 
-    // 2. Indirect victim David records upstream conflict at hop 1 -> ephemeral + suspected_identity.
+    // 2. Indirect victim David records upstream conflict at hop 1 -> autonomous did:key attribution.
     assert!(
         david
             .record_checkout_upstream_conflict(&bundle_bd, &competing_entry, 0, Some(pw))
@@ -921,12 +939,9 @@ fn s01_r2_l2_upstream_conflict_proof_roundtrips_peer_import_and_preserves_local_
     let indirect_proof = david
         .get_proof_of_double_spend(&david_conflicts[0].proof_id)
         .unwrap();
-    let expected_alice_did = create_user_id(&ACTORS.alice.public_key, None).unwrap();
-    assert!(indirect_proof.offender_id.starts_with("ephemeral:"));
     assert_eq!(
-        indirect_proof.suspected_identity.as_deref(),
-        Some(expected_alice_did.as_str()),
-        "Indirect hop conflict must preserve exact extracted did:key suspected_identity"
+        indirect_proof.offender_id, expected_alice_did,
+        "Indirect hop conflict must autonomously extract permanent did:key offender_id"
     );
     eve.import_proof(indirect_proof, Some(pw))
         .expect("Peer Eve must import indirect L2 upstream proof cleanly");
@@ -1231,10 +1246,9 @@ fn s01_r5_get_proof_id_for_voucher_prioritizes_tx_id_over_recipient_id() {
             ProofStoreEntry {
                 proof: human_money_core::models::conflict::ProofOfDoubleSpend {
                     fingerprints: Vec::new(),
-                    victim_witnesses: Vec::new(),
+                    relay_evidence: None,
                     proof_id: weak_id,
                     offender_id: "ephemeral:w".into(),
-                    suspected_identity: None,
                     fork_point_prev_hash: "other-prev".into(),
                     conflicting_transactions: vec![Transaction {
                         t_id: format!("unrelated-tx-{salt}"),
@@ -1260,10 +1274,9 @@ fn s01_r5_get_proof_id_for_voucher_prioritizes_tx_id_over_recipient_id() {
             ProofStoreEntry {
                 proof: human_money_core::models::conflict::ProofOfDoubleSpend {
                     fingerprints: Vec::new(),
-                    victim_witnesses: Vec::new(),
+                    relay_evidence: None,
                     proof_id: strong_id.clone(),
                     offender_id: "ephemeral:s".into(),
-                    suspected_identity: None,
                     fork_point_prev_hash: "prev-m1".into(),
                     conflicting_transactions: vec![Transaction {
                         t_id: "tx-exact-match1".into(),
@@ -1312,20 +1325,22 @@ fn s01_r5_phase2_cleanup_sorts_rfc3339_instants_without_collateral_equivocation_
         layer2_signature: String::new(),
         sender_ephemeral_pub: String::new(),
         deletable_at: "2099-01-01T01:00:00+05:00".into(),
-        trap_r: "r".into(),
-        trap_s: "s".into(),
+        commitment_c: "c".into(),
+        trap_p: "p".into(),
+        sigma_c: "sc".into(),
+        sigma_z_x: "zx".into(),
+        sigma_z_h: "zh".into(),
         layer2_voucher_id: "vid".into(),
         privacy_guard_hash: String::new(),
         created_at_ms: 1,
     };
     let mut fp_equiv_1 = fp_oldest_plus5.clone();
     fp_equiv_1.ds_tag = "tag-eq".into();
-    fp_equiv_1.t_id = "tid-same".into();
+    fp_equiv_1.t_id = "tid-fork-a".into();
     fp_equiv_1.deletable_at = "2099-01-01T00:00:00Z".into();
-    fp_equiv_1.privacy_guard_hash = "guard-a".into();
 
     let mut fp_equiv_2 = fp_equiv_1.clone();
-    fp_equiv_2.privacy_guard_hash = "guard-b".into();
+    fp_equiv_2.t_id = "tid-fork-b".into();
     fp_equiv_2.deletable_at = "2099-02-01T00:00:00Z".into();
 
     wallet
@@ -1347,25 +1362,28 @@ fn s01_r5_phase2_cleanup_sorts_rfc3339_instants_without_collateral_equivocation_
         "Chronologically oldest +05:00 instant must be evicted before later Z instant"
     );
 
-    // Same-t_id equivocation cleanup: evicting oldest must NOT wipe its sibling.
+    // Distinct-t_id conflict cleanup: evicting oldest must NOT wipe its sibling.
     wallet.known_fingerprints.local_history.clear();
     wallet.known_fingerprints.foreign_fingerprints.clear();
     let eq_old = TransactionFingerprint {
         ds_tag: "tag-eq2".into(),
-        t_id: "tid-shared".into(),
+        t_id: "tid-fork-old".into(),
         encrypted_timestamp: 1,
         layer2_signature: String::new(),
         sender_ephemeral_pub: String::new(),
         deletable_at: "2098-01-01T00:00:00Z".into(),
-        trap_r: "r".into(),
-        trap_s: "s".into(),
+        commitment_c: "c".into(),
+        trap_p: "p".into(),
+        sigma_c: "sc".into(),
+        sigma_z_x: "zx".into(),
+        sigma_z_h: "zh".into(),
         layer2_voucher_id: "vid".into(),
         privacy_guard_hash: "guard-1".into(),
         created_at_ms: 1,
     };
     let mut eq_new = eq_old.clone();
+    eq_new.t_id = "tid-fork-new".into();
     eq_new.deletable_at = "2099-06-01T00:00:00Z".into();
-    eq_new.privacy_guard_hash = "guard-2".into();
     let mut other = eq_old.clone();
     other.ds_tag = "tag-other".into();
     other.t_id = "tid-other".into();
@@ -1381,7 +1399,7 @@ fn s01_r5_phase2_cleanup_sorts_rfc3339_instants_without_collateral_equivocation_
     let report2 = wallet.run_storage_cleanup(Some(2), 5).unwrap();
     assert_eq!(
         report2.limit_based_fingerprints_removed, 1,
-        "Evicting one same-t_id equivocation entry must not collaterally wipe its sibling"
+        "Evicting one conflicting fork entry must not collaterally wipe its sibling"
     );
     assert_eq!(
         wallet
@@ -1421,8 +1439,11 @@ fn s01_r6_minor_parity_and_access_mode() {
         layer2_signature: String::new(),
         sender_ephemeral_pub: String::new(),
         deletable_at: String::new(),
-        trap_r: "r".into(),
-        trap_s: "s".into(),
+        commitment_c: "c".into(),
+        trap_p: "p".into(),
+        sigma_c: "sc".into(),
+        sigma_z_x: "zx".into(),
+        sigma_z_h: "zh".into(),
         layer2_voucher_id: "v".into(),
         privacy_guard_hash: String::new(),
         created_at_ms: 1,

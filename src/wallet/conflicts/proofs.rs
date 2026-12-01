@@ -237,13 +237,7 @@ impl Wallet {
         })?;
         let is_offender =
             crate::services::crypto::get_pubkey_from_user_id(&entry.proof.offender_id).ok()
-                == Some(identity.public_key)
-                || entry
-                    .proof
-                    .suspected_identity
-                    .as_deref()
-                    .and_then(|s| crate::services::crypto::get_pubkey_from_user_id(s).ok())
-                    == Some(identity.public_key);
+                == Some(identity.public_key);
         if is_offender {
             return Err(VoucherCoreError::Validation(
                 crate::error::ValidationError::SecurityViolation(

@@ -182,56 +182,32 @@ impl Address {
 
 /// Data for the identity trap (fraud detection).
 ///
-/// # V4 Protocol (Shared-Signature Trap / SST)
-/// A transaction stores only its *shard* of a shared Schnorr signature
-/// $\sigma = (R_{sig}, s_{sig})$ over the spend input:
+/// # V5 Protocol (Publicly Verifiable Pedersen-VRF Sigma Proof)
+/// A spend transaction stores a publicly verifiable Pedersen-VRF Sigma proof
+/// linking `E = (x + h) * G`, `C = x * G + h * B`, and `P_i = x * (G + tau_i * H_mu)`:
 ///
-/// - `trap_r` = $R_i = R_{sig} + \tau_i \cdot M_R$ (32 bytes, Base58)
-/// - `trap_s` = $s_i = s_{sig} + \tau_i \cdot m_s \pmod q$ (32 bytes, Base58)
+/// - `commitment_c` = $C$ (32 bytes, compressed point, Base58)
+/// - `trap_p` = $P_i$ (32 bytes, compressed point, Base58)
+/// - `sigma_c`, `sigma_z_x`, `sigma_z_h` = compact 96-byte Sigma proof scalars (Base58)
 ///
-/// where $\tau_i = H(\text{"HMC\_TAU\_V1"} \parallel ds\_tag \parallel t\_id)$
-/// and $(M_R, m_s)$ are masking values derived exclusively from the sender's
-/// long-term key. Before a collision each shard is information-theoretically
-/// anonymous (4 unknowns); two colliding shards reconstruct the underlying
-/// Schnorr signature and mathematically reveal the offender's `did:key`
-/// identity with EUF-CMA security (no framing possible).
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+/// where $\tau_i = H(\text{"HMC\_SST\_V5\_TAU"} \parallel ds\_tag \parallel t\_id)$.
+/// Before a collision each transaction is zero-knowledge (privacy under DDH);
+/// two colliding spends sharing `(ds_tag, E, C)` with distinct `t_id`s expose
+/// the offender's permanent `did:key` autonomously without any `VictimWitnessDisclosure`.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
 #[serde(deny_unknown_fields)]
 pub struct TrapData {
     pub ds_tag: String,
-    /// The spend-specific commitment shard $R_i$ (compressed point, Base58).
-    #[serde(default)]
-    pub trap_r: String,
-    /// The spend-specific response shard $s_i$ (canonical scalar, Base58).
-    #[serde(default)]
-    pub trap_s: String,
-}
-
-/// The private trap witness handed to the payment recipient at L1.
-///
-/// Contains everything needed to verify the trap shard locally:
-/// the underlying Schnorr signature $(R_{sig}, s_{sig})$, the masking
-/// values $(M_R, m_s)$, the VRF point $K_{trap}$, and the Chaum-Pedersen
-/// DLEQ proof $(c_{dleq}, s_{dleq})$ binding $K_{trap}$ to the payer's identity.
-/// All fields are Base58-encoded 32-byte values.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
-pub struct TrapWitness {
-    /// Opening of the spent identity-bound output; private until a confirmed conflict.
-    pub input_seed: String,
-    /// The Schnorr commitment $R_{sig}$ over the spend input.
-    pub r_sig: String,
-    /// The Schnorr response $s_{sig}$ over the spend input.
-    pub s_sig: String,
-    /// The masking point $M_R$ (compressed, Base58).
-    pub m_r: String,
-    /// The masking scalar $m_s$ (canonical scalar, Base58).
-    pub m_s: String,
-    /// The VRF point $K_{trap} = x \cdot H_\mu$ (compressed point, Base58).
-    pub k_trap: String,
-    /// The Chaum-Pedersen DLEQ challenge $c_{dleq}$ (canonical scalar, Base58).
-    pub dleq_c: String,
-    /// The Chaum-Pedersen DLEQ response $s_{dleq}$ (canonical scalar, Base58).
-    pub dleq_s: String,
+    /// Pedersen commitment $C = X + h \cdot B$ (compressed canonical point, Base58, 32B raw).
+    pub commitment_c: String,
+    /// SST V5 trap evaluation point $P_i = x \cdot (G + \tau_i \cdot H_\mu)$ (compressed canonical point, Base58, 32B raw).
+    pub trap_p: String,
+    /// Sigma-proof Fiat-Shamir challenge scalar $c$ (canonical scalar, Base58, 32B raw).
+    pub sigma_c: String,
+    /// Sigma-proof response scalar $z_x = k_x + c \cdot x$ (canonical scalar, Base58, 32B raw).
+    pub sigma_z_x: String,
+    /// Sigma-proof response scalar $z_h = k_h + c \cdot h$ (canonical scalar, Base58, 32B raw).
+    pub sigma_z_h: String,
 }
 
 /// The decrypted payload of the privacy guard.
@@ -245,24 +221,6 @@ pub struct RecipientPayload {
     pub timestamp: u64,
     /// The seed for the next ephemeral key.
     pub next_key_seed: String,
-    /// The public point K of the identity trap derived from sender_permanent_key.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub trap_k_point: Option<String>,
-    /// Challenge c component of the DLEQ proof.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub dleq_c: Option<String>,
-    /// Response s component of the DLEQ proof.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub dleq_s: Option<String>,
-    /// Private base signature and mask parameters for handover verification.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub trap_r_sig: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub trap_s_sig: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub trap_m_r: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub trap_m_s: Option<String>,
     /// Opening of the spent input's identity-bound key (private handover only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_key_seed: Option<String>,
@@ -286,10 +244,13 @@ pub struct Transaction {
 
     /// The hash of the recipient's ephemeral public key (private key).
     /// ALWAYS exists, even if recipient_id is public.
-    /// Option only for backward compatibility or init special cases,
-    /// but now mandatory in the standard flow.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub receiver_ephemeral_pub_hash: Option<String>,
+
+    /// SHA3-256 hash of the recipient's Pedersen commitment $C = X + h \cdot B$.
+    /// Required on every output including `init`, and bound into `t_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receiver_commitment_hash: Option<String>,
 
     // --- SOCIAL LAYER (Layer 1 - Dependent on Privacy Mode) ---
     /// ID of the transaction sender.
@@ -318,6 +279,16 @@ pub struct Transaction {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub change_ephemeral_pub_hash: Option<String>, // The anchor hash for change amount
+
+    /// SHA3-256 hash of the change Pedersen commitment $C_{chg}$ (`Some` iff `t_type == "split"`).
+    /// Bound into `t_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change_commitment_hash: Option<String>,
+
+    /// Public blinding scalar $h_0$ for `t_type == "init"` (canonical scalar, Base58).
+    /// Present iff `t_type == "init"`, and bound into `t_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub genesis_blinding_scalar: Option<String>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub privacy_guard: Option<String>,
@@ -684,6 +655,7 @@ impl Voucher {
             amount: "".to_string(),
             sender_remaining_amount: None,
             receiver_ephemeral_pub_hash: None,
+            receiver_commitment_hash: None,
             sender_ephemeral_pub: None,
             privacy_guard: None,
             trap_data: None,
@@ -696,6 +668,8 @@ impl Voucher {
                 .to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
             ),
             change_ephemeral_pub_hash: None,
+            change_commitment_hash: None,
+            genesis_blinding_scalar: None,
             sender_identity_signature: None,
         };
 
@@ -730,7 +704,12 @@ impl Voucher {
         )?;
         let holder_anchor_hash =
             crate::services::crypto::get_hash(holder.verifying_key().to_bytes());
+        let holder_commit_hash = crate::services::crypto::get_hash(holder.commitment_bytes()?);
+        let holder_h0 = holder.blinding_scalar()?;
         init_transaction.receiver_ephemeral_pub_hash = Some(holder_anchor_hash);
+        init_transaction.receiver_commitment_hash = Some(holder_commit_hash);
+        init_transaction.genesis_blinding_scalar =
+            Some(bs58::encode(holder_h0.to_bytes()).into_string());
 
         let tx_json_for_id = crate::services::utils::to_canonical_json(&init_transaction)?;
         let init_t_id = crate::services::crypto::get_hash(tx_json_for_id);
@@ -753,6 +732,9 @@ impl Voucher {
             &challenge_ds_tag,
             &t_id_32,
             &sender_pub_32,
+            crate::services::l2_gateway::TRAP_NONE_PLACEHOLDER,
+            crate::services::l2_gateway::TRAP_NONE_PLACEHOLDER,
+            crate::services::l2_gateway::TRAP_NONE_PLACEHOLDER,
             crate::services::l2_gateway::TRAP_NONE_PLACEHOLDER,
             crate::services::l2_gateway::TRAP_NONE_PLACEHOLDER,
             encrypted_timestamp,
@@ -1240,38 +1222,39 @@ impl Voucher {
         OsRng.fill_bytes(&mut *recipient_seed);
 
         let recipient_ed_pk = *validated_recipient.public_key();
-        let p_eph = crate::services::crypto::derive_stealth_ephemeral_point(
-            &recipient_ed_pk,
-            &recipient_seed,
-        )?;
+        // Step 1: Derive receiver (E_recv, C_recv) and optional split-change (E_chg, C_chg).
+        let (p_eph, c_eph) =
+            crate::services::crypto::derive_stealth_output_pair(&recipient_ed_pk, &recipient_seed)?;
         let receiver_ephemeral_pub_hash = Some(crate::services::crypto::get_hash(
             p_eph.compress().as_bytes(),
         ));
+        let receiver_commitment_hash = Some(crate::services::crypto::get_hash(
+            c_eph.compress().as_bytes(),
+        ));
 
-        let (change_ephemeral_pub_hash, change_key_seed_opt) = if t_type == "split" {
-            let change_signing_key = crate::services::crypto::derive_deterministic_change_key(
-                sender_permanent_key,
-                sender_id,
-                &prev_hash,
-            )?;
-            let change_pub = change_signing_key.verifying_key();
-            let change_hash = crate::services::crypto::get_hash(change_pub.to_bytes());
-            let change_seed = zeroize::Zeroizing::new(change_signing_key.input_seed()?);
-            (
-                Some(change_hash),
-                Some(bs58::encode(&*change_seed).into_string()),
-            )
-        } else {
-            (None, None)
-        };
+        let (change_ephemeral_pub_hash, change_commitment_hash, change_key_seed_opt) =
+            if t_type == "split" {
+                let change_signing_key = crate::services::crypto::derive_deterministic_change_key(
+                    sender_permanent_key,
+                    sender_id,
+                    &prev_hash,
+                )?;
+                let change_pub = change_signing_key.verifying_key();
+                let change_hash = crate::services::crypto::get_hash(change_pub.to_bytes());
+                let change_commit_hash =
+                    crate::services::crypto::get_hash(change_signing_key.commitment_bytes()?);
+                let change_seed = zeroize::Zeroizing::new(change_signing_key.input_seed()?);
+                (
+                    Some(change_hash),
+                    Some(change_commit_hash),
+                    Some(bs58::encode(&*change_seed).into_string()),
+                )
+            } else {
+                (None, None, None)
+            };
 
         let ds_tag = crate::services::crypto::get_ds_tag(&prev_hash, &sender_ephemeral_pub)?;
         let amount_str = format!("{:.1$}", amount_to_send, decimal_places as usize);
-
-        let eph_pub_32 = crate::services::crypto::decode_bs58_fixed::<32>(
-            &sender_ephemeral_pub,
-            "sender_ephemeral_pub",
-        )?;
 
         let mut new_transaction = Transaction {
             t_id: "".to_string(),
@@ -1283,36 +1266,34 @@ impl Voucher {
             amount: amount_str,
             sender_remaining_amount,
             receiver_ephemeral_pub_hash,
+            receiver_commitment_hash,
             sender_ephemeral_pub: Some(sender_ephemeral_pub.clone()),
             privacy_guard: None,
             trap_data: None,
             layer2_signature: None,
             deletable_at: None,
             change_ephemeral_pub_hash,
+            change_commitment_hash,
+            genesis_blinding_scalar: None,
             sender_identity_signature: None,
         };
 
+        // Step 2: Compute canonical transaction ID t_id (binds all output E/C anchors; excludes trap_data & privacy_guard).
         let tx_json_for_id = crate::services::utils::to_canonical_json(&new_transaction)?;
         new_transaction.t_id = crate::services::crypto::get_hash(tx_json_for_id);
 
+        // Extract spender's secret opening & Pedersen commitment of the spent input before creating payload & Sigma proof.
         let sender_input_seed = zeroize::Zeroizing::new(sender_ephemeral_key.input_seed()?);
-        let (_, sst_witness) = crate::services::trap_manager::generate_sst_trap(
-            sender_permanent_key,
-            &ds_tag,
-            &eph_pub_32,
-            &new_transaction.t_id,
-            "",
-            &sender_input_seed,
-        )?;
-        crate::services::trap_manager::verify_input_owner(
-            sender_id,
-            &sst_witness.input_seed,
-            &eph_pub_32,
-        )?;
+        let sender_blinding_h = sender_ephemeral_key.blinding_scalar()?;
+        let sender_e_point = sender_ephemeral_key.public_point()?;
+        let sender_c_point = sender_ephemeral_key.commitment_point()?;
+        let encoded_input_seed =
+            zeroize::Zeroizing::new(bs58::encode(&*sender_input_seed).into_string());
 
         let encoded_recipient_seed =
             zeroize::Zeroizing::new(bs58::encode(&*recipient_seed).into_string());
 
+        // Step 3: Encrypt lean RecipientPayload -> privacy_guard and compute guard_hash.
         let privacy_guard = if recipient_id.contains(":z") {
             let target_prefix = recipient_id
                 .split(':')
@@ -1325,14 +1306,7 @@ impl Voucher {
                 target_prefix,
                 timestamp: created_at_ms / 1000,
                 next_key_seed: (*encoded_recipient_seed).clone(),
-                trap_k_point: Some(sst_witness.k_trap.clone()),
-                dleq_c: Some(sst_witness.dleq_c.clone()),
-                dleq_s: Some(sst_witness.dleq_s.clone()),
-                input_key_seed: Some(sst_witness.input_seed.clone()),
-                trap_r_sig: Some(sst_witness.r_sig.clone()),
-                trap_s_sig: Some(sst_witness.s_sig.clone()),
-                trap_m_r: Some(sst_witness.m_r.clone()),
-                trap_m_s: Some(sst_witness.m_s.clone()),
+                input_key_seed: Some((*encoded_input_seed).clone()),
             };
 
             let (ephemeral_pk, ephemeral_sk) =
@@ -1359,14 +1333,14 @@ impl Voucher {
         let guard_hash = crate::services::l2_gateway::privacy_guard_commitment(
             new_transaction.privacy_guard.as_deref(),
         );
-        let identity_point = crate::services::crypto::ed25519_pk_to_curve_point(
-            &sender_permanent_key.verifying_key(),
-        )?;
-        new_transaction.trap_data = Some(crate::services::trap_manager::shard_from_witness(
-            &sst_witness,
-            &identity_point,
+
+        // Step 4: Generate publicly verifiable SST V5 Pedersen-VRF Sigma proof (strictly constant-time).
+        new_transaction.trap_data = Some(crate::services::trap_manager::generate_sst_v5_proof(
+            sender_permanent_key,
+            &sender_blinding_h,
+            &sender_e_point,
+            &sender_c_point,
             &ds_tag,
-            &eph_pub_32,
             &new_transaction.t_id,
             &guard_hash,
         )?);
@@ -1386,20 +1360,21 @@ impl Voucher {
             crate::services::conflict_manager::encrypt_transaction_timestamp(&new_transaction)?;
         let l2_voucher_id = crate::services::l2_gateway::extract_layer2_voucher_id(self)?;
 
+        // Step 5: Sign HMC_TX_AUTH_V5 digest binding the full 5-part SST V5 Sigma proof.
         let payload_hash = crate::services::l2_gateway::calculate_l2_payload_hash_raw(
             &l2_voucher_id,
             &challenge_ds_tag,
             &t_id_32,
             &sender_pub_32,
-            &trap.trap_r,
-            &trap.trap_s,
+            &trap.commitment_c,
+            &trap.trap_p,
+            &trap.sigma_c,
+            &trap.sigma_z_x,
+            &trap.sigma_z_h,
             encrypted_timestamp,
             created_at_ms,
             new_transaction.deletable_at.as_deref(),
-            crate::services::l2_gateway::privacy_guard_commitment(
-                new_transaction.privacy_guard.as_deref(),
-            )
-            .as_str(),
+            &guard_hash,
         );
 
         let l2_sig_bytes = sender_ephemeral_key.sign(&payload_hash);
@@ -1552,13 +1527,16 @@ impl Voucher {
                 )
                 .map(zeroize::Zeroizing::new)
             {
-                if let Ok(p_eph) = crate::services::crypto::derive_stealth_ephemeral_point(
-                    &id.public_key,
-                    &seed_arr,
-                ) {
+                if let Ok((p_eph, c_eph)) =
+                    crate::services::crypto::derive_stealth_output_pair(&id.public_key, &seed_arr)
+                {
                     let candidate_hash =
                         crate::services::crypto::get_hash(p_eph.compress().as_bytes());
-                    if Some(&candidate_hash) == last_tx.receiver_ephemeral_pub_hash.as_ref() {
+                    let candidate_commit_hash =
+                        crate::services::crypto::get_hash(c_eph.compress().as_bytes());
+                    if Some(&candidate_hash) == last_tx.receiver_ephemeral_pub_hash.as_ref()
+                        && Some(&candidate_commit_hash) == last_tx.receiver_commitment_hash.as_ref()
+                    {
                         holder_match = true;
                     }
                 }
@@ -1927,7 +1905,6 @@ mod tests {
         use zeroize::{Zeroize, ZeroizeOnDrop};
         fn assert_z<T: ZeroizeOnDrop + Zeroize>() {}
         assert_z::<TransactionSecrets>();
-        assert_z::<TrapWitness>();
         assert_z::<RecipientPayload>();
 
         let mut sec = TransactionSecrets {

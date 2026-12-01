@@ -18,10 +18,13 @@ use human_money_core::models::voucher::{
     Transaction, ValueDefinition, Voucher, VoucherSignature, VoucherStandard,
 };
 use human_money_core::services::crypto::{
-    create_user_id, get_hash, get_hash_from_slices, sign_ed25519,
+    EphemeralKey, create_user_id, derive_stealth_output_pair, derive_stealth_secret_and_commitment,
+    get_hash, get_hash_from_slices, sign_ed25519,
 };
-use human_money_core::services::l2_gateway::calculate_layer2_voucher_id;
-use human_money_core::services::trap_manager::generate_sst_trap;
+use human_money_core::services::l2_gateway::{
+    calculate_layer2_voucher_id, privacy_guard_commitment,
+};
+use human_money_core::services::trap_manager::generate_sst_v5_proof;
 use human_money_core::services::utils::to_canonical_json;
 use human_money_core::services::voucher_validation::{
     validate_voucher_against_standard, verify_transactions,
@@ -93,7 +96,6 @@ fn wh4_04_501_init_without_attributed_creator_must_fail_validation() {
     // --- Attacker key material (deterministic) ---
     let attacker_key = SigningKey::from_bytes(&[0x51u8; 32]); // permanent key
     let genesis_key = SigningKey::from_bytes(&[0x52u8; 32]); // ephemeral init key
-    let holder_key = SigningKey::from_bytes(&[0x53u8; 32]); // future owner anchor
     let male_guarantor_key = SigningKey::from_bytes(&[0x54u8; 32]);
     let female_guarantor_key = SigningKey::from_bytes(&[0x55u8; 32]);
 
@@ -151,6 +153,9 @@ fn wh4_04_501_init_without_attributed_creator_must_fail_validation() {
         .into_vec()
         .expect("decode voucher_id");
 
+    let (_h_x, h0, e0, c0, _) =
+        derive_stealth_secret_and_commitment(&attacker_key, &[0x13u8; 32]).unwrap();
+
     // --- init transaction: attacker is sender AND recipient ---
     let mut init_tx = Transaction {
         t_id: String::new(),
@@ -164,8 +169,11 @@ fn wh4_04_501_init_without_attributed_creator_must_fail_validation() {
         sender_ephemeral_pub: Some(
             bs58::encode(genesis_key.verifying_key().to_bytes()).into_string(),
         ),
-        receiver_ephemeral_pub_hash: Some(get_hash(holder_key.verifying_key().to_bytes())),
+        receiver_ephemeral_pub_hash: Some(get_hash(e0.compress().to_bytes())),
+        receiver_commitment_hash: Some(get_hash(c0.compress().to_bytes())),
         change_ephemeral_pub_hash: None,
+        change_commitment_hash: None,
+        genesis_blinding_scalar: Some(bs58::encode(h0.as_bytes()).into_string()),
         privacy_guard: None,
         trap_data: None,
         layer2_signature: None,
@@ -340,7 +348,10 @@ fn build_wh4_502_two_tx_voucher(t_init: &str, t_transfer: &str) -> Voucher {
         .into_vec()
         .expect("decode voucher_id");
 
-    let holder_key = human_money_core::test_utils::bound_test_key(&attacker_key);
+    let init_seed = [0x44u8; 32];
+    let (h_x, h0, e0, c0, _) =
+        derive_stealth_secret_and_commitment(&attacker_key, &init_seed).unwrap();
+    let holder_key = EphemeralKey::from_stealth_components(*h_x, *h0, e0, c0, init_seed).unwrap();
 
     // --- init transaction (fully consistent, honest shape) ---
     let mut init_tx = Transaction {
@@ -355,8 +366,11 @@ fn build_wh4_502_two_tx_voucher(t_init: &str, t_transfer: &str) -> Voucher {
         sender_ephemeral_pub: Some(
             bs58::encode(genesis_key.verifying_key().to_bytes()).into_string(),
         ),
-        receiver_ephemeral_pub_hash: Some(get_hash(holder_key.verifying_key().to_bytes())),
+        receiver_ephemeral_pub_hash: Some(get_hash(e0.compress().to_bytes())),
+        receiver_commitment_hash: Some(get_hash(c0.compress().to_bytes())),
         change_ephemeral_pub_hash: None,
+        change_commitment_hash: None,
+        genesis_blinding_scalar: Some(bs58::encode(h0.as_bytes()).into_string()),
         privacy_guard: None,
         trap_data: None,
         layer2_signature: None,
@@ -379,6 +393,8 @@ fn build_wh4_502_two_tx_voucher(t_init: &str, t_transfer: &str) -> Voucher {
     let transfer_prev_hash =
         get_hash(to_canonical_json(&signed_init).expect("canonicalize signed init"));
     let input_pub_bytes = holder_key.verifying_key().to_bytes();
+    let (next_e, next_c) =
+        derive_stealth_output_pair(&next_output_key.verifying_key(), &[0x55u8; 32]).unwrap();
 
     let mut transfer_tx = Transaction {
         t_id: String::new(),
@@ -390,34 +406,36 @@ fn build_wh4_502_two_tx_voucher(t_init: &str, t_transfer: &str) -> Voucher {
         amount: "100.00".to_string(), // full-balance transfer
         sender_remaining_amount: None,
         sender_ephemeral_pub: Some(bs58::encode(input_pub_bytes).into_string()),
-        receiver_ephemeral_pub_hash: Some(get_hash(next_output_key.verifying_key().to_bytes())),
+        receiver_ephemeral_pub_hash: Some(get_hash(next_e.compress().to_bytes())),
+        receiver_commitment_hash: Some(get_hash(next_c.compress().to_bytes())),
         change_ephemeral_pub_hash: None,
+        change_commitment_hash: None,
+        genesis_blinding_scalar: None,
         privacy_guard: None,
         trap_data: None,
         layer2_signature: None,
         deletable_at: None,
         sender_identity_signature: None,
     };
-    // t_id preimage excludes trap_data (V3 rule) -> compute id first...
     transfer_tx.t_id = get_hash(to_canonical_json(&transfer_tx).expect("canonicalize transfer tx"));
 
-    // ...then attach structurally valid SST shards for THIS spend
-    // (ds_tag = H(prev_hash || revealed eph pub), tau depends on t_id).
     let ds_tag = get_hash_from_slices(&[
         &bs58::decode(&transfer_prev_hash)
             .into_vec()
             .expect("decode prev_hash")[..],
         &input_pub_bytes[..],
     ]);
-    let (trap, _witness) = generate_sst_trap(
+    let guard_hash = privacy_guard_commitment(transfer_tx.privacy_guard.as_deref());
+    let trap = generate_sst_v5_proof(
         &attacker_key,
+        &h0,
+        &e0,
+        &c0,
         &ds_tag,
-        &input_pub_bytes,
         &transfer_tx.t_id,
-        "",
-        &[0u8; 32],
+        &guard_hash,
     )
-    .expect("SST trap generation failed");
+    .expect("SST V5 trap generation failed");
     transfer_tx.trap_data = Some(trap);
 
     // L2 signature recomputed over the final tx (challenge = trap ds_tag,

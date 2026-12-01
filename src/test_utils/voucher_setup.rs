@@ -280,6 +280,8 @@ pub fn create_voucher_for_manipulation(
 
     let holder = crypto::derive_holder_ephemeral_key(signing_key, &nonce_bytes, prefix).unwrap();
     let holder_anchor_hash = crypto::get_hash(holder.verifying_key().to_bytes());
+    let holder_commit_hash = crypto::get_hash(holder.commitment_bytes().unwrap());
+    let holder_h0 = bs58::encode(holder.blinding_scalar().unwrap().to_bytes()).into_string();
 
     let prev_hash = {
         let v_id_bytes = bs58::decode(&voucher.voucher_id)
@@ -302,8 +304,11 @@ pub fn create_voucher_for_manipulation(
         sender_remaining_amount: None,
         sender_identity_signature: None,
         receiver_ephemeral_pub_hash: Some(holder_anchor_hash),
+        receiver_commitment_hash: Some(holder_commit_hash),
         sender_ephemeral_pub: Some(genesis_pub_str.clone()),
         change_ephemeral_pub_hash: None,
+        change_commitment_hash: None,
+        genesis_blinding_scalar: Some(holder_h0),
         privacy_guard: None,
         trap_data: None,
         layer2_signature: None,
@@ -478,10 +483,18 @@ pub fn resign_transaction_ext(
 
     let to_32_bytes = |vec: Vec<u8>| -> [u8; 32] { vec[..32].try_into().unwrap() };
 
-    // V3 Protocol (HMC_TX_AUTH_V3): bind trap shards + encrypted timestamp.
-    let (trap_r, trap_s) = match &tx.trap_data {
-        Some(td) => (td.trap_r.as_str(), td.trap_s.as_str()),
+    let (c_str, p_str, sc_str, zx_str, zh_str) = match &tx.trap_data {
+        Some(td) => (
+            td.commitment_c.as_str(),
+            td.trap_p.as_str(),
+            td.sigma_c.as_str(),
+            td.sigma_z_x.as_str(),
+            td.sigma_z_h.as_str(),
+        ),
         None => (
+            crate::services::l2_gateway::TRAP_NONE_PLACEHOLDER,
+            crate::services::l2_gateway::TRAP_NONE_PLACEHOLDER,
+            crate::services::l2_gateway::TRAP_NONE_PLACEHOLDER,
             crate::services::l2_gateway::TRAP_NONE_PLACEHOLDER,
             crate::services::l2_gateway::TRAP_NONE_PLACEHOLDER,
         ),
@@ -499,8 +512,11 @@ pub fn resign_transaction_ext(
         &challenge_ds_tag,
         &to_32_bytes(t_id_raw.clone()),
         &to_32_bytes(sender_pub_raw),
-        trap_r,
-        trap_s,
+        c_str,
+        p_str,
+        sc_str,
+        zx_str,
+        zh_str,
         encrypted_timestamp,
         created_at_ms,
         tx.deletable_at.as_deref(),
@@ -528,8 +544,11 @@ pub fn attach_privacy_guard(tx: &mut Transaction, recipient_id: &str, sender_id:
     payload.next_key_seed = bs58::encode(seed).into_string();
     let payload_bytes = serde_json::to_vec(&payload).unwrap();
     let recipient_pubkey = crypto::get_pubkey_from_user_id(recipient_id).unwrap();
-    if let Ok(eph_point) = crypto::derive_stealth_ephemeral_point(&recipient_pubkey, &seed) {
+    if let Ok((eph_point, commit_point)) =
+        crypto::derive_stealth_output_pair(&recipient_pubkey, &seed)
+    {
         tx.receiver_ephemeral_pub_hash = Some(crypto::get_hash(eph_point.compress().as_bytes()));
+        tx.receiver_commitment_hash = Some(crypto::get_hash(commit_point.compress().as_bytes()));
     }
 
     tx.privacy_guard = Some(
@@ -567,12 +586,8 @@ pub fn derive_holder_key(
     crypto::derive_holder_ephemeral_key(creator_signing_key, &nonce_bytes, prefix).unwrap()
 }
 
-/// Creates a fully self-authenticating (V3) gossip fingerprint for tests.
-///
-/// The fingerprint carries a valid `layer2_signature` over the canonical
-/// `HMC_TX_AUTH_V3` digest, signed by a freshly generated ephemeral key that
-/// is revealed in `sender_ephemeral_pub` — exactly like fingerprints created
-/// from real spend transactions.
+/// Creates a fully self-authenticating SST V5 gossip fingerprint with valid Sigma proof
+/// and `HMC_TX_AUTH_V5` signature for tests.
 #[allow(dead_code)]
 pub fn make_signed_fingerprint(
     ds_tag: &str,
@@ -582,8 +597,6 @@ pub fn make_signed_fingerprint(
     use crate::services::l2_gateway::calculate_l2_payload_hash_raw;
     use rand::RngCore;
 
-    // Use the caller-provided t_id when it is a valid base58-32 hash;
-    // otherwise fall back to a random one.
     let t_id_bytes: [u8; 32] = match bs58::decode(t_id).into_vec() {
         Ok(v) if v.len() == 32 => v.try_into().unwrap(),
         _ => {
@@ -594,94 +607,156 @@ pub fn make_signed_fingerprint(
     };
     let t_id = bs58::encode(t_id_bytes).into_string();
 
-    let mut seed = [0u8; 32];
-    rand::thread_rng().fill_bytes(&mut seed);
-    let eph_key = SigningKey::from_bytes(&seed);
-    let eph_pub = eph_key.verifying_key().to_bytes();
+    let mut owner_seed = [0u8; 32];
+    rand::thread_rng().fill_bytes(&mut owner_seed);
+    let owner_sk = SigningKey::from_bytes(&owner_seed);
+    let mut blind_seed = [0u8; 32];
+    rand::thread_rng().fill_bytes(&mut blind_seed);
+    let stealth = crypto::derive_owned_ephemeral_key(&owner_sk, &blind_seed).unwrap();
+    let blinding_h = stealth.blinding_scalar().unwrap();
+    let e_pt = stealth.public_point().unwrap();
+    let c_pt = stealth.commitment_point().unwrap();
+    let eph_pub = stealth.verifying_key().to_bytes();
 
-    // Synthetic gossip fixtures bind the canonical "none" voucher-id
-    // placeholder and an empty guard commitment; the fingerprint carries the
-    // same values so the ingress gate reproduces the digest exactly.
+    let trap = crate::services::trap_manager::generate_sst_v5_proof(
+        &owner_sk,
+        &blinding_h,
+        &e_pt,
+        &c_pt,
+        ds_tag,
+        &t_id,
+        "",
+    )
+    .unwrap();
+
     let payload_hash = calculate_l2_payload_hash_raw(
         crate::services::l2_gateway::TRAP_NONE_PLACEHOLDER,
         ds_tag,
         &t_id_bytes,
         &eph_pub,
-        "test_u",
-        "test_blinded_id",
+        &trap.commitment_c,
+        &trap.trap_p,
+        &trap.sigma_c,
+        &trap.sigma_z_x,
+        &trap.sigma_z_h,
         encrypted_timestamp,
         0,
         None,
         "",
     );
-    let sig = crypto::sign_ed25519(&eph_key, &payload_hash);
+    let sig = stealth.sign(&payload_hash);
 
     TransactionFingerprint {
         ds_tag: ds_tag.to_string(),
-        trap_r: "test_u".to_string(),
-        trap_s: "test_blinded_id".to_string(),
         t_id,
+        encrypted_timestamp,
         layer2_signature: bs58::encode(sig.to_bytes()).into_string(),
         sender_ephemeral_pub: bs58::encode(eph_pub).into_string(),
         deletable_at: get_timestamp(1, true),
-        encrypted_timestamp,
+        commitment_c: trap.commitment_c,
+        trap_p: trap.trap_p,
+        sigma_c: trap.sigma_c,
+        sigma_z_x: trap.sigma_z_x,
+        sigma_z_h: trap.sigma_z_h,
         layer2_voucher_id: crate::services::l2_gateway::TRAP_NONE_PLACEHOLDER.to_string(),
         privacy_guard_hash: String::new(),
         created_at_ms: 0,
     }
 }
 
-/// Signs an existing fingerprint in place with a fresh ephemeral key so it
-/// passes the V3 ingress signature gate.
+/// Signs an existing fingerprint in place so it passes the SST V5 ingress signature and Sigma gates.
 #[allow(dead_code)]
 pub fn sign_fingerprint_in_place(fp: &mut TransactionFingerprint) {
     use crate::services::conflict_manager::is_init_fingerprint;
     use crate::services::l2_gateway::calculate_l2_payload_hash_raw;
     use rand::RngCore;
 
-    let mut seed = [0u8; 32];
-    rand::thread_rng().fill_bytes(&mut seed);
-    let eph_key = SigningKey::from_bytes(&seed);
-    let eph_pub = eph_key.verifying_key().to_bytes();
+    let mut owner_seed = [0u8; 32];
+    rand::thread_rng().fill_bytes(&mut owner_seed);
+    let owner_sk = SigningKey::from_bytes(&owner_seed);
+    let mut blind_seed = [0u8; 32];
+    rand::thread_rng().fill_bytes(&mut blind_seed);
 
     let t_id_bytes: [u8; 32] = bs58::decode(&fp.t_id)
         .into_vec()
-        .unwrap_or_else(|_| {
+        .ok()
+        .and_then(|v| v.try_into().ok())
+        .unwrap_or_else(|| {
             let mut b = [0u8; 32];
             rand::thread_rng().fill_bytes(&mut b);
             fp.t_id = bs58::encode(b).into_string();
-            b.to_vec()
-        })
-        .try_into()
-        .unwrap();
+            b
+        });
 
-    let (challenge_tag, deletable_at) = if is_init_fingerprint(fp) {
-        (fp.t_id.clone(), Some(fp.deletable_at.as_str()))
-    } else {
-        (fp.ds_tag.clone(), None)
-    };
-
-    // Genesis fingerprints signed the canonical "none" placeholder for the
-    // voucher-id field; spends bind fp.layer2_voucher_id verbatim.
     let effective_voucher_id = if fp.layer2_voucher_id.is_empty() && is_init_fingerprint(fp) {
         crate::services::l2_gateway::TRAP_NONE_PLACEHOLDER.to_string()
     } else {
         fp.layer2_voucher_id.clone()
     };
 
+    if is_init_fingerprint(fp) {
+        let mut seed = [0u8; 32];
+        rand::thread_rng().fill_bytes(&mut seed);
+        let eph_key = SigningKey::from_bytes(&seed);
+        let eph_pub = eph_key.verifying_key().to_bytes();
+        let payload_hash = calculate_l2_payload_hash_raw(
+            &effective_voucher_id,
+            &fp.t_id,
+            &t_id_bytes,
+            &eph_pub,
+            &fp.commitment_c,
+            &fp.trap_p,
+            &fp.sigma_c,
+            &fp.sigma_z_x,
+            &fp.sigma_z_h,
+            fp.encrypted_timestamp,
+            fp.created_at_ms,
+            Some(fp.deletable_at.as_str()),
+            &fp.privacy_guard_hash,
+        );
+        let sig = crypto::sign_ed25519(&eph_key, &payload_hash);
+        fp.layer2_signature = bs58::encode(sig.to_bytes()).into_string();
+        fp.sender_ephemeral_pub = bs58::encode(eph_pub).into_string();
+        return;
+    }
+
+    let stealth = crypto::derive_owned_ephemeral_key(&owner_sk, &blind_seed).unwrap();
+    let blinding_h = stealth.blinding_scalar().unwrap();
+    let e_pt = stealth.public_point().unwrap();
+    let c_pt = stealth.commitment_point().unwrap();
+    let eph_pub = stealth.verifying_key().to_bytes();
+    let trap = crate::services::trap_manager::generate_sst_v5_proof(
+        &owner_sk,
+        &blinding_h,
+        &e_pt,
+        &c_pt,
+        &fp.ds_tag,
+        &fp.t_id,
+        &fp.privacy_guard_hash,
+    )
+    .unwrap();
+    fp.commitment_c = trap.commitment_c.clone();
+    fp.trap_p = trap.trap_p.clone();
+    fp.sigma_c = trap.sigma_c.clone();
+    fp.sigma_z_x = trap.sigma_z_x.clone();
+    fp.sigma_z_h = trap.sigma_z_h.clone();
+
     let payload_hash = calculate_l2_payload_hash_raw(
         &effective_voucher_id,
-        &challenge_tag,
+        &fp.ds_tag,
         &t_id_bytes,
         &eph_pub,
-        &fp.trap_r,
-        &fp.trap_s,
+        &fp.commitment_c,
+        &fp.trap_p,
+        &fp.sigma_c,
+        &fp.sigma_z_x,
+        &fp.sigma_z_h,
         fp.encrypted_timestamp,
         fp.created_at_ms,
-        deletable_at,
+        None,
         &fp.privacy_guard_hash,
     );
-    let sig = crypto::sign_ed25519(&eph_key, &payload_hash);
+    let sig = stealth.sign(&payload_hash);
     fp.layer2_signature = bs58::encode(sig.to_bytes()).into_string();
     fp.sender_ephemeral_pub = bs58::encode(eph_pub).into_string();
 }
@@ -713,8 +788,11 @@ pub fn sign_proof_fingerprints(
                 &trap.ds_tag,
                 &t_id,
                 &pubkey,
-                &trap.trap_r,
-                &trap.trap_s,
+                &trap.commitment_c,
+                &trap.trap_p,
+                &trap.sigma_c,
+                &trap.sigma_z_x,
+                &trap.sigma_z_h,
                 0,
                 0,
                 None,
@@ -725,8 +803,11 @@ pub fn sign_proof_fingerprints(
             TransactionFingerprint {
                 ds_tag: trap.ds_tag.clone(),
                 t_id: tx.t_id.clone(),
-                trap_r: trap.trap_r.clone(),
-                trap_s: trap.trap_s.clone(),
+                commitment_c: trap.commitment_c.clone(),
+                trap_p: trap.trap_p.clone(),
+                sigma_c: trap.sigma_c.clone(),
+                sigma_z_x: trap.sigma_z_x.clone(),
+                sigma_z_h: trap.sigma_z_h.clone(),
                 sender_ephemeral_pub: bs58::encode(pubkey).into_string(),
                 layer2_signature: signature,
                 privacy_guard_hash: guard,
@@ -737,34 +818,38 @@ pub fn sign_proof_fingerprints(
         .collect()
 }
 
-/// Adds a checked private receipt to a signed proof fixture.
-pub fn disclose_proof_receipt(
-    proof: &mut crate::models::conflict::ProofOfDoubleSpend,
-    owner: &UserIdentity,
-    input_seed: &[u8; 32],
-    index: usize,
-) {
-    let fp = &proof.fingerprints[index];
-    let eph =
-        crypto::decode_bs58_fixed::<32>(&fp.sender_ephemeral_pub, "sender_ephemeral_pub").unwrap();
-    let (_, witness) = crate::services::trap_manager::generate_sst_trap(
-        &owner.signing_key,
-        &fp.ds_tag,
-        &eph,
-        &fp.t_id,
-        &fp.privacy_guard_hash,
-        input_seed,
-    )
-    .unwrap();
-    let disclosure = crate::models::conflict::VictimWitnessDisclosure {
-        fingerprint_index: index,
-        sender_permanent_did: owner.user_id.clone(),
-        witness,
+/// Signs an existing [`TransactionFingerprint`] under `key` preserving its SST V5 proof fields.
+pub fn sign_fingerprint_with_key(fp: &mut TransactionFingerprint, key: &crypto::EphemeralKey) {
+    let t_id_bytes = crypto::decode_bs58_fixed::<32>(&fp.t_id, "t_id").unwrap();
+    let eph_pub = key.verifying_key().to_bytes();
+    let is_init = crate::services::conflict_manager::is_init_fingerprint(fp);
+    let challenge_tag = if is_init { &fp.t_id } else { &fp.ds_tag };
+    let deletable_at = if is_init {
+        Some(fp.deletable_at.as_str())
+    } else {
+        None
     };
-    crate::services::trap_manager::verify_victim_witness_disclosure(
-        &disclosure,
-        &proof.fingerprints,
-    )
-    .unwrap();
-    proof.victim_witnesses = vec![disclosure];
+    let effective_vid = if fp.layer2_voucher_id.is_empty() {
+        crate::services::l2_gateway::TRAP_NONE_PLACEHOLDER.to_string()
+    } else {
+        fp.layer2_voucher_id.clone()
+    };
+    fp.layer2_voucher_id = effective_vid.clone();
+    fp.sender_ephemeral_pub = bs58::encode(eph_pub).into_string();
+    let digest = crate::services::l2_gateway::calculate_l2_payload_hash_raw(
+        &effective_vid,
+        challenge_tag,
+        &t_id_bytes,
+        &eph_pub,
+        &fp.commitment_c,
+        &fp.trap_p,
+        &fp.sigma_c,
+        &fp.sigma_z_x,
+        &fp.sigma_z_h,
+        fp.encrypted_timestamp,
+        fp.created_at_ms,
+        deletable_at,
+        &fp.privacy_guard_hash,
+    );
+    fp.layer2_signature = bs58::encode(key.sign(&digest).to_bytes()).into_string();
 }

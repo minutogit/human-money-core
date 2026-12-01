@@ -65,8 +65,11 @@ fn make_fingerprint(ds_tag: &str, t_id: &str, deletable_at: &str) -> Transaction
     TransactionFingerprint {
         ds_tag: ds_tag.to_string(),
         t_id: t_id.to_string(),
-        trap_r: "none".to_string(),
-        trap_s: "none".to_string(),
+        commitment_c: "none".to_string(),
+        trap_p: "none".to_string(),
+        sigma_c: "none".to_string(),
+        sigma_z_x: "none".to_string(),
+        sigma_z_h: "none".to_string(),
         layer2_signature: String::new(),
         sender_ephemeral_pub: String::new(),
         deletable_at: deletable_at.to_string(),

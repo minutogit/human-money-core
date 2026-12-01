@@ -1,10 +1,11 @@
 use chrono::{Duration, Utc};
+use human_money_core::L2TransferMode;
 use human_money_core::error::{ValidationError, VoucherCoreError, WalletError};
 use human_money_core::models::profile::PublicProfile;
 use human_money_core::models::signature::DetachedSignature;
 use human_money_core::models::voucher::{
-    Collateral, NewVoucherData, Transaction, ValueDefinition, Voucher, VoucherSignature,
-    VoucherStandard, CONSOLIDATION_ZONE_THRESHOLD,
+    CONSOLIDATION_ZONE_THRESHOLD, Collateral, NewVoucherData, Transaction, ValueDefinition,
+    Voucher, VoucherSignature, VoucherStandard,
 };
 use human_money_core::services::crypto::{
     decode_bs58_fixed, derive_ephemeral_key_pair, derive_holder_ephemeral_key, get_hash,
@@ -21,12 +22,11 @@ use human_money_core::services::voucher_validation::{
 };
 use human_money_core::set_signature_bypass;
 use human_money_core::test_utils::{
-    create_custom_standard, setup_in_memory_wallet, ACTORS, MINUTO_STANDARD, REGULAR_TEST_STANDARD,
+    ACTORS, MINUTO_STANDARD, REGULAR_TEST_STANDARD, create_custom_standard, setup_in_memory_wallet,
 };
-use human_money_core::wallet::coin_selection::{rank_vouchers_with_rules, StandardSelectionRules};
+use human_money_core::wallet::coin_selection::{StandardSelectionRules, rank_vouchers_with_rules};
 use human_money_core::wallet::instance::VoucherStatus;
 use human_money_core::wallet::types::{MultiTransferRequest, SourceTransfer};
-use human_money_core::L2TransferMode;
 use rand::RngCore;
 use rust_decimal_macros::dec;
 use std::collections::HashMap;
@@ -1009,12 +1009,15 @@ fn create_backdated_signed_voucher(
         amount: "60.00".to_string(),
         sender_remaining_amount: None,
         receiver_ephemeral_pub_hash: None,
+        receiver_commitment_hash: None,
         sender_ephemeral_pub: None,
         privacy_guard: None,
         trap_data: None,
         layer2_signature: None,
         deletable_at: Some(deletable_at),
         change_ephemeral_pub_hash: None,
+        change_commitment_hash: None,
+        genesis_blinding_scalar: None,
         sender_identity_signature: None,
     };
 
@@ -1032,6 +1035,9 @@ fn create_backdated_signed_voucher(
     let holder =
         derive_holder_ephemeral_key(&creator.signing_key, &nonce_bytes, creator_prefix).unwrap();
     init_tx.receiver_ephemeral_pub_hash = Some(get_hash(holder.verifying_key().to_bytes()));
+    init_tx.receiver_commitment_hash = Some(get_hash(holder.commitment_bytes().unwrap()));
+    init_tx.genesis_blinding_scalar =
+        Some(bs58::encode(holder.blinding_scalar().unwrap().to_bytes()).into_string());
     init_tx.t_id = get_hash(to_canonical_json(&init_tx).unwrap());
 
     let t_id_32 = decode_bs58_fixed::<32>(&init_tx.t_id, "t_id").unwrap();
@@ -1045,6 +1051,9 @@ fn create_backdated_signed_voucher(
         &init_tx.t_id,
         &t_id_32,
         &sender_pub_32,
+        human_money_core::services::l2_gateway::TRAP_NONE_PLACEHOLDER,
+        human_money_core::services::l2_gateway::TRAP_NONE_PLACEHOLDER,
+        human_money_core::services::l2_gateway::TRAP_NONE_PLACEHOLDER,
         human_money_core::services::l2_gateway::TRAP_NONE_PLACEHOLDER,
         human_money_core::services::l2_gateway::TRAP_NONE_PLACEHOLDER,
         enc_ts,

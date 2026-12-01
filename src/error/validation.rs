@@ -418,6 +418,29 @@ pub enum ValidationError {
     /// A `VoucherSignature.statement` exceeds bounds, contains forbidden control/BiDi characters, or is unnormalized.
     #[error("Invalid signature statement: {0}")]
     InvalidSignatureStatement(String),
+
+    #[error("Transaction {t_id} is missing mandatory receiver_commitment_hash.")]
+    MissingReceiverCommitmentHash { t_id: String },
+
+    #[error("Transaction {t_id} change commitment hash invariant violated: {reason}")]
+    ChangeCommitmentHashMismatch { t_id: String, reason: String },
+
+    #[error("Transaction {t_id} genesis blinding scalar invalid: {reason}")]
+    InvalidGenesisBlindingScalar { t_id: String, reason: String },
+
+    #[error("Transaction {t_id} Pedersen commitment hash mismatch: {reason}")]
+    CommitmentHashMismatch { t_id: String, reason: String },
+
+    #[error("Transaction {t_id} failed SST V5 proof verification: {reason}")]
+    InvalidSstProof { t_id: String, reason: String },
+
+    #[error("Transaction {t_id} yielded zero SST V5 evaluation point tau == 0.")]
+    ZeroTrapEvaluationPoint { t_id: String },
+
+    #[error(
+        "Double-spend extraction failed for {ds_tag}: conflicting fingerprints do not commit to the same C."
+    )]
+    CommitmentMismatchInConflict { ds_tag: String },
 }
 
 impl From<GetPubkeyError> for ValidationError {

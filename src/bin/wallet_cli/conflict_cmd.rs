@@ -357,9 +357,6 @@ fn show_conflict(ctx: &CliContext, profile: &str, proof_id: &str) -> Result<()> 
     ctx.output(&proof, |p| {
         println!("Proof of Double-Spend: {}", p.proof_id);
         println!("  Offender ID: {}", p.offender_id);
-        if let Some(ref s) = p.suspected_identity {
-            println!("  Suspected Identity: {s}");
-        }
         println!("  Fork Point Prev Hash: {}", p.fork_point_prev_hash);
         println!("  Report Timestamp: {}", p.report_timestamp);
         println!("  Reporter ID: {}", p.reporter_id);

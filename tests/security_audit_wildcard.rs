@@ -294,8 +294,11 @@ fn audit_00_wildcard_05_gossip_ingress_must_enforce_global_cap() {
             vec![TransactionFingerprint {
                 ds_tag: tag,
                 t_id: format!("t_{}", i),
-                trap_r: "none".to_string(),
-                trap_s: "none".to_string(),
+                commitment_c: "none".to_string(),
+                trap_p: "none".to_string(),
+                sigma_c: "none".to_string(),
+                sigma_z_x: "none".to_string(),
+                sigma_z_h: "none".to_string(),
                 encrypted_timestamp: 1000u128,
                 created_at_ms: 0,
                 sender_ephemeral_pub: bs58::encode([3u8; 32]).into_string(),
@@ -311,8 +314,11 @@ fn audit_00_wildcard_05_gossip_ingress_must_enforce_global_cap() {
     let extra_fp = TransactionFingerprint {
         ds_tag: "tag_extra_99999".to_string(),
         t_id: "t_extra".to_string(),
-        trap_r: "none".to_string(),
-        trap_s: "none".to_string(),
+        commitment_c: "none".to_string(),
+        trap_p: "none".to_string(),
+        sigma_c: "none".to_string(),
+        sigma_z_x: "none".to_string(),
+        sigma_z_h: "none".to_string(),
         encrypted_timestamp: 1000u128,
         created_at_ms: 0,
         sender_ephemeral_pub: bs58::encode([7u8; 32]).into_string(),
@@ -1316,47 +1322,58 @@ fn w42_build_signed_proof(
     index: usize,
     base_ts: chrono::DateTime<chrono::Utc>,
 ) -> human_money_core::models::conflict::ProofOfDoubleSpend {
-    use ed25519_dalek::Signer;
-    use human_money_core::models::voucher::TrapData;
     use human_money_core::services::conflict_manager::create_proof_of_double_spend;
     use human_money_core::services::crypto::get_ds_tag;
     use human_money_core::services::l2_gateway::calculate_l2_payload_hash_raw;
 
     let fork = get_hash(format!("w42-fork-{index}").as_bytes());
-    let ds_tag = get_ds_tag(&fork, eph_b58).expect("ds_tag");
-    let eph_pub_32 = eph_sk.verifying_key().to_bytes();
+    let owner_sk = ed25519_dalek::SigningKey::from_bytes(&[0x55u8; 32]);
+    let stealth =
+        human_money_core::services::crypto::derive_owned_ephemeral_key(&owner_sk, &[0x66u8; 32])
+            .expect("stealth key");
+    let eph_pub_32 = stealth.verifying_key().to_bytes();
+    let eph_b58_owned = bs58::encode(eph_pub_32).into_string();
+    let ds_tag = get_ds_tag(&fork, &eph_b58_owned).expect("ds_tag");
+    let _ = (eph_sk, eph_b58);
 
     let mk_branch = |branch: u8| -> (Transaction, TransactionFingerprint) {
         let tid = get_hash(format!("w42-tid-{index}-{branch}").as_bytes());
         let tid_raw = human_money_core::services::crypto::decode_bs58_fixed::<32>(&tid, "tid")
             .expect("32-byte tid");
-        let trap_r = bs58::encode([branch.wrapping_add(10); 32]).into_string();
-        let trap_s = bs58::encode([branch.wrapping_add(20); 32]).into_string();
+        let trap = human_money_core::services::trap_manager::generate_sst_v5_proof(
+            &owner_sk,
+            &stealth.blinding_scalar().unwrap(),
+            &stealth.public_point().unwrap(),
+            &stealth.commitment_point().unwrap(),
+            &ds_tag,
+            &tid,
+            "",
+        )
+        .expect("sst v5 proof");
         let digest = calculate_l2_payload_hash_raw(
             "none",
             &ds_tag,
             &tid_raw,
             &eph_pub_32,
-            &trap_r,
-            &trap_s,
+            &trap.commitment_c,
+            &trap.trap_p,
+            &trap.sigma_c,
+            &trap.sigma_z_x,
+            &trap.sigma_z_h,
             1_700_000_000,
             0,
             None,
             "",
         );
-        let sig = bs58::encode(eph_sk.sign(&digest).to_bytes()).into_string();
+        let sig = bs58::encode(stealth.sign(&digest).to_bytes()).into_string();
         let tx = Transaction {
             t_id: tid.clone(),
             t_type: "gossip_soft_placeholder".to_string(),
             prev_hash: fork.clone(),
             t_time: "2026-01-01T00:00:00Z".to_string(),
-            sender_ephemeral_pub: Some(eph_b58.to_string()),
+            sender_ephemeral_pub: Some(eph_b58_owned.clone()),
             layer2_signature: Some(sig.clone()),
-            trap_data: Some(TrapData {
-                ds_tag: ds_tag.clone(),
-                trap_r: trap_r.clone(),
-                trap_s: trap_s.clone(),
-            }),
+            trap_data: Some(trap.clone()),
             ..Default::default()
         };
         let fp = TransactionFingerprint {
@@ -1365,10 +1382,13 @@ fn w42_build_signed_proof(
             encrypted_timestamp: 1_700_000_000,
             created_at_ms: 0,
             layer2_signature: sig,
-            sender_ephemeral_pub: eph_b58.to_string(),
+            sender_ephemeral_pub: eph_b58_owned.clone(),
             deletable_at: "2099-01-01T00:00:00Z".to_string(),
-            trap_r,
-            trap_s,
+            commitment_c: trap.commitment_c,
+            trap_p: trap.trap_p,
+            sigma_c: trap.sigma_c,
+            sigma_z_x: trap.sigma_z_x,
+            sigma_z_h: trap.sigma_z_h,
             layer2_voucher_id: "none".to_string(),
             privacy_guard_hash: String::new(),
         };
@@ -1377,8 +1397,11 @@ fn w42_build_signed_proof(
 
     let (tx_a, fp_a) = mk_branch(1);
     let (tx_b, fp_b) = mk_branch(2);
+    let offender_did =
+        human_money_core::services::crypto::create_user_id(&owner_sk.verifying_key(), None)
+            .expect("did");
     let mut proof = create_proof_of_double_spend(
-        format!("ephemeral:{eph_b58}"),
+        offender_did,
         fork,
         vec![tx_a, tx_b],
         "2099-01-01T00:00:00Z".to_string(),

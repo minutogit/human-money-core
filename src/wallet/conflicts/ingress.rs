@@ -15,76 +15,6 @@ use crate::wallet::instance::VoucherStatus;
 use crate::wallet::{DoubleSpendCheckResult, ProofImportOutcome, Wallet};
 use std::collections::HashMap;
 
-/// Decrypts a transaction's `privacy_guard` as victim and verifies an SST V4
-/// `VictimWitnessDisclosure` against `fingerprints`, returning `(did, disclosure)` on match.
-pub(crate) fn extract_victim_witness_from_tx(
-    tx: &crate::models::voucher::Transaction,
-    fingerprint_index: usize,
-    fingerprints: &[TransactionFingerprint],
-    identity: &UserIdentity,
-) -> Result<Option<(String, crate::models::conflict::VictimWitnessDisclosure)>, VoucherCoreError> {
-    let Some(guard) = tx.privacy_guard.as_deref() else {
-        return Ok(None);
-    };
-    let Ok(plaintext) = crate::services::crypto::decrypt_recipient_payload(
-        guard,
-        &identity.signing_key,
-        &identity.user_id,
-    ) else {
-        return Ok(None);
-    };
-    let Ok(mut payload) =
-        serde_json::from_slice::<crate::models::voucher::RecipientPayload>(&plaintext)
-    else {
-        return Ok(None);
-    };
-    let (
-        Some(r_sig),
-        Some(s_sig),
-        Some(m_r),
-        Some(m_s),
-        Some(k_trap),
-        Some(dleq_c),
-        Some(dleq_s),
-        Some(input_seed),
-    ) = (
-        payload.trap_r_sig.take(),
-        payload.trap_s_sig.take(),
-        payload.trap_m_r.take(),
-        payload.trap_m_s.take(),
-        payload.trap_k_point.take(),
-        payload.dleq_c.take(),
-        payload.dleq_s.take(),
-        payload.input_key_seed.take(),
-    )
-    else {
-        return Ok(None);
-    };
-    let disclosure = crate::models::conflict::VictimWitnessDisclosure {
-        fingerprint_index,
-        sender_permanent_did: std::mem::take(&mut payload.sender_permanent_did),
-        witness: crate::models::voucher::TrapWitness {
-            r_sig,
-            s_sig,
-            m_r,
-            m_s,
-            k_trap,
-            dleq_c,
-            dleq_s,
-            input_seed,
-        },
-    };
-    if let Ok(point) =
-        crate::services::trap_manager::verify_victim_witness_disclosure(&disclosure, fingerprints)
-    {
-        let pk = ed25519_dalek::VerifyingKey::from_bytes(&point.compress().to_bytes())
-            .map_err(|e| VoucherCoreError::Crypto(e.to_string()))?;
-        let did = crate::services::crypto::create_user_id(&pk, None)?;
-        return Ok(Some((did, disclosure)));
-    }
-    Ok(None)
-}
-
 fn is_placeholder_proof(proof: &ProofOfDoubleSpend) -> bool {
     proof
         .conflicting_transactions
@@ -200,11 +130,6 @@ impl Wallet {
             entry.local_override = existing.local_override;
             entry.local_note = existing.local_note.clone();
             entry.proof.resolutions = existing.proof.resolutions.clone();
-            if entry.proof.victim_witnesses.is_empty()
-                && !existing.proof.victim_witnesses.is_empty()
-            {
-                entry.proof.victim_witnesses = existing.proof.victim_witnesses.clone();
-            }
         }
         self.insert_proof_entry_with_cap(entry);
     }
@@ -262,7 +187,7 @@ impl Wallet {
     /// IMPORTANT: This function preserves already imported `foreign_fingerprints`.
     ///
     /// # Load-Time Purge
-    /// Persisted foreign fingerprints that fail the V4 signature gate (invalid
+    /// Persisted foreign fingerprints that fail the V5 signature gate (invalid
     /// or tampered data) are dropped during the scan so they can never
     /// participate in instant-proof conflict resolution.
     pub fn scan_and_rebuild_fingerprints(&mut self) -> Result<(), VoucherCoreError> {
@@ -347,7 +272,7 @@ impl Wallet {
     ///
     /// # Immunity & Endorsement Merging:
     /// If `proof_id` already exists locally, core proof data (`offender_id`,
-    /// `fork_point_prev_hash`, `conflicting_transactions`, `fingerprints`, `victim_witnesses`)
+    /// `fork_point_prev_hash`, `conflicting_transactions`, `fingerprints`, `relay_evidence`)
     /// and local decisions (`local_override`, `local_note`, `conflict_role`) stay completely
     /// immune, while new cryptographically verified resolution endorsements are atomically
     /// verified against `existing.proof` and merged up to `MAX_RESOLUTION_ENDORSEMENTS`.
@@ -372,9 +297,7 @@ impl Wallet {
             .proofs
             .get(&proof.proof_id)
             .is_some_and(|existing| {
-                (is_placeholder_proof(&existing.proof) && !is_placeholder_proof(&proof))
-                    || (existing.proof.victim_witnesses.is_empty()
-                        && !proof.victim_witnesses.is_empty())
+                is_placeholder_proof(&existing.proof) && !is_placeholder_proof(&proof)
             });
 
         if self.proof_store.proofs.contains_key(&proof.proof_id) && !is_upgrade {
@@ -430,31 +353,8 @@ impl Wallet {
             });
         }
 
-        // --- SECURITY GATE 0 (HMSEC-SA06-12): neutralize unverifiable L2 verdicts ---
-        //
-        // --- SECURITY GATE 0b (HMSEC-SA06-13): bind or neutralize the advisory ---
-        //
-        // `suspected_identity` is advisory metadata that is NOT covered by
-        // `reporter_signature` (which signs only `proof_id`). For proofs with
-        // `ephemeral:`/anonymous offenders the attribution gate below is
-        // skipped entirely, so an in-transit attacker could otherwise inject
-        // an arbitrary innocent third-party DID into the trusted conflict UI.
-        // Documented semantics: the advisory may only mirror the offender_id
-        // upon cryptographically verified extraction. Anything else in
-        // transit is untrustworthy and is neutralized to `None`.
-        if let Some(suspect) = &proof.suspected_identity
-            && *suspect != proof.offender_id
-        {
-            log::warn!(
-                "Imported proof '{}': neutralizing unbound advisory suspected_identity (not covered by reporter_signature).",
-                proof.proof_id
-            );
-            proof.suspected_identity = None;
-        }
-
         if proof.fingerprints.len() > conflict_manager::MAX_FOREIGN_BUCKET_CAP
             || proof.conflicting_transactions.len() > conflict_manager::MAX_FOREIGN_BUCKET_CAP
-            || proof.victim_witnesses.len() > 1
             || proof
                 .resolutions
                 .as_ref()
@@ -463,12 +363,6 @@ impl Wallet {
             return Err(VoucherCoreError::ProofImport(
                 "Proof evidence exceeds the admission limit".into(),
             ));
-        }
-        for disclosure in &proof.victim_witnesses {
-            crate::services::trap_manager::verify_victim_witness_disclosure(
-                disclosure,
-                &proof.fingerprints,
-            )?;
         }
 
         // --- SECURITY GATE 1-3: structure, reporter signature, proof id ---
@@ -514,11 +408,11 @@ impl Wallet {
             }
         }
 
-        // --- SECURITY GATE 3b (AUDIT-01-F05): attribution-consistency check ---
+        // --- SECURITY GATE 3b (SST V5): autonomous attribution-consistency check ---
         //
-        // Definitive DID claims require a checked victim receipt binding the
-        // input E to that permanent identity and two conflicting E signatures.
-        // Interpolation by itself authenticates only a signature candidate.
+        // Definitive did:key claims require two colliding non-init fingerprints matching
+        // `proof.conflicting_transactions` whose publicly verifiable SST V5 extraction
+        // uniquely recovers `offender_id`'s permanent curve point X.
         #[cfg(feature = "test-utils")]
         let bypass_active = crate::is_signature_bypass_active();
         #[cfg(not(feature = "test-utils"))]
@@ -528,29 +422,52 @@ impl Wallet {
             if let Ok(validated) =
                 crate::services::crypto::ValidatedUserId::parse_exact(&proof.offender_id)
             {
-                let offender_pk = *validated.public_key();
-                use curve25519_dalek::edwards::CompressedEdwardsY;
-                let claimed_point = CompressedEdwardsY::from_slice(offender_pk.as_bytes())
-                    .ok()
-                    .and_then(|c| c.decompress())
-                    .ok_or_else(|| {
-                        crate::Error::Wallet(crate::error::WalletError::InvariantViolation { message:
-                            "Cannot import proof: offender identity point is not a valid curve point."
-                                .to_string(),
-                         })
-                    })?;
-                // Prefix aliases compare through the decoded permanent point.
-                let verified = proof.victim_witnesses.iter().any(|disclosure| {
-                    crate::services::trap_manager::verify_victim_witness_disclosure(
-                        disclosure,
-                        &proof.fingerprints,
-                    )
-                    .is_ok_and(|point| point == claimed_point)
-                });
+                let offender_pk = validated.public_key();
+                let claimed_point =
+                    crate::services::crypto::ed25519_pk_to_curve_point(offender_pk).map_err(
+                        |_| {
+                            crate::Error::Wallet(crate::error::WalletError::InvariantViolation {
+                                message:
+                                    "Cannot import proof: offender identity point is not a valid curve point."
+                                        .to_string(),
+                            })
+                        },
+                    )?;
+                // Autonomously verify permanent identity via SST V5 extraction over colliding
+                // fingerprints backed by `proof.conflicting_transactions`.
+                let mut verified = false;
+                'ext: for i in 0..proof.fingerprints.len() {
+                    let fp_i = &proof.fingerprints[i];
+                    if !proof
+                        .conflicting_transactions
+                        .iter()
+                        .any(|tx| conflict_manager::fingerprint_matches_transaction(fp_i, tx))
+                    {
+                        continue;
+                    }
+                    for j in (i + 1)..proof.fingerprints.len() {
+                        let fp_j = &proof.fingerprints[j];
+                        if !proof
+                            .conflicting_transactions
+                            .iter()
+                            .any(|tx| conflict_manager::fingerprint_matches_transaction(fp_j, tx))
+                        {
+                            continue;
+                        }
+                        if let Ok(point) =
+                            crate::services::trap_manager::extract_sst_v5_identity(fp_i, fp_j)
+                            && point == claimed_point
+                        {
+                            verified = true;
+                            break 'ext;
+                        }
+                    }
+                }
                 if !verified {
                     return Err(crate::Error::Wallet(
                         crate::error::WalletError::InvariantViolation {
-                            message: "Cannot import proof: did:key offender claim failed trap-proof verification (missing or invalid victim ownership disclosure).".into(),
+                            message: "Cannot import proof: did:key offender claim failed autonomous SST V5 trap extraction."
+                                .into(),
                         },
                     ));
                 }
@@ -565,7 +482,7 @@ impl Wallet {
                 }
                 // SECURITY GATE 3c (AUDIT-W4-TRAP-201): ephemeral attribution gate.
                 // When a proof claims an ephemeral key as offender, all conflicting
-                // transactions under that claim must carry valid V4 layer2_signatures
+                // transactions under that claim must carry valid V5 layer2_signatures
                 // under the claimed ephemeral public key. Unverified claims must never
                 // gain persistent offender linkage.
                 let eph_pub_bytes =
@@ -635,9 +552,18 @@ impl Wallet {
                     } else {
                         tx.prev_hash.clone()
                     };
-                    let (trap_r_str, trap_s_str) = match &tx.trap_data {
-                        Some(td) => (td.trap_r.as_str(), td.trap_s.as_str()),
+                    let (c_str, p_str, sc_str, zx_str, zh_str) = match &tx.trap_data {
+                        Some(td) => (
+                            td.commitment_c.as_str(),
+                            td.trap_p.as_str(),
+                            td.sigma_c.as_str(),
+                            td.sigma_z_x.as_str(),
+                            td.sigma_z_h.as_str(),
+                        ),
                         None => (
+                            crate::services::l2_gateway::TRAP_NONE_PLACEHOLDER,
+                            crate::services::l2_gateway::TRAP_NONE_PLACEHOLDER,
+                            crate::services::l2_gateway::TRAP_NONE_PLACEHOLDER,
                             crate::services::l2_gateway::TRAP_NONE_PLACEHOLDER,
                             crate::services::l2_gateway::TRAP_NONE_PLACEHOLDER,
                         ),
@@ -658,6 +584,23 @@ impl Wallet {
                     let created_at_ms =
                         crate::services::utils::parse_timestamp_ms(&tx.t_time).unwrap_or(0);
 
+                    if let Some(trap) = &tx.trap_data {
+                        crate::services::trap_manager::verify_sst_v5_proof(
+                            trap,
+                            &ephem_pub_32,
+                            &trap.ds_tag,
+                            &tx.t_id,
+                            &guard_commitment,
+                        )
+                        .map_err(|e| {
+                            crate::Error::Wallet(crate::error::WalletError::InvariantViolation {
+                                message: format!(
+                                    "Cannot import proof: conflicting transaction failed SST V5 Sigma verification: {e}"
+                                ),
+                            })
+                        })?;
+                    }
+
                     let candidates = ["", "none"];
                     let valid = candidates.iter().any(|&vid| {
                         let payload_hash =
@@ -666,8 +609,11 @@ impl Wallet {
                                 &challenge_ds_tag,
                                 &t_id_32,
                                 &ephem_pub_32,
-                                trap_r_str,
-                                trap_s_str,
+                                c_str,
+                                p_str,
+                                sc_str,
+                                zx_str,
+                                zh_str,
                                 encrypted_timestamp,
                                 created_at_ms,
                                 deletable_at,
@@ -943,9 +889,6 @@ impl Wallet {
                 own_pk,
                 &is_trusted,
             );
-            if proof.victim_witnesses.is_empty() && !existing.proof.victim_witnesses.is_empty() {
-                proof.victim_witnesses = std::mem::take(&mut existing.proof.victim_witnesses);
-            }
             if matches!(conflict_role, crate::models::conflict::ConflictRole::Victim) {
                 existing.conflict_role = conflict_role;
             }
@@ -1049,8 +992,11 @@ impl Wallet {
                 layer2_signature: Some(fp.layer2_signature.clone()),
                 trap_data: Some(crate::models::voucher::TrapData {
                     ds_tag: fp.ds_tag.clone(),
-                    trap_r: fp.trap_r.clone(),
-                    trap_s: fp.trap_s.clone(),
+                    commitment_c: fp.commitment_c.clone(),
+                    trap_p: fp.trap_p.clone(),
+                    sigma_c: fp.sigma_c.clone(),
+                    sigma_z_x: fp.sigma_z_x.clone(),
+                    sigma_z_h: fp.sigma_z_h.clone(),
                 }),
                 t_time: fp.encrypted_timestamp.to_string(),
                 ..Default::default()
@@ -1086,28 +1032,13 @@ impl Wallet {
             is_test_voucher = voucher.non_redeemable_test_voucher;
         }
 
-        // Self-verifying interpolation supplies an advisory signature candidate.
-        // Only a verified local receipt below can establish ownership of E.
-        let mut suspected_identity: Option<String> = None;
+        // Autonomous third-party verifiable SST V5 permanent identity extraction
+        // over any colliding spend fingerprint pair (requires no VictimWitnessDisclosure).
         if fingerprints.len() >= 2 {
-            // SECURITY (AUDIT-01-F16): deterministic pair evaluation. The
-            // bucket order is canonical (sorted by t_id in
-            // check_for_double_spend); attribution tries every colliding
-            // pair in that canonical order and takes the FIRST successful
-            // extraction instead of relying on positional members [0]/[1].
-            // With >= 3 members (genuine forks + attacker-broadcast off-line
-            // shards) the outcome is now a deterministic function of the
-            // evidence set. Genuine multi-fork collisions (all shards on one
-            // line) yield the same identity for every pair, so first-match
-            // remains exact there.
             'extraction: for i in 0..fingerprints.len() {
                 for j in (i + 1)..fingerprints.len() {
                     let f1 = &fingerprints[i];
                     let f2 = &fingerprints[j];
-                    // Only genuine spend shards participate (genesis/legacy
-                    // entries excluded); a genuine fork shares one input key,
-                    // so diverging or missing ephemeral keys disqualify the
-                    // pair (they make any linkage claim ambiguous).
                     if conflict_manager::is_init_fingerprint(f1)
                         || conflict_manager::is_init_fingerprint(f2)
                         || f1.sender_ephemeral_pub.is_empty()
@@ -1115,23 +1046,14 @@ impl Wallet {
                     {
                         continue;
                     }
-                    // mu derives from fingerprint data alone (ds_tag binds
-                    // prev_hash), enabling fully autonomous extraction from
-                    // gossip without transaction chains.
-                    let Ok(eph) = crate::services::crypto::decode_bs58_fixed::<32>(
-                        &f1.sender_ephemeral_pub,
-                        "sender_ephemeral_pub",
-                    ) else {
-                        continue;
-                    };
-                    if let Ok(point) = crate::services::trap_manager::extract_sst_identity(
-                        &f1.ds_tag, &eph, f1, f2,
-                    ) {
+                    if let Ok(point) =
+                        crate::services::trap_manager::extract_sst_v5_identity(f1, f2)
+                    {
                         let pk_bytes = point.compress().to_bytes();
                         if let Ok(pk) = ed25519_dalek::VerifyingKey::from_bytes(&pk_bytes)
                             && let Ok(did_id) = crate::services::crypto::create_user_id(&pk, None)
                         {
-                            suspected_identity = Some(did_id);
+                            offender_id = did_id;
                             break 'extraction;
                         }
                     }
@@ -1139,22 +1061,8 @@ impl Wallet {
             }
         }
 
-        let mut victim_witnesses = Vec::new();
-        for (index, tx) in conflicting_transactions.iter().enumerate() {
-            if let Some((did, disclosure)) =
-                extract_victim_witness_from_tx(tx, index, fingerprints, identity)?
-            {
-                offender_id = did.clone();
-                suspected_identity = Some(did);
-                victim_witnesses.push(disclosure);
-                break;
-            }
-        }
-
         let fork_point_prev_hash = conflicting_transactions[0].prev_hash.clone();
 
-        // Every proof retains the original authenticated collision evidence.
-        // Private receipt data is included only after its public verifier passed.
         if conflicting_transactions.len() < 2 {
             return Ok(None);
         }
@@ -1169,12 +1077,8 @@ impl Wallet {
         )?;
 
         proof.fingerprints = fingerprints.to_vec();
-        proof.victim_witnesses = victim_witnesses;
-
-        // Set metadata
         proof.affected_voucher_name = affected_voucher_name;
         proof.voucher_standard_uuid = voucher_standard_uuid;
-        proof.suspected_identity = suspected_identity;
 
         // If we already know the proof and have resolutions, adopt them!
         if let Some(existing_entry) = self.proof_store.proofs.get(&proof.proof_id) {
@@ -1246,7 +1150,13 @@ impl Wallet {
             ));
         }
 
-        // --- Phase 1: Incoming Vouchers (DirectQueue for Tx_N, Archive for predecessors) ---
+        // --- Phase 1: Incoming Vouchers (Tip + Randomized Predecessor Gossip [Baustein A] -> DirectQueue, Full Chain -> local_history) ---
+        use rand::seq::SliceRandom;
+        const MAX_DIRECT_QUEUE: usize = 1000;
+        const MAX_PREDECESSORS_PER_VOUCHER: usize = 8;
+        const MAX_PREDECESSORS_PER_BUNDLE: usize = 32;
+        let mut remaining_pred_budget = MAX_PREDECESSORS_PER_BUNDLE;
+
         for voucher in vouchers {
             let tx_count = voucher.transactions.len();
             if tx_count == 0 {
@@ -1256,14 +1166,12 @@ impl Wallet {
             let last_tx = &voucher.transactions[tx_count - 1];
             let tip_fp = conflict_manager::create_fingerprint_for_transaction(last_tx, voucher)?;
             if !conflict_manager::is_init_fingerprint(&tip_fp) {
-                // Deduplicate in direct_queue by full spend evidence (preserving same-t_id equivocation siblings)
                 if !self
                     .active_gossip
                     .direct_queue
                     .iter()
                     .any(|d| conflict_manager::same_spend_evidence(&d.fingerprint, &tip_fp))
                 {
-                    const MAX_DIRECT_QUEUE: usize = 1000;
                     if self.active_gossip.direct_queue.len() >= MAX_DIRECT_QUEUE {
                         self.active_gossip.direct_queue.pop_front();
                     }
@@ -1273,6 +1181,59 @@ impl Wallet {
                             sent_to: Vec::new(),
                         },
                     );
+                }
+            }
+
+            // Baustein A: collect unseen non-init predecessor hops (before updating local_history),
+            // shuffle via OsRng, enqueue up to K = 8 per voucher (capped at 32 per bundle).
+            if tx_count > 2 && remaining_pred_budget > 0 {
+                let mut unseen_preds = Vec::new();
+                for pred_tx in &voucher.transactions[1..tx_count - 1] {
+                    let pred_fp =
+                        conflict_manager::create_fingerprint_for_transaction(pred_tx, voucher)?;
+                    if conflict_manager::is_init_fingerprint(&pred_fp) {
+                        continue;
+                    }
+                    let already_in_history = self
+                        .known_fingerprints
+                        .local_history
+                        .get(&pred_fp.ds_tag)
+                        .is_some_and(|bucket| {
+                            bucket
+                                .iter()
+                                .any(|e| conflict_manager::same_spend_evidence(e, &pred_fp))
+                        });
+                    let already_queued =
+                        self.active_gossip.direct_queue.iter().any(|d| {
+                            conflict_manager::same_spend_evidence(&d.fingerprint, &pred_fp)
+                        });
+                    if !already_in_history && !already_queued {
+                        unseen_preds.push(pred_fp);
+                    }
+                }
+                if !unseen_preds.is_empty() {
+                    let mut rng = rand::rngs::OsRng;
+                    unseen_preds.shuffle(&mut rng);
+                    let take_n = unseen_preds
+                        .len()
+                        .min(MAX_PREDECESSORS_PER_VOUCHER)
+                        .min(remaining_pred_budget);
+                    for pred_fp in unseen_preds.into_iter().take(take_n) {
+                        if !self.active_gossip.direct_queue.iter().any(|d| {
+                            conflict_manager::same_spend_evidence(&d.fingerprint, &pred_fp)
+                        }) {
+                            if self.active_gossip.direct_queue.len() >= MAX_DIRECT_QUEUE {
+                                self.active_gossip.direct_queue.pop_front();
+                            }
+                            self.active_gossip.direct_queue.push_back(
+                                crate::models::conflict::DirectEntry {
+                                    fingerprint: pred_fp,
+                                    sent_to: Vec::new(),
+                                },
+                            );
+                            remaining_pred_budget = remaining_pred_budget.saturating_sub(1);
+                        }
+                    }
                 }
             }
 
@@ -1306,8 +1267,6 @@ impl Wallet {
         for fp in forwarded_fingerprints {
             if conflict_manager::is_init_fingerprint(fp)
                 || !conflict_manager::verify_fingerprint_signature(fp)
-                || fp.trap_r == conflict_manager::VOID_SPEND_SHARD_MARKER
-                || fp.trap_s == conflict_manager::VOID_SPEND_SHARD_MARKER
             {
                 continue;
             }
@@ -1425,12 +1384,12 @@ impl Wallet {
 
 /// Encapsulated offline conflict resolution via "Earliest Wins" heuristic.
 ///
-/// # V4 SST Protocol — Instant Quarantine via Self-Authenticating Fingerprints
+/// # V5 SST Protocol — Instant Quarantine via Self-Authenticating Fingerprints
 ///
 /// ## Threat Model Boundary (accepted residual risk)
 /// Admission of FOREIGN fingerprints into the winner race is restricted to
 /// entries carrying a valid `layer2_signature` over the canonical
-/// `HMC_TX_AUTH_V4` digest. This strictly reduces the attacker class from
+/// `HMC_TX_AUTH_V5` digest and a valid SST V5 Sigma proof. This strictly reduces the attacker class from
 /// "any external peer in the P2P network" (AUDIT-01-F01) to **"actors who at
 /// some point possessed the private ephemeral one-time key for this output"**
 /// (e.g. the issuer or a previous holder). A former key holder can
@@ -1513,8 +1472,8 @@ pub(crate) fn resolve_conflict_offline(
         (
             fp.t_id.as_str(),
             fp.privacy_guard_hash.as_str(),
-            fp.trap_r.as_str(),
-            fp.trap_s.as_str(),
+            fp.commitment_c.as_str(),
+            fp.trap_p.as_str(),
         )
     }
 

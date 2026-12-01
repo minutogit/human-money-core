@@ -148,10 +148,9 @@ fn create_mock_proof_of_double_spend(
 ) -> ProofOfDoubleSpend {
     ProofOfDoubleSpend {
         fingerprints: Vec::new(),
-        victim_witnesses: Vec::new(),
+        relay_evidence: None,
         proof_id: crypto::get_hash(offender_id),
         offender_id: offender_id.to_string(),
-        suspected_identity: None,
         conflicting_transactions: vec![],
         reporter_id: victim_id.to_string(),
         resolutions,

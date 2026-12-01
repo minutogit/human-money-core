@@ -3,11 +3,11 @@
 //! Two-Tier Ingress Safety and Voucher Reconciliation logic for Sync Locks (`CORE-020`).
 //!
 //! - **Tier 1 (Local Rollback Guard via `WalletSeal`):** Prevents local/stale restore rollback.
-//! - **Tier 2 (Static 605-byte Sync Lock Reads):** Queries `<read_url>/<YYYY-QN>/<bucket>/<file_S>.lock`
+//! - **Tier 2 (Static 701-byte Sync Lock Reads):** Queries `<read_url>/<YYYY-QN>/<bucket>/<file_S>.lock`
 //!   for the voucher's next outgoing spend slot (`derive_slot(anchor_id, outgoing_ds_tag)`) or
 //!   historical hop slots.
 //!   - `ConfirmedEmpty` (quorum-covering HTTP 404 responses): No successor lock exists; safe to use.
-//!   - `Entry(entry)` (HTTP 200, 605 bytes): Verifies `LockEntry` proof & AEAD payload against
+//!   - `Entry(entry)` (HTTP 200, 701 bytes): Verifies `LockEntry` proof & AEAD payload against
 //!     `(anchor_id, expected_outgoing_ds_tag, expected_holder_pub)` before transitioning to
 //!     [`VoucherStatus::Archived`].
 
@@ -282,6 +282,35 @@ impl Wallet {
                     "outgoing_ds_tag",
                 )?;
 
+                let expected_depth =
+                    u32::try_from(instance.voucher.transactions.len()).map_err(|_| {
+                        VoucherCoreError::Validation(
+                            crate::error::ValidationError::SecurityViolation(
+                                "voucher transaction chain depth overflows u32".into(),
+                            ),
+                        )
+                    })?;
+                if entry.depth != expected_depth {
+                    return Err(VoucherCoreError::Validation(
+                        crate::error::ValidationError::SecurityViolation(format!(
+                            "reconciliation LockEntry depth {} mismatches expected spend depth {}",
+                            entry.depth, expected_depth
+                        )),
+                    ));
+                }
+                let (expected_branch, expected_commitment_hash) =
+                    l2_gateway::resolve_parent_output_branch_and_commitment(
+                        last_tx,
+                        &holder_pub_bytes,
+                    )?;
+                if entry.output_branch != expected_branch {
+                    return Err(VoucherCoreError::Validation(
+                        crate::error::ValidationError::SecurityViolation(format!(
+                            "reconciliation LockEntry output_branch {} mismatches expected {}",
+                            entry.output_branch, expected_branch
+                        )),
+                    ));
+                }
                 l2_gateway::verify_lock_entry_proof(
                     entry,
                     &anchor_id,
@@ -291,6 +320,7 @@ impl Wallet {
                     Some(&holder_pub_bytes),
                     pow_base_bits,
                     None,
+                    expected_commitment_hash,
                 )?;
 
                 if !matches!(instance.status, VoucherStatus::Quarantined { .. }) {
@@ -383,6 +413,50 @@ impl Wallet {
             .first()
             .and_then(|t| t.deletable_at.as_deref());
 
+        let expected_depth = u32::try_from(hop_index).map_err(|_| {
+            VoucherCoreError::Validation(crate::error::ValidationError::SecurityViolation(
+                "hop_index overflows u32".into(),
+            ))
+        })?;
+        if entry.depth != expected_depth {
+            return Err(VoucherCoreError::Validation(
+                crate::error::ValidationError::SecurityViolation(format!(
+                    "reconciled hop LockEntry depth {} mismatches hop_index {}",
+                    entry.depth, expected_depth
+                )),
+            ));
+        }
+
+        let expected_commitment_hash = if hop_index == 0 {
+            None
+        } else {
+            let parent = instance
+                .voucher
+                .transactions
+                .get(hop_index - 1)
+                .ok_or_else(|| {
+                    VoucherCoreError::Validation(crate::error::ValidationError::InvalidTransaction(
+                        format!("missing parent transaction at hop_index {}", hop_index - 1),
+                    ))
+                })?;
+            let sender_bytes = expected_sender.ok_or_else(|| {
+                VoucherCoreError::Validation(crate::error::ValidationError::SecurityViolation(
+                    "spend hop missing sender_ephemeral_pub".into(),
+                ))
+            })?;
+            let (expected_branch, commit_opt) =
+                l2_gateway::resolve_parent_output_branch_and_commitment(parent, &sender_bytes)?;
+            if entry.output_branch != expected_branch {
+                return Err(VoucherCoreError::Validation(
+                    crate::error::ValidationError::SecurityViolation(format!(
+                        "reconciled hop LockEntry output_branch {} mismatches expected {}",
+                        entry.output_branch, expected_branch
+                    )),
+                ));
+            }
+            commit_opt
+        };
+
         l2_gateway::verify_lock_entry_proof(
             entry,
             &anchor_id,
@@ -392,6 +466,7 @@ impl Wallet {
             expected_sender.as_ref(),
             pow_base_bits,
             genesis_del,
+            expected_commitment_hash,
         )?;
 
         let local_hop_t_id =

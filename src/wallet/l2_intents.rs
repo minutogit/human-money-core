@@ -200,10 +200,13 @@ impl Wallet {
             .profile
             .l2_send_intents
             .values()
-            .map(|i| i.entries.len() * 605 + i.transaction_bytes.len())
+            .map(|i| {
+                i.entries.len() * humoco_proto::causal::LOCK_ENTRY_WIRE_LEN
+                    + i.transaction_bytes.len()
+            })
             .sum();
         if used
-            .saturating_add(intent.entries.len() * 605)
+            .saturating_add(intent.entries.len() * humoco_proto::causal::LOCK_ENTRY_WIRE_LEN)
             .saturating_add(intent.transaction_bytes.len())
             > 8 * 1024 * 1024
         {

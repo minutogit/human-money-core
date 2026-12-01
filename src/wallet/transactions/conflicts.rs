@@ -170,42 +170,22 @@ impl Wallet {
             );
         }
 
-        // Genesis (`init`) locks carry `"none"/"none"` shards and cannot form spend SST trap proofs.
+        // Genesis (`init`) locks carry `"none"` placeholders and cannot form spend SST trap proofs.
         if hop_tx.t_type == "init" || conflict_manager::is_init_fingerprint(&local_fp) {
             return;
         }
 
-        // Attempt advisory SST V4 key interpolation from the two colliding shards.
-        let eph_bytes =
-            crate::services::crypto::decode_bs58_fixed::<32>(&local_fp.sender_ephemeral_pub, "eph");
-        let mut suspected_identity = if let Ok(eph) = eph_bytes
-            && let Ok(pt) = crate::services::trap_manager::extract_sst_identity(
-                &ds_tag_str,
-                &eph,
-                &local_fp,
-                &competing_fp,
-            )
+        // Autonomously extract permanent did:key offender from the two colliding SST V5 proofs.
+        let mut offender_id = format!("ephemeral:{}", local_fp.sender_ephemeral_pub);
+        if let Ok(pt) =
+            crate::services::trap_manager::extract_sst_v5_identity(&local_fp, &competing_fp)
             && let Ok(pk) = ed25519_dalek::VerifyingKey::from_bytes(&pt.compress().to_bytes())
             && let Ok(did) = crate::services::crypto::create_user_id(&pk, None)
         {
-            Some(did)
-        } else {
-            None
-        };
-
-        // SST V4 attribution invariant: only promote offender_id to a permanent `did:key` when
-        // a checked victim receipt disclosure authenticates ownership of E; indirect upstream
-        // hops stay `ephemeral:<eph>` while preserving advisory `suspected_identity`.
-        let fps = vec![local_fp.clone(), competing_fp.clone()];
-        let mut offender_id = format!("ephemeral:{}", local_fp.sender_ephemeral_pub);
-        let mut victim_witnesses = Vec::new();
-        if let Ok(Some((did, disclosure))) =
-            crate::wallet::conflicts::extract_victim_witness_from_tx(hop_tx, 0, &fps, identity)
-        {
-            offender_id = did.clone();
-            suspected_identity = Some(did);
-            victim_witnesses.push(disclosure);
+            offender_id = did;
         }
+
+        let fps = vec![local_fp.clone(), competing_fp.clone()];
 
         // P1-OP-01: Own-slot / self-clone collisions must quarantine affected local vouchers,
         // retain competing fingerprint evidence, and propagate gossip, WITHOUT writing a
@@ -223,8 +203,7 @@ impl Wallet {
         };
         let is_own_spend = self.own_fingerprints.history.contains_key(&local_fp.ds_tag)
             || hop_tx.sender_id.as_deref().is_some_and(same_own_root)
-            || same_own_root(&offender_id)
-            || suspected_identity.as_deref().is_some_and(same_own_root);
+            || same_own_root(&offender_id);
 
         if !is_own_spend {
             let competing_tx = crate::models::voucher::Transaction {
@@ -237,8 +216,11 @@ impl Wallet {
                 layer2_signature: Some(competing_fp.layer2_signature.clone()),
                 trap_data: Some(crate::models::voucher::TrapData {
                     ds_tag: competing_fp.ds_tag.clone(),
-                    trap_r: competing_fp.trap_r.clone(),
-                    trap_s: competing_fp.trap_s.clone(),
+                    commitment_c: competing_fp.commitment_c.clone(),
+                    trap_p: competing_fp.trap_p.clone(),
+                    sigma_c: competing_fp.sigma_c.clone(),
+                    sigma_z_x: competing_fp.sigma_z_x.clone(),
+                    sigma_z_h: competing_fp.sigma_z_h.clone(),
                 }),
                 ..Default::default()
             };
@@ -251,8 +233,6 @@ impl Wallet {
                 voucher.non_redeemable_test_voucher,
             ) {
                 proof.fingerprints = fps;
-                proof.victim_witnesses = victim_witnesses;
-                proof.suspected_identity = suspected_identity;
                 proof.affected_voucher_name = Some(voucher.voucher_standard.name.clone());
                 proof.voucher_standard_uuid = Some(voucher.voucher_standard.uuid.clone());
                 self.insert_or_merge_local_proof(crate::models::conflict::ProofStoreEntry {
@@ -416,8 +396,7 @@ impl Wallet {
                 }) || entry.proof.fingerprints.iter().any(|fp| {
                     tx_ids.contains(fp.t_id.as_str()) || ds_tags.contains(fp.ds_tag.as_str())
                 }));
-            matches_voucher
-                && !self.is_local_earliest_wins_survivor(voucher, &tx_ids, &entry.proof)
+            matches_voucher && !self.is_local_earliest_wins_survivor(voucher, &tx_ids, &entry.proof)
         });
         if has_blocking_victim_proof {
             return Err(VoucherCoreError::VoucherInQuarantine);

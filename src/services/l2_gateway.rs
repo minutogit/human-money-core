@@ -6,15 +6,16 @@
 //! - **Voucher-Pinned Committees:** Each anchored voucher carries an immutable `anchor_id`
 //!   (`voucher.layer2_anchor`) matching `AnchorManifest::rev1_anchor_id()`.
 //! - **Pro-Hop AEAD (`XChaCha20-Poly1305`):** Sensitive per-hop metadata (`l2_voucher_id`,
-//!   `trap_r`, `trap_s`, `privacy_guard_hash`, `encrypted_timestamp`, `created_at_ms`,
-//!   `deletable_at_ms`, `layer2_signature`) is encrypted under `(anchor_id, ds_tag, sender_pubkey)`
-//!   into a canonical 265-byte blob embedded inside the 605-byte `LockEntry`.
+//!   SST V5 proof `(commitment_c, trap_p, sigma_c, sigma_z_x, sigma_z_h)`, `privacy_guard_hash`,
+//!   `encrypted_timestamp`, `created_at_ms`, `deletable_at_ms`, `layer2_signature`) is encrypted
+//!   under `(anchor_id, ds_tag, sender_pubkey)` into a canonical 361-byte blob embedded inside the
+//!   701-byte `LockEntry`.
 //! - **Deterministic Retry Invariant:** Clients deterministically derive the 24-byte nonce from
 //!   `(anchor_id, ds_tag, child_lock, layer2_signature)` so two honest terminals locking the exact
-//!   same transaction produce byte-identical 605-byte `LockEntry` records.
+//!   same transaction produce byte-identical 701-byte `LockEntry` records.
 //!
 //! ## Future Backend Seam (ADR-001)
-//! - `HopPlaintextPayload`, Pro-Hop AEAD, `LockEntry` construction, SST V4 forensics, and
+//! - `HopPlaintextPayload`, Pro-Hop AEAD, `LockEntry` construction, SST V5 forensics, and
 //!   `CheckoutReleaseVerdict` (Z01/Z08) stay backend-neutral; only committee resolution/transport
 //!   and Green-Rule evaluation are Sync-Lock-specific.
 //! - Intentionally NO speculative `LockBackend` trait is defined while Sync-Locks are the sole
@@ -42,15 +43,15 @@ use humoco_proto::{
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 
-/// Domain-separation tag for the V4 transaction-authentication digest (`HMC_TX_AUTH_V4`).
+/// Domain-separation tag for the V5 transaction-authentication digest (`HMC_TX_AUTH_V5`).
 pub use humoco_proto::crypto::{
-    DEFAULT_LOCK_POW_BASE_BITS, HMC_TX_AUTH_V4_DOMAIN, MAX_LOCK_POW_BITS, TRAP_NONE_PLACEHOLDER,
+    DEFAULT_LOCK_POW_BASE_BITS, HMC_TX_AUTH_V5_DOMAIN, MAX_LOCK_POW_BITS, TRAP_NONE_PLACEHOLDER,
 };
 
-/// Plaintext payload size (225 bytes) inside `LockEntry::encrypted_payload` (`SPEC.md` §6.4).
+/// Plaintext payload size (321 bytes) inside `LockEntry::encrypted_payload` (`SPEC.md` §6.4).
 pub const HOP_PLAINTEXT_LEN: usize = humoco_proto::causal::HOP_PLAINTEXT_LEN;
 
-/// Encrypted payload size (265 bytes = 24B nonce || 225B ct || 16B tag) (`SPEC.md` §6.4).
+/// Encrypted payload size (361 bytes = 24B nonce || 321B ct || 16B tag) (`SPEC.md` §6.4).
 pub const HOP_ENCRYPTED_PAYLOAD_LEN: usize = humoco_proto::causal::HOP_ENCRYPTED_PAYLOAD_LEN;
 
 /// Max iterations when solving client-side depth-progressive lock PoW.
@@ -60,13 +61,16 @@ fn invalid_l2(msg: impl Into<String>) -> VoucherCoreError {
     VoucherCoreError::Validation(crate::error::ValidationError::SecurityViolation(msg.into()))
 }
 
-/// Decoded 225-byte Pro-Hop AEAD plaintext payload (`SPEC.md` §6.4).
+/// Decoded 321-byte Pro-Hop AEAD plaintext payload (`SPEC.md` §6.4).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HopPlaintextPayload {
     pub is_genesis: bool,
     pub l2_voucher_id: [u8; 32],
-    pub trap_r: [u8; 32],
-    pub trap_s: [u8; 32],
+    pub commitment_c: [u8; 32],
+    pub trap_p: [u8; 32],
+    pub sigma_c: [u8; 32],
+    pub sigma_z_x: [u8; 32],
+    pub sigma_z_h: [u8; 32],
     pub privacy_guard_hash: Option<[u8; 32]>,
     pub encrypted_timestamp: u128,
     pub created_at_ms: u64,
@@ -75,14 +79,26 @@ pub struct HopPlaintextPayload {
 }
 
 impl HopPlaintextPayload {
-    /// Encodes this payload into the exact canonical 225-byte plaintext buffer (`SPEC.md` §6.4).
+    /// Encodes this payload into the exact canonical 321-byte plaintext buffer (`SPEC.md` §6.4).
     pub fn to_bytes(&self) -> Result<[u8; HOP_PLAINTEXT_LEN], VoucherCoreError> {
-        if self.is_genesis && (self.trap_r != [0u8; 32] || self.trap_s != [0u8; 32]) {
-            return Err(invalid_l2("genesis hop plaintext must carry zero traps"));
-        }
-        if !self.is_genesis && (self.trap_r == [0u8; 32] || self.trap_s == [0u8; 32]) {
+        let all_zero_proof = self.commitment_c == [0u8; 32]
+            && self.trap_p == [0u8; 32]
+            && self.sigma_c == [0u8; 32]
+            && self.sigma_z_x == [0u8; 32]
+            && self.sigma_z_h == [0u8; 32];
+        let any_zero_proof = self.commitment_c == [0u8; 32]
+            || self.trap_p == [0u8; 32]
+            || self.sigma_c == [0u8; 32]
+            || self.sigma_z_x == [0u8; 32]
+            || self.sigma_z_h == [0u8; 32];
+        if self.is_genesis && !all_zero_proof {
             return Err(invalid_l2(
-                "non-genesis hop plaintext must carry non-zero traps",
+                "genesis hop plaintext must carry zero SST V5 proof",
+            ));
+        }
+        if !self.is_genesis && any_zero_proof {
+            return Err(invalid_l2(
+                "non-genesis hop plaintext must carry non-zero SST V5 proof components",
             ));
         }
         if self.privacy_guard_hash == Some([0u8; 32]) {
@@ -90,6 +106,11 @@ impl HopPlaintextPayload {
         }
         if self.deletable_at_ms == Some(0) {
             return Err(invalid_l2("deletable_at_ms cannot be zero when Some"));
+        }
+        if !self.is_genesis && self.deletable_at_ms.is_some() {
+            return Err(invalid_l2(
+                "non-genesis hop plaintext must not carry deletable_at_ms",
+            ));
         }
         let mut flags: u8 = 0;
         if self.is_genesis {
@@ -102,22 +123,25 @@ impl HopPlaintextPayload {
         let mut buf = [0u8; HOP_PLAINTEXT_LEN];
         buf[0] = flags;
         buf[1..33].copy_from_slice(&self.l2_voucher_id);
-        buf[33..65].copy_from_slice(&self.trap_r);
-        buf[65..97].copy_from_slice(&self.trap_s);
+        buf[33..65].copy_from_slice(&self.commitment_c);
+        buf[65..97].copy_from_slice(&self.trap_p);
+        buf[97..129].copy_from_slice(&self.sigma_c);
+        buf[129..161].copy_from_slice(&self.sigma_z_x);
+        buf[161..193].copy_from_slice(&self.sigma_z_h);
         if let Some(pg) = self.privacy_guard_hash {
-            buf[97..129].copy_from_slice(&pg);
+            buf[193..225].copy_from_slice(&pg);
         }
-        buf[129..145].copy_from_slice(&self.encrypted_timestamp.to_le_bytes());
-        buf[145..153].copy_from_slice(&self.created_at_ms.to_le_bytes());
-        buf[153..161].copy_from_slice(&self.deletable_at_ms.unwrap_or(0).to_le_bytes());
-        buf[161..225].copy_from_slice(&self.layer2_signature);
+        buf[225..241].copy_from_slice(&self.encrypted_timestamp.to_le_bytes());
+        buf[241..249].copy_from_slice(&self.created_at_ms.to_le_bytes());
+        buf[249..257].copy_from_slice(&self.deletable_at_ms.unwrap_or(0).to_le_bytes());
+        buf[257..321].copy_from_slice(&self.layer2_signature);
         Ok(buf)
     }
 
-    /// Strictly decodes a 225-byte plaintext buffer and rejects unknown flag bits or zero padding errors.
+    /// Strictly decodes a 321-byte plaintext buffer and rejects unknown flag bits or zero padding errors.
     pub fn from_bytes(buf: &[u8]) -> Result<Self, VoucherCoreError> {
         if buf.len() != HOP_PLAINTEXT_LEN {
-            return Err(invalid_l2("hop plaintext length must be 225 bytes"));
+            return Err(invalid_l2("hop plaintext length must be 321 bytes"));
         }
         let flags = buf[0];
         if (flags & !0x03) != 0 {
@@ -129,21 +153,40 @@ impl HopPlaintextPayload {
         let mut l2_voucher_id = [0u8; 32];
         l2_voucher_id.copy_from_slice(&buf[1..33]);
 
-        let mut trap_r = [0u8; 32];
-        trap_r.copy_from_slice(&buf[33..65]);
-        let mut trap_s = [0u8; 32];
-        trap_s.copy_from_slice(&buf[65..97]);
-        if is_genesis && (trap_r != [0u8; 32] || trap_s != [0u8; 32]) {
-            return Err(invalid_l2("genesis hop plaintext has non-zero trap shards"));
-        }
-        if !is_genesis && (trap_r == [0u8; 32] || trap_s == [0u8; 32]) {
+        let mut commitment_c = [0u8; 32];
+        commitment_c.copy_from_slice(&buf[33..65]);
+        let mut trap_p = [0u8; 32];
+        trap_p.copy_from_slice(&buf[65..97]);
+        let mut sigma_c = [0u8; 32];
+        sigma_c.copy_from_slice(&buf[97..129]);
+        let mut sigma_z_x = [0u8; 32];
+        sigma_z_x.copy_from_slice(&buf[129..161]);
+        let mut sigma_z_h = [0u8; 32];
+        sigma_z_h.copy_from_slice(&buf[161..193]);
+
+        let all_zero_proof = commitment_c == [0u8; 32]
+            && trap_p == [0u8; 32]
+            && sigma_c == [0u8; 32]
+            && sigma_z_x == [0u8; 32]
+            && sigma_z_h == [0u8; 32];
+        let any_zero_proof = commitment_c == [0u8; 32]
+            || trap_p == [0u8; 32]
+            || sigma_c == [0u8; 32]
+            || sigma_z_x == [0u8; 32]
+            || sigma_z_h == [0u8; 32];
+        if is_genesis && !all_zero_proof {
             return Err(invalid_l2(
-                "spend hop plaintext missing non-zero trap shards",
+                "genesis hop plaintext has non-zero SST V5 proof",
+            ));
+        }
+        if !is_genesis && any_zero_proof {
+            return Err(invalid_l2(
+                "spend hop plaintext missing non-zero SST V5 proof components",
             ));
         }
 
         let mut pg_raw = [0u8; 32];
-        pg_raw.copy_from_slice(&buf[97..129]);
+        pg_raw.copy_from_slice(&buf[193..225]);
         let privacy_guard_hash = if has_privacy_guard {
             if pg_raw == [0u8; 32] {
                 return Err(invalid_l2(
@@ -161,33 +204,41 @@ impl HopPlaintextPayload {
         };
 
         let encrypted_timestamp = u128::from_le_bytes(
-            buf[129..145]
+            buf[225..241]
                 .try_into()
                 .map_err(|_| invalid_l2("encrypted_timestamp slice"))?,
         );
         let created_at_ms = u64::from_le_bytes(
-            buf[145..153]
+            buf[241..249]
                 .try_into()
                 .map_err(|_| invalid_l2("created_at_ms slice"))?,
         );
         let deletable_at_raw = u64::from_le_bytes(
-            buf[153..161]
+            buf[249..257]
                 .try_into()
                 .map_err(|_| invalid_l2("deletable_at_ms slice"))?,
         );
         let deletable_at_ms = if deletable_at_raw == 0 {
             None
         } else {
+            if !is_genesis {
+                return Err(invalid_l2(
+                    "non-genesis hop plaintext must not carry deletable_at_ms",
+                ));
+            }
             Some(deletable_at_raw)
         };
         let mut layer2_signature = [0u8; 64];
-        layer2_signature.copy_from_slice(&buf[161..225]);
+        layer2_signature.copy_from_slice(&buf[257..321]);
 
         Ok(Self {
             is_genesis,
             l2_voucher_id,
-            trap_r,
-            trap_s,
+            commitment_c,
+            trap_p,
+            sigma_c,
+            sigma_z_x,
+            sigma_z_h,
             privacy_guard_hash,
             encrypted_timestamp,
             created_at_ms,
@@ -240,7 +291,7 @@ pub fn calculate_layer2_voucher_id(transaction: &Transaction) -> Result<String, 
     Ok(hex::encode(hasher.finalize()))
 }
 
-/// Canonical commitment of a transaction's `privacy_guard` bound into the V4 payload digest.
+/// Canonical commitment of a transaction's `privacy_guard` bound into the V5 payload digest.
 pub fn privacy_guard_commitment(privacy_guard: Option<&str>) -> String {
     match privacy_guard {
         Some(guard) if !guard.is_empty() => crypto::get_hash(guard.as_bytes()),
@@ -248,28 +299,34 @@ pub fn privacy_guard_commitment(privacy_guard: Option<&str>) -> String {
     }
 }
 
-/// Inner canonical V4 digest for `HMC_TX_AUTH_V4` signatures across L1, Sync Locks, and Gossip.
+/// Inner canonical V5 digest for `HMC_TX_AUTH_V5` signatures across L1, Sync Locks, and Gossip.
 #[allow(clippy::too_many_arguments)]
 pub fn calculate_l2_payload_hash_raw(
     layer2_voucher_id: &str,
     challenge_ds_tag: &str,
     t_id_bytes: &[u8; 32],
     sender_pub_bytes: &[u8; 32],
-    trap_r_str: &str,
-    trap_s_str: &str,
+    commitment_c_str: &str,
+    trap_p_str: &str,
+    sigma_c_str: &str,
+    sigma_z_x_str: &str,
+    sigma_z_h_str: &str,
     encrypted_timestamp: u128,
     created_at_ms: u64,
     deletable_at: Option<&str>,
     privacy_guard_commitment: &str,
 ) -> [u8; 32] {
     crypto::get_raw_hash_from_slices(&[
-        HMC_TX_AUTH_V4_DOMAIN,
+        HMC_TX_AUTH_V5_DOMAIN,
         layer2_voucher_id.as_bytes(),
         challenge_ds_tag.as_bytes(),
         t_id_bytes,
         sender_pub_bytes,
-        trap_r_str.as_bytes(),
-        trap_s_str.as_bytes(),
+        commitment_c_str.as_bytes(),
+        trap_p_str.as_bytes(),
+        sigma_c_str.as_bytes(),
+        sigma_z_x_str.as_bytes(),
+        sigma_z_h_str.as_bytes(),
         &encrypted_timestamp.to_le_bytes(),
         &created_at_ms.to_le_bytes(),
         deletable_at.unwrap_or("").as_bytes(),
@@ -336,7 +393,7 @@ pub fn sign_root_mig_auth(
     creator_mig_sk.sign(&digest).to_bytes()
 }
 
-/// Encrypts a 225-byte `HopPlaintextPayload` into the canonical 265-byte Pro-Hop AEAD blob (`SPEC.md` §6.4).
+/// Encrypts a 321-byte `HopPlaintextPayload` into the canonical 361-byte Pro-Hop AEAD blob (`SPEC.md` §6.4).
 pub fn encrypt_hop_payload(
     anchor_id: &[u8; 32],
     ds_tag: &[u8; 32],
@@ -376,7 +433,7 @@ pub fn encrypt_hop_payload(
     Ok(out)
 }
 
-/// Decrypts and verifies deterministic nonce binding on a 605-byte `LockEntry::encrypted_payload` (`SPEC.md` §6.4).
+/// Decrypts and verifies deterministic nonce binding on a 701-byte `LockEntry::encrypted_payload` (`SPEC.md` §6.4).
 pub fn decrypt_hop_payload(
     anchor_id: &[u8; 32],
     ds_tag: &[u8; 32],
@@ -415,7 +472,7 @@ pub fn decrypt_hop_payload(
     Ok(pt)
 }
 
-/// Builds a canonical 605-byte `LockEntry` for hop `tx_index` inside an L2-anchored `Voucher`.
+/// Builds a canonical 701-byte `LockEntry` for hop `tx_index` inside an L2-anchored `Voucher`.
 pub fn build_hop_lock_entry(
     voucher: &Voucher,
     tx_index: usize,
@@ -456,12 +513,15 @@ pub fn build_hop_lock_entry(
     let is_genesis = tx.t_type == "init";
     let l2_voucher_id = extract_layer2_voucher_id_bytes(voucher)?;
 
-    let (trap_r, trap_s) = match &tx.trap_data {
+    let (commitment_c, trap_p, sigma_c, sigma_z_x, sigma_z_h) = match &tx.trap_data {
         Some(td) => (
-            crypto::decode_bs58_fixed::<32>(&td.trap_r, "trap_r")?,
-            crypto::decode_bs58_fixed::<32>(&td.trap_s, "trap_s")?,
+            crypto::decode_bs58_fixed::<32>(&td.commitment_c, "commitment_c")?,
+            crypto::decode_bs58_fixed::<32>(&td.trap_p, "trap_p")?,
+            crypto::decode_bs58_fixed::<32>(&td.sigma_c, "sigma_c")?,
+            crypto::decode_bs58_fixed::<32>(&td.sigma_z_x, "sigma_z_x")?,
+            crypto::decode_bs58_fixed::<32>(&td.sigma_z_h, "sigma_z_h")?,
         ),
-        None => ([0u8; 32], [0u8; 32]),
+        None => ([0u8; 32], [0u8; 32], [0u8; 32], [0u8; 32], [0u8; 32]),
     };
 
     let pg_commit = privacy_guard_commitment(tx.privacy_guard.as_deref());
@@ -493,8 +553,11 @@ pub fn build_hop_lock_entry(
     let plaintext = HopPlaintextPayload {
         is_genesis,
         l2_voucher_id,
-        trap_r,
-        trap_s,
+        commitment_c,
+        trap_p,
+        sigma_c,
+        sigma_z_x,
+        sigma_z_h,
         privacy_guard_hash,
         encrypted_timestamp,
         created_at_ms,
@@ -750,8 +813,9 @@ pub fn build_chunked_committee_batch_requests(
     Ok(waves)
 }
 
-/// Strictly verifies a 605-byte `LockEntry` against `(anchor_id, ds_tag)`, PoW, `CausalOutputProof`,
-/// optional `creator_mig_pub` (for `depth == 0`), Pro-Hop AEAD, and inner V4 `layer2_signature`.
+/// Strictly verifies a 701-byte `LockEntry` against `(anchor_id, ds_tag)`, PoW, `CausalOutputProof`,
+/// optional `creator_mig_pub` (for `depth == 0`), Pro-Hop AEAD, parent Pedersen commitment hash
+/// (`SHA3-256(pt.commitment_c)`), SST V5 Sigma proof, and inner V5 `layer2_signature`.
 #[allow(clippy::too_many_arguments)]
 pub fn verify_lock_entry_proof(
     lock_entry: &LockEntry,
@@ -762,11 +826,18 @@ pub fn verify_lock_entry_proof(
     expected_sender_pub: Option<&[u8; 32]>,
     pow_base_bits: u32,
     genesis_deletable_at: Option<&str>,
+    expected_commitment_hash: Option<&str>,
 ) -> Result<HopPlaintextPayload, VoucherCoreError> {
     let _ = lock_entry.to_wire_bytes().map_err(invalid_l2)?;
 
     if lock_entry.slot != derive_slot(anchor_id, ds_tag) {
         return Err(invalid_l2("LockEntry slot does not match derive_slot"));
+    }
+
+    if expected_commitment_hash.is_some() && lock_entry.depth == 0 {
+        return Err(invalid_l2(
+            "spend slot cannot be satisfied by a genesis (depth == 0) LockEntry",
+        ));
     }
 
     let req_bits = required_lock_pow_bits(pow_base_bits, lock_entry.depth);
@@ -804,6 +875,11 @@ pub fn verify_lock_entry_proof(
     }
 
     let pt = decrypt_hop_payload(anchor_id, ds_tag, lock_entry)?;
+    if expected_commitment_hash.is_some() && pt.is_genesis {
+        return Err(invalid_l2(
+            "spend slot plaintext cannot carry is_genesis == true",
+        ));
+    }
     if hex::encode(pt.l2_voucher_id) != expected_voucher_id {
         return Err(VoucherCoreError::Validation(
             crate::error::ValidationError::VoucherIdMixup {
@@ -833,6 +909,7 @@ pub fn verify_lock_entry_proof(
     let sig = ed25519_dalek::Signature::from_bytes(&pt.layer2_signature);
 
     let challenge_bs58 = bs58::encode(ds_tag).into_string();
+    let child_t_id_bs58 = bs58::encode(&lock_entry.child_lock).into_string();
     let pg_bs58 = pt
         .privacy_guard_hash
         .map(|h| bs58::encode(h).into_string())
@@ -842,9 +919,12 @@ pub fn verify_lock_entry_proof(
         if let Some(del_str) = genesis_deletable_at {
             let payload_hash = calculate_l2_payload_hash_raw(
                 TRAP_NONE_PLACEHOLDER,
-                &bs58::encode(&lock_entry.child_lock).into_string(),
+                &child_t_id_bs58,
                 &lock_entry.child_lock,
                 &lock_entry.sender_pubkey,
+                TRAP_NONE_PLACEHOLDER,
+                TRAP_NONE_PLACEHOLDER,
+                TRAP_NONE_PLACEHOLDER,
                 TRAP_NONE_PLACEHOLDER,
                 TRAP_NONE_PLACEHOLDER,
                 pt.encrypted_timestamp,
@@ -866,15 +946,58 @@ pub fn verify_lock_entry_proof(
             true
         }
     } else {
-        let trap_r_bs58 = bs58::encode(pt.trap_r).into_string();
-        let trap_s_bs58 = bs58::encode(pt.trap_s).into_string();
+        // Review Addition #5: verify SHA3-256(pt.commitment_c) == parent.{receiver|change}_commitment_hash
+        let exp_commit_hash = expected_commitment_hash.ok_or_else(|| {
+            crate::error::ValidationError::CommitmentHashMismatch {
+                t_id: child_t_id_bs58.clone(),
+                reason: "Missing parent commitment hash anchor for non-genesis LockEntry"
+                    .to_string(),
+            }
+        })?;
+        let actual_commit_hash = crypto::get_hash(pt.commitment_c);
+        if actual_commit_hash != exp_commit_hash {
+            return Err(crate::error::ValidationError::CommitmentHashMismatch {
+                t_id: child_t_id_bs58.clone(),
+                reason: format!(
+                    "L2 decrypted commitment_c hash mismatch: expected {}, got {}",
+                    exp_commit_hash, actual_commit_hash
+                ),
+            }
+            .into());
+        }
+
+        let commitment_c_bs58 = bs58::encode(pt.commitment_c).into_string();
+        let trap_p_bs58 = bs58::encode(pt.trap_p).into_string();
+        let sigma_c_bs58 = bs58::encode(pt.sigma_c).into_string();
+        let sigma_z_x_bs58 = bs58::encode(pt.sigma_z_x).into_string();
+        let sigma_z_h_bs58 = bs58::encode(pt.sigma_z_h).into_string();
+
+        let l2_trap = crate::models::voucher::TrapData {
+            ds_tag: challenge_bs58.clone(),
+            commitment_c: commitment_c_bs58.clone(),
+            trap_p: trap_p_bs58.clone(),
+            sigma_c: sigma_c_bs58.clone(),
+            sigma_z_x: sigma_z_x_bs58.clone(),
+            sigma_z_h: sigma_z_h_bs58.clone(),
+        };
+        crate::services::trap_manager::verify_sst_v5_proof(
+            &l2_trap,
+            &lock_entry.sender_pubkey,
+            &challenge_bs58,
+            &child_t_id_bs58,
+            &pg_bs58,
+        )?;
+
         let payload_hash = calculate_l2_payload_hash_raw(
             expected_voucher_id,
             &challenge_bs58,
             &lock_entry.child_lock,
             &lock_entry.sender_pubkey,
-            &trap_r_bs58,
-            &trap_s_bs58,
+            &commitment_c_bs58,
+            &trap_p_bs58,
+            &sigma_c_bs58,
+            &sigma_z_x_bs58,
+            &sigma_z_h_bs58,
             pt.encrypted_timestamp,
             pt.created_at_ms,
             None,
@@ -900,8 +1023,26 @@ pub fn verify_lock_entry_proof(
     Ok(pt)
 }
 
-/// Verifies a `ConflictSeen` competing 605-byte `LockEntry` and extracts a full SST V4
-/// `TransactionFingerprint` for offender identification (`ProofOfDoubleSpend`).
+/// Resolves `(expected_output_branch, expected_commitment_hash)` from a parent transaction and
+/// the spending input's canonical 32-byte ephemeral public key `E`.
+pub(crate) fn resolve_parent_output_branch_and_commitment<'a>(
+    parent: &'a Transaction,
+    sender_pub_32: &[u8; 32],
+) -> Result<(u8, Option<&'a str>), VoucherCoreError> {
+    let sender_pub_hash = crypto::get_hash(sender_pub_32);
+    if parent.receiver_ephemeral_pub_hash.as_deref() == Some(sender_pub_hash.as_str()) {
+        Ok((0u8, parent.receiver_commitment_hash.as_deref()))
+    } else if parent.change_ephemeral_pub_hash.as_deref() == Some(sender_pub_hash.as_str()) {
+        Ok((1u8, parent.change_commitment_hash.as_deref()))
+    } else {
+        Err(invalid_l2(
+            "sender_ephemeral_pub does not match parent output anchors",
+        ))
+    }
+}
+
+/// Verifies a `ConflictSeen` competing 701-byte `LockEntry` and extracts a full SST V5
+/// `TransactionFingerprint` for autonomous offender identification (`ProofOfDoubleSpend`).
 pub fn verify_competing_entry_and_build_fingerprint(
     anchor_id: &[u8; 32],
     ds_tag: &[u8; 32],
@@ -911,11 +1052,19 @@ pub fn verify_competing_entry_and_build_fingerprint(
     pow_base_bits: u32,
 ) -> Result<TransactionFingerprint, VoucherCoreError> {
     let expected_voucher_id = extract_layer2_voucher_id(local_voucher)?;
-    let matching_hop = local_voucher
+    let (hop_idx, matching_hop) = local_voucher
         .transactions
         .iter()
-        .find(|hop_tx| derive_challenge_tag_bytes(hop_tx).ok().as_ref() == Some(ds_tag))
+        .enumerate()
+        .find(|(_, hop_tx)| derive_challenge_tag_bytes(hop_tx).ok().as_ref() == Some(ds_tag))
         .ok_or_else(|| invalid_l2("competing ds_tag does not match any hop in local voucher"))?;
+    let expected_depth =
+        u32::try_from(hop_idx).map_err(|_| invalid_l2("hop index overflows u32"))?;
+    if conflicting_entry.depth != expected_depth {
+        return Err(invalid_l2(
+            "competing LockEntry depth mismatches local voucher hop index",
+        ));
+    }
     let matching_hop_t_id =
         crypto::decode_bs58_fixed::<32>(&matching_hop.t_id, "matching_hop.t_id")?;
     if conflicting_entry.child_lock == matching_hop_t_id {
@@ -933,6 +1082,23 @@ pub fn verify_competing_entry_and_build_fingerprint(
         .transactions
         .first()
         .and_then(|t| t.deletable_at.as_deref());
+    let expected_commitment_hash = if hop_idx == 0 {
+        None
+    } else {
+        let parent = local_voucher
+            .transactions
+            .get(hop_idx - 1)
+            .ok_or_else(|| invalid_l2("missing parent transaction for competing hop"))?;
+        let (expected_branch, commit_opt) =
+            resolve_parent_output_branch_and_commitment(parent, &expected_sender_pub)?;
+        if conflicting_entry.output_branch != expected_branch {
+            return Err(invalid_l2(
+                "competing LockEntry output_branch mismatches spent parent output",
+            ));
+        }
+        commit_opt
+    };
+
     let pt = verify_lock_entry_proof(
         conflicting_entry,
         anchor_id,
@@ -942,17 +1108,24 @@ pub fn verify_competing_entry_and_build_fingerprint(
         Some(&expected_sender_pub),
         pow_base_bits,
         genesis_del,
+        expected_commitment_hash,
     )?;
 
-    let (trap_r, trap_s) = if pt.is_genesis {
+    let (commitment_c, trap_p, sigma_c, sigma_z_x, sigma_z_h) = if pt.is_genesis {
         (
+            TRAP_NONE_PLACEHOLDER.to_string(),
+            TRAP_NONE_PLACEHOLDER.to_string(),
+            TRAP_NONE_PLACEHOLDER.to_string(),
             TRAP_NONE_PLACEHOLDER.to_string(),
             TRAP_NONE_PLACEHOLDER.to_string(),
         )
     } else {
         (
-            bs58::encode(pt.trap_r).into_string(),
-            bs58::encode(pt.trap_s).into_string(),
+            bs58::encode(pt.commitment_c).into_string(),
+            bs58::encode(pt.trap_p).into_string(),
+            bs58::encode(pt.sigma_c).into_string(),
+            bs58::encode(pt.sigma_z_x).into_string(),
+            bs58::encode(pt.sigma_z_h).into_string(),
         )
     };
     let deletable_at = if pt.is_genesis
@@ -976,8 +1149,11 @@ pub fn verify_competing_entry_and_build_fingerprint(
         layer2_signature: bs58::encode(pt.layer2_signature).into_string(),
         sender_ephemeral_pub: bs58::encode(conflicting_entry.sender_pubkey).into_string(),
         deletable_at,
-        trap_r,
-        trap_s,
+        commitment_c,
+        trap_p,
+        sigma_c,
+        sigma_z_x,
+        sigma_z_h,
         layer2_voucher_id: if pt.is_genesis {
             TRAP_NONE_PLACEHOLDER.to_string()
         } else {
@@ -1220,6 +1396,7 @@ pub fn evaluate_bundle_checkout(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::ValidationError;
     use crate::models::profile::PublicProfile;
     use crate::models::voucher::{NewVoucherData, ValueDefinition};
     use crate::test_utils::ACTORS;
@@ -1295,8 +1472,11 @@ mod tests {
         let pt = HopPlaintextPayload {
             is_genesis: false,
             l2_voucher_id: [0x55; 32],
-            trap_r: [0x66; 32],
-            trap_s: [0x77; 32],
+            commitment_c: [0x66; 32],
+            trap_p: [0x77; 32],
+            sigma_c: [0x78; 32],
+            sigma_z_x: [0x79; 32],
+            sigma_z_h: [0x7A; 32],
             privacy_guard_hash: Some([0x88; 32]),
             encrypted_timestamp: 123_456_789,
             created_at_ms: 1_760_000_000_000,
@@ -1485,5 +1665,197 @@ mod tests {
         );
         let proof = detect_equivocation(&[r_a, r_b]).expect("must detect equivocation");
         assert_eq!(proof.verify().unwrap(), sk.verifying_key().to_bytes());
+    }
+
+    #[test]
+    fn test_hop_plaintext_payload_genesis_partial_proof_rejected() {
+        let base_genesis = HopPlaintextPayload {
+            is_genesis: true,
+            l2_voucher_id: [0x11; 32],
+            commitment_c: [0u8; 32],
+            trap_p: [0u8; 32],
+            sigma_c: [0u8; 32],
+            sigma_z_x: [0u8; 32],
+            sigma_z_h: [0u8; 32],
+            privacy_guard_hash: None,
+            encrypted_timestamp: 42,
+            created_at_ms: 1_700_000_000_000,
+            deletable_at_ms: Some(1_800_000_000_000),
+            layer2_signature: [0x55; 64],
+        };
+        let encoded_ok = base_genesis.to_bytes().expect("all-zero genesis passes");
+        assert_eq!(
+            HopPlaintextPayload::from_bytes(&encoded_ok)
+                .expect("decode ok")
+                .l2_voucher_id,
+            [0x11; 32]
+        );
+
+        // Set exactly one field non-zero (and also test 1 zero + 4 non-zero) across all 5 proof slots.
+        for idx in 0..5 {
+            let mut single_nonzero = base_genesis.clone();
+            match idx {
+                0 => single_nonzero.commitment_c = [1u8; 32],
+                1 => single_nonzero.trap_p = [1u8; 32],
+                2 => single_nonzero.sigma_c = [1u8; 32],
+                3 => single_nonzero.sigma_z_x = [1u8; 32],
+                _ => single_nonzero.sigma_z_h = [1u8; 32],
+            }
+            assert!(matches!(
+                single_nonzero.to_bytes(),
+                Err(VoucherCoreError::Validation(
+                    ValidationError::SecurityViolation(_)
+                ))
+            ));
+
+            let mut raw = encoded_ok;
+            let offset = 33 + idx * 32;
+            raw[offset..offset + 32].fill(1u8);
+            assert!(matches!(
+                HopPlaintextPayload::from_bytes(&raw),
+                Err(VoucherCoreError::Validation(
+                    ValidationError::SecurityViolation(_)
+                ))
+            ));
+        }
+    }
+
+    #[test]
+    fn test_hop_plaintext_payload_spend_partial_zero_proof_rejected() {
+        let base_spend = HopPlaintextPayload {
+            is_genesis: false,
+            l2_voucher_id: [0x22; 32],
+            commitment_c: [1u8; 32],
+            trap_p: [2u8; 32],
+            sigma_c: [3u8; 32],
+            sigma_z_x: [4u8; 32],
+            sigma_z_h: [5u8; 32],
+            privacy_guard_hash: Some([9u8; 32]),
+            encrypted_timestamp: 99,
+            created_at_ms: 1_700_000_000_000,
+            deletable_at_ms: None,
+            layer2_signature: [0x66; 64],
+        };
+        let encoded_ok = base_spend.to_bytes().expect("all-nonzero spend passes");
+        assert_eq!(
+            HopPlaintextPayload::from_bytes(&encoded_ok)
+                .expect("decode ok")
+                .privacy_guard_hash,
+            Some([9u8; 32])
+        );
+
+        for idx in 0..5 {
+            let mut single_zero = base_spend.clone();
+            match idx {
+                0 => single_zero.commitment_c = [0u8; 32],
+                1 => single_zero.trap_p = [0u8; 32],
+                2 => single_zero.sigma_c = [0u8; 32],
+                3 => single_zero.sigma_z_x = [0u8; 32],
+                _ => single_zero.sigma_z_h = [0u8; 32],
+            }
+            assert!(matches!(
+                single_zero.to_bytes(),
+                Err(VoucherCoreError::Validation(
+                    ValidationError::SecurityViolation(_)
+                ))
+            ));
+
+            let mut raw = encoded_ok;
+            let offset = 33 + idx * 32;
+            raw[offset..offset + 32].fill(0u8);
+            assert!(matches!(
+                HopPlaintextPayload::from_bytes(&raw),
+                Err(VoucherCoreError::Validation(
+                    ValidationError::SecurityViolation(_)
+                ))
+            ));
+        }
+    }
+
+    #[test]
+    fn test_calculate_l2_payload_hash_raw_kat_and_field_sensitivity() {
+        use sha3::{Digest, Sha3_256};
+
+        let digest = calculate_l2_payload_hash_raw(
+            "vid-01",
+            "ds-02",
+            &[0x11u8; 32],
+            &[0x22u8; 32],
+            "c-03",
+            "p-04",
+            "sc-05",
+            "zx-06",
+            "zh-07",
+            123_456_789,
+            1_700_000_000_000,
+            Some("2099-01-01T00:00:00Z"),
+            "pg-08",
+        );
+
+        let ts_bytes = 123_456_789u128.to_le_bytes();
+        let ms_bytes = 1_700_000_000_000u64.to_le_bytes();
+        let slices: &[&[u8]] = &[
+            b"HMC_TX_AUTH_V5",
+            b"vid-01",
+            b"ds-02",
+            &[0x11u8; 32],
+            &[0x22u8; 32],
+            b"c-03",
+            b"p-04",
+            b"sc-05",
+            b"zx-06",
+            b"zh-07",
+            &ts_bytes,
+            &ms_bytes,
+            b"2099-01-01T00:00:00Z",
+            b"pg-08",
+        ];
+        let mut ref_hasher = Sha3_256::new();
+        for s in slices {
+            ref_hasher.update((s.len() as u32).to_le_bytes());
+            ref_hasher.update(s);
+        }
+        let expected: [u8; 32] = ref_hasher.finalize().into();
+        assert_eq!(digest, expected);
+        assert_ne!(digest, [0u8; 32]);
+        assert_ne!(digest, [1u8; 32]);
+    }
+
+    #[test]
+    fn test_hop_plaintext_payload_rejects_spend_deletable_at_ms() {
+        let mut payload = HopPlaintextPayload {
+            is_genesis: false,
+            l2_voucher_id: [0x22; 32],
+            commitment_c: [1u8; 32],
+            trap_p: [2u8; 32],
+            sigma_c: [3u8; 32],
+            sigma_z_x: [4u8; 32],
+            sigma_z_h: [5u8; 32],
+            privacy_guard_hash: None,
+            encrypted_timestamp: 99,
+            created_at_ms: 1_700_000_000_000,
+            deletable_at_ms: None,
+            layer2_signature: [0x66; 64],
+        };
+        let ok_bytes = payload
+            .to_bytes()
+            .expect("spend with None deletable_at_ms passes");
+
+        payload.deletable_at_ms = Some(1_800_000_000_000);
+        assert!(matches!(
+            payload.to_bytes(),
+            Err(VoucherCoreError::Validation(
+                ValidationError::SecurityViolation(_)
+            ))
+        ));
+
+        let mut raw = ok_bytes;
+        raw[249..257].copy_from_slice(&1_800_000_000_000u64.to_le_bytes());
+        assert!(matches!(
+            HopPlaintextPayload::from_bytes(&raw),
+            Err(VoucherCoreError::Validation(
+                ValidationError::SecurityViolation(_)
+            ))
+        ));
     }
 }

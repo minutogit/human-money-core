@@ -455,19 +455,21 @@ pub fn verify_transactions(
             let pub_bytes =
                 crate::services::crypto::decode_bs58_fixed::<32>(revealed_pub, "revealed_pub")?;
             let hash_pub = get_hash(pub_bytes);
-            let (correct_anchor, owner) =
+            let (correct_anchor, expected_commit_anchor, owner) =
                 if prev_tx.receiver_ephemeral_pub_hash.as_ref() == Some(&hash_pub) {
                     (
                         prev_tx.receiver_ephemeral_pub_hash.as_ref(),
+                        prev_tx.receiver_commitment_hash.as_ref(),
                         Some(prev_tx.recipient_id.as_str()),
                     )
                 } else if prev_tx.change_ephemeral_pub_hash.as_ref() == Some(&hash_pub) {
                     (
                         prev_tx.change_ephemeral_pub_hash.as_ref(),
+                        prev_tx.change_commitment_hash.as_ref(),
                         prev_tx.sender_id.as_deref(),
                     )
                 } else {
-                    (None, None)
+                    (None, None, None)
                 };
             if let (Some(owner), Some(sender)) = (owner, tx.sender_id.as_deref()) {
                 if let Ok(owner_pk) = crate::services::crypto::get_pubkey_from_user_id(owner) {
@@ -487,42 +489,40 @@ pub fn verify_transactions(
                 )
                 .into());
             }
-        }
 
-        if let Some(trap) = &tx.trap_data {
-            // Base58 hygiene / DID-injection guard: shards are pure
-            // cryptographic material and must never smuggle DID marker
-            // characters (':' / '@').
-            if trap.trap_r.contains(':')
-                || trap.trap_r.contains('@')
-                || trap.trap_s.contains(':')
-                || trap.trap_s.contains('@')
-            {
-                return Err(ValidationError::TrapDataInvalid {
+            // SST V5: EVERY spend hop (1..=k) MUST carry a valid Pedersen-VRF Sigma proof
+            // and open to the spent output's Pedersen commitment C hash.
+            let trap = tx
+                .trap_data
+                .as_ref()
+                .ok_or_else(|| ValidationError::InvalidSstProof {
                     t_id: tx.t_id.clone(),
+                    reason: "Spend transaction missing required SST V5 trap_data".to_string(),
+                })?;
+
+            if trap.ds_tag.contains(':')
+                || trap.ds_tag.contains('@')
+                || trap.commitment_c.contains(':')
+                || trap.commitment_c.contains('@')
+                || trap.trap_p.contains(':')
+                || trap.trap_p.contains('@')
+                || trap.sigma_c.contains(':')
+                || trap.sigma_c.contains('@')
+                || trap.sigma_z_x.contains(':')
+                || trap.sigma_z_x.contains('@')
+                || trap.sigma_z_h.contains(':')
+                || trap.sigma_z_h.contains('@')
+            {
+                return Err(ValidationError::InvalidSstProof {
+                    t_id: tx.t_id.clone(),
+                    reason: "Forbidden DID markers in SST V5 trap_data".to_string(),
                 }
                 .into());
             }
 
-            // Structural ds_tag hygiene: must be valid Base58 32-byte hash.
             let _ = crate::services::crypto::decode_bs58_fixed::<32>(&trap.ds_tag, "ds_tag")?;
 
-            // SECURITY (HMSEC-SA04-09): Structural shard sanity. The V4
-            // digest binds the shard STRINGS verbatim, so a malicious payer
-            // could otherwise sign arbitrary garbage as trap shards and
-            // permanently blind the SST against double-spend attribution.
-            // Enforce the generation contract (decompressable Edwards point
-            // for R_i, canonical scalar encoding for s_i) BEFORE acceptance;
-            // the genesis placeholder pair ("none"/"none") fails these gates
-            // by design. Honest sends always satisfy this via
-            // generate_sst_trap, so no legitimate path regresses.
-            crate::services::trap_manager::validate_shard_structure(&trap.trap_r, &trap.trap_s)?;
-
-            let expected_ds_tag = crate::services::crypto::get_ds_tag(
-                &tx.prev_hash,
-                tx.sender_ephemeral_pub.as_deref().unwrap_or(""),
-            )?;
-
+            let expected_ds_tag = crate::services::crypto::get_ds_tag(&tx.prev_hash, revealed_pub)?;
             if trap.ds_tag != expected_ds_tag {
                 return Err(VoucherCoreError::Crypto(format!(
                     "Trap DS-Tag does not match expected input (Context Mismatch/Replay). Expected: {}, Found: {}",
@@ -530,12 +530,43 @@ pub fn verify_transactions(
                 )));
             }
 
-            // V4 (SST): The shards cannot be verified standalone against a
-            // claimed identity on-chain. They are authenticated indirectly by
-            // the HMC_TX_AUTH_V4 layer2_signature digest checked below, while
-            // attribution happens autonomously via SST collision extraction in
-            // conflict handling (two colliding shards mathematically reveal
-            // the signer).
+            let c_point =
+                crate::services::trap_manager::parse_point_bs58(&trap.commitment_c, "commitment_c")
+                    .map_err(|e| ValidationError::InvalidSstProof {
+                        t_id: tx.t_id.clone(),
+                        reason: e.to_string(),
+                    })?;
+            let actual_commit_hash = get_hash(c_point.compress().as_bytes());
+            let expected_commit_hash =
+                expected_commit_anchor.ok_or_else(|| ValidationError::CommitmentHashMismatch {
+                    t_id: tx.t_id.clone(),
+                    reason: "Spent parent output lacks Pedersen commitment hash anchor".to_string(),
+                })?;
+            if &actual_commit_hash != expected_commit_hash {
+                return Err(ValidationError::CommitmentHashMismatch {
+                    t_id: tx.t_id.clone(),
+                    reason: format!(
+                        "Commitment hash mismatch: expected {}, got {}",
+                        expected_commit_hash, actual_commit_hash
+                    ),
+                }
+                .into());
+            }
+
+            let guard_hash =
+                crate::services::l2_gateway::privacy_guard_commitment(tx.privacy_guard.as_deref());
+            crate::services::trap_manager::verify_sst_v5_proof(
+                trap,
+                &pub_bytes,
+                &trap.ds_tag,
+                &tx.t_id,
+                &guard_hash,
+            )?;
+        } else {
+            return Err(ValidationError::InvalidTransaction(
+                "Missing sender_ephemeral_pub on spend transaction".to_string(),
+            )
+            .into());
         }
 
         let sender_balance_before_tx = {
@@ -688,27 +719,14 @@ pub fn verify_transaction_basics(
             )
             .into());
         }
-        // SECURITY (AUDIT-W4-TRAP-202): Genesis/init transactions must not contain
-        // non-trivial trap_data. Shards / foreign ds_tags in the init row are
-        // rejected fail-closed to prevent authenticated spend-claim masquerades.
-        if let Some(trap) = &tx.trap_data {
-            let is_trivial = (trap.trap_r.is_empty() || trap.trap_r == "none")
-                && (trap.trap_s.is_empty() || trap.trap_s == "none")
-                && (trap.ds_tag.is_empty() || trap.ds_tag == "none");
-            if !is_trivial {
-                return Err(ValidationError::InvalidTransaction(
-                    "Initial ('init') transaction must not contain non-trivial trap_data."
-                        .to_string(),
-                )
-                .into());
-            }
+        // SST V5: Genesis ('init') must not carry trap_data, and must bind (E_0, C_0) via genesis_blinding_scalar h_0.
+        if tx.trap_data.is_some() {
+            return Err(ValidationError::InvalidTransaction(
+                "Initial ('init') transaction must not carry trap_data.".to_string(),
+            )
+            .into());
         }
-        // SECURITY (AUDIT-W4-INT-501): issuer attribution is MANDATORY for
-        // issuance. Previously every attribution gate was conditional on
-        // `creator_profile.id` being present, so a hand-crafted voucher with
-        // `creator_profile.id = None` bypassed the init party check, the
-        // creator-signature binding and the issuance firewall entirely —
-        // enabling unaccountable self-minting under trusted standard UUIDs.
+        // SECURITY (AUDIT-W4-INT-501): issuer attribution is MANDATORY for issuance.
         let creator_id = voucher.creator_profile.id.as_deref().ok_or_else(|| {
             ValidationError::BusinessRuleViolated(
                 "Initial transaction has no attributed creator (creator_profile.id is \
@@ -720,6 +738,68 @@ pub fn verify_transaction_basics(
             return Err(ValidationError::InitPartyMismatch {
                 expected: creator_id.to_string(),
                 found: tx.sender_id.clone().unwrap_or_default(),
+            }
+            .into());
+        }
+
+        let h0_str = tx.genesis_blinding_scalar.as_deref().ok_or_else(|| {
+            ValidationError::InvalidGenesisBlindingScalar {
+                t_id: tx.t_id.clone(),
+                reason: "Initial ('init') transaction missing genesis_blinding_scalar h_0"
+                    .to_string(),
+            }
+        })?;
+        let h0 =
+            crate::services::trap_manager::parse_scalar_bs58(h0_str, "genesis_blinding_scalar")
+                .map_err(|e| ValidationError::InvalidGenesisBlindingScalar {
+                    t_id: tx.t_id.clone(),
+                    reason: e.to_string(),
+                })?;
+        if h0 == curve25519_dalek::scalar::Scalar::ZERO {
+            return Err(ValidationError::InvalidGenesisBlindingScalar {
+                t_id: tx.t_id.clone(),
+                reason: "genesis_blinding_scalar h_0 must be non-zero".to_string(),
+            }
+            .into());
+        }
+        let creator_pk = crate::services::crypto::ValidatedUserId::parse_exact(creator_id)?
+            .public_key()
+            .to_owned();
+        let x_creator = crate::services::crypto::ed25519_pk_to_curve_point(&creator_pk)?;
+        let e_0 = x_creator + curve25519_dalek::constants::ED25519_BASEPOINT_POINT * h0;
+        let c_0 = x_creator + crate::services::trap_manager::pedersen_generator_b() * h0;
+        if curve25519_dalek::traits::IsIdentity::is_identity(&e_0)
+            || !e_0.is_torsion_free()
+            || curve25519_dalek::traits::IsIdentity::is_identity(&c_0)
+            || !c_0.is_torsion_free()
+        {
+            return Err(ValidationError::InvalidGenesisBlindingScalar {
+                t_id: tx.t_id.clone(),
+                reason: "Derived genesis (E_0, C_0) is not a prime-order non-identity point"
+                    .to_string(),
+            }
+            .into());
+        }
+        let expected_e0_hash = get_hash(e_0.compress().as_bytes());
+        let expected_c0_hash = get_hash(c_0.compress().as_bytes());
+        if tx.receiver_ephemeral_pub_hash.as_deref() != Some(expected_e0_hash.as_str()) {
+            return Err(ValidationError::InvalidGenesisBlindingScalar {
+                t_id: tx.t_id.clone(),
+                reason: "init receiver_ephemeral_pub_hash does not match X_Creator + h_0 * G"
+                    .to_string(),
+            }
+            .into());
+        }
+        let init_commit_hash = tx.receiver_commitment_hash.as_deref().ok_or_else(|| {
+            ValidationError::MissingReceiverCommitmentHash {
+                t_id: tx.t_id.clone(),
+            }
+        })?;
+        if init_commit_hash != expected_c0_hash.as_str() {
+            return Err(ValidationError::InvalidGenesisBlindingScalar {
+                t_id: tx.t_id.clone(),
+                reason: "init receiver_commitment_hash does not match X_Creator + h_0 * B"
+                    .to_string(),
             }
             .into());
         }
@@ -870,6 +950,23 @@ pub fn verify_transaction_basics(
         }
     }
 
+    if !is_init {
+        if tx.genesis_blinding_scalar.is_some() {
+            return Err(ValidationError::InvalidGenesisBlindingScalar {
+                t_id: tx.t_id.clone(),
+                reason: "Non-init transaction must not carry genesis_blinding_scalar".to_string(),
+            }
+            .into());
+        }
+        if tx.trap_data.is_none() {
+            return Err(ValidationError::InvalidSstProof {
+                t_id: tx.t_id.clone(),
+                reason: "Spend transaction missing required SST V5 trap_data".to_string(),
+            }
+            .into());
+        }
+    }
+
     Ok(())
 }
 
@@ -898,6 +995,45 @@ fn verify_transaction_output_anchors(transaction: &Transaction) -> Result<(), Vo
         }
     }
 
+    match &transaction.receiver_commitment_hash {
+        Some(hash) => {
+            crate::services::crypto::decode_bs58_fixed::<32>(hash, "receiver_commitment_hash")
+                .map_err(|e| ValidationError::CommitmentHashMismatch {
+                    t_id: transaction.t_id.clone(),
+                    reason: format!("Invalid receiver_commitment_hash: {}", e),
+                })?;
+        }
+        None => {
+            return Err(ValidationError::MissingReceiverCommitmentHash {
+                t_id: transaction.t_id.clone(),
+            }
+            .into());
+        }
+    }
+
+    match (
+        &transaction.change_ephemeral_pub_hash,
+        &transaction.change_commitment_hash,
+    ) {
+        (Some(_), None) => {
+            return Err(ValidationError::ChangeCommitmentHashMismatch {
+                t_id: transaction.t_id.clone(),
+                reason: "change_ephemeral_pub_hash is set without change_commitment_hash"
+                    .to_string(),
+            }
+            .into());
+        }
+        (None, Some(_)) => {
+            return Err(ValidationError::ChangeCommitmentHashMismatch {
+                t_id: transaction.t_id.clone(),
+                reason: "change_commitment_hash is set without change_ephemeral_pub_hash"
+                    .to_string(),
+            }
+            .into());
+        }
+        _ => {}
+    }
+
     if transaction.t_type == "split" {
         match &transaction.change_ephemeral_pub_hash {
             Some(hash) => {
@@ -917,11 +1053,23 @@ fn verify_transaction_output_anchors(transaction: &Transaction) -> Result<(), Vo
                 .into());
             }
         }
-    } else if transaction.change_ephemeral_pub_hash.is_some() {
-        return Err(ValidationError::InvalidTransaction(format!(
-            "Non-split transaction {} ('{}') must not carry change_ephemeral_pub_hash",
-            transaction.t_id, transaction.t_type
-        ))
+        if let Some(ch_hash) = &transaction.change_commitment_hash {
+            crate::services::crypto::decode_bs58_fixed::<32>(ch_hash, "change_commitment_hash")
+                .map_err(|e| ValidationError::ChangeCommitmentHashMismatch {
+                    t_id: transaction.t_id.clone(),
+                    reason: format!("Invalid change_commitment_hash: {}", e),
+                })?;
+        }
+    } else if transaction.change_ephemeral_pub_hash.is_some()
+        || transaction.change_commitment_hash.is_some()
+    {
+        return Err(ValidationError::ChangeCommitmentHashMismatch {
+            t_id: transaction.t_id.clone(),
+            reason: format!(
+                "Non-split transaction ('{}') must not carry change anchors",
+                transaction.t_type
+            ),
+        }
         .into());
     }
 
@@ -930,9 +1078,6 @@ fn verify_transaction_output_anchors(transaction: &Transaction) -> Result<(), Vo
 
 pub fn verify_transaction_integrity_and_signature(
     transaction: &Transaction,
-    // SECURITY (audit_02_11): the layer2_voucher_id is signature-bound again
-    // (HMC_TX_AUTH_V4 digest, field 2). Genesis transactions signed the
-    // canonical "none" placeholder; callers pass the voucher's derived id.
     layer2_voucher_id: &str,
 ) -> Result<(), VoucherCoreError> {
     #[cfg(feature = "test-utils")]
@@ -945,11 +1090,10 @@ pub fn verify_transaction_integrity_and_signature(
     tx_for_tid_calc.t_id = "".to_string();
     tx_for_tid_calc.layer2_signature = None;
     tx_for_tid_calc.sender_identity_signature = None;
-    // V4 (SST) rule: The canonical t_id preimage EXCLUDES `trap_data` AND
-    // `privacy_guard`. The trap shards depend on tau(t_id) (circularity), and
-    // the privacy guard is AEAD-protected + recipient-verified anyway; both
-    // are separately authenticated via the HMC_TX_AUTH_V4 layer2_signature
-    // digest.
+    // SST V5 rule: The canonical t_id preimage EXCLUDES `trap_data` AND
+    // `privacy_guard` (while binding output E/C hashes and genesis h_0). Both
+    // are separately authenticated via the HMC_TX_AUTH_V5 layer2_signature
+    // digest, and `privacy_guard` is AEAD-protected and recipient-verified.
     tx_for_tid_calc.trap_data = None;
     tx_for_tid_calc.privacy_guard = None;
 
@@ -998,15 +1142,18 @@ pub fn verify_transaction_integrity_and_signature(
                 )
             })?;
 
-            // V4 Protocol (HMC_TX_AUTH_V4): verify against the unified,
-            // domain-separated digest binding the voucher id (audit_02_11),
-            // the SST trap shards (trap_r, trap_s), the encrypted timestamp
-            // and the canonical privacy-guard commitment (HMSEC-SA04-08).
-            // This makes the layer2_signature serve simultaneously as L1
-            // ownership proof and gossip ingress proof.
-            let (trap_r_str, trap_s_str) = match &transaction.trap_data {
-                Some(td) => (td.trap_r.as_str(), td.trap_s.as_str()),
+            let (c_str, p_str, sc_str, zx_str, zh_str) = match &transaction.trap_data {
+                Some(td) => (
+                    td.commitment_c.as_str(),
+                    td.trap_p.as_str(),
+                    td.sigma_c.as_str(),
+                    td.sigma_z_x.as_str(),
+                    td.sigma_z_h.as_str(),
+                ),
                 None => (
+                    crate::services::l2_gateway::TRAP_NONE_PLACEHOLDER,
+                    crate::services::l2_gateway::TRAP_NONE_PLACEHOLDER,
+                    crate::services::l2_gateway::TRAP_NONE_PLACEHOLDER,
                     crate::services::l2_gateway::TRAP_NONE_PLACEHOLDER,
                     crate::services::l2_gateway::TRAP_NONE_PLACEHOLDER,
                 ),
@@ -1035,8 +1182,11 @@ pub fn verify_transaction_integrity_and_signature(
                 &challenge_ds_tag,
                 &t_id_32,
                 &ephem_pub_32,
-                trap_r_str,
-                trap_s_str,
+                c_str,
+                p_str,
+                sc_str,
+                zx_str,
+                zh_str,
                 encrypted_timestamp,
                 created_at_ms,
                 effective_deletable_at,

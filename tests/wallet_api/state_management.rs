@@ -31,10 +31,9 @@ fn create_mock_proof_of_double_spend(
 ) -> ProofOfDoubleSpend {
     ProofOfDoubleSpend {
         fingerprints: Vec::new(),
-        victim_witnesses: Vec::new(),
+        relay_evidence: None,
         proof_id: crypto::get_hash(offender_id), // Dummy ID for test
         offender_id: offender_id.to_string(),
-        suspected_identity: None,
         conflicting_transactions: vec![
             human_money_core::models::voucher::Transaction::default(),
             human_money_core::models::voucher::Transaction::default(),
@@ -220,12 +219,29 @@ fn build_test_v4_spend_tx(
     let holder_pub = bs58::encode(holder_pub_32).into_string();
     let ds_tag = crypto::get_ds_tag(&prev_hash, &holder_pub).unwrap();
     let recipient_ed_pk = crypto::get_pubkey_from_user_id(recipient_id).unwrap();
-    let p_eph = crypto::derive_stealth_ephemeral_point(&recipient_ed_pk, &recipient_seed).unwrap();
+    let (p_eph, c_eph) =
+        crypto::derive_stealth_output_pair(&recipient_ed_pk, &recipient_seed).unwrap();
     let receiver_ephemeral_pub_hash = Some(crypto::get_hash(p_eph.compress().as_bytes()));
+    let receiver_commitment_hash = Some(crypto::get_hash(c_eph.compress().as_bytes()));
     let v_id = human_money_core::services::l2_gateway::calculate_layer2_voucher_id(
         &voucher.transactions[0],
     )
     .unwrap();
+
+    let (chg_pub_hash, chg_commit_hash) = if t_type == "split" {
+        let chg_sk = crypto::derive_deterministic_change_key(
+            &sender_identity.signing_key,
+            sender_id,
+            &prev_hash,
+        )
+        .unwrap();
+        (
+            Some(crypto::get_hash(chg_sk.verifying_key().to_bytes())),
+            Some(crypto::get_hash(chg_sk.commitment_bytes().unwrap())),
+        )
+    } else {
+        (None, None)
+    };
 
     let mut new_tx = Transaction {
         t_id: String::new(),
@@ -237,40 +253,22 @@ fn build_test_v4_spend_tx(
         amount: amount.to_string(),
         sender_remaining_amount,
         receiver_ephemeral_pub_hash,
+        receiver_commitment_hash,
         sender_ephemeral_pub: Some(holder_pub),
-        change_ephemeral_pub_hash: if t_type == "split" {
-            Some(crypto::get_hash(b"test-change-ephemeral-pub"))
-        } else {
-            None
-        },
+        change_ephemeral_pub_hash: chg_pub_hash,
+        change_commitment_hash: chg_commit_hash,
         ..Default::default()
     };
     new_tx.t_id = crypto::get_hash(utils::to_canonical_json(&new_tx).unwrap());
 
-    let (_, sst_witness) = human_money_core::services::trap_manager::generate_sst_trap(
-        &sender_identity.signing_key,
-        &ds_tag,
-        &holder_pub_32,
-        &new_tx.t_id,
-        "",
-        &sender_holder_key.input_seed().unwrap(),
-    )
-    .unwrap();
-
+    let input_seed = sender_holder_key.input_seed().unwrap();
     let created_ms = utils::parse_timestamp_ms(t_time).unwrap();
     let payload = human_money_core::models::voucher::RecipientPayload {
         sender_permanent_did: sender_id.to_string(),
         target_prefix: recipient_id.split(':').next().unwrap_or("").to_string(),
         timestamp: created_ms / 1000,
         next_key_seed: bs58::encode(recipient_seed).into_string(),
-        trap_k_point: Some(sst_witness.k_trap.clone()),
-        dleq_c: Some(sst_witness.dleq_c.clone()),
-        dleq_s: Some(sst_witness.dleq_s.clone()),
-        input_key_seed: Some(sst_witness.input_seed.clone()),
-        trap_r_sig: Some(sst_witness.r_sig.clone()),
-        trap_s_sig: Some(sst_witness.s_sig.clone()),
-        trap_m_r: Some(sst_witness.m_r.clone()),
-        trap_m_s: Some(sst_witness.m_s.clone()),
+        input_key_seed: Some(bs58::encode(input_seed).into_string()),
     };
     let payload_bytes = utils::to_canonical_json(&payload).unwrap();
     new_tx.privacy_guard = Some(
@@ -281,13 +279,13 @@ fn build_test_v4_spend_tx(
     let guard_hash = human_money_core::services::l2_gateway::privacy_guard_commitment(
         new_tx.privacy_guard.as_deref(),
     );
-    let id_point = crypto::ed25519_pk_to_curve_point(&sender_identity.public_key).unwrap();
     new_tx.trap_data = Some(
-        human_money_core::services::trap_manager::shard_from_witness(
-            &sst_witness,
-            &id_point,
+        human_money_core::services::trap_manager::generate_sst_v5_proof(
+            &sender_identity.signing_key,
+            &sender_holder_key.blinding_scalar().unwrap(),
+            &sender_holder_key.public_point().unwrap(),
+            &sender_holder_key.commitment_point().unwrap(),
             &ds_tag,
-            &holder_pub_32,
             &new_tx.t_id,
             &guard_hash,
         )

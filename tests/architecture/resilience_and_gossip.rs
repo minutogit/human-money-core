@@ -67,8 +67,11 @@ mod tests {
         let valid_date = (now + Duration::days(1)).to_rfc3339();
         let expired_fp = TransactionFingerprint {
             ds_tag: "expired_key".to_string(),
-            trap_r: "synthetic_shard".to_string(),
-            trap_s: "synthetic_shard".to_string(),
+            commitment_c: "synthetic_c".to_string(),
+            trap_p: "synthetic_p".to_string(),
+            sigma_c: "synthetic_sc".to_string(),
+            sigma_z_x: "synthetic_zx".to_string(),
+            sigma_z_h: "synthetic_zh".to_string(),
             deletable_at: expired_date,
             t_id: String::new(),
             encrypted_timestamp: 0,
@@ -80,8 +83,11 @@ mod tests {
         };
         let valid_fp = TransactionFingerprint {
             ds_tag: "valid_key".to_string(),
-            trap_r: "synthetic_shard".to_string(),
-            trap_s: "synthetic_shard".to_string(),
+            commitment_c: "synthetic_c".to_string(),
+            trap_p: "synthetic_p".to_string(),
+            sigma_c: "synthetic_sc".to_string(),
+            sigma_z_x: "synthetic_zx".to_string(),
+            sigma_z_h: "synthetic_zh".to_string(),
             deletable_at: valid_date,
             t_id: String::new(),
             encrypted_timestamp: 0,
@@ -145,8 +151,11 @@ mod tests {
             let key = format!("key_{:02}", i);
             let fp = TransactionFingerprint {
                 ds_tag: key.clone(),
-                trap_r: "synthetic_shard".to_string(),
-                trap_s: "synthetic_shard".to_string(),
+                commitment_c: "synthetic_c".to_string(),
+                trap_p: "synthetic_p".to_string(),
+                sigma_c: "synthetic_sc".to_string(),
+                sigma_z_x: "synthetic_zx".to_string(),
+                sigma_z_h: "synthetic_zh".to_string(),
                 t_id: format!("tx_{:02}", i),
                 encrypted_timestamp: 0,
                 created_at_ms: 0,

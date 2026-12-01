@@ -12,7 +12,9 @@ use human_money_core::models::profile::PublicProfile;
 use human_money_core::models::signature::DetachedSignature;
 use human_money_core::models::voucher::{NewVoucherData, ValueDefinition, Voucher};
 use human_money_core::models::voucher_standard_definition::VoucherStandardDefinition;
-use human_money_core::services::crypto::{self, decode_bs58_fixed, derive_stealth_secret_key};
+use human_money_core::services::crypto::{
+    self, decode_bs58_fixed, derive_stealth_secret_and_commitment,
+};
 use human_money_core::services::l2_gateway::{
     build_voucher_lock_batch, derive_anchor_mig_signing_key, derive_challenge_tag_bytes,
     evaluate_bundle_checkout, first_unconfirmed_hop_index, sign_root_mig_auth,
@@ -463,7 +465,7 @@ fn test_core021_3rev_chain_drawer_voucher_and_monotonic_manifest() {
     .unwrap();
     let init_proof = human_money_core::services::l2_causality::create_output_proof(
         &voucher,
-        crypto::EphemeralKey::Standard(genesis_sk),
+        crypto::EphemeralKey::from_signing_key(genesis_sk),
     )
     .unwrap();
     let outputs = [(init_tx.t_id.clone(), init_proof)].into_iter().collect();
@@ -697,13 +699,10 @@ fn test_core021_tx_claim_partial_split_and_validator_guards() {
 
     // 1. Negative: direct create_claim_transaction / AppService claim to non-guarantor Charlie MUST fail.
     let bob_seed_arr = decode_bs58_fixed::<32>(&bob_secrets.recipient_seed, "seed").unwrap();
-    let (bx, bp, bvk) = derive_stealth_secret_key(&bob.signing_key, &bob_seed_arr).unwrap();
-    let bob_ephem = crypto::EphemeralKey::Stealth {
-        secret_scalar: bx,
-        public_point: bp,
-        verifying_key: bvk,
-        input_seed: bob_seed_arr,
-    };
+    let (bx, bh, bp, bc, _bvk) =
+        derive_stealth_secret_and_commitment(&bob.signing_key, &bob_seed_arr).unwrap();
+    let bob_ephem =
+        crypto::EphemeralKey::from_stealth_components(*bx, *bh, bp, bc, bob_seed_arr).unwrap();
     assert!(matches!(
         v_at_bob.create_claim_transaction(
             std_def,

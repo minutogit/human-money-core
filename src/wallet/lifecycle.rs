@@ -265,7 +265,7 @@ impl Wallet {
         // --- PROTOCOL-EPOCH SWEEP (WH3-00-901) ---
         // DESIGN DECISION (documented per design-intent triage): instances
         // whose chain fails the CURRENT protocol's transaction authentication
-        // (V4 t_id preimage + HMC_TX_AUTH_V4 digest — every pre-V4 legacy
+        // (V5 t_id preimage + HMC_TX_AUTH_V5 digest — every pre-V5 legacy
         // chain fails here) are marked distinctly NON-SPENDABLE
         // (`Incomplete` + reason) instead of hard-failing the whole load.
         // Rationale: this is offline cash — bricking the entire wallet login

@@ -1,104 +1,46 @@
 #![no_main]
 
-use human_money_core::models::conflict::{
-    ProofOfDoubleSpend, TransactionFingerprint, VictimWitnessDisclosure,
-};
-use human_money_core::models::voucher::{TrapData, TrapWitness};
+use human_money_core::models::conflict::{ProofOfDoubleSpend, TransactionFingerprint};
+use human_money_core::models::voucher::TrapData;
 use human_money_core::services::conflict_manager::{
     verify_fingerprint_signature, verify_proof_structure, verify_reporter_signature,
 };
 use human_money_core::services::trap_manager::{
-    extract_sst_identity, fingerprints_conflict, verify_input_owner, verify_sst_witness,
-    verify_victim_witness_disclosure,
+    extract_sst_v5_identity, fingerprints_conflict, verify_sst_v5_proof,
 };
-use human_money_core::test_utils::{setup_in_memory_wallet, ACTORS};
+use human_money_core::test_utils::{ACTORS, setup_in_memory_wallet};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
-    // 1. Fuzz deserialization and verification of ProofOfDoubleSpend (including V4 victim witnesses)
+    // 1. Fuzz deserialization and verification of ProofOfDoubleSpend (SST V5)
     if let Ok(proof) = serde_json::from_slice::<ProofOfDoubleSpend>(data) {
         let _ = verify_proof_structure(&proof);
         let _ = verify_reporter_signature(&proof);
-
-        for vw in &proof.victim_witnesses {
-            let _ = verify_victim_witness_disclosure(vw, &proof.fingerprints);
-        }
 
         // Invariant: importing into wallet must handle all invariants without panicking
         let mut wallet = setup_in_memory_wallet(&ACTORS.alice.identity);
         let _ = wallet.import_proof(proof);
     }
 
-    // 2. Fuzz deserialization and verification of TransactionFingerprint (gossip ingress)
+    // 2. Fuzz deserialization and verification of TransactionFingerprint (gossip ingress + Sigma proof)
     if let Ok(fp) = serde_json::from_slice::<TransactionFingerprint>(data) {
         let _ = verify_fingerprint_signature(&fp);
     }
 
-    // 3. Fuzz SST V4 VictimWitnessDisclosure directly
-    if let Ok(disclosure) = serde_json::from_slice::<VictimWitnessDisclosure>(data) {
-        let _ = verify_victim_witness_disclosure(&disclosure, &[]);
-
+    // 3. Fuzz direct TrapData deserialization & SST V5 Sigma verification
+    if let Ok(trap) = serde_json::from_slice::<TrapData>(data) {
         let mut dummy_eph = [0u8; 32];
         if data.len() >= 32 {
             dummy_eph.copy_from_slice(&data[..32]);
         }
-        let alice = &ACTORS.alice.identity;
-        let bob = &ACTORS.bob.identity;
-        let _ = verify_input_owner(
-            &disclosure.sender_permanent_did,
-            &disclosure.witness.input_seed,
-            &dummy_eph,
-        );
-        let _ = verify_input_owner(&alice.user_id, &disclosure.witness.input_seed, &dummy_eph);
-        let _ = verify_input_owner(&bob.user_id, &disclosure.witness.input_seed, &dummy_eph);
-
-        let dummy_trap = TrapData {
-            ds_tag: "fuzz_tag".into(),
-            trap_r: disclosure.witness.r_sig.clone(),
-            trap_s: disclosure.witness.s_sig.clone(),
-        };
-        let _ = verify_sst_witness(
-            &disclosure.witness,
-            &dummy_trap,
-            &disclosure.sender_permanent_did,
-            "fuzz_tag",
-            &dummy_eph,
-            "fuzz_tid",
-            "fuzz_guard_hash",
-        );
+        let _ = verify_sst_v5_proof(&trap, &dummy_eph, &trap.ds_tag, "fuzz_tid", "fuzz_guard");
     }
 
-    // 4. Fuzz pairs of TransactionFingerprints for conflict detection and SST identity attribution
+    // 4. Fuzz pairs of TransactionFingerprints for conflict detection & autonomous SST V5 extraction
     if let Ok((fp1, fp2)) =
         serde_json::from_slice::<(TransactionFingerprint, TransactionFingerprint)>(data)
     {
         let _ = fingerprints_conflict(&fp1, &fp2);
-        let dummy_eph = [0x11u8; 32];
-        let _ = extract_sst_identity(&fp1.ds_tag, &dummy_eph, &fp1, &fp2);
-
-        let disclosure = VictimWitnessDisclosure {
-            fingerprint_index: 0,
-            sender_permanent_did: ACTORS.alice.identity.user_id.clone(),
-            witness: TrapWitness {
-                input_seed: "dummy_seed".into(),
-                r_sig: fp1.trap_r.clone(),
-                s_sig: fp1.trap_s.clone(),
-                m_r: fp1.trap_r.clone(),
-                m_s: fp1.trap_s.clone(),
-                k_trap: fp1.trap_r.clone(),
-                dleq_c: fp1.trap_s.clone(),
-                dleq_s: fp1.trap_s.clone(),
-            },
-        };
-        let _ = verify_victim_witness_disclosure(&disclosure, &[fp1, fp2]);
-    }
-
-    // 5. Direct TrapWitness deserialization
-    if let Ok(witness) = serde_json::from_slice::<TrapWitness>(data) {
-        let mut dummy_eph = [0u8; 32];
-        if data.len() >= 32 {
-            dummy_eph.copy_from_slice(&data[..32]);
-        }
-        let _ = verify_input_owner(&ACTORS.alice.identity.user_id, &witness.input_seed, &dummy_eph);
+        let _ = extract_sst_v5_identity(&fp1, &fp2);
     }
 });

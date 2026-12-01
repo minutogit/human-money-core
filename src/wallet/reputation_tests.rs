@@ -143,8 +143,10 @@ mod tests {
     fn test_multi_proof_reputation_check() {
         let identity = &ACTORS.alice;
         let mut wallet = setup_in_memory_wallet(identity);
-        let eph_sk = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
-        let eph_pub_32 = eph_sk.verifying_key().to_bytes();
+        let owner_sk = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
+        let stealth = crate::services::crypto::derive_owned_ephemeral_key(&owner_sk, &[0x77u8; 32])
+            .expect("stealth key");
+        let eph_pub_32 = stealth.verifying_key().to_bytes();
         let eph_pub = bs58::encode(eph_pub_32).into_string();
         let offender = format!("ephemeral:{eph_pub}");
 
@@ -153,21 +155,26 @@ mod tests {
             let ds_tag = crate::services::crypto::get_ds_tag(&fork_point, &eph_pub).unwrap();
             let mk_tx = |idx: u8| {
                 let t_id_32 = [tid_seed.wrapping_add(idx); 32];
-                let trap_r = format!("r_{idx}");
-                let trap_s = format!("s_{idx}");
+                let t_id = bs58::encode(t_id_32).into_string();
+                let trap = crate::services::trap_manager::generate_sst_v5_proof(
+                    &owner_sk,
+                    &stealth.blinding_scalar().unwrap(),
+                    &stealth.public_point().unwrap(),
+                    &stealth.commitment_point().unwrap(),
+                    &ds_tag,
+                    &t_id,
+                    "",
+                )
+                .unwrap();
                 let mut tx = Transaction {
-                    t_id: bs58::encode(t_id_32).into_string(),
+                    t_id,
                     t_type: "transfer".to_string(),
                     prev_hash: fork_point.clone(),
                     sender_ephemeral_pub: Some(eph_pub.clone()),
                     t_time: "2026-08-24T12:00:00Z".to_string(),
                     amount: "5.00".to_string(),
                     recipient_id: "did:key:zSomeRecipient".to_string(),
-                    trap_data: Some(crate::models::voucher::TrapData {
-                        ds_tag: ds_tag.clone(),
-                        trap_r: trap_r.clone(),
-                        trap_s: trap_s.clone(),
-                    }),
+                    trap_data: Some(trap.clone()),
                     ..Default::default()
                 };
                 let enc_ts =
@@ -178,18 +185,19 @@ mod tests {
                     &ds_tag,
                     &t_id_32,
                     &eph_pub_32,
-                    &trap_r,
-                    &trap_s,
+                    &trap.commitment_c,
+                    &trap.trap_p,
+                    &trap.sigma_c,
+                    &trap.sigma_z_x,
+                    &trap.sigma_z_h,
                     enc_ts,
                     created_ms,
                     None,
                     "",
                 );
                 tx.layer2_signature = Some(
-                    bs58::encode(
-                        crate::services::crypto::sign_ed25519(&eph_sk, &payload_hash).to_bytes(),
-                    )
-                    .into_string(),
+                    bs58::encode(ed25519_dalek::Signer::sign(&stealth, &payload_hash).to_bytes())
+                        .into_string(),
                 );
                 tx
             };
@@ -493,20 +501,40 @@ mod tests {
             ..Default::default()
         };
 
-        // Construct voucher with 5 transactions
+        // Construct voucher with 5 transactions (init + 3 predecessors + tip)
         let voucher = create_dummy_voucher_with_txs(5);
+        let init_t_id = voucher.transactions[0].t_id.clone();
         let tip_t_id = voucher.transactions[4].t_id.clone();
 
         wallet
-            .process_received_fingerprints(&header, &[voucher], &[], &[])
+            .process_received_fingerprints(&header, std::slice::from_ref(&voucher), &[], &[])
             .unwrap();
 
-        // Exactly 1 entry in direct_queue, which corresponds to the tip (Tx_5)
-        assert_eq!(wallet.active_gossip.direct_queue.len(), 1);
+        // Baustein A: tip (Tx_5) first in direct_queue + 3 unseen non-init predecessors (K <= 8), no init
+        assert_eq!(wallet.active_gossip.direct_queue.len(), 4);
         assert_eq!(
             wallet.active_gossip.direct_queue[0].fingerprint.t_id,
             tip_t_id
         );
+        assert!(
+            wallet
+                .active_gossip
+                .direct_queue
+                .iter()
+                .all(|e| e.fingerprint.t_id != init_t_id),
+            "Genesis init transaction must never enter direct_queue"
+        );
+        for pred in &voucher.transactions[1..4] {
+            assert!(
+                wallet
+                    .active_gossip
+                    .direct_queue
+                    .iter()
+                    .any(|e| e.fingerprint.t_id == pred.t_id),
+                "Unseen predecessor {} must be enqueued via Baustein A",
+                pred.t_id
+            );
+        }
 
         // fresh_gossip_pool must remain empty (no pollution)
         assert!(wallet.active_gossip.fresh_gossip_pool.is_empty());
@@ -564,7 +592,8 @@ mod tests {
             .process_received_fingerprints(&header, &[voucher], &[], &[])
             .unwrap();
 
-        assert_eq!(wallet.active_gossip.direct_queue.len(), 1);
+        // Baustein A enqueues the redeem tip plus the 1 unseen non-init predecessor.
+        assert_eq!(wallet.active_gossip.direct_queue.len(), 2);
         assert_eq!(
             wallet.active_gossip.direct_queue[0].fingerprint.t_id,
             redeem_t_id
@@ -1034,8 +1063,11 @@ mod tests {
             layer2_signature: Some("sig".to_string()),
             trap_data: Some(crate::models::voucher::TrapData {
                 ds_tag: ds_tag.clone(),
-                trap_r: "u".to_string(),
-                trap_s: "b".to_string(),
+                commitment_c: "c".to_string(),
+                trap_p: "p".to_string(),
+                sigma_c: "sc".to_string(),
+                sigma_z_x: "zx".to_string(),
+                sigma_z_h: "zh".to_string(),
             }),
             t_time: "2026-06-01T12:00:00Z".to_string(),
             ..Default::default()
@@ -1072,8 +1104,11 @@ mod tests {
             encrypted_timestamp: foreign_enc_ts,
             created_at_ms: 0,
             ds_tag,
-            trap_r: "u".to_string(),
-            trap_s: "b".to_string(),
+            commitment_c: "c".to_string(),
+            trap_p: "p".to_string(),
+            sigma_c: "sc".to_string(),
+            sigma_z_x: "zx".to_string(),
+            sigma_z_h: "zh".to_string(),
             layer2_signature: "sig".to_string(),
             deletable_at: "2099-01-01T00:00:00Z".to_string(),
             sender_ephemeral_pub: eph_pub,

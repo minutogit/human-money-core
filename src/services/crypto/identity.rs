@@ -46,7 +46,13 @@ pub fn create_user_id(
     public_key: &EdPublicKey,
     user_prefix: Option<&str>,
 ) -> Result<String, ValidationError> {
-    let point = CompressedEdwardsY::from_slice(public_key.as_bytes())
+    let raw = public_key.as_bytes();
+    if !crate::services::trap_manager::is_canonical_y_bytes(raw) {
+        return Err(ValidationError::InvalidCreatorId(
+            "Identity key is not canonically encoded".to_string(),
+        ));
+    }
+    let point = CompressedEdwardsY::from_slice(raw)
         .map_err(|_| {
             ValidationError::InvalidCreatorId(
                 "Identity key is not a prime-order group element".to_string(),
@@ -58,6 +64,11 @@ pub fn create_user_id(
                 "Identity key is not a prime-order group element".to_string(),
             )
         })?;
+    if point.compress().to_bytes() != *raw {
+        return Err(ValidationError::InvalidCreatorId(
+            "Identity key is not canonically encoded".to_string(),
+        ));
+    }
     if point.is_identity() || !point.is_torsion_free() {
         return Err(ValidationError::InvalidCreatorId(
             "Identity key is not a prime-order group element".to_string(),
@@ -217,11 +228,18 @@ fn parse_canonical_did_key(did_key_part: &str) -> Result<(String, EdPublicKey), 
     let verifying_key =
         EdPublicKey::from_bytes(&key_bytes_array).map_err(GetPubkeyError::ConversionFailed)?;
 
-    // HMC-SEC-02-10 (Public-Key-Firewall, SA02-01 invariant): reject neutral or mixed-torsion points.
-    let point = CompressedEdwardsY::from_slice(verifying_key.as_bytes())
+    // HMC-SEC-02-10 + SST V5 Firewall: reject non-canonical y >= p, -0 / non-canonical encodings,
+    // identity, and mixed-torsion points.
+    if !crate::services::trap_manager::is_canonical_y_bytes(&key_bytes_array) {
+        return Err(GetPubkeyError::NonCanonicalEncoding);
+    }
+    let point = CompressedEdwardsY::from_slice(&key_bytes_array)
         .map_err(|_| GetPubkeyError::NonPrimeOrderKey)?
         .decompress()
         .ok_or(GetPubkeyError::NonPrimeOrderKey)?;
+    if point.compress().to_bytes() != key_bytes_array {
+        return Err(GetPubkeyError::NonCanonicalEncoding);
+    }
     if point.is_identity() || !point.is_torsion_free() {
         return Err(GetPubkeyError::NonPrimeOrderKey);
     }

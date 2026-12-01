@@ -1,76 +1,67 @@
-//! Compact V4 shared-signature traps and victim witness disclosure.
+//! SST V5: Publicly Verifiable Pedersen-VRF Sigma Proof & Autonomous Identity Extraction.
 //!
-//! Honest spends share one Schnorr signature over mu = H(domain, ds_tag, E).
-//! The private nonce is H(domain, x, mu), never a hash of the disclosed VRF
-//! point K_trap. Both masks derive from (R_sig, s_sig, mu), so reconstructed
-//! lines can be checked without a private witness. Single-shard anonymity is
-//! computational; deterministic hash-derived masks are not perfect hiding.
+//! Every spend output binds $(E, C) = (X + h \cdot G,\; X + h \cdot B)$ using an independent
+//! nothing-up-my-sleeve generator $B$, keeping $E$ and $C$ computationally hiding under DDH while
+//! uniquely determining $(x, h)$. Every spend attaches a compact 160-byte NIZK Sigma proof in `TrapData`
+//! (`commitment_c`, `trap_p`, `sigma_c`, `sigma_z_x`, `sigma_z_h`) proving:
+//! $$\exists (x, h) : E = (x + h) \cdot G \;\land\; C = x \cdot G + h \cdot B \;\land\; P_i = x \cdot (G + \tau_i \cdot H_\mu)$$
 //!
-//! All outputs bind E = X + H(domain, seed, X)G to their owner. The opening
-//! seed stays inside the encrypted recipient guard during normal transfers.
-//! Public shards remain one point and one scalar (64 bytes).
-//!
-//! A malformed historical shard or a malicious signer's fresh nonce can make
-//! autonomous signature reconstruction fail. A direct victim can still prove
-//! the owner with its checked handover witness plus two conflicting E-signed
-//! fingerprints. Only that authenticated conflict permits witness disclosure
-//! and definitive DID attribution. Bare gossip yields an ephemeral offender
-//! and, if reconstruction succeeds, an advisory identity candidate.
+//! Anyone can verify every historical and tip hop `1..=k` in zero knowledge without secrets.
+//! Two distinct spends on the same `(ds_tag, E)` with differing `t_id`s evaluate $P_1, P_2$ at
+//! $\tau_1 \neq \tau_2$, enabling autonomous third-party Lagrange extraction of permanent $X$:
+//! $$M = (P_1 - P_2) \cdot (\tau_1 - \tau_2)^{-1}, \qquad X = P_1 - \tau_1 \cdot M$$
+//! Equality $C_1 = C_2$ is enforced on extraction to prevent commitment re-splitting evasion
+//! (knowing $e = x + h = x' + h'$ does not allow shifting $(x, h)$ across forks).
 
-use crate::error::VoucherCoreError;
+use crate::error::{ValidationError, VoucherCoreError};
 use crate::models::conflict::TransactionFingerprint;
 use crate::models::voucher::TrapData;
+use crate::services::crypto::{decode_bs58_fixed, get_secret_scalar, hash_to_curve};
 use curve25519_dalek::constants::ED25519_BASEPOINT_POINT;
 use curve25519_dalek::edwards::{CompressedEdwardsY, EdwardsPoint};
 use curve25519_dalek::scalar::Scalar;
-use curve25519_dalek::traits::IsIdentity;
+use curve25519_dalek::traits::{IsIdentity, VartimeMultiscalarMul};
+use ed25519_dalek::SigningKey;
+use rand_core::{OsRng, RngCore};
 use sha2::{Digest, Sha512};
 use std::convert::TryInto;
-
-use crate::services::crypto::{
-    ed25519_pk_to_curve_point, get_pubkey_from_user_id, get_secret_scalar, hash_to_curve,
-};
+use std::sync::OnceLock;
+use subtle::ConstantTimeEq;
+use zeroize::Zeroizing;
 
 //==============================================================================
-// DOMAIN SEPARATION TAGS (V4 / SST)
+// DOMAIN SEPARATION TAGS (V5 / SST)
 //==============================================================================
 
-/// Domain tag binding the trap message $\mu$ to the spend input.
-pub const SST_DOMAIN_SIG_MSG: &[u8] = b"HMC_TRAP_SIG_V4";
-/// Domain tag for the deterministic Schnorr nonce derivation.
-pub const SST_DOMAIN_NONCE: &[u8] = b"HMC_TRAP_NONCE_V4";
-/// Domain tag for the Schnorr challenge hash.
-pub const SST_DOMAIN_CHALLENGE: &[u8] = b"HMC_TRAP_CHAL_V4";
-/// Domain tag for the masking point $M_R$ derivation.
-pub const SST_DOMAIN_MASK_R: &[u8] = b"HMC_MASK_R_V4";
-/// Domain tag for the masking scalar $m_s$ derivation.
-pub const SST_DOMAIN_MASK_S: &[u8] = b"HMC_MASK_S_V4";
-/// Domain tag for the spend-specific shard evaluation point $\tau_i$.
-pub const SST_DOMAIN_TAU: &[u8] = b"HMC_TAU_V4";
-/// Domain tag for VRF generator point H_mu derivation.
-pub const SST_DOMAIN_VRF_BASE: &[u8] = b"HMC_SST_VRF_BASE_V4";
-/// Domain tag for deterministic DLEQ nonce derivation.
-pub const SST_DOMAIN_DLEQ_NONCE: &[u8] = b"HMC_SST_DLEQ_NONCE_V4";
-/// Domain tag for Chaum-Pedersen DLEQ challenge hash.
-pub const SST_DOMAIN_DLEQ_CHAL: &[u8] = b"HMC_SST_DLEQ_CHAL_V4";
-/// Domain tag for stealth key blinding scalar derivation.
-pub const SST_DOMAIN_STEALTH_BLIND: &[u8] = b"HMC_STEALTH_BLIND_V4";
+/// Domain tag for the independent nothing-up-my-sleeve Pedersen generator $B$.
+pub const SST_DOMAIN_PEDERSEN_B: &[u8] = b"HMC_PEDERSEN_B_V5";
+/// Domain tag for the per-input VRF base generator $H_\mu$.
+pub const SST_DOMAIN_VRF_BASE: &[u8] = b"HMC_SST_V5_BASE";
+/// Domain tag for the spend evaluation scalar $\tau_i$ (intentionally excludes `guard_hash`).
+pub const SST_DOMAIN_TAU: &[u8] = b"HMC_SST_V5_TAU";
+/// Domain tag for the SST V5 Sigma transcript & Fiat-Shamir challenge $c$.
+pub const SST_DOMAIN_SIGMA: &[u8] = b"HMC_SST_V5_SIGMA";
+/// Domain tag for hedged deterministic witness nonce $k_x$.
+pub const SST_DOMAIN_NONCE_X: &[u8] = b"HMC_SST_V5_NONCE_X";
+/// Domain tag for hedged deterministic blinding nonce $k_h$.
+pub const SST_DOMAIN_NONCE_H: &[u8] = b"HMC_SST_V5_NONCE_H";
+/// Domain tag for stealth key blinding scalar derivation ($h = H(\text{domain}, \text{seed}, X)$).
+pub const SST_DOMAIN_STEALTH_BLIND: &[u8] = b"HMC_STEALTH_BLIND_V5";
 /// Domain tag for stealth key Ed25519 signing nonce derivation.
-pub const SST_DOMAIN_STEALTH_NONCE: &[u8] = b"HMC_STEALTH_NONCE_V4";
+pub const SST_DOMAIN_STEALTH_NONCE: &[u8] = b"HMC_STEALTH_NONCE_V5";
 
 /// Canonical marker for absent trap components (genesis transactions).
 pub const SST_NONE_PLACEHOLDER: &str = "none";
 
 //==============================================================================
-// CORE HASH HELPERS
+// CORE HASH & CANONICAL FIREWALL HELPERS
 //==============================================================================
 
-/// Generates a deterministic Scalar from arbitrary input data (SHA-512).
-pub fn hash_to_scalar(input: &[u8]) -> Scalar {
-    let mut hasher = Sha512::default();
-    hasher.update(input);
-    Scalar::from_hash(hasher)
-}
+/// Little-endian encoding of the Edwards25519 base field prime $p = 2^{255} - 19$.
+const FIELD_MODULUS_LE: [u8; 32] = [
+    0xED, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F,
+];
 
 /// Encodes a domain tag plus raw parts with 4-byte little-endian length
 /// prefixes (anti-malleability: segment boundaries cannot be shifted).
@@ -85,11 +76,8 @@ pub fn sst_encoded_parts(tag: &[u8], parts: &[&[u8]]) -> Vec<u8> {
     out
 }
 
-/// Derives a deterministic scalar from a domain tag and raw parts
-/// (SHA-512 followed by modular reduction).
-///
-/// Streams the length-prefixed encoding directly into the SHA-512 state without
-/// allocating a temporary heap `Vec<u8>`, preventing secret scalar/seed copies on the heap.
+/// Derives a deterministic scalar from a domain tag and length-prefixed parts
+/// (64-byte SHA-512 followed by wide modular reduction mod $q$).
 pub fn sst_scalar(tag: &[u8], parts: &[&[u8]]) -> Scalar {
     let mut hasher = Sha512::default();
     hasher.update((tag.len() as u32).to_le_bytes());
@@ -101,64 +89,67 @@ pub fn sst_scalar(tag: &[u8], parts: &[&[u8]]) -> Scalar {
     Scalar::from_hash(hasher)
 }
 
-/// Computes the SST trap message $\mu$ that binds the shared signature to the
-/// spend input:
-/// $\mu = H(\text{"HMC\_TRAP\_SIG\_V4"} \parallel ds\_tag \parallel E)$.
-///
-/// All segments are length-prefixed. See the module docs for why the raw
-/// `prev_hash` is intentionally not part of $\mu$ (it is committed by
-/// `ds_tag`, and gossip fingerprints must be self-sufficient for autonomous
-/// identity extraction).
-///
-/// # Arguments
-/// * `ds_tag` - The Base58-encoded double-spend tag of the spent input.
-/// * `eph_pub` - The revealed ephemeral public key of the spender (32 bytes).
-pub fn compute_trap_message_mu(ds_tag: &str, eph_pub: &[u8; 32]) -> [u8; 32] {
-    crate::services::crypto::get_raw_hash_from_slices(&[
-        SST_DOMAIN_SIG_MSG,
-        ds_tag.as_bytes(),
-        eph_pub.as_slice(),
-    ])
+/// Returns `true` iff the masked y-coordinate in compressed Edwards25519 bytes is strictly `< p = 2^255 - 19`.
+pub(crate) fn is_canonical_y_bytes(encoded: &[u8; 32]) -> bool {
+    let mut y = *encoded;
+    y[31] &= 0x7f;
+    for i in (0..32).rev() {
+        match y[i].cmp(&FIELD_MODULUS_LE[i]) {
+            std::cmp::Ordering::Less => return true,
+            std::cmp::Ordering::Greater => return false,
+            std::cmp::Ordering::Equal => continue,
+        }
+    }
+    false
 }
 
-/// Derives tau from the input, transaction ID, and authenticated guard hash.
-/// Different guards yield different evaluations even when the ID is reused.
-pub fn compute_tau(ds_tag: &str, t_id: &str, guard_hash: &str) -> Scalar {
-    sst_scalar(
-        SST_DOMAIN_TAU,
-        &[ds_tag.as_bytes(), t_id.as_bytes(), guard_hash.as_bytes()],
-    )
+/// Strict point firewall: rejects non-canonical $y \ge p$, negative zero / re-compression mismatch,
+/// the neutral identity element, and all torsion / mixed-order points.
+pub fn parse_strict_point_bytes(
+    raw: &[u8; 32],
+    label: &str,
+) -> Result<EdwardsPoint, VoucherCoreError> {
+    if !is_canonical_y_bytes(raw) {
+        return Err(VoucherCoreError::Crypto(format!(
+            "Non-canonical y >= p Edwards point encoding for {} rejected",
+            label
+        )));
+    }
+    let point = CompressedEdwardsY(*raw)
+        .decompress()
+        .ok_or_else(|| VoucherCoreError::Crypto(format!("Decompression of {} failed", label)))?;
+    if point.compress().to_bytes() != *raw {
+        return Err(VoucherCoreError::Crypto(format!(
+            "Non-canonical Edwards point re-compression mismatch for {} rejected",
+            label
+        )));
+    }
+    if point.is_identity() || !point.is_torsion_free() {
+        return Err(VoucherCoreError::Crypto(format!(
+            "Identity or non-prime-order point {} rejected",
+            label
+        )));
+    }
+    Ok(point)
 }
 
-/// Computes the Schnorr challenge
-/// $c = H(\text{"HMC\_TRAP\_CHAL\_V4"} \parallel \mu \parallel R) \bmod q$.
-fn sst_challenge(mu: &[u8; 32], commitment_r: &EdwardsPoint) -> Scalar {
-    sst_scalar(
-        SST_DOMAIN_CHALLENGE,
-        &[mu.as_slice(), commitment_r.compress().as_bytes()],
-    )
+/// Parses a Base58-encoded 32-byte compressed Edwards point through [`parse_strict_point_bytes`].
+pub fn parse_point_bs58(encoded: &str, label: &str) -> Result<EdwardsPoint, VoucherCoreError> {
+    if encoded.len() > 44 {
+        return Err(VoucherCoreError::Crypto(format!(
+            "Point {} exceeds maximum Base58 length (44)",
+            label
+        )));
+    }
+    let bytes = decode_bs58_fixed::<32>(encoded, label)?;
+    parse_strict_point_bytes(&bytes, label)
 }
 
-/// Public counterpart of [`sst_challenge`] (same length-prefixed derivation).
-///
-/// Exposed so external tooling/tests can derive the challenge identically to
-/// the engine when reconstructing alternative witnesses of the same shard.
-pub fn compute_sst_challenge(mu: &[u8; 32], commitment_r: &EdwardsPoint) -> Scalar {
-    sst_challenge(mu, commitment_r)
-}
-
-/// Parses a 32-byte scalar strictly in canonical (fully reduced) form.
-///
-/// # Security
-/// `from_bytes_mod_order` silently reduces non-canonical encodings
-/// (`x` and `x + l` map to the same scalar), which allowed malleability
-/// attacks where two different byte strings represent the same scalar.
-/// This helper rejects any encoding that is not the canonical
-/// little-endian representation of a scalar below the group order.
-fn parse_canonical_scalar(bytes: &[u8], label: &str) -> Result<Scalar, VoucherCoreError> {
+/// Strictly parses a 32-byte canonical scalar (`< q`) using `Scalar::from_canonical_bytes`.
+pub fn parse_canonical_scalar(bytes: &[u8], label: &str) -> Result<Scalar, VoucherCoreError> {
     let arr: [u8; 32] = bytes
         .try_into()
-        .map_err(|_| VoucherCoreError::Crypto(format!("Invalid Scalar {} length", label)))?;
+        .map_err(|_| VoucherCoreError::Crypto(format!("Invalid scalar {} length", label)))?;
     Scalar::from_canonical_bytes(arr)
         .into_option()
         .ok_or_else(|| {
@@ -169,808 +160,1187 @@ fn parse_canonical_scalar(bytes: &[u8], label: &str) -> Result<Scalar, VoucherCo
         })
 }
 
-/// Decompresses a Base58-encoded Edwards point, rejecting malformed input.
-fn parse_point_bs58(encoded: &str, label: &str) -> Result<EdwardsPoint, VoucherCoreError> {
+/// Parses a Base58-encoded 32-byte canonical scalar (`< q`).
+pub fn parse_scalar_bs58(encoded: &str, label: &str) -> Result<Scalar, VoucherCoreError> {
     if encoded.len() > 44 {
         return Err(VoucherCoreError::Crypto(format!(
-            "Point {} exceeds maximum Base58 length",
+            "Scalar {} exceeds maximum Base58 length (44)",
             label
         )));
     }
-    let bytes = crate::services::crypto::decode_bs58_fixed::<32>(encoded, label)?;
-    ensure_canonical_y(&bytes)?;
-    let point = CompressedEdwardsY(bytes)
-        .decompress()
-        .ok_or_else(|| VoucherCoreError::Crypto(format!("Decompression of {} failed", label)))?;
-    if point.compress().to_bytes() != bytes || !point.is_torsion_free() {
-        return Err(VoucherCoreError::Crypto(format!(
-            "Non-canonical or non-prime-order point {} rejected",
-            label
-        )));
-    }
-    Ok(point)
-}
-
-fn parse_scalar_bs58(encoded: &str, label: &str) -> Result<Scalar, VoucherCoreError> {
-    if encoded.len() > 44 {
-        return Err(VoucherCoreError::Crypto(
-            "Scalar exceeds maximum Base58 length".into(),
-        ));
-    }
-    let bytes = bs58::decode(encoded)
-        .into_vec()
-        .map_err(|e| VoucherCoreError::Crypto(format!("Invalid Base58 for {}: {}", label, e)))?;
+    let bytes = decode_bs58_fixed::<32>(encoded, label)?;
     parse_canonical_scalar(&bytes, label)
 }
 
-/// SECURITY (HMSEC-SA04-09): Structural validation of the PUBLIC SST shard
-/// pair embedded in a transaction against the generation contract of
-/// [`generate_sst_trap`]: both shards must be Base58-decodable, exactly
-/// 32 bytes long, and cryptographically well-formed - `trap_r` must
-/// decompress to a curve25519 Edwards point, `trap_s` must be a canonical
-/// (fully reduced) scalar encoding.
-///
-/// The chain validator enforces this on every non-init transaction. This checks
-/// encodings and subgroups; historical shard correctness still requires a
-/// private witness or collision analysis. The genesis placeholder pair
-/// ("none"/"none") fails the length/decoding gates
-/// by design - placeholder shards are reserved for init fingerprints and
-/// must never appear inside a spend transaction.
-pub(crate) fn validate_shard_structure(trap_r: &str, trap_s: &str) -> Result<(), VoucherCoreError> {
-    // DoS guard: 32-byte payloads are ~44 Base58 chars; anything > 64 is
-    // attacker-bloated and is rejected before allocation-heavy decoding.
-    if trap_r.len() > 64 || trap_s.len() > 64 {
+/// Maps arbitrary bytes to the prime-order Edwards25519 subgroup via cofactor multiplication.
+fn hash_to_prime_order_point(data: &[u8]) -> Result<EdwardsPoint, VoucherCoreError> {
+    let pt = hash_to_curve(data).mul_by_cofactor();
+    if pt.is_identity() {
         return Err(VoucherCoreError::Crypto(
-            "Shard string exceeds maximum Base58 length (64)".to_string(),
+            "Cofactor-cleared hash_to_curve yielded identity point".to_string(),
         ));
     }
-    parse_point_bs58(trap_r, "trap_r")?;
-    parse_scalar_bs58(trap_s, "trap_s")?;
-    Ok(())
+    Ok(pt)
 }
 
-/// Little-endian encoding of the base field prime p = 2^255 - 19.
-const FIELD_MODULUS_LE: [u8; 32] = [
-    0xED, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
-    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F,
-];
+//==============================================================================
+// GENERATORS, STEALTH BLINDING & EVALUATION SCALAR TAU
+//==============================================================================
 
-/// SECURITY: Rejects non-canonical compressed Edwards encodings whose masked
-/// y coordinate is >= p. `CompressedEdwardsY::decompress()` implicitly
-/// reduces such encodings modulo p and may therefore accept them, which
-/// would leave shard malleability open (two encodings for one point).
-/// Mirrors the strict canonical scalar policy of [`parse_canonical_scalar`].
-fn ensure_canonical_y(encoded: &[u8; 32]) -> Result<(), VoucherCoreError> {
-    let mut y = *encoded;
-    y[31] &= 0x7f; // clear the x-coordinate sign bit
-    for i in (0..32).rev() {
-        match y[i].cmp(&FIELD_MODULUS_LE[i]) {
-            std::cmp::Ordering::Less => return Ok(()),
-            std::cmp::Ordering::Greater => break,
-            std::cmp::Ordering::Equal => continue,
+static PEDERSEN_B: OnceLock<EdwardsPoint> = OnceLock::new();
+
+/// Returns the fixed nothing-up-my-sleeve Pedersen generator $B$ in the prime-order subgroup.
+pub fn pedersen_generator_b() -> EdwardsPoint {
+    *PEDERSEN_B.get_or_init(|| {
+        let encoded = sst_encoded_parts(SST_DOMAIN_PEDERSEN_B, &[]);
+        hash_to_prime_order_point(&encoded)
+            .expect("HMC_PEDERSEN_B_V5 must map to a non-identity prime-order point")
+    })
+}
+
+/// Computes the per-input VRF base point $H_\mu = \text{hash\_to\_curve}(\text{SST\_DOMAIN\_VRF\_BASE}, [ds\_tag, E_{32}]) \cdot 8$.
+pub fn vrf_base_point(ds_tag: &str, e_bytes: &[u8; 32]) -> Result<EdwardsPoint, VoucherCoreError> {
+    let encoded = sst_encoded_parts(SST_DOMAIN_VRF_BASE, &[ds_tag.as_bytes(), e_bytes]);
+    hash_to_prime_order_point(&encoded)
+}
+
+/// Derives the non-zero stealth blinding scalar $h = H(\text{HMC\_STEALTH\_BLIND\_V5}, [\text{seed}, X_{32}])$.
+pub fn derive_stealth_blinding_scalar(
+    seed: &[u8; 32],
+    owner_pub_32: &[u8; 32],
+) -> Result<Scalar, VoucherCoreError> {
+    let h = sst_scalar(SST_DOMAIN_STEALTH_BLIND, &[seed.as_slice(), owner_pub_32]);
+    if h == Scalar::ZERO {
+        return Err(VoucherCoreError::Crypto(
+            "Derived stealth blinding scalar h is zero".to_string(),
+        ));
+    }
+    Ok(h)
+}
+
+/// Computes the spend evaluation point $\tau_i = H(\text{HMC\_SST\_V5\_TAU}, [ds\_tag, t\_id])$.
+///
+/// Explicitly excludes `privacy_guard` / `guard_hash`: `privacy_guard` sits outside the `t_id`
+/// preimage, so re-encrypting an honest transaction keeps `tau_i` and `P_i` identical instead of
+/// creating a synthetic second evaluation that would self-expose the honest sender.
+/// Rejects $\tau_i == 0$, which would leak $P_i = X$ in plaintext.
+pub fn compute_tau_v5(ds_tag: &str, t_id: &str) -> Result<Scalar, VoucherCoreError> {
+    let tau = sst_scalar(SST_DOMAIN_TAU, &[ds_tag.as_bytes(), t_id.as_bytes()]);
+    if tau == Scalar::ZERO {
+        return Err(ValidationError::ZeroTrapEvaluationPoint {
+            t_id: t_id.to_string(),
         }
+        .into());
     }
-    Err(VoucherCoreError::Crypto(
-        "Non-canonical Edwards point encoding for trap_r rejected".to_string(),
-    ))
+    Ok(tau)
 }
 
 //==============================================================================
-// TRAP GENERATION & L1 WITNESS VERIFICATION
+// SST V5 PROVER (CONSTANT-TIME) & VERIFIER
 //==============================================================================
 
-pub use crate::models::voucher::TrapWitness;
-
-/// Creates a compact public shard and the private handover witness.
-///
-/// The Schnorr nonce r = H(domain, x, mu) stays secret even from the recipient.
-/// Mask parameters derive from the base signature (R_sig, s_sig) and mu.
-/// The DLEQ proof binds the auxiliary VRF point to the same permanent identity;
-/// it does not prove deterministic Schnorr nonce selection by a malicious signer.
-/// Such equivocation is attributable through victim witness disclosure.
-///
-/// input_seed must open E to the signing identity. guard_hash is the exact
-/// commitment authenticated by the transaction/fingerprint signature. Creation
-/// first builds the private witness, then uses shard_from_witness once the
-/// encrypted guard is available, avoiding a guard/shard hash cycle.
-pub fn generate_sst_trap(
-    sk: &ed25519_dalek::SigningKey,
+/// Constructs a publicly verifiable SST V5 Pedersen-VRF Sigma proof using OS CSPRNG entropy.
+pub fn generate_sst_v5_proof(
+    sender_sk: &SigningKey,
+    blinding_h: &Scalar,
+    e_point: &EdwardsPoint,
+    c_point: &EdwardsPoint,
     ds_tag: &str,
-    eph_pub: &[u8; 32],
-    t_id: &str,
-    guard_hash: &str,
-    input_seed: &[u8; 32],
-) -> Result<(TrapData, TrapWitness), VoucherCoreError> {
-    let did = crate::services::crypto::create_user_id(&sk.verifying_key(), None)?;
-    verify_input_owner(&did, &bs58::encode(input_seed).into_string(), eph_pub)?;
-    let x = zeroize::Zeroizing::new(get_secret_scalar(sk));
-    let payer_point = ed25519_pk_to_curve_point(&sk.verifying_key())?;
-
-    // 1. Message binding
-    let mu = compute_trap_message_mu(ds_tag, eph_pub);
-
-    // 2. VRF base point and K_trap
-    let h_mu = hash_to_curve(&sst_encoded_parts(SST_DOMAIN_VRF_BASE, &[mu.as_slice()]));
-    let k_trap = *x * h_mu;
-
-    // 3. Chaum-Pedersen DLEQ proof (log_G(payer_point) == log_{H_mu}(K_trap))
-    let k = zeroize::Zeroizing::new(sst_scalar(
-        SST_DOMAIN_DLEQ_NONCE,
-        &[x.as_bytes(), mu.as_slice()],
-    ));
-    let a_point = *k * ED25519_BASEPOINT_POINT;
-    let b_point = *k * h_mu;
-    let dleq_c = sst_scalar(
-        SST_DOMAIN_DLEQ_CHAL,
-        &[
-            mu.as_slice(),
-            payer_point.compress().as_bytes(),
-            h_mu.compress().as_bytes(),
-            k_trap.compress().as_bytes(),
-            a_point.compress().as_bytes(),
-            b_point.compress().as_bytes(),
-        ],
-    );
-    let dleq_s = *k + dleq_c * *x;
-
-    // 4. Secret Schnorr nonce and self-verifying signature-derived masks
-    let r = zeroize::Zeroizing::new(sst_scalar(SST_DOMAIN_NONCE, &[x.as_bytes(), mu.as_slice()]));
-    let r_sig_point = *r * ED25519_BASEPOINT_POINT;
-    let c = sst_challenge(&mu, &r_sig_point);
-    let s_sig = *r + c * *x;
-
-    let (m_r_point, m_s) = mask_parameters(&r_sig_point, &s_sig, &mu);
-
-    // 5. Spend-specific evaluation point & shards
-    let tau = compute_tau(ds_tag, t_id, guard_hash);
-    let r_i = r_sig_point + tau * m_r_point;
-    let s_i = s_sig + tau * m_s;
-
-    let trap_data = TrapData {
-        ds_tag: ds_tag.to_string(),
-        trap_r: bs58::encode(r_i.compress().as_bytes()).into_string(),
-        trap_s: bs58::encode(s_i.as_bytes()).into_string(),
-    };
-
-    let witness = TrapWitness {
-        input_seed: bs58::encode(input_seed).into_string(),
-        r_sig: bs58::encode(r_sig_point.compress().as_bytes()).into_string(),
-        s_sig: bs58::encode(s_sig.as_bytes()).into_string(),
-        m_r: bs58::encode(m_r_point.compress().as_bytes()).into_string(),
-        m_s: bs58::encode(m_s.as_bytes()).into_string(),
-        k_trap: bs58::encode(k_trap.compress().as_bytes()).into_string(),
-        dleq_c: bs58::encode(dleq_c.as_bytes()).into_string(),
-        dleq_s: bs58::encode(dleq_s.as_bytes()).into_string(),
-    };
-
-    Ok((trap_data, witness))
-}
-
-/// Checks the input ownership opening, identity signature, DLEQ proof,
-/// signature-derived masks, and both shares for the authenticated evaluation.
-/// Invalid handover witnesses fail closed without exposing historical senders.
-pub fn verify_sst_witness(
-    witness: &TrapWitness,
-    trap_shard: &TrapData,
-    payer_did: &str,
-    ds_tag: &str,
-    eph_pub: &[u8; 32],
-    t_id: &str,
-    guard_hash: &str,
-) -> Result<(), VoucherCoreError> {
-    if trap_shard.ds_tag != ds_tag {
-        return Err(VoucherCoreError::Crypto(
-            "SST witness check failed: ds_tag mismatch".to_string(),
-        ));
-    }
-
-    verify_input_owner(payer_did, &witness.input_seed, eph_pub)?;
-
-    // Parse witness components (strictly canonical response scalars).
-    let r_sig_point = parse_point_bs58(&witness.r_sig, "R_sig")?;
-    let s_sig = parse_scalar_bs58(&witness.s_sig, "s_sig")?;
-    let m_r_point = parse_point_bs58(&witness.m_r, "M_R")?;
-    let m_s = parse_scalar_bs58(&witness.m_s, "m_s")?;
-
-    let k_trap_point = parse_point_bs58(&witness.k_trap, "k_trap")?;
-    let dleq_c = parse_scalar_bs58(&witness.dleq_c, "dleq_c")?;
-    let dleq_s = parse_scalar_bs58(&witness.dleq_s, "dleq_s")?;
-
-    if !k_trap_point.is_torsion_free() || k_trap_point.is_identity() {
-        return Err(VoucherCoreError::Crypto(
-            "SST witness rejected: k_trap is not torsion-free or is identity".to_string(),
-        ));
-    }
-    if !m_r_point.is_torsion_free() {
-        return Err(VoucherCoreError::Crypto(
-            "SST witness rejected: point is not torsion-free".to_string(),
-        ));
-    }
-    if !r_sig_point.is_torsion_free() {
-        return Err(VoucherCoreError::Crypto(
-            "SST witness rejected: point is not torsion-free".to_string(),
-        ));
-    }
-
-    // Resolve the payer's public identity point.
-    let payer_pk = get_pubkey_from_user_id(payer_did)?;
-    let payer_point = ed25519_pk_to_curve_point(&payer_pk)?;
-
-    let mu = compute_trap_message_mu(ds_tag, eph_pub);
-
-    // 1. One-stage Schnorr signature verification against the payer identity.
-    let c = sst_challenge(&mu, &r_sig_point);
-    if c == Scalar::ZERO || s_sig * ED25519_BASEPOINT_POINT != r_sig_point + c * payer_point {
-        return Err(VoucherCoreError::Crypto(
-            "SST witness rejected: signature does not verify against payer DID".to_string(),
-        ));
-    }
-
-    // 2. Chaum-Pedersen DLEQ proof verification:
-    // log_G(payer_point) == log_{H_mu}(k_trap_point)
-    let h_mu = hash_to_curve(&sst_encoded_parts(SST_DOMAIN_VRF_BASE, &[mu.as_slice()]));
-    let a_prime = dleq_s * ED25519_BASEPOINT_POINT - dleq_c * payer_point;
-    let b_prime = dleq_s * h_mu - dleq_c * k_trap_point;
-    let c_expected = sst_scalar(
-        SST_DOMAIN_DLEQ_CHAL,
-        &[
-            mu.as_slice(),
-            payer_point.compress().as_bytes(),
-            h_mu.compress().as_bytes(),
-            k_trap_point.compress().as_bytes(),
-            a_prime.compress().as_bytes(),
-            b_prime.compress().as_bytes(),
-        ],
-    );
-    if dleq_c != c_expected {
-        return Err(VoucherCoreError::Crypto(
-            "SST witness rejected: invalid DLEQ proof for K_trap".to_string(),
-        ));
-    }
-
-    // The masks are self-verifying from the base signature. Its nonce stays
-    // secret: deriving it from disclosed K_trap would expose the permanent key.
-    let (expected_m_r, expected_m_s) = mask_parameters(&r_sig_point, &s_sig, &mu);
-    if m_r_point != expected_m_r || m_s != expected_m_s {
-        return Err(VoucherCoreError::Crypto(
-            "SST witness rejected: non-deterministic signature masks".into(),
-        ));
-    }
-
-    // 4. Shard consistency for THIS spend.
-    let tau = compute_tau(ds_tag, t_id, guard_hash);
-    let expected_r = r_sig_point + tau * m_r_point;
-    let expected_s = s_sig + tau * m_s;
-
-    if trap_shard.trap_r != bs58::encode(expected_r.compress().as_bytes()).into_string()
-        || trap_shard.trap_s != bs58::encode(expected_s.as_bytes()).into_string()
-    {
-        return Err(VoucherCoreError::Crypto(
-            "SST witness rejected: trap shard does not match witness".to_string(),
-        ));
-    }
-
-    Ok(())
-}
-
-//==============================================================================
-// COLLISION ANALYSIS (AUTONOMOUS GOSSIP DEANONYMIZATION)
-//==============================================================================
-
-/// A parsed, validated trap shard ready for linear reconstruction.
-#[derive(Debug, Clone, Copy)]
-struct ParsedShard {
-    tau: Scalar,
-    r: EdwardsPoint,
-    s: Scalar,
-}
-
-/// Parses a Base58 shard pair into validated cryptographic components.
-fn parse_shard(trap_r: &str, trap_s: &str, tau: Scalar) -> Result<ParsedShard, VoucherCoreError> {
-    let r = parse_point_bs58(trap_r, "trap_r")?;
-    let s = parse_scalar_bs58(trap_s, "trap_s")?;
-    Ok(ParsedShard { tau, r, s })
-}
-
-/// Linear polynomial reconstruction from two colliding shards.
-///
-/// Returns the reconstructed masking values $(\hat{M}_R, \hat{m}_s)$, the
-/// underlying signature $(\hat{R}, \hat{s})$ and the extracted identity
-/// point $\hat{X}$.
-///
-/// # Guards (degenerate-case firewall)
-/// - $\tau_1 \neq \tau_2$ (division-by-zero protection),
-/// - $(R_1, s_1) \neq (R_2, s_2)$ (no fork information),
-/// - canonical scalar encodings (malleability),
-/// - decompressable points,
-/// - $c \neq 0$ and $\hat{X} \neq \mathcal{O}$,
-/// - $\hat{M}_R$ and $\hat{X}$ torsion-free (prime-order subgroup; rejects
-///   off-line fabricated junk lines, HMC-SEC-02-08).
-fn reconstruct_identity(
-    mu: &[u8; 32],
-    sh1: &ParsedShard,
-    sh2: &ParsedShard,
-) -> Result<(EdwardsPoint, Scalar, EdwardsPoint, Scalar, EdwardsPoint), VoucherCoreError> {
-    // Guard: identical evaluation points carry no fork information.
-    if sh1.tau == sh2.tau {
-        return Err(VoucherCoreError::Crypto(
-            "SST collision rejected: identical tau values (no fork detected)".to_string(),
-        ));
-    }
-
-    // Guard: fully identical shards are degenerate (replay, not a fork).
-    if sh1.r == sh2.r && sh1.s == sh2.s {
-        return Err(VoucherCoreError::Crypto(
-            "SST collision rejected: identical trap shards".to_string(),
-        ));
-    }
-
-    let delta_tau_inv = (sh1.tau - sh2.tau).invert();
-
-    // Polynomial reconstruction of the masking values:
-    // M_R = (R1 - R2) * (tau1 - tau2)^-1 ; m_s = (s1 - s2) * (tau1 - tau2)^-1
-    let m_hat_r = (sh1.r - sh2.r) * delta_tau_inv;
-    let m_hat_s = (sh1.s - sh2.s) * delta_tau_inv;
-
-    // Guard (HMC-SEC-02-08): honest masking points ALWAYS live in the
-    // prime-order subgroup (`hash_to_curve` output is torsion-free), so a
-    // reconstructed point carrying a cofactor component proves an off-line
-    // fabricated junk line. Reject before it can be promoted to a did:key
-    // attribution by the conflict handler.
-    if !m_hat_r.is_torsion_free() {
-        return Err(VoucherCoreError::Crypto(
-            "SST collision rejected: reconstructed masking point is not torsion-free \
-             (off-line fabricated shard line)"
-                .to_string(),
-        ));
-    }
-
-    // Reconstruction of the underlying Schnorr signature.
-    let r_hat = sh1.r - sh1.tau * m_hat_r;
-    let s_hat = sh1.s - sh1.tau * m_hat_s;
-
-    let (expected_m_r, expected_m_s) = mask_parameters(&r_hat, &s_hat, mu);
-    if m_hat_r != expected_m_r || m_hat_s != expected_m_s {
-        return Err(VoucherCoreError::Crypto(
-            "SST collision rejected: reconstructed signature masks do not match".into(),
-        ));
-    }
-
-    // Identity extraction: X = (s*G - R) * c^-1.
-    let c = sst_challenge(mu, &r_hat);
-    if c == Scalar::ZERO {
-        return Err(VoucherCoreError::Crypto(
-            "SST collision rejected: zero challenge (degenerate signature)".to_string(),
-        ));
-    }
-    let x_hat = (s_hat * ED25519_BASEPOINT_POINT - r_hat) * c.invert();
-
-    // Guard: the identity of a real actor is never the neutral element.
-    if x_hat.is_identity() {
-        return Err(VoucherCoreError::Crypto(
-            "SST collision rejected: extracted identity point is the neutral element".to_string(),
-        ));
-    }
-
-    // Guard (HMC-SEC-02-08): genuine Ed25519 identity keys are clamped
-    // scalars times the basepoint and therefore torsion-free. Accepting a
-    // torsion-carrying extracted point would let junk shard pairs circulate
-    // as parseable (definitive) offender identities.
-    if !x_hat.is_torsion_free() {
-        return Err(VoucherCoreError::Crypto(
-            "SST collision rejected: extracted identity point is not torsion-free \
-             (no valid Ed25519 actor key)"
-                .to_string(),
-        ));
-    }
-
-    Ok((m_hat_r, m_hat_s, r_hat, s_hat, x_hat))
-}
-
-/// Reconstructs a candidate signature identity from two self-verifying shards.
-/// Equal IDs are supported when their authenticated guard hashes differ.
-///
-/// This algebraic check alone does not prove that the identity owns E. Callers
-/// publishing a definitive offender DID must verify a victim ownership receipt
-/// and the signatures of the two conflicting spends. Junk pairs fail closed.
-pub fn extract_sst_identity(
-    ds_tag: &str,
-    eph_pub: &[u8; 32],
-    fp1: &TransactionFingerprint,
-    fp2: &TransactionFingerprint,
-) -> Result<EdwardsPoint, VoucherCoreError> {
-    if fp1.ds_tag != ds_tag || fp2.ds_tag != ds_tag {
-        return Err(VoucherCoreError::Crypto(
-            "SST extraction failed: fingerprints do not share the collision ds_tag".to_string(),
-        ));
-    }
-
-    let expected_eph = bs58::encode(eph_pub).into_string();
-    if (!fp1.sender_ephemeral_pub.is_empty() || !fp2.sender_ephemeral_pub.is_empty())
-        && (fp1.sender_ephemeral_pub != expected_eph || fp2.sender_ephemeral_pub != expected_eph)
-    {
-        return Err(VoucherCoreError::Crypto(
-            "SST extraction failed: fingerprint sender_ephemeral_pub mismatch".to_string(),
-        ));
-    }
-
-    let mu = compute_trap_message_mu(ds_tag, eph_pub);
-
-    let sh1 = parse_shard(
-        &fp1.trap_r,
-        &fp1.trap_s,
-        compute_tau(ds_tag, &fp1.t_id, &fp1.privacy_guard_hash),
-    )?;
-    let sh2 = parse_shard(
-        &fp2.trap_r,
-        &fp2.trap_s,
-        compute_tau(ds_tag, &fp2.t_id, &fp2.privacy_guard_hash),
-    )?;
-
-    let (_, _, _, _, x_hat) = reconstruct_identity(&mu, &sh1, &sh2)?;
-    Ok(x_hat)
-}
-
-/// Recomputable after interpolation; prevents steered junk-shard attribution.
-fn mask_parameters(r: &EdwardsPoint, s: &Scalar, mu: &[u8; 32]) -> (EdwardsPoint, Scalar) {
-    let compressed = r.compress();
-    let parts: &[&[u8]] = &[compressed.as_bytes(), s.as_bytes(), mu];
-    (
-        hash_to_curve(&sst_encoded_parts(SST_DOMAIN_MASK_R, parts)),
-        sst_scalar(SST_DOMAIN_MASK_S, parts),
-    )
-}
-
-/// Publicly proves that a declared DID owns the spent output without revealing
-/// its secret key. The opening is published only together with signed conflicts.
-pub fn verify_input_owner(
-    payer_did: &str,
-    input_seed: &str,
-    eph_pub: &[u8; 32],
-) -> Result<(), VoucherCoreError> {
-    let pk = get_pubkey_from_user_id(payer_did)?;
-    let seed = crate::services::crypto::decode_bs58_fixed::<32>(input_seed, "input_seed")?;
-    if crate::services::crypto::derive_stealth_ephemeral_point(&pk, &seed)?
-        .compress()
-        .to_bytes()
-        != *eph_pub
-    {
-        return Err(VoucherCoreError::Crypto(
-            "Spent output is not derived from the declared owner identity".into(),
-        ));
-    }
-    Ok(())
-}
-
-/// Re-evaluates an already generated witness after the guard hash is known.
-pub fn shard_from_witness(
-    witness: &TrapWitness,
-    identity: &EdwardsPoint,
-    ds_tag: &str,
-    eph_pub: &[u8; 32],
     t_id: &str,
     guard_hash: &str,
 ) -> Result<TrapData, VoucherCoreError> {
-    let r = parse_point_bs58(&witness.r_sig, "R_sig")?;
-    let s = parse_scalar_bs58(&witness.s_sig, "s_sig")?;
-    let (m_r, m_s) = mask_parameters(&r, &s, &compute_trap_message_mu(ds_tag, eph_pub));
-    let tau = compute_tau(ds_tag, t_id, guard_hash);
-    let trap = TrapData {
-        ds_tag: ds_tag.into(),
-        trap_r: bs58::encode((r + tau * m_r).compress().as_bytes()).into_string(),
-        trap_s: bs58::encode((s + tau * m_s).as_bytes()).into_string(),
-    };
-    let pk = ed25519_dalek::VerifyingKey::from_bytes(&identity.compress().to_bytes())
-        .map_err(|e| VoucherCoreError::Crypto(e.to_string()))?;
-    let did = crate::services::crypto::create_user_id(&pk, None)?;
-    verify_sst_witness(witness, &trap, &did, ds_tag, eph_pub, t_id, guard_hash)?;
-    Ok(trap)
+    let mut rng32 = Zeroizing::new([0u8; 32]);
+    OsRng.fill_bytes(&mut *rng32);
+    generate_sst_v5_proof_with_rng(
+        sender_sk, blinding_h, e_point, c_point, ds_tag, t_id, guard_hash, &rng32,
+    )
 }
 
-/// True only for distinct authenticated spend contents for the same input.
-/// Signature re-randomization and retention changes alone are replays.
-pub fn fingerprints_conflict(a: &TransactionFingerprint, b: &TransactionFingerprint) -> bool {
-    !crate::services::conflict_manager::is_init_fingerprint(a)
-        && !crate::services::conflict_manager::is_init_fingerprint(b)
-        && !a.sender_ephemeral_pub.is_empty()
-        && a.ds_tag == b.ds_tag
-        && a.sender_ephemeral_pub == b.sender_ephemeral_pub
-        && (a.t_id != b.t_id
-            || a.privacy_guard_hash != b.privacy_guard_hash
-            || a.trap_r != b.trap_r
-            || a.trap_s != b.trap_s
-            || a.encrypted_timestamp != b.encrypted_timestamp
-            || a.created_at_ms != b.created_at_ms
-            || a.layer2_voucher_id != b.layer2_voucher_id)
+/// Deterministic test/hedged-nonce seam for [`generate_sst_v5_proof`].
+///
+/// Strictly constant-time on all secret inputs (`x`, `blinding_h`, `k_x`, `k_h`, `rng32`).
+#[allow(clippy::too_many_arguments)]
+pub fn generate_sst_v5_proof_with_rng(
+    sender_sk: &SigningKey,
+    blinding_h: &Scalar,
+    e_point: &EdwardsPoint,
+    c_point: &EdwardsPoint,
+    ds_tag: &str,
+    t_id: &str,
+    guard_hash: &str,
+    rng32: &[u8; 32],
+) -> Result<TrapData, VoucherCoreError> {
+    let tau = compute_tau_v5(ds_tag, t_id)?;
+    generate_sst_v5_proof_with_tau_and_rng(
+        sender_sk, blinding_h, e_point, c_point, ds_tag, t_id, guard_hash, tau, rng32,
+    )
 }
 
-/// Verifies a victim's private receipt against one honest handover AND a
-/// second E-signed spend. The second shard may be arbitrary junk. Verification
-/// is ordered so no ownership claim is accepted without authenticated fraud.
-pub fn verify_victim_witness_disclosure(
-    disclosure: &crate::models::conflict::VictimWitnessDisclosure,
-    fingerprints: &[TransactionFingerprint],
-) -> Result<EdwardsPoint, VoucherCoreError> {
-    let honest = fingerprints
-        .get(disclosure.fingerprint_index)
-        .ok_or_else(|| {
-            VoucherCoreError::ProofImport("Victim witness points outside the evidence set".into())
-        })?;
-    if !crate::services::conflict_manager::verify_fingerprint_signature(honest)
-        || !fingerprints.iter().any(|other| {
-            fingerprints_conflict(honest, other)
-                && crate::services::conflict_manager::verify_fingerprint_signature(other)
-        })
-    {
-        return Err(VoucherCoreError::ProofImport(
-            "Victim disclosure requires two authenticated conflicting spends".into(),
+/// Internal seam allowing unit tests to exercise the $\tau_i = 0$ guard in the prover.
+#[allow(clippy::too_many_arguments)]
+pub fn generate_sst_v5_proof_with_tau_and_rng(
+    sender_sk: &SigningKey,
+    blinding_h: &Scalar,
+    e_point: &EdwardsPoint,
+    c_point: &EdwardsPoint,
+    ds_tag: &str,
+    t_id: &str,
+    guard_hash: &str,
+    tau: Scalar,
+    rng32: &[u8; 32],
+) -> Result<TrapData, VoucherCoreError> {
+    if tau == Scalar::ZERO {
+        return Err(ValidationError::ZeroTrapEvaluationPoint {
+            t_id: t_id.to_string(),
+        }
+        .into());
+    }
+    let x = Zeroizing::new(get_secret_scalar(sender_sk));
+    let h = Zeroizing::new(*blinding_h);
+    let e_scalar = Zeroizing::new(*x + *h);
+    if *x == Scalar::ZERO || *h == Scalar::ZERO || *e_scalar == Scalar::ZERO {
+        return Err(VoucherCoreError::Crypto(
+            "Prover secret witness scalars (x, h, x + h) must all be non-zero".to_string(),
         ));
     }
-    let eph = crate::services::crypto::decode_bs58_fixed::<32>(
-        &honest.sender_ephemeral_pub,
-        "sender_ephemeral_pub",
-    )?;
-    let trap = TrapData {
-        ds_tag: honest.ds_tag.clone(),
-        trap_r: honest.trap_r.clone(),
-        trap_s: honest.trap_s.clone(),
+    if e_point.is_identity()
+        || !e_point.is_torsion_free()
+        || c_point.is_identity()
+        || !c_point.is_torsion_free()
+    {
+        return Err(VoucherCoreError::Crypto(
+            "Prover points (E, C) must be prime-order and non-identity".to_string(),
+        ));
+    }
+
+    let b_point = pedersen_generator_b();
+    // Constant-time witness consistency check (no vartime operations in prover).
+    let expected_e = ED25519_BASEPOINT_POINT * *e_scalar;
+    let expected_c = ED25519_BASEPOINT_POINT * *x + b_point * *h;
+    if expected_e != *e_point || expected_c != *c_point {
+        return Err(VoucherCoreError::Crypto(
+            "Prover secret (x, h) does not open claimed (E, C)".to_string(),
+        ));
+    }
+
+    let b_32 = b_point.compress().to_bytes();
+    let e_32 = e_point.compress().to_bytes();
+    let c_32 = c_point.compress().to_bytes();
+    let h_mu = vrf_base_point(ds_tag, &e_32)?;
+    let h_mu_32 = h_mu.compress().to_bytes();
+    let tau_32 = tau.to_bytes();
+
+    // G_i = G + tau * H_mu; P_i = x * G_i (strictly constant-time scalar mult).
+    let g_i = ED25519_BASEPOINT_POINT + h_mu * tau;
+    if g_i.is_identity() || !g_i.is_torsion_free() {
+        return Err(VoucherCoreError::Crypto(
+            "Trap generator G_i = G + tau * H_mu is degenerate".to_string(),
+        ));
+    }
+    let p_i = g_i * *x;
+    if p_i.is_identity() || !p_i.is_torsion_free() {
+        return Err(VoucherCoreError::Crypto(
+            "Trap evaluation point P_i = x * G_i is degenerate".to_string(),
+        ));
+    }
+    let p_32 = p_i.compress().to_bytes();
+
+    // Statement prefix T_stmt bound into both hedged nonces and Fiat-Shamir challenge c.
+    let t_stmt = Zeroizing::new(sst_encoded_parts(
+        SST_DOMAIN_SIGMA,
+        &[
+            &b_32,
+            &h_mu_32,
+            &e_32,
+            &c_32,
+            &p_32,
+            &tau_32,
+            ds_tag.as_bytes(),
+            t_id.as_bytes(),
+            guard_hash.as_bytes(),
+        ],
+    ));
+
+    let x_bytes = Zeroizing::new(x.to_bytes());
+    let h_bytes = Zeroizing::new(h.to_bytes());
+    let k_x = Zeroizing::new(sst_scalar(
+        SST_DOMAIN_NONCE_X,
+        &[
+            x_bytes.as_slice(),
+            h_bytes.as_slice(),
+            t_stmt.as_slice(),
+            rng32.as_slice(),
+        ],
+    ));
+    let k_h = Zeroizing::new(sst_scalar(
+        SST_DOMAIN_NONCE_H,
+        &[
+            x_bytes.as_slice(),
+            h_bytes.as_slice(),
+            t_stmt.as_slice(),
+            rng32.as_slice(),
+        ],
+    ));
+    let k_sum = Zeroizing::new(*k_x + *k_h);
+    if *k_x == Scalar::ZERO || *k_h == Scalar::ZERO || *k_sum == Scalar::ZERO {
+        return Err(VoucherCoreError::Crypto(
+            "Derived Sigma prover nonce is zero".to_string(),
+        ));
+    }
+
+    // Constant-time Sigma commitments A_E, A_C, A_P (strictly no vartime_multiscalar_mul in prover).
+    let a_e = ED25519_BASEPOINT_POINT * *k_sum;
+    let a_c = ED25519_BASEPOINT_POINT * *k_x + b_point * *k_h;
+    let a_p = g_i * *k_x;
+    let a_e_32 = a_e.compress().to_bytes();
+    let a_c_32 = a_c.compress().to_bytes();
+    let a_p_32 = a_p.compress().to_bytes();
+
+    let c = sst_scalar(
+        SST_DOMAIN_SIGMA,
+        &[
+            &b_32,
+            &h_mu_32,
+            &e_32,
+            &c_32,
+            &p_32,
+            &tau_32,
+            ds_tag.as_bytes(),
+            t_id.as_bytes(),
+            guard_hash.as_bytes(),
+            &a_e_32,
+            &a_c_32,
+            &a_p_32,
+        ],
+    );
+    if c == Scalar::ZERO {
+        return Err(VoucherCoreError::Crypto(
+            "Derived Fiat-Shamir Sigma challenge c is zero".to_string(),
+        ));
+    }
+
+    let z_x = *k_x + c * *x;
+    let z_h = *k_h + c * *h;
+
+    Ok(TrapData {
+        ds_tag: ds_tag.to_string(),
+        commitment_c: bs58::encode(c_32).into_string(),
+        trap_p: bs58::encode(p_32).into_string(),
+        sigma_c: bs58::encode(c.to_bytes()).into_string(),
+        sigma_z_x: bs58::encode(z_x.to_bytes()).into_string(),
+        sigma_z_h: bs58::encode(z_h.to_bytes()).into_string(),
+    })
+}
+
+/// Verifies a public SST V5 Pedersen-VRF Sigma proof for any chain hop `1..=k` or gossip fingerprint.
+pub fn verify_sst_v5_proof(
+    trap: &TrapData,
+    eph_pub_32: &[u8; 32],
+    ds_tag: &str,
+    t_id: &str,
+    guard_hash: &str,
+) -> Result<(), VoucherCoreError> {
+    let tau = compute_tau_v5(ds_tag, t_id)?;
+    verify_sst_v5_proof_with_tau(trap, eph_pub_32, ds_tag, t_id, guard_hash, tau)
+}
+
+/// Internal verifier accepting a precomputed or test-injected $\tau_i$.
+pub fn verify_sst_v5_proof_with_tau(
+    trap: &TrapData,
+    eph_pub_32: &[u8; 32],
+    ds_tag: &str,
+    t_id: &str,
+    guard_hash: &str,
+    tau: Scalar,
+) -> Result<(), VoucherCoreError> {
+    if tau == Scalar::ZERO {
+        return Err(ValidationError::ZeroTrapEvaluationPoint {
+            t_id: t_id.to_string(),
+        }
+        .into());
+    }
+    let fail = |reason: String| -> VoucherCoreError {
+        ValidationError::InvalidSstProof {
+            t_id: t_id.to_string(),
+            reason,
+        }
+        .into()
     };
-    verify_sst_witness(
-        &disclosure.witness,
-        &trap,
-        &disclosure.sender_permanent_did,
-        &honest.ds_tag,
-        &eph,
-        &honest.t_id,
-        &honest.privacy_guard_hash,
+
+    if trap.ds_tag != ds_tag {
+        return Err(fail(format!(
+            "ds_tag mismatch: expected '{}', got '{}'",
+            ds_tag, trap.ds_tag
+        )));
+    }
+
+    let e_point = parse_strict_point_bytes(eph_pub_32, "sender_ephemeral_pub")
+        .map_err(|e| fail(e.to_string()))?;
+    let c_point =
+        parse_point_bs58(&trap.commitment_c, "commitment_c").map_err(|e| fail(e.to_string()))?;
+    let p_point = parse_point_bs58(&trap.trap_p, "trap_p").map_err(|e| fail(e.to_string()))?;
+    let c = parse_scalar_bs58(&trap.sigma_c, "sigma_c").map_err(|e| fail(e.to_string()))?;
+    let z_x = parse_scalar_bs58(&trap.sigma_z_x, "sigma_z_x").map_err(|e| fail(e.to_string()))?;
+    let z_h = parse_scalar_bs58(&trap.sigma_z_h, "sigma_z_h").map_err(|e| fail(e.to_string()))?;
+    if c == Scalar::ZERO {
+        return Err(fail("Sigma challenge c must be non-zero".to_string()));
+    }
+
+    let b_point = pedersen_generator_b();
+    let b_32 = b_point.compress().to_bytes();
+    let e_32 = e_point.compress().to_bytes();
+    let c_32 = c_point.compress().to_bytes();
+    let p_32 = p_point.compress().to_bytes();
+    let h_mu = vrf_base_point(ds_tag, &e_32).map_err(|e| fail(e.to_string()))?;
+    let h_mu_32 = h_mu.compress().to_bytes();
+    let tau_32 = tau.to_bytes();
+
+    let g_i = ED25519_BASEPOINT_POINT + h_mu * tau;
+    if g_i.is_identity() {
+        return Err(fail("Trap generator G_i is identity".to_string()));
+    }
+
+    // Reconstruct Sigma commitments (vartime_multiscalar_mul permitted in public verifier).
+    let neg_c = -c;
+    let a_e = EdwardsPoint::vartime_multiscalar_mul(
+        [z_x + z_h, neg_c],
+        [ED25519_BASEPOINT_POINT, e_point],
+    );
+    let a_c = EdwardsPoint::vartime_multiscalar_mul(
+        [z_x, z_h, neg_c],
+        [ED25519_BASEPOINT_POINT, b_point, c_point],
+    );
+    let a_p = EdwardsPoint::vartime_multiscalar_mul([z_x, neg_c], [g_i, p_point]);
+
+    let a_e_32 = a_e.compress().to_bytes();
+    let a_c_32 = a_c.compress().to_bytes();
+    let a_p_32 = a_p.compress().to_bytes();
+
+    let c_prime = sst_scalar(
+        SST_DOMAIN_SIGMA,
+        &[
+            &b_32,
+            &h_mu_32,
+            &e_32,
+            &c_32,
+            &p_32,
+            &tau_32,
+            ds_tag.as_bytes(),
+            t_id.as_bytes(),
+            guard_hash.as_bytes(),
+            &a_e_32,
+            &a_c_32,
+            &a_p_32,
+        ],
+    );
+
+    if !bool::from(c.to_bytes().ct_eq(&c_prime.to_bytes())) {
+        return Err(fail(
+            "Sigma Fiat-Shamir challenge verification failed".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Converts a [`TransactionFingerprint`] into a [`TrapData`] view for SST V5 verification.
+pub fn trap_data_from_fingerprint(fp: &TransactionFingerprint) -> TrapData {
+    TrapData {
+        ds_tag: fp.ds_tag.clone(),
+        commitment_c: fp.commitment_c.clone(),
+        trap_p: fp.trap_p.clone(),
+        sigma_c: fp.sigma_c.clone(),
+        sigma_z_x: fp.sigma_z_x.clone(),
+        sigma_z_h: fp.sigma_z_h.clone(),
+    }
+}
+
+/// Autonomously extracts the double-spender's permanent Ed25519 identity point $X$
+/// from two colliding spend fingerprints without requiring any `VictimWitnessDisclosure`.
+///
+/// Enforces:
+/// - Both fingerprints are non-init and carry valid `HMC_TX_AUTH_V5` signatures & SST V5 proofs.
+/// - `ds_tag_1 == ds_tag_2`, `E_1 == E_2`, `C_1 == C_2` (prevents commitment re-splitting evasion:
+///   an attacker knowing $e = x + h$ cannot shift $x' + h' = e$ across branches because $(E, C)$
+///   uniquely determine $(x, h)$), and `t_id_1 != t_id_2`.
+/// - `tau_1 != tau_2`, recovering $M = (P_1 - P_2)(\tau_1 - \tau_2)^{-1}$ and $X = P_1 - \tau_1 M$.
+pub fn extract_sst_v5_identity(
+    fp1: &TransactionFingerprint,
+    fp2: &TransactionFingerprint,
+) -> Result<EdwardsPoint, VoucherCoreError> {
+    if crate::services::conflict_manager::is_init_fingerprint(fp1)
+        || crate::services::conflict_manager::is_init_fingerprint(fp2)
+    {
+        return Err(VoucherCoreError::Crypto(
+            "Genesis ('init') fingerprints cannot participate in SST V5 extraction".to_string(),
+        ));
+    }
+    if fp1.ds_tag != fp2.ds_tag {
+        return Err(VoucherCoreError::Crypto(format!(
+            "Fingerprint ds_tag mismatch: '{}' != '{}'",
+            fp1.ds_tag, fp2.ds_tag
+        )));
+    }
+    if fp1.sender_ephemeral_pub != fp2.sender_ephemeral_pub {
+        return Err(VoucherCoreError::Crypto(
+            "Conflicting fingerprints do not share the same ephemeral key E".to_string(),
+        ));
+    }
+    if fp1.commitment_c != fp2.commitment_c {
+        return Err(ValidationError::CommitmentMismatchInConflict {
+            ds_tag: fp1.ds_tag.clone(),
+        }
+        .into());
+    }
+    if fp1.t_id == fp2.t_id {
+        return Err(VoucherCoreError::Crypto(
+            "Identical t_id across fingerprints is not a double spend".to_string(),
+        ));
+    }
+
+    // Verify SST V5 Sigma proofs first so forged Sigma proofs or tau == 0 yield their
+    // specific typed ValidationError, then verify HMC_TX_AUTH_V5 signatures once each.
+    let eph_pub_32 = decode_bs58_fixed::<32>(&fp1.sender_ephemeral_pub, "sender_ephemeral_pub")?;
+    let trap1 = trap_data_from_fingerprint(fp1);
+    let trap2 = trap_data_from_fingerprint(fp2);
+    verify_sst_v5_proof(
+        &trap1,
+        &eph_pub_32,
+        &fp1.ds_tag,
+        &fp1.t_id,
+        &fp1.privacy_guard_hash,
     )?;
-    ed25519_pk_to_curve_point(&get_pubkey_from_user_id(&disclosure.sender_permanent_did)?)
+    verify_sst_v5_proof(
+        &trap2,
+        &eph_pub_32,
+        &fp2.ds_tag,
+        &fp2.t_id,
+        &fp2.privacy_guard_hash,
+    )?;
+
+    if !crate::services::conflict_manager::verify_fingerprint_l2_signature(fp1)
+        || !crate::services::conflict_manager::verify_fingerprint_l2_signature(fp2)
+    {
+        return Err(VoucherCoreError::Crypto(
+            "Conflicting fingerprint failed HMC_TX_AUTH_V5 authorization".to_string(),
+        ));
+    }
+
+    let p_1 = parse_point_bs58(&fp1.trap_p, "fp1.trap_p")?;
+    let p_2 = parse_point_bs58(&fp2.trap_p, "fp2.trap_p")?;
+    let tau_1 = compute_tau_v5(&fp1.ds_tag, &fp1.t_id)?;
+    let tau_2 = compute_tau_v5(&fp2.ds_tag, &fp2.t_id)?;
+    let delta = tau_1 - tau_2;
+    if delta == Scalar::ZERO {
+        return Err(VoucherCoreError::Crypto(
+            "Tau collision (tau_1 == tau_2) prevents SST V5 identity extraction".to_string(),
+        ));
+    }
+
+    let delta_inv = delta.invert();
+    let m_point = (p_1 - p_2) * delta_inv;
+    let x_point = p_1 - m_point * tau_1;
+    let x_compressed = x_point.compress().to_bytes();
+    parse_strict_point_bytes(&x_compressed, "extracted_identity")
+}
+
+/// Checks whether two [`TransactionFingerprint`]s represent conflicting spends of the same input.
+pub fn fingerprints_conflict(fp1: &TransactionFingerprint, fp2: &TransactionFingerprint) -> bool {
+    fp1.ds_tag == fp2.ds_tag
+        && fp1.sender_ephemeral_pub == fp2.sender_ephemeral_pub
+        && fp1.t_id != fp2.t_id
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use curve25519_dalek::{
+        constants::{ED25519_BASEPOINT_POINT, EIGHT_TORSION},
+        edwards::CompressedEdwardsY,
+    };
+    use ed25519_dalek::SigningKey;
     use proptest::prelude::*;
 
-    fn signed_fingerprint(
+    fn test_fixture(
+        seed_byte: u8,
+        t_id: &str,
+        guard_hash: &str,
+    ) -> (
+        SigningKey,
+        Scalar,
+        EdwardsPoint,
+        EdwardsPoint,
+        [u8; 32],
+        String,
+        TrapData,
+    ) {
+        let sender_sk = SigningKey::from_bytes(&[seed_byte; 32]);
+        let sender_scalar = get_secret_scalar(&sender_sk);
+        let sender_pub = sender_sk.verifying_key().to_bytes();
+        let seed = [seed_byte.wrapping_add(17); 32];
+        let h = derive_stealth_blinding_scalar(&seed, &sender_pub).expect("non-zero h");
+        let e_point = (sender_scalar + h) * ED25519_BASEPOINT_POINT;
+        let c_point = sender_scalar * ED25519_BASEPOINT_POINT + h * pedersen_generator_b();
+        let ds_tag = bs58::encode([seed_byte.wrapping_add(99); 32]).into_string();
+        let rng32 = [seed_byte.wrapping_add(55); 32];
+        let trap = generate_sst_v5_proof_with_rng(
+            &sender_sk, &h, &e_point, &c_point, &ds_tag, t_id, guard_hash, &rng32,
+        )
+        .expect("valid v5 trap");
+        (sender_sk, h, e_point, c_point, seed, ds_tag, trap)
+    }
+
+    fn build_fp_from_trap(
+        ds_tag: &str,
+        t_id: &str,
+        eph_pub: &[u8; 32],
         trap: &TrapData,
-        key: &crate::services::crypto::EphemeralKey,
-        id: &str,
-        guard: &str,
+        guard_hash: &str,
+        eph_key: Option<&crate::services::crypto::EphemeralKey>,
     ) -> TransactionFingerprint {
-        let eph = key.verifying_key().to_bytes();
-        let id_bytes = crate::services::crypto::decode_bs58_fixed::<32>(id, "t_id").unwrap();
-        let digest = crate::services::l2_gateway::calculate_l2_payload_hash_raw(
-            "none",
-            &trap.ds_tag,
-            &id_bytes,
-            &eph,
-            &trap.trap_r,
-            &trap.trap_s,
-            0,
-            0,
-            None,
-            guard,
-        );
+        let l2_voucher_id = "01".repeat(32);
+        let ts_ms = 1_700_000_000_000u64;
+        let layer2_signature = if let Some(key) = eph_key {
+            let t_id_bytes: [u8; 32] = decode_bs58_fixed::<32>(t_id, "t_id").expect("32B t_id");
+            let payload_hash = crate::services::l2_gateway::calculate_l2_payload_hash_raw(
+                &l2_voucher_id,
+                ds_tag,
+                &t_id_bytes,
+                eph_pub,
+                &trap.commitment_c,
+                &trap.trap_p,
+                &trap.sigma_c,
+                &trap.sigma_z_x,
+                &trap.sigma_z_h,
+                ts_ms as u128,
+                ts_ms,
+                None,
+                guard_hash,
+            );
+            bs58::encode(key.sign(&payload_hash).to_bytes()).into_string()
+        } else {
+            SST_NONE_PLACEHOLDER.to_string()
+        };
         TransactionFingerprint {
-            ds_tag: trap.ds_tag.clone(),
-            t_id: id.into(),
-            trap_r: trap.trap_r.clone(),
-            trap_s: trap.trap_s.clone(),
-            privacy_guard_hash: guard.into(),
-            sender_ephemeral_pub: bs58::encode(eph).into_string(),
-            layer2_voucher_id: "none".into(),
-            layer2_signature: bs58::encode(key.sign(&digest).to_bytes()).into_string(),
-            ..Default::default()
+            ds_tag: ds_tag.to_string(),
+            t_id: t_id.to_string(),
+            encrypted_timestamp: ts_ms as u128,
+            layer2_signature,
+            sender_ephemeral_pub: bs58::encode(eph_pub).into_string(),
+            deletable_at: "2099-01-01T00:00:00Z".to_string(),
+            commitment_c: trap.commitment_c.clone(),
+            trap_p: trap.trap_p.clone(),
+            sigma_c: trap.sigma_c.clone(),
+            sigma_z_x: trap.sigma_z_x.clone(),
+            sigma_z_h: trap.sigma_z_h.clone(),
+            layer2_voucher_id: l2_voucher_id,
+            privacy_guard_hash: guard_hash.to_string(),
+            created_at_ms: ts_ms,
         }
+    }
+
+    #[test]
+    fn test_v5_prover_rejects_zero_tau() {
+        let (sender_sk, h, e_point, c_point, _, ds_tag, _) =
+            test_fixture(11, "tx_tau_prover", "guard_a");
+        let eph_pub = e_point.compress().to_bytes();
+        let rng32 = [7u8; 32];
+
+        // Positive baseline: non-zero tau produces a valid proof that verifies under the same tau.
+        let ok_trap = generate_sst_v5_proof_with_tau_and_rng(
+            &sender_sk,
+            &h,
+            &e_point,
+            &c_point,
+            &ds_tag,
+            "tx_tau_prover",
+            "guard_a",
+            Scalar::ONE,
+            &rng32,
+        )
+        .expect("non-zero tau proof must succeed");
+        verify_sst_v5_proof_with_tau(
+            &ok_trap,
+            &eph_pub,
+            &ds_tag,
+            "tx_tau_prover",
+            "guard_a",
+            Scalar::ONE,
+        )
+        .expect("positive baseline must verify");
+
+        // Zero tau would leak P_i = X directly and must be rejected.
+        let err = generate_sst_v5_proof_with_tau_and_rng(
+            &sender_sk,
+            &h,
+            &e_point,
+            &c_point,
+            &ds_tag,
+            "tx_tau_prover",
+            "guard_a",
+            Scalar::ZERO,
+            &rng32,
+        )
+        .expect_err("zero tau must fail in prover");
+        assert!(
+            matches!(
+                err,
+                VoucherCoreError::Validation(ValidationError::ZeroTrapEvaluationPoint { ref t_id })
+                if t_id == "tx_tau_prover"
+            ),
+            "expected ZeroTrapEvaluationPoint, got: {:?}",
+            err
+        );
+    }
+
+    #[test]
+    fn test_v5_verifier_rejects_zero_tau() {
+        let (_sk, _h, e_point, _c, _, ds_tag, trap) =
+            test_fixture(12, "tx_tau_verifier", "guard_a");
+        let eph_pub = e_point.compress().to_bytes();
+
+        verify_sst_v5_proof(&trap, &eph_pub, &ds_tag, "tx_tau_verifier", "guard_a")
+            .expect("positive baseline must verify");
+
+        let err = verify_sst_v5_proof_with_tau(
+            &trap,
+            &eph_pub,
+            &ds_tag,
+            "tx_tau_verifier",
+            "guard_a",
+            Scalar::ZERO,
+        )
+        .expect_err("zero tau must fail in verifier");
+        assert!(
+            matches!(
+                err,
+                VoucherCoreError::Validation(ValidationError::ZeroTrapEvaluationPoint { ref t_id })
+                if t_id == "tx_tau_verifier"
+            ),
+            "expected ZeroTrapEvaluationPoint, got: {:?}",
+            err
+        );
+    }
+
+    #[test]
+    fn test_v5_strict_point_firewall_rejects_torsion_mixed_and_non_canonical_encodings() {
+        let (_sk, _h, e_point, _c, _, ds_tag, valid_trap) =
+            test_fixture(13, "tx_point_fw", "guard_pt");
+        let eph_pub = e_point.compress().to_bytes();
+        verify_sst_v5_proof(&valid_trap, &eph_pub, &ds_tag, "tx_point_fw", "guard_pt")
+            .expect("positive baseline must verify");
+
+        // All 8-torsion points (identity + 7 non-trivial low-order points) and G + T_2 mixed-order
+        // must fail both parse_strict_point_bytes and verify_sst_v5_proof.
+        for (idx, torsion) in EIGHT_TORSION.iter().enumerate() {
+            let bytes = torsion.compress().to_bytes();
+            let parse_err = parse_strict_point_bytes(&bytes, "torsion")
+                .expect_err("torsion/identity point must be rejected");
+            assert!(
+                matches!(parse_err, VoucherCoreError::Crypto(_)),
+                "torsion {} unexpected err: {:?}",
+                idx,
+                parse_err
+            );
+
+            let bad_eph_err =
+                verify_sst_v5_proof(&valid_trap, &bytes, &ds_tag, "tx_point_fw", "guard_pt")
+                    .expect_err("torsion E must fail verification");
+            assert!(
+                matches!(
+                    bad_eph_err,
+                    VoucherCoreError::Validation(ValidationError::InvalidSstProof { .. })
+                ),
+                "torsion E {} err: {:?}",
+                idx,
+                bad_eph_err
+            );
+
+            let mut bad_c_trap = valid_trap.clone();
+            bad_c_trap.commitment_c = bs58::encode(bytes).into_string();
+            let bad_c_err =
+                verify_sst_v5_proof(&bad_c_trap, &eph_pub, &ds_tag, "tx_point_fw", "guard_pt")
+                    .expect_err("torsion C must fail verification");
+            assert!(
+                matches!(
+                    bad_c_err,
+                    VoucherCoreError::Validation(ValidationError::InvalidSstProof { .. })
+                ),
+                "torsion C {} err: {:?}",
+                idx,
+                bad_c_err
+            );
+
+            let mut bad_p_trap = valid_trap.clone();
+            bad_p_trap.trap_p = bs58::encode(bytes).into_string();
+            let bad_p_err =
+                verify_sst_v5_proof(&bad_p_trap, &eph_pub, &ds_tag, "tx_point_fw", "guard_pt")
+                    .expect_err("torsion P_i must fail verification");
+            assert!(
+                matches!(
+                    bad_p_err,
+                    VoucherCoreError::Validation(ValidationError::InvalidSstProof { .. })
+                ),
+                "torsion P_i {} err: {:?}",
+                idx,
+                bad_p_err
+            );
+        }
+
+        let mixed = (ED25519_BASEPOINT_POINT + EIGHT_TORSION[4])
+            .compress()
+            .to_bytes();
+        let mixed_err =
+            verify_sst_v5_proof(&valid_trap, &mixed, &ds_tag, "tx_point_fw", "guard_pt")
+                .expect_err("mixed-order E must fail verification");
+        assert!(matches!(
+            mixed_err,
+            VoucherCoreError::Validation(ValidationError::InvalidSstProof { .. })
+        ));
+
+        // Non-canonical y >= p (y = p + 0 represented on wire) and -0 (0x00..0x80) must be rejected.
+        let non_canonical_p = FIELD_MODULUS_LE;
+        let nc_err = parse_strict_point_bytes(&non_canonical_p, "y_ge_p")
+            .expect_err("y == p must fail strict canonical check");
+        assert!(matches!(nc_err, VoucherCoreError::Crypto(_)));
+
+        let mut neg_zero = CompressedEdwardsY::from_slice(&[0u8; 32])
+            .expect("32B")
+            .to_bytes();
+        neg_zero[31] = 0x80;
+        neg_zero[0] = 0x01; // identity has y=1, sign bit set => negative sign on identity encoding
+        let nz_err = parse_strict_point_bytes(&neg_zero, "neg_identity")
+            .expect_err("non-canonical identity sign bit must be rejected");
+        assert!(matches!(nz_err, VoucherCoreError::Crypto(_)));
+    }
+
+    #[test]
+    fn test_v5_strict_scalar_firewall_rejects_non_canonical_sigma_scalars() {
+        let (_sk, _h, e_point, _c, _, ds_tag, valid_trap) =
+            test_fixture(14, "tx_scalar_fw", "guard_sc");
+        let eph_pub = e_point.compress().to_bytes();
+        verify_sst_v5_proof(&valid_trap, &eph_pub, &ds_tag, "tx_scalar_fw", "guard_sc")
+            .expect("positive baseline must verify");
+
+        // Any scalar >= group order q fails Scalar::from_canonical_bytes. Setting MSB >= 0x10 guarantees >= q.
+        let mut non_canonical = [0xffu8; 32];
+        non_canonical[31] = 0x7f;
+        let non_canonical_bs58 = bs58::encode(non_canonical).into_string();
+
+        for field_idx in 0..3 {
+            let mut mutated = valid_trap.clone();
+            match field_idx {
+                0 => mutated.sigma_c = non_canonical_bs58.clone(),
+                1 => mutated.sigma_z_x = non_canonical_bs58.clone(),
+                _ => mutated.sigma_z_h = non_canonical_bs58.clone(),
+            }
+            let err = verify_sst_v5_proof(&mutated, &eph_pub, &ds_tag, "tx_scalar_fw", "guard_sc")
+                .expect_err("non-canonical scalar >= q must be rejected");
+            assert!(
+                matches!(
+                    err,
+                    VoucherCoreError::Validation(ValidationError::InvalidSstProof { .. })
+                ),
+                "field_idx {} unexpected err: {:?}",
+                field_idx,
+                err
+            );
+        }
+    }
+
+    #[test]
+    fn test_v5_commitment_resplitting_evasion_rejected_in_extraction() {
+        // Review Addition #1: attacker knows (x, h) for E = (x+h)G and re-splits into
+        // (x' = x + delta, h' = h - delta) so E' == E holds while C' != C.
+        // Without fp1.commitment_c == fp2.commitment_c, P_i would extract a fake sockpuppet X'.
+        let sender_sk = SigningKey::from_bytes(&[21u8; 32]);
+        let sender_scalar = get_secret_scalar(&sender_sk);
+        let sender_pub = sender_sk.verifying_key().to_bytes();
+        let h1 = derive_stealth_blinding_scalar(&[31u8; 32], &sender_pub).expect("h1");
+        let e_point = (sender_scalar + h1) * ED25519_BASEPOINT_POINT;
+        let c1 = sender_scalar * ED25519_BASEPOINT_POINT + h1 * pedersen_generator_b();
+        let eph_pub = e_point.compress().to_bytes();
+        let ds_tag = bs58::encode([44u8; 32]).into_string();
+
+        let delta = Scalar::from(777u64);
+        let x2 = sender_scalar + delta;
+        let h2 = h1 - delta;
+        let e_point_2 = (x2 + h2) * ED25519_BASEPOINT_POINT;
+        assert_eq!(e_point_2, e_point, "E must stay identical under re-split");
+        let b_point = pedersen_generator_b();
+        let c2 = x2 * ED25519_BASEPOINT_POINT + h2 * b_point;
+        assert_ne!(c2, c1, "C must change when (x, h) is re-split");
+
+        let trap1 = generate_sst_v5_proof_with_rng(
+            &sender_sk,
+            &h1,
+            &e_point,
+            &c1,
+            &ds_tag,
+            "tx_fork_a",
+            "g1",
+            &[1u8; 32],
+        )
+        .expect("trap1");
+
+        // Build a valid Sigma proof directly from raw scalars (x2, h2) for tx_fork_b.
+        let h_mu = vrf_base_point(&ds_tag, &eph_pub).expect("h_mu");
+        let tau2 = compute_tau_v5(&ds_tag, "tx_fork_b").expect("tau2");
+        let g2 = ED25519_BASEPOINT_POINT + tau2 * h_mu;
+        let p2 = x2 * g2;
+        let kx = Scalar::from(101u64);
+        let kh = Scalar::from(202u64);
+        let a_e = (kx + kh) * ED25519_BASEPOINT_POINT;
+        let a_c = kx * ED25519_BASEPOINT_POINT + kh * b_point;
+        let a_p = kx * g2;
+        let b_32 = b_point.compress().to_bytes();
+        let h_mu_32 = h_mu.compress().to_bytes();
+        let c2_32 = c2.compress().to_bytes();
+        let p2_32 = p2.compress().to_bytes();
+        let tau2_32 = tau2.to_bytes();
+        let c_chal = sst_scalar(
+            SST_DOMAIN_SIGMA,
+            &[
+                &b_32,
+                &h_mu_32,
+                &eph_pub,
+                &c2_32,
+                &p2_32,
+                &tau2_32,
+                ds_tag.as_bytes(),
+                b"tx_fork_b",
+                b"g2",
+                &a_e.compress().to_bytes(),
+                &a_c.compress().to_bytes(),
+                &a_p.compress().to_bytes(),
+            ],
+        );
+        let zx = kx + c_chal * x2;
+        let zh = kh + c_chal * h2;
+        let trap2 = TrapData {
+            ds_tag: ds_tag.clone(),
+            commitment_c: bs58::encode(c2_32).into_string(),
+            trap_p: bs58::encode(p2_32).into_string(),
+            sigma_c: bs58::encode(c_chal.to_bytes()).into_string(),
+            sigma_z_x: bs58::encode(zx.to_bytes()).into_string(),
+            sigma_z_h: bs58::encode(zh.to_bytes()).into_string(),
+        };
+
+        // Both proofs verify standalone against their own C_i, proving individual Sigma check alone
+        // is insufficient without C_1 == C_2.
+        verify_sst_v5_proof(&trap1, &eph_pub, &ds_tag, "tx_fork_a", "g1").expect("trap1 ok");
+        verify_sst_v5_proof(&trap2, &eph_pub, &ds_tag, "tx_fork_b", "g2").expect("trap2 ok");
+
+        let fp1 = build_fp_from_trap(&ds_tag, "tx_fork_a", &eph_pub, &trap1, "g1", None);
+        let fp2 = build_fp_from_trap(&ds_tag, "tx_fork_b", &eph_pub, &trap2, "g2", None);
+        let err = extract_sst_v5_identity(&fp1, &fp2)
+            .expect_err("re-split commitment C1 != C2 must be rejected");
+        assert!(
+            matches!(
+                err,
+                VoucherCoreError::Validation(ValidationError::CommitmentMismatchInConflict { .. })
+            ),
+            "expected CommitmentMismatchInConflict, got: {:?}",
+            err
+        );
+    }
+
+    #[test]
+    fn test_v5_forged_sigma_proof_rejected_in_extraction() {
+        let t_a = bs58::encode([0x11u8; 32]).into_string();
+        let t_b = bs58::encode([0x22u8; 32]).into_string();
+        let (sk, h, e_point, c_point, seed, ds_tag, trap1) = test_fixture(25, &t_a, "guard_a");
+        let x_scalar = get_secret_scalar(&sk);
+        let eph_key = crate::services::crypto::EphemeralKey::from_stealth_components(
+            x_scalar + h,
+            h,
+            e_point,
+            c_point,
+            seed,
+        )
+        .expect("stealth key");
+        let mut trap2 = generate_sst_v5_proof_with_rng(
+            &sk, &h, &e_point, &c_point, &ds_tag, &t_b, "guard_b", &[8u8; 32],
+        )
+        .expect("trap2");
+        let eph_pub = e_point.compress().to_bytes();
+
+        let fp1 = build_fp_from_trap(&ds_tag, &t_a, &eph_pub, &trap1, "guard_a", Some(&eph_key));
+        let fp2_valid =
+            build_fp_from_trap(&ds_tag, &t_b, &eph_pub, &trap2, "guard_b", Some(&eph_key));
+        let extracted = extract_sst_v5_identity(&fp1, &fp2_valid)
+            .expect("positive baseline: genuine pair extracts X");
+        assert_eq!(
+            extracted.compress().to_bytes(),
+            sk.verifying_key().to_bytes()
+        );
+
+        // Corrupt sigma_z_x in fp2 (even with valid L2 auth over corrupted trap) ->
+        // extraction must verify Sigma first and reject with InvalidSstProof.
+        let forged_z = (Scalar::from(999u64)).to_bytes();
+        trap2.sigma_z_x = bs58::encode(forged_z).into_string();
+        let fp2_forged =
+            build_fp_from_trap(&ds_tag, &t_b, &eph_pub, &trap2, "guard_b", Some(&eph_key));
+        let err = extract_sst_v5_identity(&fp1, &fp2_forged)
+            .expect_err("forged Sigma proof must be rejected inside extract_sst_v5_identity");
+        assert!(
+            matches!(
+                err,
+                VoucherCoreError::Validation(ValidationError::InvalidSstProof { .. })
+            ),
+            "expected InvalidSstProof, got: {:?}",
+            err
+        );
+    }
+
+    #[test]
+    fn test_v5_reencryption_neutrality_binds_guard_to_sigma_not_tau() {
+        let t_same = bs58::encode([0x33u8; 32]).into_string();
+        let (sk, h, e_point, c_point, _, ds_tag, trap_g1) =
+            test_fixture(33, &t_same, "guard_cipher_1");
+        let trap_g2 = generate_sst_v5_proof_with_rng(
+            &sk,
+            &h,
+            &e_point,
+            &c_point,
+            &ds_tag,
+            &t_same,
+            "guard_cipher_2",
+            &[99u8; 32],
+        )
+        .expect("trap_g2");
+        let eph_pub = e_point.compress().to_bytes();
+
+        // tau does not depend on guard_hash, so P_i stays identical on honest re-encryption of same t_id.
+        assert_eq!(trap_g1.trap_p, trap_g2.trap_p);
+        assert_eq!(trap_g1.commitment_c, trap_g2.commitment_c);
+
+        // Wait: Sigma transcript DOES bind guard_hash, so swapping trap_g1 with guard_cipher_2 must fail.
+        verify_sst_v5_proof(&trap_g1, &eph_pub, &ds_tag, &t_same, "guard_cipher_1")
+            .expect("matching guard_1 verifies");
+        verify_sst_v5_proof(&trap_g2, &eph_pub, &ds_tag, &t_same, "guard_cipher_2")
+            .expect("matching guard_2 verifies");
+        let cross_err = verify_sst_v5_proof(&trap_g1, &eph_pub, &ds_tag, &t_same, "guard_cipher_2")
+            .expect_err("Sigma proof must bind guard_hash");
+        assert!(matches!(
+            cross_err,
+            VoucherCoreError::Validation(ValidationError::InvalidSstProof { .. })
+        ));
+
+        // Same t_id re-encryption does NOT constitute a conflict and must be rejected by extraction.
+        let fp1 = build_fp_from_trap(&ds_tag, &t_same, &eph_pub, &trap_g1, "guard_cipher_1", None);
+        let fp2 = build_fp_from_trap(&ds_tag, &t_same, &eph_pub, &trap_g2, "guard_cipher_2", None);
+        assert!(!fingerprints_conflict(&fp1, &fp2));
+        let same_id_err = extract_sst_v5_identity(&fp1, &fp2)
+            .expect_err("same t_id cannot be used for identity extraction");
+        assert!(matches!(same_id_err, VoucherCoreError::Crypto(_)));
+    }
+
+    #[test]
+    fn test_v5_hedged_nonce_determinism_and_rng_sensitivity() {
+        let (sk, h, e_point, c_point, _, ds_tag, trap_a1) = test_fixture(41, "tx_hedge", "guard_h");
+        let rng_same = [41u8.wrapping_add(55); 32];
+        let trap_a2 = generate_sst_v5_proof_with_rng(
+            &sk, &h, &e_point, &c_point, &ds_tag, "tx_hedge", "guard_h", &rng_same,
+        )
+        .expect("deterministic repeat");
+        assert_eq!(
+            trap_a1, trap_a2,
+            "same (x,h,stmt,rng32) must be deterministic"
+        );
+
+        // Changing rng32 must yield a distinct randomized Sigma proof without changing trap_p.
+        let trap_b = generate_sst_v5_proof_with_rng(
+            &sk,
+            &h,
+            &e_point,
+            &c_point,
+            &ds_tag,
+            "tx_hedge",
+            "guard_h",
+            &[200u8; 32],
+        )
+        .expect("different rng32");
+        assert_eq!(trap_a1.trap_p, trap_b.trap_p);
+        assert_ne!(trap_a1.sigma_c, trap_b.sigma_c);
+        assert_ne!(trap_a1.sigma_z_x, trap_b.sigma_z_x);
+        assert_ne!(trap_a1.sigma_z_h, trap_b.sigma_z_h);
+
+        // Even with constant rng32 = 0, changing statement/guard alters hedged nonces cleanly.
+        let trap_zero_rng_g1 = generate_sst_v5_proof_with_rng(
+            &sk, &h, &e_point, &c_point, &ds_tag, "tx_hedge", "guard_1", &[0u8; 32],
+        )
+        .expect("zero rng g1");
+        let trap_zero_rng_g2 = generate_sst_v5_proof_with_rng(
+            &sk, &h, &e_point, &c_point, &ds_tag, "tx_hedge", "guard_2", &[0u8; 32],
+        )
+        .expect("zero rng g2");
+        assert_ne!(trap_zero_rng_g1.sigma_c, trap_zero_rng_g2.sigma_c);
+        assert_ne!(trap_zero_rng_g1.sigma_z_x, trap_zero_rng_g2.sigma_z_x);
+
+        let trap_os =
+            generate_sst_v5_proof(&sk, &h, &e_point, &c_point, &ds_tag, "tx_hedge", "guard_h")
+                .expect("OsRng-hedged proof must succeed");
+        let eph_pub = e_point.compress().to_bytes();
+        verify_sst_v5_proof(&trap_os, &eph_pub, &ds_tag, "tx_hedge", "guard_h")
+            .expect("OsRng-hedged proof must verify");
+        assert_eq!(trap_os.trap_p, trap_a1.trap_p);
+    }
+
+    #[test]
+    fn test_v5_canonical_y_and_generators_non_identity_kats() {
+        // 1. Strict y < p boundary firewall
+        assert!(
+            !is_canonical_y_bytes(&FIELD_MODULUS_LE),
+            "y == p must be rejected"
+        );
+        let mut y_gt_p = FIELD_MODULUS_LE;
+        y_gt_p[0] = y_gt_p[0].wrapping_add(1);
+        assert!(!is_canonical_y_bytes(&y_gt_p), "y > p must be rejected");
+        let mut y_lt_p = FIELD_MODULUS_LE;
+        y_lt_p[0] = y_lt_p[0].wrapping_sub(1);
+        assert!(
+            is_canonical_y_bytes(&y_lt_p),
+            "y == p - 1 must be canonical"
+        );
+
+        // 2. Pedersen generator B matches independent HMC_PEDERSEN_B_V5 hash-to-curve * 8,
+        //    is non-identity, torsion-free, and distinct from G.
+        let b = pedersen_generator_b();
+        assert!(!b.is_identity());
+        assert!(b.is_torsion_free());
+        assert_ne!(b, ED25519_BASEPOINT_POINT);
+        let ref_b = hash_to_curve(&sst_encoded_parts(b"HMC_PEDERSEN_B_V5", &[])).mul_by_cofactor();
+        assert_eq!(b.compress().to_bytes(), ref_b.compress().to_bytes());
+
+        // 3. VRF base point and hash_to_prime_order_point must never degenerate to identity
+        //    and must be domain-separated, ensuring P_i != X.
+        let h_a = hash_to_prime_order_point(b"domain-a").expect("non-identity h_a");
+        let h_b = hash_to_prime_order_point(b"domain-b").expect("non-identity h_b");
+        assert!(!h_a.is_identity() && h_a.is_torsion_free());
+        assert_ne!(h_a, h_b);
+
+        let eph_pub = [0x33u8; 32];
+        let vrf_a = vrf_base_point("ds-a", &eph_pub).expect("vrf_a");
+        let vrf_b = vrf_base_point("ds-b", &eph_pub).expect("vrf_b");
+        assert!(!vrf_a.is_identity() && vrf_a.is_torsion_free());
+        assert_ne!(vrf_a, vrf_b);
+
+        let (sk, _, _, _, _, _, trap) = test_fixture(77, "tx_vrf_nonzero", "g_kat");
+        assert_ne!(
+            trap.trap_p,
+            bs58::encode(sk.verifying_key().to_bytes()).into_string(),
+            "trap_p must blind X using non-identity H_mu"
+        );
+    }
+
+    #[test]
+    fn test_v5_extract_rejects_single_init_or_single_bad_l2_sig_asymmetry() {
+        let t_a = bs58::encode([0x41u8; 32]).into_string();
+        let t_b = bs58::encode([0x42u8; 32]).into_string();
+        let (sk, h, e_point, c_point, seed, ds_tag, trap1) = test_fixture(51, &t_a, "ga");
+        let x_scalar = get_secret_scalar(&sk);
+        let eph_key = crate::services::crypto::EphemeralKey::from_stealth_components(
+            x_scalar + h,
+            h,
+            e_point,
+            c_point,
+            seed,
+        )
+        .expect("stealth key");
+        let eph_pub = e_point.compress().to_bytes();
+        let trap2 = generate_sst_v5_proof_with_rng(
+            &sk, &h, &e_point, &c_point, &ds_tag, &t_b, "gb", &[9u8; 32],
+        )
+        .expect("trap2");
+
+        let fp1 = build_fp_from_trap(&ds_tag, &t_a, &eph_pub, &trap1, "ga", Some(&eph_key));
+        let fp2 = build_fp_from_trap(&ds_tag, &t_b, &eph_pub, &trap2, "gb", Some(&eph_key));
+        extract_sst_v5_identity(&fp1, &fp2).expect("positive baseline");
+
+        // Asymmetric init guard (either fp1 or fp2 alone is init -> must fail)
+        let mut init_fp1 = fp1.clone();
+        init_fp1.commitment_c = SST_NONE_PLACEHOLDER.to_string();
+        init_fp1.trap_p = SST_NONE_PLACEHOLDER.to_string();
+        init_fp1.sigma_c = SST_NONE_PLACEHOLDER.to_string();
+        init_fp1.sigma_z_x = SST_NONE_PLACEHOLDER.to_string();
+        init_fp1.sigma_z_h = SST_NONE_PLACEHOLDER.to_string();
+        assert!(matches!(
+            extract_sst_v5_identity(&init_fp1, &fp2),
+            Err(VoucherCoreError::Crypto(ref m)) if m.contains("Genesis")
+        ));
+        assert!(matches!(
+            extract_sst_v5_identity(&fp1, &init_fp1),
+            Err(VoucherCoreError::Crypto(ref m)) if m.contains("Genesis")
+        ));
+
+        // Asymmetric L2 signature guard (valid Sigma proofs, only one has corrupt L2 signature)
+        let mut bad_sig = bs58::decode(&fp2.layer2_signature).into_vec().unwrap();
+        bad_sig[0] ^= 0xff;
+        let mut bad_fp2 = fp2.clone();
+        bad_fp2.layer2_signature = bs58::encode(bad_sig).into_string();
+        assert!(matches!(
+            extract_sst_v5_identity(&fp1, &bad_fp2),
+            Err(VoucherCoreError::Crypto(ref m)) if m.contains("HMC_TX_AUTH_V5")
+        ));
+        assert!(matches!(
+            extract_sst_v5_identity(&bad_fp2, &fp1),
+            Err(VoucherCoreError::Crypto(ref m)) if m.contains("HMC_TX_AUTH_V5")
+        ));
     }
 
     proptest! {
-        #![proptest_config(ProptestConfig::with_cases(48))]
+        #![proptest_config(ProptestConfig::with_cases(64))]
         #[test]
-        fn collision_and_victim_disclosure_invariants(secret in any::<[u8; 32]>(), seed in any::<[u8; 32]>(), same_id in any::<bool>()) {
-            // Invariant: Honest colliding shards always extract the signer's permanent key and
-            // verify victim witness disclosure, while mismatched guard hashes, replayed identical
-            // shards, junk shards, forged L2 signatures, and wrong input seeds each fail closed
-            // at their exact verification gate.
-            let sk = ed25519_dalek::SigningKey::from_bytes(&secret);
-            let input = crate::services::crypto::derive_owned_ephemeral_key(&sk, &seed).unwrap();
-            let eph = input.verifying_key().to_bytes();
-            let did = crate::services::crypto::create_user_id(&sk.verifying_key(), None).unwrap();
-            let tag = crate::services::crypto::get_hash(b"input");
-            let a_id = crate::services::crypto::get_hash(b"a");
-            let b_id = if same_id { a_id.clone() } else { crate::services::crypto::get_hash(b"b") };
-            let (a, witness) = generate_sst_trap(&sk, &tag, &eph, &a_id, "guard A", &seed).unwrap();
-            let (b, _) = generate_sst_trap(&sk, &tag, &eph, &b_id, "guard B", &seed).unwrap();
-            verify_sst_witness(&witness, &a, &did, &tag, &eph, &a_id, "guard A").unwrap();
-            let wrong_guard_res = verify_sst_witness(&witness, &a, &did, &tag, &eph, &a_id, "wrong");
-            prop_assert!(
-                matches!(wrong_guard_res, Err(VoucherCoreError::Crypto(ref m)) if m.contains("trap shard does not match witness")),
-                "Expected shard/witness mismatch on wrong guard, got: {:?}",
-                wrong_guard_res
-            );
-            let fa = signed_fingerprint(&a, &input, &a_id, "guard A");
-            let fb = signed_fingerprint(&b, &input, &b_id, "guard B");
-            let expected = ed25519_pk_to_curve_point(&sk.verifying_key()).unwrap();
-            prop_assert_eq!(extract_sst_identity(&tag, &eph, &fa, &fb).unwrap(), expected);
-            let disclosure = crate::models::conflict::VictimWitnessDisclosure { fingerprint_index: 0,
-                sender_permanent_did: did, witness };
-            prop_assert_eq!(verify_victim_witness_disclosure(&disclosure, &[fa.clone(), fb.clone()]).unwrap(), expected);
-            let replay_disclosure_res = verify_victim_witness_disclosure(&disclosure, &[fa.clone(), fa.clone()]);
-            prop_assert!(
-                matches!(replay_disclosure_res, Err(VoucherCoreError::ProofImport(ref m)) if m.contains("two authenticated conflicting spends")),
-                "Expected ProofImport rejection on identical fingerprints, got: {:?}",
-                replay_disclosure_res
-            );
-            let mut junk = b.clone();
-            junk.trap_r = bs58::encode(ED25519_BASEPOINT_POINT.compress().as_bytes()).into_string();
-            let signed_junk = signed_fingerprint(&junk, &input, &b_id, "guard B");
-            let junk_extract_res = extract_sst_identity(&tag, &eph, &fa, &signed_junk);
-            prop_assert!(
-                matches!(junk_extract_res, Err(VoucherCoreError::Crypto(ref m)) if m.contains("reconstructed signature masks do not match")),
-                "Expected mask mismatch on junk shard extraction, got: {:?}",
-                junk_extract_res
-            );
-            prop_assert_eq!(verify_victim_witness_disclosure(&disclosure, &[fa.clone(), signed_junk.clone()]).unwrap(), expected);
-            let mut forged = signed_junk;
-            forged.layer2_signature = fa.layer2_signature.clone();
-            let forged_res = verify_victim_witness_disclosure(&disclosure, &[fa.clone(), forged]);
-            prop_assert!(
-                matches!(forged_res, Err(VoucherCoreError::ProofImport(ref m)) if m.contains("two authenticated conflicting spends")),
-                "Expected ProofImport rejection on forged L2 signature, got: {:?}",
-                forged_res
-            );
-            let mut bad_opening = disclosure;
-            bad_opening.witness.input_seed = bs58::encode([0xff; 32]).into_string();
-            let bad_opening_res = verify_victim_witness_disclosure(&bad_opening, &[fa, fb]);
-            prop_assert!(
-                matches!(bad_opening_res, Err(VoucherCoreError::Crypto(ref m)) if m.contains("not derived from the declared owner identity")),
-                "Expected Crypto ownership error on bad input_seed, got: {:?}",
-                bad_opening_res
-            );
-            prop_assert_eq!(bs58::decode(&a.trap_r).into_vec().unwrap().len() + bs58::decode(&a.trap_s).into_vec().unwrap().len(), 64);
+        fn proptest_v5_sigma_completeness_and_double_spend_extraction(
+            sk_bytes in any::<[u8; 32]>(),
+            seed_bytes in any::<[u8; 32]>(),
+            ds_bytes in any::<[u8; 32]>(),
+            t1_bytes in any::<[u8; 32]>(),
+            t2_bytes in any::<[u8; 32]>(),
+            g1 in "[a-zA-Z0-9]{1,16}",
+            g2 in "[a-zA-Z0-9]{1,16}",
+        ) {
+            prop_assume!(t1_bytes != t2_bytes);
+            let sk = SigningKey::from_bytes(&sk_bytes);
+            let x_scalar = get_secret_scalar(&sk);
+            prop_assume!(x_scalar != Scalar::ZERO);
+            let x_pub_32 = (x_scalar * ED25519_BASEPOINT_POINT).compress().to_bytes();
+
+            let h = derive_stealth_blinding_scalar(&seed_bytes, &x_pub_32).expect("non-zero h");
+            prop_assume!(x_scalar + h != Scalar::ZERO);
+
+            let e_point = (x_scalar + h) * ED25519_BASEPOINT_POINT;
+            let c_point = x_scalar * ED25519_BASEPOINT_POINT + h * pedersen_generator_b();
+            let eph_key = crate::services::crypto::EphemeralKey::from_stealth_components(
+                x_scalar + h,
+                h,
+                e_point,
+                c_point,
+                seed_bytes,
+            )
+            .expect("stealth key");
+            let eph_pub = e_point.compress().to_bytes();
+            let ds_tag = bs58::encode(ds_bytes).into_string();
+            let t_id_1 = bs58::encode(t1_bytes).into_string();
+            let t_id_2 = bs58::encode(t2_bytes).into_string();
+
+            let trap1 = generate_sst_v5_proof_with_rng(
+                &sk, &h, &e_point, &c_point, &ds_tag, &t_id_1, &g1, &[1u8; 32],
+            ).expect("trap1");
+            let trap2 = generate_sst_v5_proof_with_rng(
+                &sk, &h, &e_point, &c_point, &ds_tag, &t_id_2, &g2, &[2u8; 32],
+            ).expect("trap2");
+
+            verify_sst_v5_proof(&trap1, &eph_pub, &ds_tag, &t_id_1, &g1)
+                .expect("trap1 must verify");
+            verify_sst_v5_proof(&trap2, &eph_pub, &ds_tag, &t_id_2, &g2)
+                .expect("trap2 must verify");
+
+            let fp1 = build_fp_from_trap(&ds_tag, &t_id_1, &eph_pub, &trap1, &g1, Some(&eph_key));
+            let fp2 = build_fp_from_trap(&ds_tag, &t_id_2, &eph_pub, &trap2, &g2, Some(&eph_key));
+            let extracted = extract_sst_v5_identity(&fp1, &fp2)
+                .expect("conflicting spends must recover exact X");
+            prop_assert_eq!(extracted.compress().to_bytes(), x_pub_32);
         }
-    }
-
-    #[test]
-    fn private_witness_cannot_reveal_the_permanent_key_via_its_nonce() {
-        // Invariant: Deriving a candidate key from witness (R_sig, s_sig) using the disclosed
-        // VRF point K_trap as nonce never recovers the signer's permanent secret scalar.
-        let sk = ed25519_dalek::SigningKey::from_bytes(&[11; 32]);
-        let seed = [12; 32];
-        let eph = crate::services::crypto::derive_owned_ephemeral_key(&sk, &seed)
-            .unwrap()
-            .verifying_key()
-            .to_bytes();
-        let (_, witness) = generate_sst_trap(&sk, "input", &eph, "a", "", &seed).unwrap();
-        let k = parse_point_bs58(&witness.k_trap, "K_trap").unwrap();
-        let mu = compute_trap_message_mu("input", &eph);
-        let public_nonce = sst_scalar(SST_DOMAIN_NONCE, &[k.compress().as_bytes(), &mu]);
-        let r = parse_point_bs58(&witness.r_sig, "R_sig").unwrap();
-        let s = parse_scalar_bs58(&witness.s_sig, "s_sig").unwrap();
-        let recovered = (s - public_nonce) * compute_sst_challenge(&mu, &r).invert();
-        assert_ne!(recovered, get_secret_scalar(&sk));
-    }
-
-    #[test]
-    fn non_deterministic_signer_nonce_cannot_evade_victim_disclosure() {
-        // Invariant: A malicious signer using a non-deterministic Schnorr nonce causes autonomous
-        // extract_sst_identity to fail closed with a mask mismatch, yet the honest victim's
-        // VictimWitnessDisclosure still provably identifies the permanent key.
-        let sk = ed25519_dalek::SigningKey::from_bytes(&[21; 32]);
-        let input = crate::services::crypto::derive_owned_ephemeral_key(&sk, &[22; 32]).unwrap();
-        let eph = input.verifying_key().to_bytes();
-        let did = crate::services::crypto::create_user_id(&sk.verifying_key(), None).unwrap();
-        let tag = crate::services::crypto::get_hash(b"input");
-        let a_id = crate::services::crypto::get_hash(b"a");
-        let b_id = crate::services::crypto::get_hash(b"b");
-        let (a, witness) = generate_sst_trap(&sk, &tag, &eph, &a_id, "", &[22; 32]).unwrap();
-        let mut altered = witness.clone();
-        let nonce = Scalar::from(12345u64);
-        let r = nonce * ED25519_BASEPOINT_POINT;
-        let s = nonce
-            + sst_challenge(&compute_trap_message_mu(&tag, &eph), &r) * get_secret_scalar(&sk);
-        let (m_r, m_s) = mask_parameters(&r, &s, &compute_trap_message_mu(&tag, &eph));
-        altered.r_sig = bs58::encode(r.compress().as_bytes()).into_string();
-        altered.s_sig = bs58::encode(s.as_bytes()).into_string();
-        altered.m_r = bs58::encode(m_r.compress().as_bytes()).into_string();
-        altered.m_s = bs58::encode(m_s.as_bytes()).into_string();
-        let x = ed25519_pk_to_curve_point(&sk.verifying_key()).unwrap();
-        let b = shard_from_witness(&altered, &x, &tag, &eph, &b_id, "").unwrap();
-        let fps = [
-            signed_fingerprint(&a, &input, &a_id, ""),
-            signed_fingerprint(&b, &input, &b_id, ""),
-        ];
-        let extract_err = extract_sst_identity(&tag, &eph, &fps[0], &fps[1]);
-        assert!(
-            matches!(extract_err, Err(VoucherCoreError::Crypto(ref m)) if m.contains("reconstructed signature masks do not match")),
-            "Expected mask mismatch on divergent signer nonce, got: {:?}",
-            extract_err
-        );
-        let disclosure = crate::models::conflict::VictimWitnessDisclosure {
-            fingerprint_index: 0,
-            sender_permanent_did: did,
-            witness,
-        };
-        assert_eq!(
-            verify_victim_witness_disclosure(&disclosure, &fps).unwrap(),
-            x
-        );
-    }
-
-    #[test]
-    fn point_and_scalar_parsers_share_strict_canonical_subgroup_policy() {
-        // Invariant: Point and scalar parsers accept canonical prime-order inputs (positive
-        // baseline) and reject torsion points, mixed points, non-canonical y >= p, negative
-        // zero, and non-canonical scalars with the exact Crypto error message.
-        use curve25519_dalek::constants::EIGHT_TORSION;
-
-        // Positive baseline: valid prime-order point, valid shard structure, canonical scalar.
-        let basepoint_b58 =
-            bs58::encode(ED25519_BASEPOINT_POINT.compress().as_bytes()).into_string();
-        let one_b58 = bs58::encode(Scalar::ONE.as_bytes()).into_string();
-        assert_eq!(
-            parse_point_bs58(&basepoint_b58, "basepoint")
-                .expect("Positive baseline: basepoint must parse"),
-            ED25519_BASEPOINT_POINT
-        );
-        validate_shard_structure(&basepoint_b58, &one_b58)
-            .expect("Positive baseline: valid shard pair must pass structure validation");
-        assert_eq!(
-            parse_canonical_scalar(Scalar::ONE.as_bytes(), "one")
-                .expect("Positive baseline: canonical scalar must parse"),
-            Scalar::ONE
-        );
-
-        for torsion in EIGHT_TORSION.iter().skip(1) {
-            let point = bs58::encode(torsion.compress().as_bytes()).into_string();
-            let point_res = parse_point_bs58(&point, "test");
-            assert!(
-                matches!(point_res, Err(VoucherCoreError::Crypto(ref m)) if m.contains("Non-canonical or non-prime-order point")),
-                "Expected non-prime-order rejection for torsion point, got: {:?}",
-                point_res
-            );
-            let shard_res = validate_shard_structure(&point, &one_b58);
-            assert!(
-                matches!(shard_res, Err(VoucherCoreError::Crypto(ref m)) if m.contains("Non-canonical or non-prime-order point")),
-                "Expected non-prime-order rejection in validate_shard_structure, got: {:?}",
-                shard_res
-            );
-        }
-        let mixed = ED25519_BASEPOINT_POINT + EIGHT_TORSION[1];
-        let mixed_res = parse_point_bs58(
-            &bs58::encode(mixed.compress().as_bytes()).into_string(),
-            "mixed",
-        );
-        assert!(
-            matches!(mixed_res, Err(VoucherCoreError::Crypto(ref m)) if m.contains("Non-canonical or non-prime-order point")),
-            "Expected non-prime-order rejection for mixed point, got: {:?}",
-            mixed_res
-        );
-        let mut noncanonical = [0xff; 32];
-        noncanonical[0] = 0xee;
-        noncanonical[31] = 0x7f;
-        let noncanonical_res =
-            parse_point_bs58(&bs58::encode(noncanonical).into_string(), "noncanonical");
-        assert!(
-            matches!(noncanonical_res, Err(VoucherCoreError::Crypto(ref m)) if m.contains("Non-canonical Edwards point encoding")),
-            "Expected non-canonical y>=p rejection, got: {:?}",
-            noncanonical_res
-        );
-        let mut negative_zero = EdwardsPoint::default().compress().to_bytes();
-        negative_zero[31] |= 0x80;
-        let neg_zero_res =
-            parse_point_bs58(&bs58::encode(negative_zero).into_string(), "negative zero");
-        assert!(
-            matches!(neg_zero_res, Err(VoucherCoreError::Crypto(ref m)) if m.contains("Non-canonical or non-prime-order point")),
-            "Expected negative zero rejection, got: {:?}",
-            neg_zero_res
-        );
-        let scalar_res = parse_canonical_scalar(&[0xff; 32], "test");
-        assert!(
-            matches!(scalar_res, Err(VoucherCoreError::Crypto(ref m)) if m.contains("Non-canonical scalar encoding")),
-            "Expected non-canonical scalar rejection, got: {:?}",
-            scalar_res
-        );
     }
 }

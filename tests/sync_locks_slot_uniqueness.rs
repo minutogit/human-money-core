@@ -428,25 +428,19 @@ proptest! {
         prop_assert_eq!(ds_tag1, ds_tag2, "same spent input MUST derive identical ds_tag");
         prop_assert_ne!(&tx1.t_id, &tx2.t_id, "conflicting spends must have distinct t_ids");
 
-        // Self-authenticating fingerprints + SST V4 identity recovery
+        // Self-authenticating fingerprints + SST V5 identity recovery
         let fp1 = conflict_manager::create_fingerprint_for_transaction(tx1, &voucher1).unwrap();
         let fp2 = conflict_manager::create_fingerprint_for_transaction(tx2, &voucher2).unwrap();
         prop_assert!(conflict_manager::verify_fingerprint_signature(&fp1));
         prop_assert!(conflict_manager::verify_fingerprint_signature(&fp2));
 
-        let eph_pub_bytes = decode_bs58_fixed::<32>(
-            tx1.sender_ephemeral_pub.as_deref().unwrap(),
-            "sender_ephemeral_pub",
-        )
-        .unwrap();
-        let extracted_point =
-            trap_manager::extract_sst_identity(ds_tag1, &eph_pub_bytes, &fp1, &fp2)
-                .expect("SST V4 must extract spender identity from colliding spends");
+        let extracted_point = trap_manager::extract_sst_v5_identity(&fp1, &fp2)
+            .expect("SST V5 must extract spender identity from colliding spends");
         let expected_point = ed25519_pk_to_curve_point(&spender_identity.public_key).unwrap();
         prop_assert_eq!(
             extracted_point,
             expected_point,
-            "SST V4 must recover the exact permanent did:key curve point of the double-spender"
+            "SST V5 must recover the exact permanent did:key curve point of the double-spender"
         );
 
         // Also check victim1 detects the double-spend via foreign fingerprint import

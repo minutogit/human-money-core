@@ -12,8 +12,8 @@ use std::collections::{HashMap, VecDeque};
 //==============================================================================
 
 /// Represents an individual, self-authenticating fingerprint of a transaction.
-/// This structure contains all necessary cryptographic information to prove a double spend,
-/// verify input authority via V4 signatures, and manage expired fingerprints.
+/// Contains all cryptographic evidence required to verify transaction authorization,
+/// verify SST V5 zero-knowledge trap proofs, and autonomously extract a double-spender's permanent `did:key`.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash, Default)]
 #[serde(deny_unknown_fields)]
 pub struct TransactionFingerprint {
@@ -30,15 +30,10 @@ pub struct TransactionFingerprint {
     /// `encrypted_nanos = original_nanos ^ truncate_16_bytes(hash(prev_hash || t_id))`
     pub encrypted_timestamp: u128,
 
-    /// The technical signature (Layer 2) of the sender. Serves as cryptographic proof
-    /// to unambiguously attribute the fraud attempt to the perpetrator (holder of the ephemeral key).
+    /// The technical signature (`HMC_TX_AUTH_V5`, Layer 2) of the sender.
     pub layer2_signature: String,
 
-    /// The revealed ephemeral public key of the sender (32 bytes, Base58).
-    ///
-    /// Together with the signed fingerprint fields, this key allows any gossip
-    /// recipient to verify `layer2_signature` against `HMC_TX_AUTH_V4`.
-    /// Permanent owner attribution additionally requires a victim disclosure.
+    /// The revealed ephemeral public key $E$ of the sender (32 bytes, Base58).
     #[serde(default)]
     pub sender_ephemeral_pub: String,
 
@@ -46,37 +41,30 @@ pub struct TransactionFingerprint {
     /// (corresponds to `deletable_at` of the 'init' transaction).
     pub deletable_at: String,
 
-    /// V4 SST commitment shard $R_i$ of the shared Schnorr
-    /// signature (32 bytes, Base58). Genesis fingerprints carry the canonical
-    /// `"none"` placeholder. Two valid colliding shards reconstruct a candidate
-    /// signature identity; a checked victim receipt proves ownership of E.
-    #[serde(default)]
-    pub trap_r: String,
+    /// Pedersen commitment $C = X + h \cdot B$ (32 bytes, Base58). Genesis fingerprints carry `"none"`.
+    pub commitment_c: String,
 
-    /// V4 SST response shard $s_i$ of the shared Schnorr
-    /// signature (32 bytes, Base58). Genesis fingerprints carry the canonical
-    /// `"none"` placeholder.
-    #[serde(default)]
-    pub trap_s: String,
+    /// SST V5 trap evaluation point $P_i = x \cdot (G + \tau_i \cdot H_\mu)$ (32 bytes, Base58). Genesis fingerprints carry `"none"`.
+    pub trap_p: String,
 
-    /// The voucher container ID authenticated by HMC_TX_AUTH_V4
-    /// that the embedded `layer2_signature` authorizes. Spends carry the hex
-    /// `layer2_voucher_id`, genesis fingerprints the canonical `"none"`
-    /// placeholder — mirroring exactly what the spender signed. Binding this
-    /// into the payload digest prevents cross-voucher lock transplantation.
+    /// SST V5 Sigma-proof challenge scalar $c$ (32 bytes, Base58). Genesis fingerprints carry `"none"`.
+    pub sigma_c: String,
+
+    /// SST V5 Sigma-proof response scalar $z_x$ (32 bytes, Base58). Genesis fingerprints carry `"none"`.
+    pub sigma_z_x: String,
+
+    /// SST V5 Sigma-proof response scalar $z_h$ (32 bytes, Base58). Genesis fingerprints carry `"none"`.
+    pub sigma_z_h: String,
+
+    /// The voucher container ID authenticated by `HMC_TX_AUTH_V5` (`"none"` for genesis).
     #[serde(default)]
     pub layer2_voucher_id: String,
 
-    /// # SECURITY (HMSEC-SA04-08): the canonical commitment
-    /// ([`crate::services::l2_gateway::privacy_guard_commitment`]) of the
-    /// transaction's `privacy_guard`. Diverging commitments under one input
-    /// expose guard equivocation as distinguishable evidence instead of
-    /// collapsing into byte-identical fingerprints.
+    /// Canonical commitment of the transaction's `privacy_guard` (`HMC_TX_AUTH_V5` binding).
     #[serde(default)]
     pub privacy_guard_hash: String,
 
-    /// Layer-2 lock creation / transaction timestamp in milliseconds.
-    /// Bound into the canonical `HMC_TX_AUTH_V4` payload digest.
+    /// Layer-2 lock creation / transaction timestamp in milliseconds (`HMC_TX_AUTH_V5` binding).
     #[serde(default)]
     pub created_at_ms: u64,
 }
@@ -156,36 +144,23 @@ pub struct ActiveGossipState {
 // PART 3: STRUCTURES FOR PROVING AND RESOLVING CONFLICTS
 //==============================================================================
 
-/// Private receipt evidence disclosed only after two authenticated spends collide.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
-pub struct VictimWitnessDisclosure {
-    /// Index of the honestly validated handover in ProofOfDoubleSpend.fingerprints.
-    pub fingerprint_index: usize,
-    pub sender_permanent_did: String,
-    pub witness: crate::models::voucher::TrapWitness,
+/// Additive opaque envelope reserved for future relay-level fraud evidence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelayEvidenceEnvelope {
+    pub version: u8,
+    pub payload_b64: String,
 }
 
-/// Portable signed conflict evidence, optionally carrying a victim ownership disclosure.
+/// Portable signed conflict evidence with autonomously verifiable SST V5 attribution.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProofOfDoubleSpend {
-    /// The unique, deterministic ID of this conflict.
-    /// It is formed from the hash of the core conflict data:
+    /// The unique, deterministic ID of this conflict:
     /// `proof_id = hash(offender_id + fork_point_prev_hash)`.
-    /// Thus, anyone discovering the same conflict generates the same ID.
     pub proof_id: String,
 
-    /// The ID of the sender (offender) who performed the double spend.
-    ///
-    /// # Attribution hierarchy (V4)
-    /// A permanent DID requires a checked victim receipt binding E to that
-    /// identity, plus two conflicting E-signed fingerprints. Otherwise the
-    /// offender is the authenticated ephemeral input key or remains anonymous.
+    /// Permanent `did:key` offender extracted autonomously via SST V5 Lagrange interpolation
+    /// (zero-knowledge third-party verifiable from any two colliding spend proofs).
     pub offender_id: String,
-
-    /// Advisory signature identity candidate. It becomes an authenticated
-    /// owner identity only when a victim ownership disclosure is verified.
-    #[serde(default)]
-    pub suspected_identity: Option<String>,
 
     /// The `prev_hash` from which the fraudulent transactions fork.
     pub fork_point_prev_hash: String,
@@ -193,13 +168,13 @@ pub struct ProofOfDoubleSpend {
     /// The complete, conflicting transactions that prove the fraud.
     pub conflicting_transactions: Vec<Transaction>,
 
-    /// Original authenticated evidence, including guard hashes and voucher binding.
+    /// Original authenticated evidence, including guard hashes, commitments, and SST V5 proofs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fingerprints: Vec<TransactionFingerprint>,
 
-    /// Input ownership evidence; absent from normal L1 chains and gossip.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub victim_witnesses: Vec<VictimWitnessDisclosure>,
+    /// Optional forward-compatible relay-evidence slot (omitted when `None`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_evidence: Option<RelayEvidenceEnvelope>,
 
     /// The date after which this proof can be deleted.
     pub deletable_at: String,

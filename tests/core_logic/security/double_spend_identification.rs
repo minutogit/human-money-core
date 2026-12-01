@@ -1,24 +1,30 @@
 use human_money_core::models::conflict::TransactionFingerprint;
-use human_money_core::models::voucher::TrapData;
-use human_money_core::services::crypto;
-use human_money_core::services::trap_manager::{self, generate_sst_trap};
-use human_money_core::test_utils::{ACTORS, TestUser};
+use human_money_core::models::voucher::{Transaction, TrapData};
+use human_money_core::services::crypto::{self, EphemeralKey};
+use human_money_core::services::trap_manager::{self, generate_sst_v5_proof};
+use human_money_core::test_utils::{ACTORS, TestUser, sign_proof_fingerprints};
 
-// Helper to simulate a mathematical trap setup (V3 / Shared-Signature Trap).
-// Returns the public shard pair plus the revealed ephemeral key bytes needed
-// as collision context for autonomous identity extraction.
-fn setup_trap_data(prev_hash: &str, sender: &TestUser, t_id: &str) -> (TrapData, [u8; 32]) {
-    // 1. Calculate Constant DS-Tag (Input based)
-    let eph32 = human_money_core::test_utils::bound_test_point(&sender.signing_key);
-
+fn setup_trap_data(
+    prev_hash: &str,
+    sender: &TestUser,
+    t_id_bytes: [u8; 32],
+) -> (TrapData, String, EphemeralKey) {
+    let input = crypto::derive_owned_ephemeral_key(&sender.signing_key, &[0u8; 32]).unwrap();
+    let eph32 = input.verifying_key().to_bytes();
     let ds_tag = crypto::get_hash_from_slices(&[prev_hash.as_bytes(), &eph32]);
+    let t_id = bs58::encode(t_id_bytes).into_string();
 
-    // 2. Generate the SST shard pair for this fork. The shards are bound to
-    //    tau(t_id), so distinct forks of the same input yield distinct shards
-    //    on one shared-signature line.
-    let (trap, _) =
-        generate_sst_trap(&sender.signing_key, &ds_tag, &eph32, t_id, "", &[0u8; 32]).unwrap();
-    (trap, eph32)
+    let trap = generate_sst_v5_proof(
+        &sender.signing_key,
+        &input.blinding_scalar().unwrap(),
+        &input.public_point().unwrap(),
+        &input.commitment_point().unwrap(),
+        &ds_tag,
+        &t_id,
+        "",
+    )
+    .unwrap();
+    (trap, t_id, input)
 }
 
 #[test]
@@ -26,47 +32,48 @@ fn test_sst_identity_recovery_from_conflicting_fingerprints() {
     let alice = &ACTORS.alice;
     let prev_hash = "prev_hash_123";
 
-    // 1. Transaction A (Alice -> Bob)
-    let (trap_a, eph) = setup_trap_data(prev_hash, alice, "tx_id_A");
+    // 1. Transaction A (Alice -> Bob) & Transaction B (Alice -> Charlie)
+    let (trap_a, t_id_a, input) = setup_trap_data(prev_hash, alice, [0xA1u8; 32]);
+    let (trap_b, t_id_b, _) = setup_trap_data(prev_hash, alice, [0xB2u8; 32]);
 
-    // 2. Transaction B (Alice -> Charlie)
-    let (trap_b, _) = setup_trap_data(prev_hash, alice, "tx_id_B");
-
-    // Verify Double Spend Condition
     assert_eq!(trap_a.ds_tag, trap_b.ds_tag, "DS Tags must match");
+    assert_eq!(
+        trap_a.commitment_c, trap_b.commitment_c,
+        "Pedersen commitment C must match"
+    );
     assert_ne!(
-        trap_a.trap_r, trap_b.trap_r,
-        "Shards must differ across forks"
+        trap_a.trap_p, trap_b.trap_p,
+        "Trap points must differ across forks"
+    );
+    assert_ne!(
+        trap_a.sigma_c, trap_b.sigma_c,
+        "Sigma challenges must differ across forks"
     );
 
-    // --- IDENTITY RECOVERY LOGIC ---
-    // The goal: Recover Alice's Public Key (ID) from just the two gossip
-    // fingerprints (ds_tag, t_id, trap_r, trap_s).
+    let mut txs = vec![
+        Transaction {
+            t_id: t_id_a,
+            prev_hash: trap_a.ds_tag.clone(),
+            t_type: "gossip_soft_placeholder".into(),
+            trap_data: Some(trap_a),
+            ..Default::default()
+        },
+        Transaction {
+            t_id: t_id_b,
+            prev_hash: trap_b.ds_tag.clone(),
+            t_type: "gossip_soft_placeholder".into(),
+            trap_data: Some(trap_b),
+            ..Default::default()
+        },
+    ];
+    let fps = sign_proof_fingerprints(&mut txs, &input);
+    let fp_a = &fps[0];
+    let fp_b = &fps[1];
 
-    let fp_a = TransactionFingerprint {
-        ds_tag: trap_a.ds_tag.clone(),
-        t_id: "tx_id_A".to_string(),
-        trap_r: trap_a.trap_r.clone(),
-        trap_s: trap_a.trap_s.clone(),
-        ..Default::default()
-    };
-    let fp_b = TransactionFingerprint {
-        ds_tag: trap_b.ds_tag.clone(),
-        t_id: "tx_id_B".to_string(),
-        trap_r: trap_b.trap_r.clone(),
-        trap_s: trap_b.trap_s.clone(),
-        ..Default::default()
-    };
+    // Autonomous reconstruction via SST V5 Lagrange interpolation
+    let recovered_id_point = trap_manager::extract_sst_v5_identity(fp_a, fp_b).unwrap();
 
-    // Autonomous reconstruction: the two colliding shards determine the
-    // masking values by linear interpolation and unmask the underlying
-    // Schnorr signature, whose challenge binds it to exactly one key.
-    let recovered_id_point =
-        trap_manager::extract_sst_identity(&fp_a.ds_tag, &eph, &fp_a, &fp_b).unwrap();
-
-    // Verify against Alice's actual ID
     let alice_id_point = crypto::ed25519_pk_to_curve_point(&alice.public_key).unwrap();
-
     let bob_id_point = crypto::ed25519_pk_to_curve_point(&ACTORS.bob.public_key).unwrap();
     assert_eq!(
         recovered_id_point, alice_id_point,
@@ -81,39 +88,29 @@ fn test_sst_identity_recovery_from_conflicting_fingerprints() {
     let mut fp_wrong_tag = fp_b.clone();
     fp_wrong_tag.ds_tag = "wrong_ds_tag".to_string();
     assert!(matches!(
-        trap_manager::extract_sst_identity(&fp_a.ds_tag, &eph, &fp_a, &fp_wrong_tag),
+        trap_manager::extract_sst_v5_identity(fp_a, &fp_wrong_tag),
         Err(human_money_core::VoucherCoreError::Crypto(msg))
-            if msg == "SST extraction failed: fingerprints do not share the collision ds_tag"
+            if msg.contains("Fingerprint ds_tag mismatch")
     ));
 
-    // Negative path: identical evaluation point (same tau / t_id) must fail closed
+    // Negative path: identical evaluation point (same t_id) must fail closed
     assert!(matches!(
-        trap_manager::extract_sst_identity(&fp_a.ds_tag, &eph, &fp_a, &fp_a),
+        trap_manager::extract_sst_v5_identity(fp_a, fp_a),
         Err(human_money_core::VoucherCoreError::Crypto(msg))
-            if msg == "SST collision rejected: identical tau values (no fork detected)"
+            if msg.contains("Identical t_id across fingerprints is not a double spend")
     ));
 
-    // Bound sender_ephemeral_pub matching succeeds; mismatched sender_ephemeral_pub fails closed
-    let eph_b58 = bs58::encode(eph).into_string();
-    let fp_a_eph = TransactionFingerprint {
-        sender_ephemeral_pub: eph_b58.clone(),
-        ..fp_a
-    };
-    let fp_b_eph = TransactionFingerprint {
-        sender_ephemeral_pub: eph_b58,
-        ..fp_b
-    };
     assert_eq!(
-        trap_manager::extract_sst_identity(&fp_a_eph.ds_tag, &eph, &fp_a_eph, &fp_b_eph).unwrap(),
+        trap_manager::extract_sst_v5_identity(fp_a, fp_b).unwrap(),
         alice_id_point
     );
     let fp_wrong_eph = TransactionFingerprint {
         sender_ephemeral_pub: bs58::encode([0xFFu8; 32]).into_string(),
-        ..fp_b_eph
+        ..fp_b.clone()
     };
     assert!(matches!(
-        trap_manager::extract_sst_identity(&fp_a_eph.ds_tag, &eph, &fp_a_eph, &fp_wrong_eph),
+        trap_manager::extract_sst_v5_identity(fp_a, &fp_wrong_eph),
         Err(human_money_core::VoucherCoreError::Crypto(msg))
-            if msg == "SST extraction failed: fingerprint sender_ephemeral_pub mismatch"
+            if msg.contains("do not share the same ephemeral key E")
     ));
 }

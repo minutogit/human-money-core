@@ -147,8 +147,7 @@ use human_money_core::services::crypto::{
     sign_ed25519, validate_user_id, verify_ed25519,
 };
 use human_money_core::services::trap_manager::{
-    TrapWitness, compute_sst_challenge, compute_tau, compute_trap_message_mu, extract_sst_identity,
-    generate_sst_trap, hash_to_scalar, verify_sst_witness,
+    compute_tau_v5, extract_sst_v5_identity, generate_sst_v5_proof, verify_sst_v5_proof,
 };
 use human_money_core::services::voucher_validation::verify_signatures;
 use human_money_core::{
@@ -896,22 +895,41 @@ mod security_audit_module_02 {
 
         let (_payer_pk, payer_sk) =
             generate_ed25519_keypair_for_tests(Some("audit-02-08-junk-spender"));
+        let input = human_money_core::services::crypto::derive_owned_ephemeral_key(
+            &payer_sk,
+            &[0x08u8; 32],
+        )
+        .unwrap();
+        let eph = input.verifying_key().to_bytes();
+        let eph_b58 = bs58::encode(eph).into_string();
         let ds_tag = get_hash("audit-02-08-input-state");
-        let eph: [u8; 32] = human_money_core::test_utils::bound_test_point(&payer_sk);
+        let c_b58 = bs58::encode(input.commitment_bytes().unwrap()).into_string();
 
         // Honest fork A generated with the REAL spend routine.
         let t_id_a = get_hash("audit-02-08-tid-a");
-        let (trap_a, _) = generate_sst_trap(&payer_sk, &ds_tag, &eph, &t_id_a, "", &[0u8; 32])
-            .expect("Honest trap generation must succeed");
-        let fp_a = TransactionFingerprint {
-            ds_tag: ds_tag.clone(),
+        let trap_a = generate_sst_v5_proof(
+            &payer_sk,
+            &input.blinding_scalar().unwrap(),
+            &input.public_point().unwrap(),
+            &input.commitment_point().unwrap(),
+            &ds_tag,
+            &t_id_a,
+            "",
+        )
+        .expect("Honest trap generation must succeed");
+        let mut txs_a = [Transaction {
             t_id: t_id_a,
-            trap_r: trap_a.trap_r.clone(),
-            trap_s: trap_a.trap_s.clone(),
+            prev_hash: ds_tag.clone(),
+            t_type: "gossip_soft_placeholder".into(),
+            trap_data: Some(trap_a.clone()),
             ..Default::default()
-        };
+        }];
+        let fp_a = human_money_core::test_utils::sign_proof_fingerprints(&mut txs_a, &input)
+            .into_iter()
+            .next()
+            .unwrap();
 
-        let (junk_r_point, junk_r_b58) = audit_02_08_find_torsion_point();
+        let (junk_p_point, junk_p_b58) = audit_02_08_find_torsion_point();
 
         // Canonical scalar encoding (< group order), e.g. 0x0101...01.
         let junk_s_bytes = [0x01u8; 32];
@@ -921,118 +939,110 @@ mod security_audit_module_02 {
                 .is_some(),
             "Precondition broken: junk scalar fixture is not canonical"
         );
+        let junk_s_b58 = bs58::encode(junk_s_bytes).into_string();
 
         let fp_b = TransactionFingerprint {
             ds_tag: ds_tag.clone(),
             t_id: get_hash("audit-02-08-tid-b"),
-            trap_r: junk_r_b58,
-            trap_s: bs58::encode(junk_s_bytes).into_string(),
+            sender_ephemeral_pub: eph_b58,
+            commitment_c: c_b58,
+            trap_p: junk_p_b58,
+            sigma_c: junk_s_b58.clone(),
+            sigma_z_x: junk_s_b58.clone(),
+            sigma_z_h: junk_s_b58,
             ..Default::default()
         };
 
         // Sanity: both fingerprints claim the same collision context.
-        assert_ne!(fp_a.trap_r, fp_b.trap_r);
+        assert_ne!(fp_a.trap_p, fp_b.trap_p);
 
         // --- SOLL-VERHALTEN: the junk collision MUST NOT yield a usable identity ---
-        let err = extract_sst_identity(&ds_tag, &eph, &fp_a, &fp_b)
-            .expect_err("torsion-carrying shard collision must be rejected fail-closed");
+        let err = extract_sst_v5_identity(&fp_a, &fp_b)
+            .expect_err("torsion-carrying proof collision must be rejected fail-closed");
         assert!(
-            matches!(err, VoucherCoreError::Crypto(_)),
-            "expected VoucherCoreError::Crypto rejecting torsion point (torsion-free={}), got {err:?}",
-            junk_r_point.is_torsion_free()
+            matches!(
+                err,
+                VoucherCoreError::Validation(
+                    human_money_core::error::ValidationError::InvalidSstProof { .. }
+                )
+            ),
+            "expected InvalidSstProof rejecting torsion point (torsion-free={}), got {err:?}",
+            junk_p_point.is_torsion_free()
         );
 
-        // Document the primitive precondition used by the remediation: honest
-        // shard points are ALWAYS torsion-free (subgroup-closed arithmetic), so
-        // the subgroup guard cannot break legitimate collisions.
-        let honest_r_bytes: [u8; 32] = bs58::decode(&trap_a.trap_r)
+        // Document the primitive precondition: honest proof points are ALWAYS torsion-free.
+        let honest_p_bytes: [u8; 32] = bs58::decode(&trap_a.trap_p)
             .into_vec()
-            .expect("Honest shard must be valid Base58")
+            .expect("Honest trap_p must be valid Base58")
             .try_into()
-            .expect("Honest shard point must be 32 bytes");
-        let honest_point = CompressedEdwardsY::from_slice(&honest_r_bytes)
+            .expect("Honest trap_p point must be 32 bytes");
+        let honest_point = CompressedEdwardsY::from_slice(&honest_p_bytes)
             .expect("32 bytes are a valid encoding length")
             .decompress()
-            .expect("Honest shard point must decompress");
+            .expect("Honest trap_p point must decompress");
         assert!(
             honest_point.is_torsion_free(),
-            "Honest shard points must remain torsion-free for the subgroup guard"
+            "Honest trap_p points must remain torsion-free for the subgroup guard"
         );
     }
 
-    /// PENDING PROTOCOL DECISION (do not silently delete): a modified-client
-    /// double-spender can fabricate a fork whose line carries a VALID Schnorr
-    /// signature under their own (payer) key plus freshly solved masking values.
-    /// verify_sst_witness verifies signature validity + internal shard
-    /// consistency, but CANNOT check the deterministic derivation of M_R/m_s
-    /// (those bind to the private key x). Consequently the L1 handover accepts
-    /// the fabricated line and gossip extraction yields a junk identity that the
-    /// current conflict handler still promotes to a definitive offender did:key.
-    /// Closing this requires a protocol-level corroboration policy (e.g. n>=3
-    /// full-set consistency before definitive attribution, or documented
-    /// downgrade semantics) — beyond primitive-level hardening.
+    /// SST V5 closes HMC-SEC-02-08 completely: an attacker cannot fabricate an off-line
+    /// trap evaluation point P_i without knowing (x, h) opening (E, C) and passing the
+    /// Pedersen-VRF Sigma proof on every hop.
     #[test]
     fn audit_02_08_schnorr_valid_offline_line_passes_l1_witness_and_poisons_attribution() {
-        use human_money_core::services::crypto::{get_hash, get_secret_scalar};
+        use human_money_core::services::crypto::get_hash;
 
-        let (payer_pk, payer_sk) =
+        let (_payer_pk, payer_sk) =
             generate_ed25519_keypair_for_tests(Some("audit-02-08-schnorr-spender"));
-        let payer_did = create_user_id(&payer_pk, None).expect("Root did:key must be creatable");
+        let input = human_money_core::services::crypto::derive_owned_ephemeral_key(
+            &payer_sk,
+            &[0x09u8; 32],
+        )
+        .unwrap();
         let ds_tag = get_hash("audit-02-08-input-state-s");
-        let eph: [u8; 32] = human_money_core::test_utils::bound_test_point(&payer_sk);
-        let mu = compute_trap_message_mu(&ds_tag, &eph);
+        let eph: [u8; 32] = input.verifying_key().to_bytes();
 
-        // Honest fork A.
         let t_id_a = get_hash("audit-02-08-tid-a-s");
-        let (trap_a, _) = generate_sst_trap(&payer_sk, &ds_tag, &eph, &t_id_a, "", &[0u8; 32])
-            .expect("Honest trap generation must succeed");
-        let _ = trap_a;
+        let trap_a = generate_sst_v5_proof(
+            &payer_sk,
+            &input.blinding_scalar().unwrap(),
+            &input.public_point().unwrap(),
+            &input.commitment_point().unwrap(),
+            &ds_tag,
+            &t_id_a,
+            "",
+        )
+        .expect("Honest proof generation must succeed");
+        verify_sst_v5_proof(&trap_a, &eph, &ds_tag, &t_id_a, "")
+            .expect("Positive baseline: honest SST V5 proof must verify");
 
-        // Fully fabricated fork B carrying a VALID Schnorr signature under the
-        // attacker's own key:
+        // Attempt to swap trap_p for an off-line point without recomputing a valid Sigma proof.
         let t_id_b = get_hash("audit-02-08-tid-b-s");
-        let x = get_secret_scalar(&payer_sk);
-        let tau_b = compute_tau(&ds_tag, &t_id_b, "");
-
-        let r_star = hash_to_scalar(b"audit-02-08 fresh nonce r*");
-        let r_sig_star = r_star * ED25519_BASEPOINT_POINT;
-        let c_star = compute_sst_challenge(&mu, &r_sig_star);
-        let s_sig_star = r_star + c_star * x;
-
-        // Choose the published shard on the main subgroup so every reconstructed
-        // value stays torsion-free (defeats subgroup guards by design).
-        let k = hash_to_scalar(b"audit-02-08 shard selector k");
-        let r_b = k * ED25519_BASEPOINT_POINT;
-        let s_b = hash_to_scalar(b"audit-02-08 shard response s_b");
-
-        let m_r_star = (r_b - r_sig_star) * tau_b.invert();
-        let m_s_star = (s_b - s_sig_star) * tau_b.invert();
-
-        let mut witness_b = TrapWitness::default();
-        witness_b.r_sig = bs58::encode(r_sig_star.compress().as_bytes()).into_string();
-        witness_b.s_sig = bs58::encode(s_sig_star.as_bytes()).into_string();
-        witness_b.m_r = bs58::encode(m_r_star.compress().as_bytes()).into_string();
-        witness_b.m_s = bs58::encode(m_s_star.as_bytes()).into_string();
-        witness_b.input_seed = bs58::encode([0u8; 32]).into_string();
-        let trap_b = TrapData {
+        let off_line_p = (CurveScalar::from(1234567u64) * ED25519_BASEPOINT_POINT)
+            .compress()
+            .to_bytes();
+        let forged = TrapData {
             ds_tag: ds_tag.clone(),
-            trap_r: bs58::encode(r_b.compress().as_bytes()).into_string(),
-            trap_s: bs58::encode(s_b.as_bytes()).into_string(),
+            commitment_c: bs58::encode(input.commitment_bytes().unwrap()).into_string(),
+            trap_p: bs58::encode(off_line_p).into_string(),
+            sigma_c: trap_a.sigma_c,
+            sigma_z_x: trap_a.sigma_z_x,
+            sigma_z_h: trap_a.sigma_z_h,
         };
+        let tau_b = compute_tau_v5(&ds_tag, &t_id_b).unwrap();
+        assert_ne!(tau_b, CurveScalar::ZERO);
 
-        // --- SOLL-VERHALTEN: the L1 handover MUST reject the fabricated line ---
-        match verify_sst_witness(&witness_b, &trap_b, &payer_did, &ds_tag, &eph, &t_id_b, "") {
-            Ok(()) => panic!(
-                "SECURITY VIOLATION HMC-SEC-02-08: verify_sst_witness accepted an \
-                 OFF-LINE FABRICATED trap line whose masking values were solved from \
-                 arbitrary shard choices. The recipient's fraud-prevention gate (R5) \
-                 cannot distinguish it from an honest line, enabling attribution \
-                 evasion via junk-extraction poisoning."
+        let err = verify_sst_v5_proof(&forged, &eph, &ds_tag, &t_id_b, "");
+        assert!(
+            matches!(
+                err,
+                Err(VoucherCoreError::Validation(
+                    human_money_core::error::ValidationError::InvalidSstProof { .. }
+                ))
             ),
-            Err(_) => {
-                // Secure behavior after the protocol-level corroboration fix.
-            }
-        }
+            "HMC-SEC-02-08 CLOSED in SST V5: fabricated off-line P_i must fail InvalidSstProof, got {err:?}"
+        );
     }
 
     // =======================================================================
@@ -1191,8 +1201,11 @@ mod security_audit_module_02 {
         let mut stripped = honest_spend;
         {
             let t = stripped.trap_data.as_mut().unwrap();
-            t.trap_r = String::new();
-            t.trap_s = String::new();
+            t.commitment_c = String::new();
+            t.trap_p = String::new();
+            t.sigma_c = String::new();
+            t.sigma_z_x = String::new();
+            t.sigma_z_h = String::new();
         }
         let eph_b58 = stripped
             .sender_ephemeral_pub
@@ -1217,6 +1230,9 @@ mod security_audit_module_02 {
             &ds_tag,
             &t_id_bytes,
             &eph_bytes,
+            "",
+            "",
+            "",
             "",
             "",
             encrypted_timestamp,
@@ -1244,9 +1260,9 @@ mod security_audit_module_02 {
         (voucher, attacked, standard_def)
     }
 
-    /// Attack invariant: stripping `trap_r`/`trap_s` via `#[serde(default)]` and re-signing
-    /// the V3/V4 digest fails `validate_voucher_against_standard` (`Crypto`) and never
-    /// causes `is_init_fingerprint` to classify the spend as genesis.
+    /// Attack invariant: stripping TrapData fields in JSON fails deserialization (no serde default),
+    /// and empty strings re-signed under HMC_TX_AUTH_V5 fail chain validation (`InvalidSstProof`)
+    /// without ever classifying the spend as genesis (`!is_init_fingerprint`).
     #[test]
     fn audit_02_09_stripped_shard_spend_passes_chain_validation_and_masquerades_as_init() {
         use human_money_core::services::conflict_manager::{
@@ -1257,21 +1273,34 @@ mod security_audit_module_02 {
         let honest_spend = voucher.transactions.last().unwrap();
         let ds_tag = honest_spend.trap_data.as_ref().unwrap().ds_tag.clone();
 
-        // Serde-default desync primitive: missing trap_r/trap_s deserialize as empty strings.
-        let striped: TrapData =
-            serde_json::from_str(&format!(r#"{{"ds_tag":"{}"}}"#, ds_tag)).expect("deser");
-        assert!(striped.trap_r.is_empty() && striped.trap_s.is_empty());
+        // No serde(default) on TrapData: partial JSON {"ds_tag":"..."} must fail deserialization.
+        let deser_res: Result<TrapData, _> =
+            serde_json::from_str(&format!(r#"{{"ds_tag":"{}"}}"#, ds_tag));
+        match deser_res {
+            Err(e) => assert!(
+                e.to_string().contains("missing field"),
+                "expected missing field serde error, got: {e}"
+            ),
+            Ok(parsed) => {
+                panic!("TrapData without serde(default) must reject partial JSON, got {parsed:?}")
+            }
+        }
 
         // Control: the HONEST chain validates.
         human_money_core::validate_voucher_against_standard(&voucher, standard_def)
             .expect("Precondition broken: honest voucher must validate");
 
-        // --- SOLL-VERHALTEN A: stripped spend MUST fail shard structure check ---
+        // --- SOLL-VERHALTEN A: stripped spend MUST fail SST V5 verification ---
         let err = human_money_core::validate_voucher_against_standard(&attacked, standard_def)
-            .expect_err("shard-less spend must be rejected at L1");
+            .expect_err("proof-less spend must be rejected at L1");
         assert!(
-            matches!(err, VoucherCoreError::InvalidHashFormat(ref m) if m.contains("trap_r")),
-            "expected InvalidHashFormat('trap_r ...'), got {err:?}"
+            matches!(
+                err,
+                VoucherCoreError::Validation(
+                    human_money_core::error::ValidationError::InvalidSstProof { .. }
+                )
+            ),
+            "expected InvalidSstProof for stripped proof fields, got {err:?}"
         );
 
         // --- SOLL-VERHALTEN B: stripped spend MUST NOT classify as init ---
@@ -1486,7 +1515,7 @@ mod security_audit_module_02 {
     #[test]
     fn audit_02_11_lock_entry_signature_without_voucher_binding_must_not_quarantine_foreign_voucher()
      {
-        use ed25519_dalek::{Signature as EdSig, Signer, SigningKey, VerifyingKey};
+        use ed25519_dalek::{Signature as EdSig, SigningKey, VerifyingKey};
         use human_money_core::services::crypto::get_hash_from_slices;
         use human_money_core::services::l2_gateway::{
             HopPlaintextPayload, calculate_l2_payload_hash_raw, encrypt_hop_payload,
@@ -1496,14 +1525,20 @@ mod security_audit_module_02 {
 
         human_money_core::set_signature_bypass(false);
 
-        let spender_sk = SigningKey::from_bytes(&{
+        let owner_sk = SigningKey::from_bytes(&{
             let mut s = [0u8; 32];
             s[..16].copy_from_slice(b"audit-02-11-spen");
             s
         });
-        let spender_pk = spender_sk.verifying_key().to_bytes();
+        let spender_stealth = human_money_core::services::crypto::derive_owned_ephemeral_key(
+            &owner_sk,
+            &[0x11u8; 32],
+        )
+        .unwrap();
+        let spender_pk = spender_stealth.verifying_key().to_bytes();
         let t_id_bytes: [u8; 32] =
             human_money_core::services::crypto::get_raw_hash_from_slices(&[b"audit-02-11-tid"]);
+        let t_id_bs58 = bs58::encode(t_id_bytes).into_string();
         let ds_tag_str = get_hash_from_slices(&[b"audit-02-11", b"prev-hash-input"]);
         let ds_tag_bytes =
             human_money_core::services::crypto::decode_bs58_fixed::<32>(&ds_tag_str, "ds").unwrap();
@@ -1511,10 +1546,31 @@ mod security_audit_module_02 {
         let slot = derive_slot(&anchor_id, &ds_tag_bytes);
         let parent_slot = derive_slot(&anchor_id, &[0x01; 32]);
 
-        let trap_r_bytes = [0x11u8; 32];
-        let trap_s_bytes = [0x22u8; 32];
-        let trap_r = bs58::encode(trap_r_bytes).into_string();
-        let trap_s = bs58::encode(trap_s_bytes).into_string();
+        let trap = generate_sst_v5_proof(
+            &owner_sk,
+            &spender_stealth.blinding_scalar().unwrap(),
+            &spender_stealth.public_point().unwrap(),
+            &spender_stealth.commitment_point().unwrap(),
+            &ds_tag_str,
+            &t_id_bs58,
+            "",
+        )
+        .unwrap();
+        let commitment_c_bytes =
+            human_money_core::services::crypto::decode_bs58_fixed::<32>(&trap.commitment_c, "c")
+                .unwrap();
+        let trap_p_bytes =
+            human_money_core::services::crypto::decode_bs58_fixed::<32>(&trap.trap_p, "p").unwrap();
+        let sigma_c_bytes =
+            human_money_core::services::crypto::decode_bs58_fixed::<32>(&trap.sigma_c, "sc")
+                .unwrap();
+        let sigma_z_x_bytes =
+            human_money_core::services::crypto::decode_bs58_fixed::<32>(&trap.sigma_z_x, "zx")
+                .unwrap();
+        let sigma_z_h_bytes =
+            human_money_core::services::crypto::decode_bs58_fixed::<32>(&trap.sigma_z_h, "zh")
+                .unwrap();
+        let expected_commit_hash = human_money_core::services::crypto::get_hash(commitment_c_bytes);
         let encrypted_timestamp: u128 = 0xdead_beef_u128;
 
         let voucher_a_hex = hex::encode([0xA1u8; 32]);
@@ -1524,14 +1580,17 @@ mod security_audit_module_02 {
             &ds_tag_str,
             &t_id_bytes,
             &spender_pk,
-            &trap_r,
-            &trap_s,
+            &trap.commitment_c,
+            &trap.trap_p,
+            &trap.sigma_c,
+            &trap.sigma_z_x,
+            &trap.sigma_z_h,
             encrypted_timestamp,
             0,
             None,
             "",
         );
-        let l2_signature = spender_sk.sign(&payload_hash).to_bytes();
+        let l2_signature = spender_stealth.sign(&payload_hash).to_bytes();
         let vk = VerifyingKey::from_bytes(&spender_pk).expect("spender pk");
         assert!(verify_ed25519(
             &vk,
@@ -1551,13 +1610,16 @@ mod security_audit_module_02 {
             change_pubkey_hash: None,
             causal_sig: [0; 64],
         };
-        proof.causal_sig = spender_sk.sign(&proof.digest().unwrap()).to_bytes();
+        proof.causal_sig = spender_stealth.sign(&proof.digest().unwrap()).to_bytes();
 
         let pt = HopPlaintextPayload {
             is_genesis: false,
             l2_voucher_id: [0xA1u8; 32],
-            trap_r: trap_r_bytes,
-            trap_s: trap_s_bytes,
+            commitment_c: commitment_c_bytes,
+            trap_p: trap_p_bytes,
+            sigma_c: sigma_c_bytes,
+            sigma_z_x: sigma_z_x_bytes,
+            sigma_z_h: sigma_z_h_bytes,
             privacy_guard_hash: None,
             encrypted_timestamp,
             created_at_ms: 0,
@@ -1600,6 +1662,7 @@ mod security_audit_module_02 {
                 Some(&spender_pk),
                 0,
                 None,
+                Some(&expected_commit_hash),
             )
             .is_ok()
         );
@@ -1614,6 +1677,7 @@ mod security_audit_module_02 {
             Some(&spender_pk),
             0,
             None,
+            Some(&expected_commit_hash),
         )
         .expect_err("transplanted LockEntry must fail for foreign voucher");
         assert!(

@@ -22,7 +22,7 @@ use human_money_core::models::voucher_standard_definition::{
 use human_money_core::services::crypto::{
     EphemeralKey, GetPubkeyError, ValidatedUserId, create_user_id, decrypt_recipient_payload,
     decrypt_symmetric_password, derive_ed25519_keypair, derive_owned_ephemeral_key,
-    derive_stealth_ephemeral_point, ed25519_pk_to_curve_point, encrypt_data,
+    derive_stealth_output_pair, ed25519_pk_to_curve_point, encrypt_data,
     encrypt_symmetric_password, generate_ed25519_keypair_for_tests, get_ds_tag,
     get_pubkey_from_user_id, sign_ed25519, sign_ed25519_scalar, validate_user_id, verify_ed25519,
 };
@@ -485,7 +485,7 @@ fn s02_f4_ephemeral_key_debug_redacts_secret_scalar_and_input_seed() {
         "S02-F4: EphemeralKey::Stealth Debug leaked input_seed array: {dbg_stealth}"
     );
 
-    let std_key = EphemeralKey::Standard(owner_sk);
+    let std_key = EphemeralKey::from_signing_key(owner_sk);
     let dbg_std = format!("{:?}", std_key);
     assert!(
         dbg_std.contains("REDACTED"),
@@ -542,13 +542,13 @@ fn s02_f5_curve_point_firewall_rejects_identity_and_torsion_keys() {
             ),
             "S02-F5: ed25519_pk_to_curve_point must reject {label} point, got: {curve_res:?}"
         );
-        let stealth_res = derive_stealth_ephemeral_point(&weak_pk, &[7u8; 32]);
+        let stealth_res = derive_stealth_output_pair(&weak_pk, &[7u8; 32]);
         assert!(
             matches!(
                 stealth_res,
                 Err(VoucherCoreError::Crypto(ref msg)) if msg.contains("prime-order")
             ),
-            "S02-F5: derive_stealth_ephemeral_point must reject {label} point, got: {stealth_res:?}"
+            "S02-F5: derive_stealth_output_pair must reject {label} point, got: {stealth_res:?}"
         );
         let uid_res = create_user_id(&weak_pk, None);
         assert!(
@@ -563,32 +563,47 @@ fn s02_f5_curve_point_firewall_rejects_identity_and_torsion_keys() {
 
 #[test]
 fn s02_f5_from_stealth_scalar_rejects_mismatched_and_zero_scalar() {
-    let zero_res =
-        EphemeralKey::from_stealth_scalar(Scalar::ZERO, ED25519_BASEPOINT_POINT, [1u8; 32]);
+    let blind = Scalar::ONE;
+    let commit = ED25519_BASEPOINT_POINT;
+    let zero_res = EphemeralKey::from_stealth_components(
+        Scalar::ZERO,
+        blind,
+        ED25519_BASEPOINT_POINT,
+        commit,
+        [1u8; 32],
+    );
     assert!(
         matches!(
             zero_res,
-            Err(VoucherCoreError::Crypto(ref msg)) if msg.contains("Invalid stealth scalar")
+            Err(VoucherCoreError::Crypto(ref msg)) if msg.contains("Invalid stealth scalars")
         ),
-        "S02-F5: from_stealth_scalar must reject Scalar::ZERO, got: {zero_res:?}"
+        "S02-F5: from_stealth_components must reject Scalar::ZERO, got: {zero_res:?}"
     );
-    let mismatch_res =
-        EphemeralKey::from_stealth_scalar(Scalar::from(2u64), ED25519_BASEPOINT_POINT, [1u8; 32]);
+    let mismatch_res = EphemeralKey::from_stealth_components(
+        Scalar::from(2u64),
+        blind,
+        ED25519_BASEPOINT_POINT,
+        commit,
+        [1u8; 32],
+    );
     assert!(
         matches!(
             mismatch_res,
-            Err(VoucherCoreError::Crypto(ref msg)) if msg.contains("Invalid stealth scalar")
+            Err(VoucherCoreError::Crypto(ref msg)) if msg.contains("Invalid stealth scalars")
         ),
-        "S02-F5: from_stealth_scalar must reject mismatched scalar and public_point, got: {mismatch_res:?}"
+        "S02-F5: from_stealth_components must reject mismatched scalar and public_point, got: {mismatch_res:?}"
+    );
+    let valid_res = EphemeralKey::from_stealth_components(
+        Scalar::from(2u64),
+        blind,
+        Scalar::from(2u64) * ED25519_BASEPOINT_POINT,
+        commit,
+        [1u8; 32],
     );
     assert!(
-        EphemeralKey::from_stealth_scalar(
-            Scalar::from(2u64),
-            Scalar::from(2u64) * ED25519_BASEPOINT_POINT,
-            [1u8; 32],
-        )
-        .is_ok(),
-        "Positive control: matching prime-order stealth scalar and point must succeed"
+        valid_res.is_ok(),
+        "Positive control: matching prime-order stealth scalar, blinding scalar, and points must succeed: {:?}",
+        valid_res.err()
     );
 }
 

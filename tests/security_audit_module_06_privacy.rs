@@ -1548,11 +1548,13 @@ fn sa06_11_placeholder_shard_spend_must_fail_reception_validation() {
     let honest_spend = voucher.transactions.last().unwrap().clone();
     let honest_trap = honest_spend.trap_data.as_ref().expect("spend carries trap");
     assert!(
-        !honest_trap.trap_r.is_empty()
-            && honest_trap.trap_r != TRAP_NONE_PLACEHOLDER
-            && !honest_trap.trap_s.is_empty()
-            && honest_trap.trap_s != TRAP_NONE_PLACEHOLDER,
-        "Precondition broken: honest spend unexpectedly lacks real shards"
+        !honest_trap.commitment_c.is_empty()
+            && honest_trap.commitment_c != TRAP_NONE_PLACEHOLDER
+            && !honest_trap.trap_p.is_empty()
+            && honest_trap.trap_p != TRAP_NONE_PLACEHOLDER
+            && !honest_trap.sigma_c.is_empty()
+            && honest_trap.sigma_c != TRAP_NONE_PLACEHOLDER,
+        "Precondition broken: honest spend unexpectedly lacks real SST V5 proof"
     );
     let ds_tag = honest_trap.ds_tag.clone();
 
@@ -1570,47 +1572,47 @@ fn sa06_11_placeholder_shard_spend_must_fail_reception_validation() {
          spend's revealed ephemeral pubkey"
     );
 
-    // THE ATTACK: swap BOTH shards to the canonical genesis placeholder and
-    // re-sign the HMC_TX_AUTH_V3 digest over ("none"/"none"). t_id preimage
-    // excludes trap_data, so the chain id stays untouched.
+    // THE ATTACK: swap commitment_c and trap_p to the canonical genesis placeholder and
+    // re-sign the HMC_TX_AUTH_V5 digest over it. t_id preimage excludes trap_data,
+    // so the chain id stays untouched.
     let mut attacked = voucher.clone();
     {
         let layer2_voucher_id =
             human_money_core::services::l2_gateway::extract_layer2_voucher_id(&attacked)
                 .expect("layer2 voucher id");
         let spend = attacked.transactions.last_mut().unwrap();
-        let trap = spend.trap_data.as_mut().unwrap();
-        trap.trap_r = TRAP_NONE_PLACEHOLDER.to_string();
-        trap.trap_s = TRAP_NONE_PLACEHOLDER.to_string();
-
-        let eph_bytes: [u8; 32] = bs58::decode(&eph_b58)
-            .into_vec()
-            .expect("eph base58")
-            .try_into()
-            .expect("eph len");
-        let t_id_bytes: [u8; 32] = bs58::decode(&spend.t_id)
-            .into_vec()
-            .expect("t_id base58")
-            .try_into()
-            .expect("t_id len");
         let encrypted_timestamp =
             encrypt_transaction_timestamp(spend).expect("timestamp encryption");
-
-        // The honest flexible-mode spend carries a real privacy guard; its
-        // canonical commitment is part of the V3 digest and must stay bound
-        // for the re-signed attack fixture to remain chain-consistent.
         let guard_commitment = human_money_core::services::l2_gateway::privacy_guard_commitment(
             spend.privacy_guard.as_deref(),
         );
         let created_at_ms = human_money_core::services::utils::parse_timestamp_ms(&spend.t_time)
             .expect("parse t_time");
+        let t_id_bytes: [u8; 32] = bs58::decode(&spend.t_id)
+            .into_vec()
+            .expect("t_id base58")
+            .try_into()
+            .expect("t_id len");
+        let eph_bytes: [u8; 32] = bs58::decode(&eph_b58)
+            .into_vec()
+            .expect("eph base58")
+            .try_into()
+            .expect("eph len");
+
+        let trap = spend.trap_data.as_mut().unwrap();
+        trap.commitment_c = TRAP_NONE_PLACEHOLDER.to_string();
+        trap.trap_p = TRAP_NONE_PLACEHOLDER.to_string();
+
         let payload_hash = calculate_l2_payload_hash_raw(
             &layer2_voucher_id,
             &ds_tag,
             &t_id_bytes,
             &eph_bytes,
-            TRAP_NONE_PLACEHOLDER,
-            TRAP_NONE_PLACEHOLDER,
+            &trap.commitment_c,
+            &trap.trap_p,
+            &trap.sigma_c,
+            &trap.sigma_z_x,
+            &trap.sigma_z_h,
             encrypted_timestamp,
             created_at_ms,
             spend.deletable_at.as_deref(),
@@ -1626,15 +1628,16 @@ fn sa06_11_placeholder_shard_spend_must_fail_reception_validation() {
         "Precondition broken: honest voucher must validate"
     );
 
-    // SECURE INVARIANT A: a non-init transaction carrying the genesis
-    // "none"/"none" placeholder shards MUST fail reception validation.
+    // SECURE INVARIANT A: a non-init transaction carrying genesis "none"
+    // placeholders MUST fail reception validation.
     let outcome = human_money_core::validate_voucher_against_standard(&attacked, &standard_def);
     assert!(
         matches!(
             outcome,
-            Err(VoucherCoreError::InvalidHashFormat(ref msg)) if msg.contains("trap_r")
+            Err(VoucherCoreError::Validation(ValidationError::InvalidSstProof { ref reason, .. }))
+                if reason.contains("commitment_c")
         ),
-        "HMSEC-SA06-11 VIOLATION: expected InvalidHashFormat on trap_r placeholder, got: {:?}",
+        "HMSEC-SA06-11 VIOLATION: expected InvalidSstProof on commitment_c placeholder, got: {:?}",
         outcome
     );
 
@@ -1651,14 +1654,7 @@ fn sa06_11_placeholder_shard_spend_must_fail_reception_validation() {
 }
 
 /// Shared Wave-3 fixture: builds an importable "gossip soft proof" about an
-/// `ephemeral:`-identified double-spender. Two synthetic forks share one fork
-/// point and one revealed ephemeral key (single recomputed ds_tag), satisfying
-/// every import gate (structure, reporter signature, proof-id consistency;
-/// the did:key attribution gate is skipped because the offender identifier is
-/// not a did:key). No local voucher context exists, so the proof is stored as
-/// an unverified witness note — exactly the transit scenario under audit.
-/// `eph_seed` derives the offender's ephemeral key so callers can produce
-/// DISTINCT offender identities within one wallet.
+/// `ephemeral:`-identified double-spender.
 fn build_sa06_soft_proof(
     eph_seed: u8,
     seed_suffix: &str,
@@ -1677,8 +1673,11 @@ fn build_sa06_soft_proof(
         let mut tx = Transaction {
             trap_data: Some(TrapData {
                 ds_tag: ds_tag.clone(),
-                trap_r: bs58_encode_helper(&[seed; 32]),
-                trap_s: bs58_encode_helper(&[seed.wrapping_add(0x80); 32]),
+                commitment_c: bs58_encode_helper(&[seed; 32]),
+                trap_p: bs58_encode_helper(&[seed.wrapping_add(0x40); 32]),
+                sigma_c: bs58_encode_helper(&[seed.wrapping_add(0x60); 32]),
+                sigma_z_x: bs58_encode_helper(&[seed.wrapping_add(0x80); 32]),
+                sigma_z_h: bs58_encode_helper(&[seed.wrapping_add(0x90); 32]),
             }),
             ..Default::default()
         };
@@ -1854,34 +1853,34 @@ fn sa06_13_suspected_identity_must_be_bound_or_neutralized_on_import() {
     let innocent_third_party = &ACTORS.charlie.identity;
     let mut wallet = test_utils::setup_in_memory_wallet(&ACTORS.bob.identity);
 
-    // Validly signed proof (reporter signature covers proof_id only).
+    // Validly signed ephemeral soft proof (reporter signature covers proof_id only).
     let mut tampered = build_sa06_soft_proof(0x44, "602", &ACTORS.hacker.identity);
     let proof_id = tampered.proof_id.clone();
 
-    // THE ATTACK: rewrite the advisory AFTER signing — the reporter signature
-    // stays valid because it never covered the field.
-    tampered.suspected_identity = Some(innocent_third_party.user_id.clone());
+    // THE ATTACK: swap offender_id to an innocent did:key AFTER signing without
+    // valid SST V5 / reporter proof-id binding -> must be rejected fail-closed!
+    tampered.offender_id = innocent_third_party.user_id.clone();
 
     let outcome = SignatureBypassGuard::run(|| wallet.import_proof(tampered));
     assert!(
-        outcome.is_ok(),
-        "Expected well-formed soft proof import to succeed while neutralizing suspected_identity, got: {:?}",
+        matches!(
+            outcome,
+            Err(VoucherCoreError::Wallet(human_money_core::error::WalletError::InvariantViolation { ref message }))
+                if message.contains("proof_id is inconsistent")
+        ),
+        "HMSEC-SA06-13 VIOLATION: tampering offender_id must fail proof_id binding, got: {:?}",
         outcome
     );
-
-    let stored = wallet
-        .get_proof_of_double_spend(&proof_id)
-        .expect("HMSEC-SA06-13: imported proof must be readable");
-    assert_eq!(
-        stored.suspected_identity, None,
-        "HMSEC-SA06-13 VIOLATION: expected unbound advisory suspected_identity to be neutralized to None, got: {:?}",
-        stored.suspected_identity
+    assert!(
+        !wallet.proof_store.proofs.contains_key(&proof_id),
+        "HMSEC-SA06-13: rejected proof must not be stored"
     );
 }
 
 #[test]
 fn sa06_14_l2_lock_request_anchors_must_be_absent_or_digest_bound() {
     use human_money_core::humoco_proto::LockEntry;
+    use human_money_core::humoco_proto::causal::HOP_ENCRYPTED_PAYLOAD_LEN;
     use human_money_core::models::voucher::{Transaction, TrapData};
     use human_money_core::services::crypto::get_hash_from_slices;
     use human_money_core::services::l2_gateway::{
@@ -1911,13 +1910,16 @@ fn sa06_14_l2_lock_request_anchors_must_be_absent_or_digest_bound() {
         layer2_signature: Some(bs58_encode_helper(&[0xAAu8; 64])),
         trap_data: Some(TrapData {
             ds_tag,
-            trap_r: bs58_encode_helper(&[0x01u8; 32]),
-            trap_s: bs58_encode_helper(&[0x02u8; 32]),
+            commitment_c: bs58_encode_helper(&[0x01u8; 32]),
+            trap_p: bs58_encode_helper(&[0x02u8; 32]),
+            sigma_c: bs58_encode_helper(&[0x03u8; 32]),
+            sigma_z_x: bs58_encode_helper(&[0x04u8; 32]),
+            sigma_z_h: bs58_encode_helper(&[0x05u8; 32]),
         }),
         ..Default::default()
     };
 
-    // Pro-Hop AEAD encrypts all sensitive trap/timestamp metadata into an opaque 265B blob.
+    // Pro-Hop AEAD encrypts all sensitive trap/timestamp metadata into an opaque 361B blob.
     let anchor_id = [0x44u8; 32];
     let ds_bytes: [u8; 32] = bs58::decode(&tx.trap_data.as_ref().unwrap().ds_tag)
         .into_vec()
@@ -1933,8 +1935,11 @@ fn sa06_14_l2_lock_request_anchors_must_be_absent_or_digest_bound() {
     let pt = HopPlaintextPayload {
         is_genesis: false,
         l2_voucher_id: [0x11u8; 32],
-        trap_r: [0x01u8; 32],
-        trap_s: [0x02u8; 32],
+        commitment_c: [0x01u8; 32],
+        trap_p: [0x02u8; 32],
+        sigma_c: [0x03u8; 32],
+        sigma_z_x: [0x04u8; 32],
+        sigma_z_h: [0x05u8; 32],
         privacy_guard_hash: None,
         encrypted_timestamp: 12345,
         created_at_ms: 1_760_000_000_000,
@@ -1942,7 +1947,7 @@ fn sa06_14_l2_lock_request_anchors_must_be_absent_or_digest_bound() {
         layer2_signature: [0xAAu8; 64],
     };
     let blob = encrypt_hop_payload(&anchor_id, &ds_bytes, &slot, &child_lock, &eph, &pt).unwrap();
-    assert_eq!(blob.len(), 265);
+    assert_eq!(blob.len(), HOP_ENCRYPTED_PAYLOAD_LEN);
     assert!(
         !blob
             .windows(32)
@@ -2097,9 +2102,12 @@ fn sa06_15_gossip_wireformat_must_not_link_family_spends_via_deletable_at() {
         Vec<human_money_core::models::conflict::TransactionFingerprint>,
     > = serde_json::from_slice(&blob_b).expect("blob B deserializes");
 
-    // Spend fingerprints carry real shards (genesis entries use "none").
+    // Spend fingerprints carry real SST V5 proofs (genesis entries use "none").
     let is_spend = |fp: &human_money_core::models::conflict::TransactionFingerprint| {
-        !fp.trap_r.is_empty() && fp.trap_r != "none" && !fp.trap_s.is_empty() && fp.trap_s != "none"
+        !fp.commitment_c.is_empty()
+            && fp.commitment_c != "none"
+            && !fp.trap_p.is_empty()
+            && fp.trap_p != "none"
     };
     let spend_a = history_a
         .values()

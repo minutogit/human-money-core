@@ -815,7 +815,7 @@ async fn a9_scenario_1_normal_purchase_2of3_and_3of4_with_leap_lock() {
         L2ProcessingOutcome::Confirmed { .. }
     ));
 
-    // Verify static .lock reads (605 bytes) on real humoco-sync-server for hop 0
+    // Verify static .lock reads (LOCK_ENTRY_WIRE_LEN bytes) on real humoco-sync-server for hop 0
     let q_str = format_quarter(manifest3.retain_until_quarter).unwrap();
     let bucket1 = hex::encode(derive_bucket(&anchor3, &s1.lock_pub));
     let file1 = hex::encode(derive_slot_file_id(&hop0_entry.slot, &s1.lock_pub));
@@ -831,7 +831,10 @@ async fn a9_scenario_1_normal_purchase_2of3_and_3of4_with_leap_lock() {
         .await
         .unwrap();
     assert_eq!(static_resp.status().as_u16(), 200);
-    assert_eq!(static_resp.bytes().await.unwrap().len(), 605);
+    assert_eq!(
+        static_resp.bytes().await.unwrap().len(),
+        human_money_core::humoco_proto::causal::LOCK_ENTRY_WIRE_LEN
+    );
 
     // 1b: 3-of-4 committee with foreign merchant trusting guarantor-nominated [S2, S3, S4] (3 >= N-Q+1=2)
     let (_v4, local_a4, _manifest4, _anchor4) = setup_committee_and_voucher(
@@ -1812,7 +1815,10 @@ async fn a9_scenario_8_retention_short_manifest_gc_and_account_immunity() {
     register_and_delete_open_account(&client, &s_quota, 83).await;
     let after_del_get = client.get(&q_static_url).send().await.unwrap();
     assert_eq!(after_del_get.status().as_u16(), 200);
-    assert_eq!(after_del_get.bytes().await.unwrap().len(), 605);
+    assert_eq!(
+        after_del_get.bytes().await.unwrap().len(),
+        human_money_core::humoco_proto::causal::LOCK_ENTRY_WIRE_LEN
+    );
 }
 
 #[tokio::test]

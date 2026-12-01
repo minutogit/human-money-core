@@ -358,29 +358,40 @@ fn build_signed_ephemeral_proof(
     report_timestamp: &str,
 ) -> ProofOfDoubleSpend {
     let fork_point = get_hash_from_slices(&[&[fork_seed]]);
-    let eph_sk = SigningKey::from_bytes(&[fork_seed.wrapping_add(11); 32]);
-    let eph_pub_32 = eph_sk.verifying_key().to_bytes();
+    let owner_sk = SigningKey::from_bytes(&[fork_seed.wrapping_add(11); 32]);
+    let eph_key =
+        human_money_core::services::crypto::derive_owned_ephemeral_key(&owner_sk, &[fork_seed; 32])
+            .unwrap();
+    let eph_pub_32 = eph_key.verifying_key().to_bytes();
     let shared_eph = bs58::encode(eph_pub_32).into_string();
     let ds_tag = get_ds_tag(&fork_point, &shared_eph).unwrap();
     let offender_id = format!("ephemeral:{shared_eph}");
+    let blinding_h = eph_key.blinding_scalar().unwrap();
+    let e_pt = eph_key.public_point().unwrap();
+    let c_pt = eph_key.commitment_point().unwrap();
 
     let mk_tx = |idx: u8| {
         let t_id_32 = [fork_seed.wrapping_mul(2).wrapping_add(idx); 32];
-        let trap_r = format!("r_{idx}");
-        let trap_s = format!("s_{idx}");
+        let t_id = bs58::encode(t_id_32).into_string();
+        let trap = human_money_core::services::trap_manager::generate_sst_v5_proof(
+            &owner_sk,
+            &blinding_h,
+            &e_pt,
+            &c_pt,
+            &ds_tag,
+            &t_id,
+            "",
+        )
+        .unwrap();
         let mut tx = Transaction {
-            t_id: bs58::encode(t_id_32).into_string(),
+            t_id,
             t_type: "transfer".to_string(),
             prev_hash: fork_point.clone(),
             sender_ephemeral_pub: Some(shared_eph.clone()),
             t_time: "2026-08-24T12:00:00Z".to_string(),
             amount: "5.00".to_string(),
             recipient_id: "did:key:zSomeRecipient".to_string(),
-            trap_data: Some(TrapData {
-                ds_tag: ds_tag.clone(),
-                trap_r: trap_r.clone(),
-                trap_s: trap_s.clone(),
-            }),
+            trap_data: Some(trap.clone()),
             ..Default::default()
         };
         let enc_ts = encrypt_transaction_timestamp(&tx).unwrap();
@@ -390,15 +401,18 @@ fn build_signed_ephemeral_proof(
             &ds_tag,
             &t_id_32,
             &eph_pub_32,
-            &trap_r,
-            &trap_s,
+            &trap.commitment_c,
+            &trap.trap_p,
+            &trap.sigma_c,
+            &trap.sigma_z_x,
+            &trap.sigma_z_h,
             enc_ts,
             created_ms,
             None,
             "",
         );
         tx.layer2_signature =
-            Some(bs58::encode(sign_ed25519(&eph_sk, &payload_hash).to_bytes()).into_string());
+            Some(bs58::encode(eph_key.sign(&payload_hash).to_bytes()).into_string());
         tx
     };
 
@@ -466,8 +480,11 @@ fn a1_2_cross_tag_tid_injection_immune() {
         t_time: "2026-08-24T12:00:00Z".to_string(),
         trap_data: Some(TrapData {
             ds_tag: ds_tag_b,
-            trap_r: bs58::encode([0x11; 32]).into_string(),
-            trap_s: bs58::encode([0x12; 32]).into_string(),
+            commitment_c: bs58::encode([0x11; 32]).into_string(),
+            trap_p: bs58::encode([0x12; 32]).into_string(),
+            sigma_c: bs58::encode([0x13; 32]).into_string(),
+            sigma_z_x: bs58::encode([0x14; 32]).into_string(),
+            sigma_z_h: bs58::encode([0x15; 32]).into_string(),
         }),
         ..Default::default()
     };
@@ -488,15 +505,21 @@ fn a1_2_cross_tag_tid_injection_immune() {
 
     let build_fp = |t_id_str: String, ts: u128, tag_label: &str| {
         let t_id_32 = decode_bs58_fixed::<32>(&t_id_str, "t_id").unwrap();
-        let r = format!("r_{tag_label}");
-        let s = format!("s_{tag_label}");
+        let c = format!("c_{tag_label}");
+        let p = format!("p_{tag_label}");
+        let sc = format!("sc_{tag_label}");
+        let zx = format!("zx_{tag_label}");
+        let zh = format!("zh_{tag_label}");
         let hash = calculate_l2_payload_hash_raw(
             "",
             &ds_tag_a,
             &t_id_32,
             &eph_a_pub_32,
-            &r,
-            &s,
+            &c,
+            &p,
+            &sc,
+            &zx,
+            &zh,
             ts,
             0,
             None,
@@ -510,8 +533,11 @@ fn a1_2_cross_tag_tid_injection_immune() {
             layer2_signature: sig,
             sender_ephemeral_pub: eph_a_pub.clone(),
             deletable_at: "2099-01-01T00:00:00Z".to_string(),
-            trap_r: r,
-            trap_s: s,
+            commitment_c: c,
+            trap_p: p,
+            sigma_c: sc,
+            sigma_z_x: zx,
+            sigma_z_h: zh,
             ..Default::default()
         }
     };
@@ -1421,28 +1447,39 @@ fn audit_p5_placeholder_proof_upgrades_to_full_proof_preserving_local_override()
     let full_proof = build_signed_ephemeral_proof(reporter, fork_seed, "2026-08-25T10:00:00Z");
 
     let fork_point = get_hash_from_slices(&[&[fork_seed]]);
-    let eph_sk = SigningKey::from_bytes(&[fork_seed.wrapping_add(11); 32]);
-    let eph_pub_32 = eph_sk.verifying_key().to_bytes();
+    let owner_sk = SigningKey::from_bytes(&[fork_seed.wrapping_add(11); 32]);
+    let eph_key =
+        human_money_core::services::crypto::derive_owned_ephemeral_key(&owner_sk, &[fork_seed; 32])
+            .unwrap();
+    let eph_pub_32 = eph_key.verifying_key().to_bytes();
     let shared_eph = bs58::encode(eph_pub_32).into_string();
     let ds_tag = get_ds_tag(&fork_point, &shared_eph).unwrap();
+    let blinding_h = eph_key.blinding_scalar().unwrap();
+    let e_pt = eph_key.public_point().unwrap();
+    let c_pt = eph_key.commitment_point().unwrap();
 
     let mk_placeholder_tx = |idx: u8| {
         let t_id_32 = [fork_seed.wrapping_mul(3).wrapping_add(idx); 32];
-        let trap_r = format!("ph_r_{idx}");
-        let trap_s = format!("ph_s_{idx}");
+        let t_id = bs58::encode(t_id_32).into_string();
+        let trap = human_money_core::services::trap_manager::generate_sst_v5_proof(
+            &owner_sk,
+            &blinding_h,
+            &e_pt,
+            &c_pt,
+            &ds_tag,
+            &t_id,
+            "",
+        )
+        .unwrap();
         let mut tx = Transaction {
-            t_id: bs58::encode(t_id_32).into_string(),
+            t_id,
             t_type: "gossip_soft_placeholder".to_string(),
             prev_hash: fork_point.clone(),
             sender_ephemeral_pub: Some(shared_eph.clone()),
             t_time: "2026-08-24T12:00:00Z".to_string(),
             amount: "0".to_string(),
             recipient_id: "did:key:zPlaceholder".to_string(),
-            trap_data: Some(TrapData {
-                ds_tag: ds_tag.clone(),
-                trap_r: trap_r.clone(),
-                trap_s: trap_s.clone(),
-            }),
+            trap_data: Some(trap.clone()),
             ..Default::default()
         };
         let enc_ts = encrypt_transaction_timestamp(&tx).unwrap();
@@ -1452,15 +1489,18 @@ fn audit_p5_placeholder_proof_upgrades_to_full_proof_preserving_local_override()
             &ds_tag,
             &t_id_32,
             &eph_pub_32,
-            &trap_r,
-            &trap_s,
+            &trap.commitment_c,
+            &trap.trap_p,
+            &trap.sigma_c,
+            &trap.sigma_z_x,
+            &trap.sigma_z_h,
             enc_ts,
             created_ms,
             None,
             "",
         );
         tx.layer2_signature =
-            Some(bs58::encode(sign_ed25519(&eph_sk, &payload_hash).to_bytes()).into_string());
+            Some(bs58::encode(eph_key.sign(&payload_hash).to_bytes()).into_string());
         tx
     };
 
@@ -1518,16 +1558,22 @@ fn audit_p6_storage_cleanup_preserves_own_fingerprints_during_grace_period() {
 
     let own_expired_fp = TransactionFingerprint {
         ds_tag: "own-expired-tag".to_string(),
-        trap_r: "r_own".to_string(),
-        trap_s: "s_own".to_string(),
+        commitment_c: "c_own".to_string(),
+        trap_p: "p_own".to_string(),
+        sigma_c: "sc_own".to_string(),
+        sigma_z_x: "zx_own".to_string(),
+        sigma_z_h: "zh_own".to_string(),
         deletable_at: ten_days_ago.clone(),
         t_id: "tid_own".to_string(),
         ..Default::default()
     };
     let foreign_expired_fp = TransactionFingerprint {
         ds_tag: "foreign-expired-tag".to_string(),
-        trap_r: "r_for".to_string(),
-        trap_s: "s_for".to_string(),
+        commitment_c: "c_for".to_string(),
+        trap_p: "p_for".to_string(),
+        sigma_c: "sc_for".to_string(),
+        sigma_z_x: "zx_for".to_string(),
+        sigma_z_h: "zh_for".to_string(),
         deletable_at: ten_days_ago,
         t_id: "tid_for".to_string(),
         ..Default::default()

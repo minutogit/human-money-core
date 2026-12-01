@@ -497,6 +497,9 @@ fn create_base_voucher(creator_id: &str, amount: &str) -> Voucher {
         layer2_signature: None,
         deletable_at: None,
         change_ephemeral_pub_hash: None,
+        receiver_commitment_hash: None,
+        change_commitment_hash: None,
+        genesis_blinding_scalar: None,
     };
     voucher.transactions.push(init_transaction);
     voucher
@@ -545,6 +548,9 @@ fn test_local_id_after_full_transfer() {
         layer2_signature: None,
         deletable_at: None,
         change_ephemeral_pub_hash: None,
+        receiver_commitment_hash: None,
+        change_commitment_hash: None,
+        genesis_blinding_scalar: None,
     };
     voucher.transactions.push(transfer_tx);
 
@@ -602,6 +608,9 @@ fn test_local_id_after_split() {
         layer2_signature: None,
         deletable_at: None,
         change_ephemeral_pub_hash: None,
+        receiver_commitment_hash: None,
+        change_commitment_hash: None,
+        genesis_blinding_scalar: None,
     };
     voucher.transactions.push(split_tx);
 
@@ -678,6 +687,9 @@ fn test_local_id_changes_on_round_trip() {
         layer2_signature: None,
         deletable_at: None,
         change_ephemeral_pub_hash: None,
+        receiver_commitment_hash: None,
+        change_commitment_hash: None,
+        genesis_blinding_scalar: None,
     };
     voucher.transactions.push(tx_to_bob);
 
@@ -730,6 +742,9 @@ fn test_local_id_changes_on_round_trip() {
         layer2_signature: None,
         deletable_at: None,
         change_ephemeral_pub_hash: None,
+        receiver_commitment_hash: None,
+        change_commitment_hash: None,
+        genesis_blinding_scalar: None,
     };
     voucher.transactions.push(tx_to_alice);
 

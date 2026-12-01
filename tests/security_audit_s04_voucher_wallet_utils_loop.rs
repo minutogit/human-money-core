@@ -25,15 +25,15 @@ use human_money_core::models::voucher::{
 use human_money_core::services::bundle_processor::MAX_CONTAINER_BYTES;
 use human_money_core::services::conflict_manager::encrypt_transaction_timestamp;
 use human_money_core::services::crypto::{
-    EphemeralKey, decode_bs58_fixed, derive_stealth_ephemeral_point, derive_stealth_secret_key,
-    ed25519_pk_to_curve_point, ed25519_pub_to_x25519, encode_base64, encrypt_data,
+    EphemeralKey, decode_bs58_fixed, derive_stealth_output_pair,
+    derive_stealth_secret_and_commitment, ed25519_pub_to_x25519, encode_base64, encrypt_data,
     generate_ephemeral_x25519_keypair, get_ds_tag, get_hash, perform_diffie_hellman, sign_ed25519,
 };
 use human_money_core::services::l2_gateway::{
     calculate_l2_payload_hash_raw, derive_anchor_mig_signing_key, derive_challenge_tag_bytes,
     extract_layer2_voucher_id, privacy_guard_commitment,
 };
-use human_money_core::services::trap_manager::{generate_sst_trap, shard_from_witness};
+use human_money_core::services::trap_manager::generate_sst_v5_proof;
 use human_money_core::services::utils::{
     add_iso8601_duration, parse_timestamp_ms, round_up_date, set_mock_time, to_canonical_json,
 };
@@ -82,8 +82,9 @@ fn append_flexible_transfer_hop(
     recipient_seed[0..8].copy_from_slice(&(voucher.transactions.len() as u64).to_le_bytes());
     recipient_seed[8] = 0x5A;
     let recipient_ed_pk = recipient.public_key;
-    let p_eph = derive_stealth_ephemeral_point(&recipient_ed_pk, &recipient_seed).unwrap();
+    let (p_eph, c_eph) = derive_stealth_output_pair(&recipient_ed_pk, &recipient_seed).unwrap();
     let receiver_ephemeral_pub_hash = Some(get_hash(p_eph.compress().as_bytes()));
+    let receiver_commitment_hash = Some(get_hash(c_eph.compress().as_bytes()));
 
     let ds_tag = get_ds_tag(&prev_hash, &sender_ephemeral_pub).unwrap();
     let eph_pub_32 =
@@ -99,41 +100,28 @@ fn append_flexible_transfer_hop(
         amount: amount_str.to_string(),
         sender_remaining_amount: None,
         receiver_ephemeral_pub_hash,
+        receiver_commitment_hash,
         sender_ephemeral_pub: Some(sender_ephemeral_pub.clone()),
         privacy_guard: None,
         trap_data: None,
         layer2_signature: None,
         deletable_at: None,
         change_ephemeral_pub_hash: None,
+        change_commitment_hash: None,
+        genesis_blinding_scalar: None,
         sender_identity_signature: None,
     };
     new_tx.t_id = get_hash(to_canonical_json(&new_tx).unwrap());
 
-    let (_, sst_witness) = generate_sst_trap(
-        &sender.signing_key,
-        &ds_tag,
-        &eph_pub_32,
-        &new_tx.t_id,
-        "",
-        &sender_eph.input_seed().unwrap(),
-    )
-    .unwrap();
-
     let encoded_recipient_seed = bs58::encode(recipient_seed).into_string();
+    let encoded_input_seed = bs58::encode(sender_eph.input_seed().unwrap()).into_string();
     let created_at_ms = parse_timestamp_ms(&t_time).unwrap();
     let payload = RecipientPayload {
         sender_permanent_did: sender.user_id.clone(),
         target_prefix: recipient.user_id.split(':').next().unwrap().to_string(),
         timestamp: created_at_ms / 1000,
         next_key_seed: encoded_recipient_seed,
-        trap_k_point: Some(sst_witness.k_trap.clone()),
-        dleq_c: Some(sst_witness.dleq_c.clone()),
-        dleq_s: Some(sst_witness.dleq_s.clone()),
-        input_key_seed: Some(sst_witness.input_seed.clone()),
-        trap_r_sig: Some(sst_witness.r_sig.clone()),
-        trap_s_sig: Some(sst_witness.s_sig.clone()),
-        trap_m_r: Some(sst_witness.m_r.clone()),
-        trap_m_s: Some(sst_witness.m_s.clone()),
+        input_key_seed: Some(encoded_input_seed),
     };
     let (epk, esk) = generate_ephemeral_x25519_keypair();
     let rec_x_pk = ed25519_pub_to_x25519(&recipient_ed_pk);
@@ -145,13 +133,13 @@ fn append_flexible_transfer_hop(
     new_tx.privacy_guard = Some(encode_base64(&pg));
 
     let guard_hash = privacy_guard_commitment(new_tx.privacy_guard.as_deref());
-    let id_point = ed25519_pk_to_curve_point(&sender.public_key).unwrap();
     new_tx.trap_data = Some(
-        shard_from_witness(
-            &sst_witness,
-            &id_point,
+        generate_sst_v5_proof(
+            &sender.signing_key,
+            &sender_eph.blinding_scalar().unwrap(),
+            &sender_eph.public_point().unwrap(),
+            &sender_eph.commitment_point().unwrap(),
             &ds_tag,
-            &eph_pub_32,
             &new_tx.t_id,
             &guard_hash,
         )
@@ -167,8 +155,11 @@ fn append_flexible_transfer_hop(
         &ds_tag,
         &t_id_32,
         &eph_pub_32,
-        &trap.trap_r,
-        &trap.trap_s,
+        &trap.commitment_c,
+        &trap.trap_p,
+        &trap.sigma_c,
+        &trap.sigma_z_x,
+        &trap.sigma_z_h,
         enc_ts,
         created_at_ms,
         new_tx.deletable_at.as_deref(),
@@ -181,14 +172,9 @@ fn append_flexible_transfer_hop(
 
     voucher.transactions.push(new_tx);
 
-    let (x_eph, p_eph2, vk) =
-        derive_stealth_secret_key(&recipient.signing_key, &recipient_seed).unwrap();
-    EphemeralKey::Stealth {
-        secret_scalar: x_eph,
-        public_point: p_eph2,
-        verifying_key: vk,
-        input_seed: recipient_seed,
-    }
+    let (x_eph, h_eph, p_eph2, c_eph2, _vk) =
+        derive_stealth_secret_and_commitment(&recipient.signing_key, &recipient_seed).unwrap();
+    EphemeralKey::from_stealth_components(*x_eph, *h_eph, p_eph2, c_eph2, recipient_seed).unwrap()
 }
 
 fn build_test_committee(
@@ -594,13 +580,9 @@ fn s04_f2_mock_time_expired_issuance_auto_selects_redeem() {
         .unwrap()
         .try_into()
         .unwrap();
-    let (bx, bp, bvk) = derive_stealth_secret_key(&bob.signing_key, &bob_seed).unwrap();
-    let bob_eph = EphemeralKey::Stealth {
-        secret_scalar: bx,
-        public_point: bp,
-        verifying_key: bvk,
-        input_seed: bob_seed,
-    };
+    let (bx, bh, bp, bc, _bvk) =
+        derive_stealth_secret_and_commitment(&bob.signing_key, &bob_seed).unwrap();
+    let bob_eph = EphemeralKey::from_stealth_components(*bx, *bh, bp, bc, bob_seed).unwrap();
 
     let vu_dt = chrono::DateTime::parse_from_rfc3339(&v_at_bob.valid_until)
         .unwrap()
@@ -1483,14 +1465,13 @@ fn s04_f6_coin_selection_overflow_guard_and_unspendable_exclusion() {
             proof: ProofOfDoubleSpend {
                 proof_id: "proof-victim".into(),
                 offender_id: charlie.user_id.clone(),
-                suspected_identity: None,
                 fork_point_prev_hash: "prev".into(),
                 conflicting_transactions: vec![Transaction {
                     t_id: "victim-conflicting-tx".into(),
                     ..Default::default()
                 }],
                 fingerprints: vec![],
-                victim_witnesses: vec![],
+                relay_evidence: None,
                 deletable_at: "2099-01-01T00:00:00Z".into(),
                 reporter_id: alice.user_id.clone(),
                 report_timestamp: "2026-01-01T00:00:00Z".into(),

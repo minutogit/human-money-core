@@ -284,7 +284,6 @@ mod tests {
         let mut tx1 = spent.transactions[1].to_owned();
         tx1.t_time = t_spend;
         let ds_tag_str = tx1.trap_data.as_ref().unwrap().ds_tag.to_owned();
-        let eph_pub_32 = holder_key.verifying_key().to_bytes();
         let guard_hash = human_money_core::services::l2_gateway::privacy_guard_commitment(
             tx1.privacy_guard.as_deref(),
         );
@@ -295,14 +294,14 @@ mod tests {
         tx1_for_id.layer2_signature = None;
         tx1_for_id.sender_identity_signature = None;
         let new_tx1_id = get_hash(to_canonical_json(&tx1_for_id).unwrap());
-        let input_seed = holder_key.input_seed().unwrap();
-        let (new_trap, _) = human_money_core::services::trap_manager::generate_sst_trap(
+        let new_trap = human_money_core::services::trap_manager::generate_sst_v5_proof(
             &ACTORS.alice.signing_key,
+            &holder_key.blinding_scalar().unwrap(),
+            &holder_key.public_point().unwrap(),
+            &holder_key.commitment_point().unwrap(),
             &ds_tag_str,
-            &eph_pub_32,
             &new_tx1_id,
             &guard_hash,
-            &input_seed,
         )
         .unwrap();
         tx1.trap_data = Some(new_trap);

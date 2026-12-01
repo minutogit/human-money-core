@@ -300,29 +300,19 @@ fn test_p2pkh_recipient_match() {
     let bob = &ACTORS.bob;
 
     let mut bad_voucher = voucher.clone();
-    let mut tx1 = bad_voucher.transactions[0].clone();
-
+    let tx1 = &bad_voucher.transactions[0];
     let old_l2 = tx1.layer2_signature.clone();
     let old_id = tx1.sender_identity_signature.clone();
 
-    tx1.layer2_signature = None;
-    tx1.sender_identity_signature = None;
-    tx1.recipient_id = alice.user_id.clone();
-    tx1.receiver_ephemeral_pub_hash = Some(bs58::encode([0x11u8; 32]).into_string());
-    tx1.t_id = "".to_string();
-    tx1.t_id =
-        human_money_core::crypto::get_hash(human_money_core::to_canonical_json(&tx1).unwrap());
-    tx1.layer2_signature = old_l2.clone();
-    tx1.sender_identity_signature = old_id.clone();
-    bad_voucher.transactions[0] = tx1.clone();
-
     let mut tx2 = tx1.clone();
+    tx2.genesis_blinding_scalar = None;
+    tx2.trap_data = Some(human_money_core::models::voucher::TrapData::default());
     tx2.deletable_at = None;
     tx2.layer2_signature = None;
     tx2.sender_identity_signature = None;
     tx2.t_id = "".to_string();
     tx2.prev_hash =
-        human_money_core::crypto::get_hash(human_money_core::to_canonical_json(&tx1).unwrap());
+        human_money_core::crypto::get_hash(human_money_core::to_canonical_json(tx1).unwrap());
     tx2.t_type = "transfer".to_string();
     tx2.t_time = (chrono::DateTime::parse_from_rfc3339(&tx1.t_time).unwrap()
         + chrono::Duration::seconds(10))
@@ -378,27 +368,18 @@ fn test_p2pkh_change_output_verification() {
     verify_transactions(&voucher, standard).expect("baseline split chain must pass");
 
     let mut bad_voucher = voucher.clone();
-    let mut tx1 = bad_voucher.transactions[1].clone();
-    tx1.trap_data = None;
-    tx1.layer2_signature = None;
-    tx1.sender_identity_signature = None;
-    tx1.receiver_ephemeral_pub_hash = Some(bs58::encode([0x11u8; 32]).into_string());
-    tx1.change_ephemeral_pub_hash = Some(bs58::encode([0x22u8; 32]).into_string());
-    tx1.t_id = "".to_string();
-    tx1.t_id =
-        human_money_core::crypto::get_hash(human_money_core::to_canonical_json(&tx1).unwrap());
-    tx1.layer2_signature = old_l2.clone();
-    tx1.sender_identity_signature = old_id.clone();
-    bad_voucher.transactions[1] = tx1.clone();
+    let tx1 = &bad_voucher.transactions[1];
 
     let mut tx2 = tx1.clone();
-    tx2.trap_data = None;
+    tx2.trap_data = Some(human_money_core::models::voucher::TrapData::default());
     tx2.layer2_signature = None;
     tx2.sender_identity_signature = None;
     tx2.sender_remaining_amount = None;
+    tx2.change_ephemeral_pub_hash = None;
+    tx2.change_commitment_hash = None;
     tx2.t_id = "".to_string();
     tx2.prev_hash =
-        human_money_core::crypto::get_hash(human_money_core::to_canonical_json(&tx1).unwrap());
+        human_money_core::crypto::get_hash(human_money_core::to_canonical_json(tx1).unwrap());
     tx2.t_type = "transfer".to_string();
     tx2.t_time = (chrono::DateTime::parse_from_rfc3339(&tx1.t_time).unwrap()
         + chrono::Duration::seconds(10))
@@ -435,6 +416,8 @@ fn test_p2pkh_recipient_id_fallback() {
 
     let mut bad_voucher = voucher.clone();
     let mut tx2 = bad_voucher.transactions[0].clone();
+    tx2.genesis_blinding_scalar = None;
+    tx2.trap_data = Some(human_money_core::models::voucher::TrapData::default());
     tx2.deletable_at = None;
     tx2.layer2_signature = None;
     tx2.sender_identity_signature = None;
@@ -479,17 +462,18 @@ fn test_p2pkh_sender_id_fallback() {
         .expect("baseline voucher with matching output owner must pass");
 
     let mut bad_voucher = voucher;
-    // Keep tx[1]'s valid sender_ephemeral_pub (matching Alice's init output),
+    // Keep tx[1]'s valid sender_ephemeral_pub and trap_data (matching Alice's init output),
     // but spoof tx[1].sender_id as Charlie so pubkey(owner=Alice) != pubkey(sender=Charlie).
     bad_voucher.transactions[1].sender_id = Some(ACTORS.charlie.user_id.clone());
-    bad_voucher.transactions[1].trap_data = None;
     let l2_sig = bad_voucher.transactions[1].layer2_signature.take();
     let id_sig = bad_voucher.transactions[1].sender_identity_signature.take();
     let guard = bad_voucher.transactions[1].privacy_guard.take();
+    let trap = bad_voucher.transactions[1].trap_data.take();
     bad_voucher.transactions[1].t_id = String::new();
     bad_voucher.transactions[1].t_id = human_money_core::crypto::get_hash(
         human_money_core::to_canonical_json(&bad_voucher.transactions[1]).unwrap(),
     );
+    bad_voucher.transactions[1].trap_data = trap;
     bad_voucher.transactions[1].layer2_signature = l2_sig;
     bad_voucher.transactions[1].sender_identity_signature = id_sig;
     bad_voucher.transactions[1].privacy_guard = guard;
@@ -516,6 +500,8 @@ fn test_p2pkh_hash_fallback_match() {
 
     let mut bad_voucher = voucher.clone();
     let mut tx2 = bad_voucher.transactions[0].clone();
+    tx2.genesis_blinding_scalar = None;
+    tx2.trap_data = Some(human_money_core::models::voucher::TrapData::default());
     tx2.deletable_at = None;
     tx2.layer2_signature = None;
     tx2.sender_identity_signature = None;
@@ -580,7 +566,7 @@ fn test_trap_data_privacy_validation() {
 
     next_voucher.transactions[2].trap_data = Some(human_money_core::models::voucher::TrapData {
         ds_tag: "tag123".to_string(),
-        trap_s: "user@domain.com".to_string(),
+        sigma_c: "user@domain.com".to_string(),
         ..Default::default()
     });
 
@@ -589,10 +575,10 @@ fn test_trap_data_privacy_validation() {
         matches!(
             res,
             Err(VoucherCoreError::Validation(
-                ValidationError::TrapDataInvalid { .. }
+                ValidationError::InvalidSstProof { .. }
             ))
         ),
-        "Expected TrapDataInvalid for '@' injection in trap_s, got: {:?}",
+        "Expected InvalidSstProof for '@' injection in trap_data, got: {:?}",
         res
     );
 }
@@ -703,13 +689,14 @@ fn test_p2pkh_identity_match_isolation() {
     let tx2 = bad_voucher.transactions.last_mut().unwrap();
     tx2.sender_id = Some(alice.user_id.clone());
     tx2.sender_ephemeral_pub = Some(bs58::encode([0x99u8; 32]).into_string());
-    tx2.trap_data = None;
     let l2_sig = tx2.layer2_signature.take();
     let id_sig = tx2.sender_identity_signature.take();
     let guard = tx2.privacy_guard.take();
+    let trap = tx2.trap_data.take();
     tx2.t_id = String::new();
     tx2.t_id =
         human_money_core::crypto::get_hash(human_money_core::to_canonical_json(&*tx2).unwrap());
+    tx2.trap_data = trap;
     tx2.layer2_signature = l2_sig;
     tx2.sender_identity_signature = id_sig;
     tx2.privacy_guard = guard;

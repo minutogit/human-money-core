@@ -30,44 +30,24 @@ fn resign_role_transaction(
     let input = input.unwrap();
     let seed = [31u8; 32];
     let recipient = crypto::get_pubkey_from_user_id(recipient_id).unwrap();
-    tx.receiver_ephemeral_pub_hash = Some(crypto::get_hash(
-        crypto::derive_stealth_ephemeral_point(&recipient, &seed)
-            .unwrap()
-            .compress()
-            .as_bytes(),
-    ));
+    let (eph_pt, commit_pt) = crypto::derive_stealth_output_pair(&recipient, &seed).unwrap();
+    tx.receiver_ephemeral_pub_hash = Some(crypto::get_hash(eph_pt.compress().as_bytes()));
+    tx.receiver_commitment_hash = Some(crypto::get_hash(commit_pt.compress().as_bytes()));
     tx.trap_data = None;
     tx.privacy_guard = None;
     tx.t_id.clear();
     tx.layer2_signature = None;
     tx.sender_identity_signature = None;
     tx.t_id = crypto::get_hash(human_money_core::services::utils::to_canonical_json(&tx).unwrap());
-    let eph = input.verifying_key().to_bytes();
     let tag =
         crypto::get_ds_tag(&tx.prev_hash, tx.sender_ephemeral_pub.as_deref().unwrap()).unwrap();
-    let (_, witness) = human_money_core::services::trap_manager::generate_sst_trap(
-        owner,
-        &tag,
-        &eph,
-        &tx.t_id,
-        "",
-        &input.input_seed().unwrap(),
-    )
-    .unwrap();
     let mut payload = human_money_core::models::voucher::RecipientPayload::default();
     payload.sender_permanent_did = tx
         .sender_id
         .clone()
         .unwrap_or_else(|| crypto::create_user_id(&owner.verifying_key(), None).unwrap());
     payload.next_key_seed = bs58::encode(seed).into_string();
-    payload.trap_k_point = Some(witness.k_trap.clone());
-    payload.dleq_c = Some(witness.dleq_c.clone());
-    payload.dleq_s = Some(witness.dleq_s.clone());
-    payload.trap_r_sig = Some(witness.r_sig.clone());
-    payload.trap_s_sig = Some(witness.s_sig.clone());
-    payload.trap_m_r = Some(witness.m_r.clone());
-    payload.trap_m_s = Some(witness.m_s.clone());
-    payload.input_key_seed = Some(witness.input_seed.clone());
+    payload.input_key_seed = Some(bs58::encode(input.input_seed().unwrap()).into_string());
     tx.privacy_guard = Some(
         crypto::encrypt_recipient_payload(
             &serde_json::to_vec(&payload).unwrap(),
@@ -80,11 +60,12 @@ fn resign_role_transaction(
         tx.privacy_guard.as_deref(),
     );
     tx.trap_data = Some(
-        human_money_core::services::trap_manager::shard_from_witness(
-            &witness,
-            &crypto::ed25519_pk_to_curve_point(&owner.verifying_key()).unwrap(),
+        human_money_core::services::trap_manager::generate_sst_v5_proof(
+            owner,
+            &input.blinding_scalar().unwrap(),
+            &input.public_point().unwrap(),
+            &input.commitment_point().unwrap(),
             &tag,
-            &eph,
             &tx.t_id,
             &guard,
         )
@@ -176,8 +157,8 @@ fn attach_proof_evidence(
     voucher_base: &human_money_core::models::voucher::Voucher,
     tx_early: &Transaction,
     tx_late: &Transaction,
-    owner: &human_money_core::models::profile::UserIdentity,
-    holder_key: &crypto::EphemeralKey,
+    _owner: &human_money_core::models::profile::UserIdentity,
+    _holder_key: &crypto::EphemeralKey,
 ) {
     let mut v_early = voucher_base.clone();
     v_early.transactions.push(tx_early.clone());
@@ -193,8 +174,6 @@ fn attach_proof_evidence(
         )
         .unwrap(),
     ];
-    let seed = holder_key.input_seed().unwrap();
-    test_utils::disclose_proof_receipt(proof, owner, &seed, 0);
 }
 
 /// Tests whether a user is correctly identified as a VICTIM.
@@ -475,7 +454,11 @@ fn test_integration_detects_victim_role_and_keeps_active_survivor_on_split_win()
                 })
                 .collect();
             assert_eq!(active.len(), 1, "expected 1 Active Earliest-Wins survivor");
-            assert_eq!(quarantined.len(), 1, "expected 1 Quarantined duplicate branch");
+            assert_eq!(
+                quarantined.len(),
+                1,
+                "expected 1 Quarantined duplicate branch"
+            );
             w.assert_no_upstream_conflict(&active[0].voucher)
                 .expect("Active Earliest-Wins survivor must remain spendable");
             assert!(

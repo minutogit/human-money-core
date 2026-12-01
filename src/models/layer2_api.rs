@@ -149,7 +149,7 @@ impl CheckoutReleaseVerdict {
 /// Observed committee state for one Sync Lock slot read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ObservedSlotState<'a> {
-    /// A 605-byte `LockEntry` returned by a committee server.
+    /// A 701-byte `LockEntry` returned by a committee server.
     Entry(&'a LockEntry),
     /// Committee 404 responses observed with explicit coverage metadata.
     ConfirmedEmpty {
@@ -182,13 +182,13 @@ impl ObservedSlotState<'_> {
     }
 }
 
-/// Outcome of reconciling an individual voucher output against stored 605-byte Sync Lock entries.
+/// Outcome of reconciling an individual voucher output against stored 701-byte Sync Lock entries.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[allow(clippy::large_enum_variant)]
 pub enum VoucherReconciliationResult {
     /// Quorum-covering 404 responses confirmed no child lock exists on the committee. Output is safe to use.
     UnspentSafe,
-    /// A valid competing/successor 605-byte `LockEntry` exists on the committee; voucher marked `Archived`.
+    /// A valid competing/successor 701-byte `LockEntry` exists on the committee; voucher marked `Archived`.
     AlreadySpent { successor_t_id: String },
     /// A conflicting spend was verified and quarantined.
     ConflictDetected { conflicting_entry: LockEntry },

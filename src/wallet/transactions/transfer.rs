@@ -506,13 +506,21 @@ impl Wallet {
             .last()
             .ok_or_else(|| crate::Error::Wallet(crate::error::WalletError::MissingTransactions))?;
 
-        // 1. Check if we are the SENDER (change) via crypto matching
-        // We attempt to derive the change key deterministically and compare the hash.
+        // 1. Check if we are the SENDER (change) via crypto matching (E and C anchors)
         let prev_hash = &last_tx.prev_hash;
         if let Ok(candidate_key) = derive_deterministic_change_key(identity, prev_hash) {
             let candidate_hash =
                 crate::services::crypto::get_hash(candidate_key.verifying_key().to_bytes());
-            if Some(&candidate_hash) == last_tx.change_ephemeral_pub_hash.as_ref() {
+            let commit_match = last_tx
+                .change_commitment_hash
+                .as_deref()
+                .is_some_and(|exp| {
+                    candidate_key
+                        .commitment_bytes()
+                        .map(|c| crate::services::crypto::get_hash(c) == exp)
+                        .unwrap_or(false)
+                });
+            if Some(&candidate_hash) == last_tx.change_ephemeral_pub_hash.as_ref() && commit_match {
                 return Ok(candidate_key);
             }
         }
@@ -532,19 +540,25 @@ impl Wallet {
                 "next_key_seed",
             )
             .map(zeroize::Zeroizing::new)
+            && let Ok(candidate_key) = crate::services::crypto::derive_owned_ephemeral_key(
+                &identity.signing_key,
+                &seed_arr,
+            )
         {
-            if let Ok((x_eph, p_eph, vk)) =
-                crate::services::crypto::derive_stealth_secret_key(&identity.signing_key, &seed_arr)
+            let candidate_hash =
+                crate::services::crypto::get_hash(candidate_key.verifying_key().to_bytes());
+            let commit_match = last_tx
+                .receiver_commitment_hash
+                .as_deref()
+                .is_some_and(|exp| {
+                    candidate_key
+                        .commitment_bytes()
+                        .map(|c| crate::services::crypto::get_hash(c) == exp)
+                        .unwrap_or(false)
+                });
+            if Some(&candidate_hash) == last_tx.receiver_ephemeral_pub_hash.as_ref() && commit_match
             {
-                let candidate_hash = crate::services::crypto::get_hash(p_eph.compress().as_bytes());
-                if Some(&candidate_hash) == last_tx.receiver_ephemeral_pub_hash.as_ref() {
-                    return Ok(crate::services::crypto::EphemeralKey::Stealth {
-                        secret_scalar: x_eph,
-                        public_point: p_eph,
-                        verifying_key: vk,
-                        input_seed: *seed_arr,
-                    });
-                }
+                return Ok(candidate_key);
             }
         }
 

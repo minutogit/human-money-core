@@ -139,7 +139,7 @@ pub(crate) fn derive_deterministic_change_seed(
     Ok(change_seed)
 }
 
-/// Derives a holder key with the same identity binding as received/change outputs.
+/// Derives a holder key with the same identity binding and Pedersen commitment as received/change outputs.
 pub fn derive_holder_ephemeral_key(
     master: &SigningKey,
     nonce: &[u8],
@@ -150,88 +150,129 @@ pub fn derive_holder_ephemeral_key(
     derive_owned_ephemeral_key(master, &material_bytes)
 }
 
-/// Creates a spend key and retains its private ownership-opening seed.
+/// Creates a stealth spend key and retains its blinding scalar, Pedersen commitment $C$,
+/// and private ownership-opening seed.
 pub fn derive_owned_ephemeral_key(
     owner: &SigningKey,
     seed: &[u8; 32],
 ) -> Result<EphemeralKey, VoucherCoreError> {
-    let (secret_scalar, public_point, verifying_key) = derive_stealth_secret_key(owner, seed)?;
-    Ok(EphemeralKey::Stealth {
+    let (secret_scalar, blinding_scalar, public_point, commitment_point, verifying_key) =
+        derive_stealth_secret_and_commitment(owner, seed)?;
+    Ok(EphemeralKey::Stealth(Box::new(StealthKeyMaterial {
         secret_scalar,
+        blinding_scalar,
         public_point,
+        commitment_point,
         verifying_key,
-        input_seed: *seed,
-    })
+        input_seed: Zeroizing::new(*seed),
+    })))
 }
 
-/// Derives the stealth ephemeral public point for a recipient public key and random seed.
+/// Derives the stealth ephemeral public key $E = X + h \cdot G$ and binding Pedersen commitment
+/// $C = X + h \cdot B$ for a recipient public key and blinding seed.
 ///
-/// $P_{eph} = X_{Bob} + h \cdot G$ where $h = \text{sst\_scalar}(\text{SST\_DOMAIN\_STEALTH\_BLIND}, [seed, X_{Bob}])$.
-pub fn derive_stealth_ephemeral_point(
+/// $h = \text{sst\_scalar}(\text{"HMC\_STEALTH\_BLIND\_V5"}, [seed, X])$, rejecting $h = 0$
+/// and non-prime-order points.
+pub fn derive_stealth_output_pair(
     recipient_pubkey: &EdPublicKey,
     recipient_seed: &[u8; 32],
-) -> Result<EdwardsPoint, VoucherCoreError> {
+) -> Result<(EdwardsPoint, EdwardsPoint), VoucherCoreError> {
     let recipient_point = ed25519_pk_to_curve_point(recipient_pubkey)?;
-    let h = crate::services::trap_manager::sst_scalar(
-        crate::services::trap_manager::SST_DOMAIN_STEALTH_BLIND,
-        &[
-            recipient_seed.as_slice(),
-            recipient_point.compress().as_bytes(),
-        ],
-    );
-    let p_eph = recipient_point + h * ED25519_BASEPOINT_POINT;
-    if p_eph.is_identity() || !p_eph.is_torsion_free() {
+    let h = crate::services::trap_manager::derive_stealth_blinding_scalar(
+        recipient_seed,
+        recipient_point.compress().as_bytes(),
+    )?;
+    let b_point = crate::services::trap_manager::pedersen_generator_b();
+    let e_point = recipient_point + ED25519_BASEPOINT_POINT * h;
+    let c_point = recipient_point + b_point * h;
+    if e_point.is_identity()
+        || !e_point.is_torsion_free()
+        || c_point.is_identity()
+        || !c_point.is_torsion_free()
+    {
         return Err(VoucherCoreError::Crypto(
-            "Derived stealth ephemeral point is not a prime-order curve point".to_string(),
+            "Derived stealth output pair (E, C) is not in the prime-order subgroup".to_string(),
         ));
     }
-    Ok(p_eph)
+    Ok((e_point, c_point))
 }
 
-/// Derives the stealth ephemeral secret key scalar and public key for the recipient.
-///
-/// $x_{eph} = x_{Bob} + h \bmod q$
-/// $P_{eph} = x_{eph} \cdot G = X_{Bob} + h \cdot G$
-pub fn derive_stealth_secret_key(
+/// Tuple returned by [`derive_stealth_secret_and_commitment`]:
+/// `(x_eph, h, E, C, verifying_key)`.
+pub type StealthSecretCommitment = (
+    Zeroizing<Scalar>,
+    Zeroizing<Scalar>,
+    EdwardsPoint,
+    EdwardsPoint,
+    EdPublicKey,
+);
+
+/// Strictly constant-time derivation of a stealth keypair and Pedersen commitment:
+/// $x_{eph} = x + h \bmod q$, $E = (x + h) \cdot G$, $C = X + h \cdot B$.
+pub fn derive_stealth_secret_and_commitment(
     recipient_signing_key: &SigningKey,
     recipient_seed: &[u8; 32],
-) -> Result<(Scalar, EdwardsPoint, EdPublicKey), VoucherCoreError> {
-    let x_bob = Zeroizing::new(get_secret_scalar(recipient_signing_key));
-    let x_bob_point = *x_bob * ED25519_BASEPOINT_POINT;
-    let h = crate::services::trap_manager::sst_scalar(
-        crate::services::trap_manager::SST_DOMAIN_STEALTH_BLIND,
-        &[recipient_seed.as_slice(), x_bob_point.compress().as_bytes()],
-    );
-    let x_eph = *x_bob + h;
-    let p_eph = x_eph * ED25519_BASEPOINT_POINT;
-    if x_eph == Scalar::ZERO || p_eph.is_identity() || !p_eph.is_torsion_free() {
+) -> Result<StealthSecretCommitment, VoucherCoreError> {
+    let x_owner = Zeroizing::new(get_secret_scalar(recipient_signing_key));
+    if *x_owner == Scalar::ZERO {
         return Err(VoucherCoreError::Crypto(
-            "Derived stealth ephemeral key is degenerate".to_string(),
+            "Owner signing scalar must be non-zero".to_string(),
         ));
     }
-    let p_eph_compressed = p_eph.compress();
-    let verifying_key = EdPublicKey::from_bytes(&p_eph_compressed.to_bytes()).map_err(|e| {
+    let owner_pk_bytes = recipient_signing_key.verifying_key().to_bytes();
+    let x_point = crate::services::trap_manager::parse_strict_point_bytes(
+        &owner_pk_bytes,
+        "owner verifying key",
+    )?;
+    let h = Zeroizing::new(
+        crate::services::trap_manager::derive_stealth_blinding_scalar(
+            recipient_seed,
+            &owner_pk_bytes,
+        )?,
+    );
+    let x_eph = Zeroizing::new(*x_owner + *h);
+    let e_point = ED25519_BASEPOINT_POINT * *x_eph;
+    let b_point = crate::services::trap_manager::pedersen_generator_b();
+    let c_point = x_point + b_point * *h;
+    if *x_eph == Scalar::ZERO
+        || e_point.is_identity()
+        || !e_point.is_torsion_free()
+        || c_point.is_identity()
+        || !c_point.is_torsion_free()
+    {
+        return Err(VoucherCoreError::Crypto(
+            "Derived stealth ephemeral key or commitment is degenerate".to_string(),
+        ));
+    }
+    let e_compressed = e_point.compress();
+    let verifying_key = EdPublicKey::from_bytes(&e_compressed.to_bytes()).map_err(|e| {
         VoucherCoreError::Crypto(format!(
             "Failed to create VerifyingKey from stealth point: {}",
             e
         ))
     })?;
-    Ok((x_eph, p_eph, verifying_key))
+    Ok((x_eph, h, e_point, c_point, verifying_key))
 }
 
-/// An ephemeral key capable of signing and verifying transactions.
+/// Secret-bearing stealth key material boxed inside [`EphemeralKey::Stealth`].
+#[derive(Clone)]
+pub struct StealthKeyMaterial {
+    secret_scalar: Zeroizing<Scalar>,
+    blinding_scalar: Zeroizing<Scalar>,
+    public_point: EdwardsPoint,
+    commitment_point: EdwardsPoint,
+    verifying_key: EdPublicKey,
+    input_seed: Zeroizing<[u8; 32]>,
+}
+
+/// An ephemeral key capable of signing transactions and proving SST V5 trap ownership.
 ///
-/// Supports standard RFC 8032 Ed25519 signing keys as well as stealth-derived
-/// scalar keys where only the recipient can derive the secret spending scalar.
+/// `Standard` is used solely for genesis `CausalOutputProof` signing (`init` anchor keys)
+/// and is rejected for any spend/trap operation. All spend outputs use `Stealth`.
 #[derive(Clone)]
 pub enum EphemeralKey {
-    Standard(SigningKey),
-    Stealth {
-        secret_scalar: Scalar,
-        public_point: EdwardsPoint,
-        verifying_key: EdPublicKey,
-        input_seed: [u8; 32],
-    },
+    Standard(Box<SigningKey>),
+    Stealth(Box<StealthKeyMaterial>),
 }
 
 impl std::fmt::Debug for EphemeralKey {
@@ -242,10 +283,15 @@ impl std::fmt::Debug for EphemeralKey {
                 .field("verifying_key", &sk.verifying_key())
                 .field("signing_key", &"[REDACTED]")
                 .finish(),
-            Self::Stealth { verifying_key, .. } => f
+            Self::Stealth(mat) => f
                 .debug_struct("EphemeralKey::Stealth")
-                .field("verifying_key", verifying_key)
+                .field("verifying_key", &mat.verifying_key)
+                .field(
+                    "commitment_point",
+                    &bs58::encode(mat.commitment_point.compress().to_bytes()).into_string(),
+                )
                 .field("secret_scalar", &"[REDACTED]")
+                .field("blinding_scalar", &"[REDACTED]")
                 .field("input_seed", &"[REDACTED]")
                 .finish(),
         }
@@ -254,74 +300,110 @@ impl std::fmt::Debug for EphemeralKey {
 
 impl Drop for EphemeralKey {
     fn drop(&mut self) {
-        if let Self::Stealth {
-            secret_scalar,
-            input_seed,
-            ..
-        } = self
-        {
-            secret_scalar.zeroize();
-            input_seed.zeroize();
+        if let Self::Stealth(mat) = self {
+            mat.secret_scalar.zeroize();
+            mat.blinding_scalar.zeroize();
+            mat.input_seed.zeroize();
         }
     }
 }
 
 impl EphemeralKey {
     pub fn from_signing_key(sk: SigningKey) -> Self {
-        EphemeralKey::Standard(sk)
+        EphemeralKey::Standard(Box::new(sk))
     }
 
-    pub fn from_stealth_scalar(
+    pub fn from_stealth_components(
         secret_scalar: Scalar,
+        blinding_scalar: Scalar,
         public_point: EdwardsPoint,
+        commitment_point: EdwardsPoint,
         input_seed: [u8; 32],
     ) -> Result<Self, VoucherCoreError> {
         if secret_scalar == Scalar::ZERO
+            || blinding_scalar == Scalar::ZERO
             || public_point.is_identity()
             || !public_point.is_torsion_free()
-            || (secret_scalar * ED25519_BASEPOINT_POINT) != public_point
+            || commitment_point.is_identity()
+            || !commitment_point.is_torsion_free()
+            || (ED25519_BASEPOINT_POINT * secret_scalar) != public_point
         {
             return Err(VoucherCoreError::Crypto(
-                "Invalid stealth scalar or mismatched non-prime-order public point".to_string(),
+                "Invalid stealth scalars or non-prime-order public/commitment point".to_string(),
             ));
         }
         let compressed = public_point.compress();
         let verifying_key = EdPublicKey::from_bytes(&compressed.to_bytes()).map_err(|e| {
             VoucherCoreError::Crypto(format!("Invalid public key from EdwardsPoint: {}", e))
         })?;
-        Ok(EphemeralKey::Stealth {
-            secret_scalar,
+        Ok(EphemeralKey::Stealth(Box::new(StealthKeyMaterial {
+            secret_scalar: Zeroizing::new(secret_scalar),
+            blinding_scalar: Zeroizing::new(blinding_scalar),
             public_point,
+            commitment_point,
             verifying_key,
-            input_seed,
-        })
+            input_seed: Zeroizing::new(input_seed),
+        })))
     }
 
     /// Returns the ownership opening; ordinary Ed25519 keys are not spend outputs.
     pub fn input_seed(&self) -> Result<[u8; 32], VoucherCoreError> {
         match self {
-            Self::Stealth { input_seed, .. } => Ok(*input_seed),
+            Self::Stealth(mat) => Ok(*mat.input_seed),
             Self::Standard(_) => Err(VoucherCoreError::Crypto(
                 "Unbound legacy output key rejected".into(),
             )),
         }
     }
 
+    /// Returns the secret blinding scalar $h$; rejected for non-stealth keys.
+    pub fn blinding_scalar(&self) -> Result<Zeroizing<Scalar>, VoucherCoreError> {
+        match self {
+            Self::Stealth(mat) => Ok(mat.blinding_scalar.clone()),
+            Self::Standard(_) => Err(VoucherCoreError::Crypto(
+                "Unbound legacy output key lacks blinding scalar h".into(),
+            )),
+        }
+    }
+
+    /// Returns the public ephemeral curve point $E = (x + h) \cdot G$.
+    pub fn public_point(&self) -> Result<EdwardsPoint, VoucherCoreError> {
+        match self {
+            Self::Stealth(mat) => Ok(mat.public_point),
+            Self::Standard(_) => Err(VoucherCoreError::Crypto(
+                "Unbound legacy output key lacks stealth point E".into(),
+            )),
+        }
+    }
+
+    /// Returns the binding Pedersen commitment $C = X + h \cdot B$.
+    pub fn commitment_point(&self) -> Result<EdwardsPoint, VoucherCoreError> {
+        match self {
+            Self::Stealth(mat) => Ok(mat.commitment_point),
+            Self::Standard(_) => Err(VoucherCoreError::Crypto(
+                "Unbound legacy output key lacks Pedersen commitment C".into(),
+            )),
+        }
+    }
+
+    /// Returns the 32-byte canonical compressed Pedersen commitment $C$.
+    pub fn commitment_bytes(&self) -> Result<[u8; 32], VoucherCoreError> {
+        Ok(self.commitment_point()?.compress().to_bytes())
+    }
+
     pub fn verifying_key(&self) -> EdPublicKey {
         match self {
             EphemeralKey::Standard(sk) => sk.verifying_key(),
-            EphemeralKey::Stealth { verifying_key, .. } => *verifying_key,
+            EphemeralKey::Stealth(mat) => mat.verifying_key,
         }
     }
 
     pub fn sign(&self, message: &[u8]) -> ed25519_dalek::Signature {
         match self {
             EphemeralKey::Standard(sk) => sk.sign(message),
-            EphemeralKey::Stealth {
-                secret_scalar,
-                public_point,
-                ..
-            } => super::utils::sign_ed25519_scalar(secret_scalar, public_point, message),
+            EphemeralKey::Stealth(mat) => {
+                super::utils::sign_ed25519_scalar(&mat.secret_scalar, &mat.public_point, message)
+            }
         }
     }
 }
@@ -337,13 +419,13 @@ impl ed25519_dalek::Signer<ed25519_dalek::Signature> for EphemeralKey {
 
 impl From<SigningKey> for EphemeralKey {
     fn from(sk: SigningKey) -> Self {
-        EphemeralKey::Standard(sk)
+        EphemeralKey::Standard(Box::new(sk))
     }
 }
 
 impl From<&SigningKey> for EphemeralKey {
     fn from(sk: &SigningKey) -> Self {
-        EphemeralKey::Standard(sk.clone())
+        EphemeralKey::Standard(Box::new(sk.clone()))
     }
 }
 

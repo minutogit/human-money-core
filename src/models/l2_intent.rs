@@ -27,7 +27,7 @@ pub struct L2SendIntent {
     /// Voucher-pinned Rev-1 anchor ID (`layer2_anchor`).
     #[serde(with = "humoco_proto::types::serde_hex_32")]
     pub anchor_id: [u8; 32],
-    /// Canonical 605-byte `LockEntry` batch covering hops `0..=k` (reused verbatim on retry).
+    /// Canonical 701-byte `LockEntry` batch covering hops `0..=k` (reused verbatim on retry).
     pub entries: Vec<LockEntry>,
     /// Current committee `AnchorManifest` for locating and verifying committee servers.
     pub manifest: AnchorManifest,

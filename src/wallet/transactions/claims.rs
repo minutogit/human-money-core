@@ -166,16 +166,10 @@ impl Wallet {
                     &split_secrets.recipient_seed,
                     "split_secrets.recipient_seed",
                 )?);
-            let (x_eph, p_eph, vk) = crate::services::crypto::derive_stealth_secret_key(
+            let claim_ephem_key = crate::services::crypto::derive_owned_ephemeral_key(
                 &identity.signing_key,
                 &seed_arr,
             )?;
-            let claim_ephem_key = crate::services::crypto::EphemeralKey::Stealth {
-                secret_scalar: x_eph,
-                public_point: p_eph,
-                verifying_key: vk,
-                input_seed: *seed_arr,
-            };
 
             let (claimed, _) = split_voucher.create_claim_transaction_monotonic(
                 standard_definition,

@@ -24,12 +24,11 @@ use human_money_core::services::l2_gateway::{
     calculate_l2_payload_hash_raw, extract_layer2_voucher_id,
 };
 use human_money_core::services::mnemonic::MnemonicLanguage;
-use human_money_core::services::trap_manager::{fingerprints_conflict, generate_sst_trap};
+use human_money_core::services::trap_manager::{fingerprints_conflict, generate_sst_v5_proof};
 use human_money_core::services::utils::{parse_timestamp_ms, to_canonical_json};
 use human_money_core::test_utils::{
     ACTORS, REGULAR_TEST_STANDARD, add_voucher_to_wallet, create_voucher_for_manipulation,
-    disclose_proof_receipt, setup_in_memory_wallet, setup_service_with_profile,
-    sign_proof_fingerprints,
+    setup_in_memory_wallet, setup_service_with_profile, sign_proof_fingerprints,
 };
 use human_money_core::{AccessMode, Error, SecondaryScope, VoucherInstance, VoucherStatus};
 use std::collections::HashMap;
@@ -42,17 +41,36 @@ fn build_verified_sst_proof(
 ) -> ProofOfDoubleSpend {
     let seed = [seed_byte; 32];
     let input_key = crypto::derive_owned_ephemeral_key(&offender.signing_key, &seed).unwrap();
-    let eph = input_key.verifying_key().to_bytes();
+    let blinding_h = input_key.blinding_scalar().unwrap();
+    let e_pt = input_key.public_point().unwrap();
+    let c_pt = input_key.commitment_point().unwrap();
+    let eph = e_pt.compress().to_bytes();
     let eph_b58 = bs58::encode(eph).into_string();
     let fork = crypto::get_hash(format!("s01-fork-{seed_byte}"));
     let ds_tag = crypto::get_ds_tag(&fork, &eph_b58).unwrap();
     let id1 = crypto::get_hash(format!("s01-tx1-{seed_byte}"));
     let id2 = crypto::get_hash(format!("s01-tx2-{seed_byte}"));
 
-    let (trap1, _) =
-        generate_sst_trap(&offender.signing_key, &ds_tag, &eph, &id1, "", &seed).unwrap();
-    let (trap2, _) =
-        generate_sst_trap(&offender.signing_key, &ds_tag, &eph, &id2, "", &seed).unwrap();
+    let trap1 = generate_sst_v5_proof(
+        &offender.signing_key,
+        &blinding_h,
+        &e_pt,
+        &c_pt,
+        &ds_tag,
+        &id1,
+        "",
+    )
+    .unwrap();
+    let trap2 = generate_sst_v5_proof(
+        &offender.signing_key,
+        &blinding_h,
+        &e_pt,
+        &c_pt,
+        &ds_tag,
+        &id2,
+        "",
+    )
+    .unwrap();
 
     let mut txs = vec![
         Transaction {
@@ -88,7 +106,6 @@ fn build_verified_sst_proof(
     )
     .unwrap();
     proof.fingerprints = fps;
-    disclose_proof_receipt(&mut proof, offender, &seed, 0);
     proof
 }
 
@@ -303,8 +320,11 @@ fn s01_f2_init_fingerprint_cannot_forge_double_spend_proof_or_alias_voucher_id()
             layer2_signature: Some(fp.layer2_signature.clone()),
             trap_data: Some(TrapData {
                 ds_tag: fp.ds_tag.clone(),
-                trap_r: fp.trap_r.clone(),
-                trap_s: fp.trap_s.clone(),
+                commitment_c: fp.commitment_c.clone(),
+                trap_p: fp.trap_p.clone(),
+                sigma_c: fp.sigma_c.clone(),
+                sigma_z_x: fp.sigma_z_x.clone(),
+                sigma_z_h: fp.sigma_z_h.clone(),
             }),
             ..Default::default()
         };
@@ -345,8 +365,11 @@ fn s01_f3_whitespace_obfuscated_ephemeral_offender_cannot_bypass_gate_3c() {
         layer2_signature: Some("invalid_sig".into()),
         trap_data: Some(TrapData {
             ds_tag: ds_tag.clone(),
-            trap_r: "r1".into(),
-            trap_s: "s1".into(),
+            commitment_c: "c1".into(),
+            trap_p: "p1".into(),
+            sigma_c: "sc1".into(),
+            sigma_z_x: "zx1".into(),
+            sigma_z_h: "zh1".into(),
         }),
         ..Default::default()
     };
@@ -358,8 +381,11 @@ fn s01_f3_whitespace_obfuscated_ephemeral_offender_cannot_bypass_gate_3c() {
         layer2_signature: Some("invalid_sig".into()),
         trap_data: Some(TrapData {
             ds_tag,
-            trap_r: "r2".into(),
-            trap_s: "s2".into(),
+            commitment_c: "c2".into(),
+            trap_p: "p2".into(),
+            sigma_c: "sc2".into(),
+            sigma_z_x: "zx2".into(),
+            sigma_z_h: "zh2".into(),
         }),
         ..Default::default()
     };
@@ -391,7 +417,7 @@ fn s01_f3_whitespace_obfuscated_ephemeral_offender_cannot_bypass_gate_3c() {
 fn build_canonical_spend_tx(
     signer: &human_money_core::UserIdentity,
     eph_key: &crypto::EphemeralKey,
-    seed: &[u8; 32],
+    _seed: &[u8; 32],
     prev_hash: &str,
     l2_voucher_id: &str,
     recipient_id: &str,
@@ -400,6 +426,9 @@ fn build_canonical_spend_tx(
     let eph_pub = eph_key.verifying_key().to_bytes();
     let eph_b58 = bs58::encode(eph_pub).into_string();
     let ds_tag = crypto::get_ds_tag(prev_hash, &eph_b58).unwrap();
+    let blinding_h = eph_key.blinding_scalar().unwrap();
+    let e_pt = eph_key.public_point().unwrap();
+    let c_pt = eph_key.commitment_point().unwrap();
 
     let mut tx = Transaction {
         t_id: String::new(),
@@ -414,8 +443,16 @@ fn build_canonical_spend_tx(
     };
     tx.t_id = crypto::get_hash(to_canonical_json(&tx).unwrap());
 
-    let (trap, _) =
-        generate_sst_trap(&signer.signing_key, &ds_tag, &eph_pub, &tx.t_id, "", seed).unwrap();
+    let trap = generate_sst_v5_proof(
+        &signer.signing_key,
+        &blinding_h,
+        &e_pt,
+        &c_pt,
+        &ds_tag,
+        &tx.t_id,
+        "",
+    )
+    .unwrap();
     tx.trap_data = Some(trap.clone());
 
     let t_id_32 = crypto::decode_bs58_fixed::<32>(&tx.t_id, "t_id").unwrap();
@@ -426,8 +463,11 @@ fn build_canonical_spend_tx(
         &ds_tag,
         &t_id_32,
         &eph_pub,
-        &trap.trap_r,
-        &trap.trap_s,
+        &trap.commitment_c,
+        &trap.trap_p,
+        &trap.sigma_c,
+        &trap.sigma_z_x,
+        &trap.sigma_z_h,
         enc_ts,
         created_ms,
         None,
@@ -684,21 +724,24 @@ fn s01_f9_get_proof_id_for_voucher_does_not_false_match_anonymous_stealth_vouche
     );
 }
 
-fn sign_fp_with_signing_key(
+fn sign_fp_with_eph_key(
     fp: &mut TransactionFingerprint,
-    eph_sk: &ed25519_dalek::SigningKey,
+    eph_key: &crypto::EphemeralKey,
     randomized_nonce: Option<Scalar>,
 ) {
     let t_id_32 = crypto::decode_bs58_fixed::<32>(&fp.t_id, "t_id").unwrap();
-    let eph_pub = eph_sk.verifying_key().to_bytes();
+    let eph_pub = eph_key.verifying_key().to_bytes();
     fp.sender_ephemeral_pub = bs58::encode(eph_pub).into_string();
     let digest = calculate_l2_payload_hash_raw(
         &fp.layer2_voucher_id,
         &fp.ds_tag,
         &t_id_32,
         &eph_pub,
-        &fp.trap_r,
-        &fp.trap_s,
+        &fp.commitment_c,
+        &fp.trap_p,
+        &fp.sigma_c,
+        &fp.sigma_z_x,
+        &fp.sigma_z_h,
         fp.encrypted_timestamp,
         fp.created_at_ms,
         None,
@@ -706,11 +749,12 @@ fn sign_fp_with_signing_key(
     );
     let sig_bytes = if let Some(r) = randomized_nonce {
         use sha2::{Digest, Sha512};
-        let a = crypto::get_secret_scalar(eph_sk);
+        let a = crypto::get_secret_scalar(&ACTORS.alice.signing_key)
+            + *eph_key.blinding_scalar().unwrap();
         let big_r = (r * ED25519_BASEPOINT_POINT).compress();
         let mut h = Sha512::new();
         h.update(big_r.as_bytes());
-        h.update(eph_sk.verifying_key().as_bytes());
+        h.update(eph_pub);
         h.update(digest);
         let k = Scalar::from_hash(h);
         let s = r + k * a;
@@ -719,7 +763,7 @@ fn sign_fp_with_signing_key(
         sig[32..].copy_from_slice(s.as_bytes());
         sig
     } else {
-        crypto::sign_ed25519(eph_sk, &digest).to_bytes()
+        eph_key.sign(&digest).to_bytes()
     };
     fp.layer2_signature = bs58::encode(sig_bytes).into_string();
 }
@@ -745,53 +789,71 @@ fn s01_f5_quarantine_pairs_propagate_junk_shard_and_fresh_nonce_conflicts() {
         &ACTORS.bob.signing_key,
     );
 
-    let (_, eph_sk) = crypto::generate_ed25519_keypair_for_tests(Some("s01-f5-junk"));
+    // Build two valid SST V5 proofs sharing E_1 == E_2 via distinct commitment C_1 != C_2
+    // (non-extractable via extract_sst_v5_identity -> quarantine relay must still propagate!).
     let ds_tag = bs58::encode([0x61u8; 32]).into_string();
     let t1 = bs58::encode([0x62u8; 32]).into_string();
     let t2 = bs58::encode([0x63u8; 32]).into_string();
 
-    let (honest_trap, _) = generate_sst_trap(
+    let eph_1 =
+        crypto::derive_owned_ephemeral_key(&ACTORS.hacker.signing_key, &[0x64u8; 32]).unwrap();
+    let e_1 = eph_1.public_point().unwrap();
+    let c_1 = eph_1.commitment_point().unwrap();
+    let h_1 = eph_1.blinding_scalar().unwrap();
+    let trap_1 = generate_sst_v5_proof(
         &ACTORS.hacker.signing_key,
+        &h_1,
+        &e_1,
+        &c_1,
         &ds_tag,
-        &crypto::derive_owned_ephemeral_key(&ACTORS.hacker.signing_key, &[0x64u8; 32])
-            .unwrap()
-            .verifying_key()
-            .to_bytes(),
         &t1,
         "",
-        &[0x64u8; 32],
     )
     .unwrap();
+
+    // Construct a second keypair sharing E_1 = (x_2 + h_2) * G with distinct commitment C_2 != C_1.
+    let eph_2_sk = ed25519_dalek::SigningKey::from_bytes(&[0x65u8; 32]);
+    let x_2 = crypto::get_secret_scalar(&eph_2_sk);
+    let e_scalar = crypto::get_secret_scalar(&ACTORS.hacker.signing_key) + *h_1;
+    let h_2 = e_scalar - x_2;
+    let c_2 = ED25519_BASEPOINT_POINT * x_2
+        + human_money_core::services::trap_manager::pedersen_generator_b() * h_2;
+    let trap_2 = generate_sst_v5_proof(&eph_2_sk, &h_2, &e_1, &c_2, &ds_tag, &t2, "").unwrap();
 
     let mut fp_honest = TransactionFingerprint {
         ds_tag: ds_tag.clone(),
         t_id: t1,
-        trap_r: honest_trap.trap_r,
-        trap_s: honest_trap.trap_s,
+        commitment_c: trap_1.commitment_c,
+        trap_p: trap_1.trap_p,
+        sigma_c: trap_1.sigma_c,
+        sigma_z_x: trap_1.sigma_z_x,
+        sigma_z_h: trap_1.sigma_z_h,
         layer2_voucher_id: "none".into(),
         deletable_at: "2099-01-01T00:00:00Z".into(),
         ..Default::default()
     };
-    sign_fp_with_signing_key(&mut fp_honest, &eph_sk, None);
+    sign_fp_with_eph_key(&mut fp_honest, &eph_1, None);
 
-    // Second shard uses a bogus point so extract_sst_identity fails.
-    let mut fp_junk = TransactionFingerprint {
+    let mut fp_distinct_commit = TransactionFingerprint {
         ds_tag: ds_tag.clone(),
         t_id: t2,
-        trap_r: bs58::encode(ED25519_BASEPOINT_POINT.compress().as_bytes()).into_string(),
-        trap_s: bs58::encode(Scalar::ONE.as_bytes()).into_string(),
+        commitment_c: trap_2.commitment_c,
+        trap_p: trap_2.trap_p,
+        sigma_c: trap_2.sigma_c,
+        sigma_z_x: trap_2.sigma_z_x,
+        sigma_z_h: trap_2.sigma_z_h,
         layer2_voucher_id: "none".into(),
         deletable_at: "2099-01-01T00:00:00Z".into(),
         ..Default::default()
     };
-    sign_fp_with_signing_key(&mut fp_junk, &eph_sk, None);
+    sign_fp_with_eph_key(&mut fp_distinct_commit, &eph_1, None);
 
     wallet
         .process_received_fingerprints(
             &TransactionBundleHeader::default(),
             &[dummy_voucher],
             &[],
-            &[[fp_honest, fp_junk]],
+            &[[fp_honest, fp_distinct_commit]],
         )
         .unwrap();
 
@@ -848,13 +910,31 @@ fn s01_f5_quarantine_pairs_reject_foreign_ephemeral_key_poisoning_local_ds_tag()
     let attacker = &ACTORS.hacker.identity;
     let seed = [0x74u8; 32];
     let attacker_eph = crypto::derive_owned_ephemeral_key(&attacker.signing_key, &seed).unwrap();
-    let eph_bytes = attacker_eph.verifying_key().to_bytes();
+    let blinding_h = attacker_eph.blinding_scalar().unwrap();
+    let e_pt = attacker_eph.public_point().unwrap();
+    let c_pt = attacker_eph.commitment_point().unwrap();
     let id1 = bs58::encode([0x75u8; 32]).into_string();
     let id2 = bs58::encode([0x76u8; 32]).into_string();
-    let (trap1, _) =
-        generate_sst_trap(&attacker.signing_key, &ds_tag, &eph_bytes, &id1, "", &seed).unwrap();
-    let (trap2, _) =
-        generate_sst_trap(&attacker.signing_key, &ds_tag, &eph_bytes, &id2, "", &seed).unwrap();
+    let trap1 = generate_sst_v5_proof(
+        &attacker.signing_key,
+        &blinding_h,
+        &e_pt,
+        &c_pt,
+        &ds_tag,
+        &id1,
+        "",
+    )
+    .unwrap();
+    let trap2 = generate_sst_v5_proof(
+        &attacker.signing_key,
+        &blinding_h,
+        &e_pt,
+        &c_pt,
+        &ds_tag,
+        &id2,
+        "",
+    )
+    .unwrap();
     let mut txs = vec![
         Transaction {
             t_id: id1,
@@ -914,24 +994,63 @@ fn s01_f5_same_id_trap_equivocation_preserved_across_rebuild_and_dedup() {
         &ACTORS.bob.signing_key,
     );
 
-    let (_, eph_sk) = crypto::generate_ed25519_keypair_for_tests(Some("s01-f5-equiv"));
+    let eph_key =
+        crypto::derive_owned_ephemeral_key(&ACTORS.alice.signing_key, &[0x80u8; 32]).unwrap();
+    let blinding_h = eph_key.blinding_scalar().unwrap();
+    let e_pt = eph_key.public_point().unwrap();
+    let c_pt = eph_key.commitment_point().unwrap();
     let ds_tag = bs58::encode([0x81u8; 32]).into_string();
-    let t_id = bs58::encode([0x82u8; 32]).into_string();
+    let t_id_1 = bs58::encode([0x82u8; 32]).into_string();
+    let t_id_2 = bs58::encode([0x83u8; 32]).into_string();
+
+    let trap_1 = generate_sst_v5_proof(
+        &ACTORS.alice.signing_key,
+        &blinding_h,
+        &e_pt,
+        &c_pt,
+        &ds_tag,
+        &t_id_1,
+        "same_guard",
+    )
+    .unwrap();
+    let trap_2 = generate_sst_v5_proof(
+        &ACTORS.alice.signing_key,
+        &blinding_h,
+        &e_pt,
+        &c_pt,
+        &ds_tag,
+        &t_id_2,
+        "same_guard",
+    )
+    .unwrap();
 
     let mut fp_1 = TransactionFingerprint {
         ds_tag: ds_tag.clone(),
-        t_id: t_id.clone(),
-        trap_r: bs58::encode(ED25519_BASEPOINT_POINT.compress().as_bytes()).into_string(),
-        trap_s: bs58::encode(Scalar::from(1u64).as_bytes()).into_string(),
+        t_id: t_id_1,
+        commitment_c: trap_1.commitment_c,
+        trap_p: trap_1.trap_p,
+        sigma_c: trap_1.sigma_c,
+        sigma_z_x: trap_1.sigma_z_x,
+        sigma_z_h: trap_1.sigma_z_h,
         layer2_voucher_id: "none".into(),
         privacy_guard_hash: "same_guard".into(),
         ..Default::default()
     };
-    sign_fp_with_signing_key(&mut fp_1, &eph_sk, None);
+    sign_fp_with_eph_key(&mut fp_1, &eph_key, None);
 
-    let mut fp_2 = fp_1.clone();
-    fp_2.trap_s = bs58::encode(Scalar::from(2u64).as_bytes()).into_string();
-    sign_fp_with_signing_key(&mut fp_2, &eph_sk, None);
+    let mut fp_2 = TransactionFingerprint {
+        ds_tag: ds_tag.clone(),
+        t_id: t_id_2,
+        commitment_c: trap_2.commitment_c,
+        trap_p: trap_2.trap_p,
+        sigma_c: trap_2.sigma_c,
+        sigma_z_x: trap_2.sigma_z_x,
+        sigma_z_h: trap_2.sigma_z_h,
+        layer2_voucher_id: "none".into(),
+        privacy_guard_hash: "same_guard".into(),
+        ..Default::default()
+    };
+    sign_fp_with_eph_key(&mut fp_2, &eph_key, None);
 
     let mut wallet = setup_in_memory_wallet(&ACTORS.alice.identity);
     wallet
@@ -947,7 +1066,7 @@ fn s01_f5_same_id_trap_equivocation_preserved_across_rebuild_and_dedup() {
             .map(|v| v.len())
             .unwrap_or(0),
         2,
-        "S01-F5: scan_and_rebuild_fingerprints must preserve same-t_id trap equivocation"
+        "S01-F5: scan_and_rebuild_fingerprints must preserve distinct conflicting t_id entries"
     );
 
     let mut gossip_wallet = setup_in_memory_wallet(&ACTORS.alice.identity);
@@ -967,11 +1086,11 @@ fn s01_f5_same_id_trap_equivocation_preserved_across_rebuild_and_dedup() {
             .map(|v| v.len())
             .unwrap_or(0),
         2,
-        "S01-F5: Phase 3 foreign_fingerprints must retain same-t_id trap equivocation"
+        "S01-F5: Phase 3 foreign_fingerprints must retain colliding double-spend pair"
     );
 
     let mut fp_1_rerand = fp_1.clone();
-    sign_fp_with_signing_key(&mut fp_1_rerand, &eph_sk, Some(Scalar::from(777u64)));
+    sign_fp_with_eph_key(&mut fp_1_rerand, &eph_key, Some(Scalar::from(777u64)));
     assert_ne!(fp_1.layer2_signature, fp_1_rerand.layer2_signature);
     let blob = serde_json::to_vec(&HashMap::from([(ds_tag, vec![fp_1, fp_1_rerand])])).unwrap();
     let mut known = human_money_core::models::conflict::KnownFingerprints::default();
@@ -1529,8 +1648,8 @@ fn s01_q1_invariant_4_open_auth_stealth_gossip_non_self_and_field_bounds() {
             "Invariant 4: offender self-forgiveness (even via prefix alias) must be rejected, got {err:?}"
         );
 
-        // Ephemeral proof with suspected_identity set -> suspected_identity cannot self-forgive either
-        let mut suspect_proof = create_proof_of_double_spend(
+        // Ephemeral proof self-endorsement check uses `offender_id`; a non-offender witness endorsement succeeds cleanly
+        let suspect_proof = create_proof_of_double_spend(
             format!("ephemeral:{}", bs58::encode([7u8; 32]).into_string()),
             crypto::get_hash("suspect-fork"),
             vec![Transaction::default(), Transaction::default()],
@@ -1539,7 +1658,6 @@ fn s01_q1_invariant_4_open_auth_stealth_gossip_non_self_and_field_bounds() {
             false,
         )
         .unwrap();
-        suspect_proof.suspected_identity = Some(offender_alias.user_id.clone());
         wallet.proof_store.proofs.insert(
             suspect_proof.proof_id.clone(),
             ProofStoreEntry {
@@ -1549,20 +1667,16 @@ fn s01_q1_invariant_4_open_auth_stealth_gossip_non_self_and_field_bounds() {
                 conflict_role: ConflictRole::Witness,
             },
         );
-        let suspect_self = create_and_sign_resolution_endorsement(
+        let witness_endorse = create_and_sign_resolution_endorsement(
             &suspect_proof.proof_id,
             &offender_alias,
-            Some("suspect self".into()),
+            Some("third-party check".into()),
         )
         .unwrap();
-        let err_suspect_self = wallet.add_resolution_endorsement(suspect_self).unwrap_err();
+        let res_ephemeral = wallet.add_resolution_endorsement(witness_endorse);
         assert!(
-            matches!(
-                err_suspect_self,
-                Error::Validation(ValidationError::SecurityViolation(ref msg))
-                    if msg.contains("offender cannot endorse")
-            ),
-            "Invariant 4: expected SecurityViolation for suspected_identity self-endorsement, got: {err_suspect_self:?}"
+            res_ephemeral.is_ok(),
+            "non-offender endorsement on ephemeral proof must succeed cleanly, got: {res_ephemeral:?}"
         );
     }
 
@@ -1814,8 +1928,8 @@ fn s01_q1_invariant_6_immune_atomic_endorsement_merging_and_app_service_full_acc
     )
     .unwrap();
     incoming_with_two.resolutions = Some(vec![e_bob.clone(), e_charlie.clone()]);
-    // Attempt to tamper advisory/core metadata in incoming proof — must be ignored!
-    incoming_with_two.suspected_identity = Some(ACTORS.david.user_id.clone());
+    // Attempt to tamper reporter metadata in incoming proof — must preserve local metadata!
+    incoming_with_two.reporter_id = ACTORS.david.user_id.clone();
 
     let merge_outcome = wallet
         .import_proof_with_priority(incoming_with_two, |d| d == witness_bob.user_id)
@@ -1828,10 +1942,7 @@ fn s01_q1_invariant_6_immune_atomic_endorsement_merging_and_app_service_full_acc
     assert_eq!(entry.local_note.as_deref(), Some("my local decision"));
     assert_eq!(entry.conflict_role, ConflictRole::Victim);
     assert_eq!(entry.proof.offender_id, base_proof.offender_id);
-    assert_eq!(
-        entry.proof.suspected_identity,
-        base_proof.suspected_identity
-    );
+    assert_eq!(entry.proof.reporter_id, base_proof.reporter_id);
     assert_eq!(entry.proof.resolutions.as_ref().unwrap().len(), 2);
 
     // (b) Re-import with attacker-altered incoming offender_id carrying offender self-endorsement -> REJECTED!
@@ -1989,7 +2100,10 @@ fn s01_r2_double_victim_keeps_active_survivor_spendable_and_blocks_quarantined_b
 
     let q_err = wallet.assert_no_upstream_conflict(&quarantined_voucher);
     assert!(
-        matches!(q_err, Err(human_money_core::error::VoucherCoreError::VoucherInQuarantine)),
+        matches!(
+            q_err,
+            Err(human_money_core::error::VoucherCoreError::VoucherInQuarantine)
+        ),
         "Quarantined branch must remain blocked, got {q_err:?}"
     );
 
@@ -2005,7 +2119,10 @@ fn s01_r2_double_victim_keeps_active_survivor_spendable_and_blocks_quarantined_b
     });
     let sib_err = wallet.assert_no_upstream_conflict(&foreign_sibling);
     assert!(
-        matches!(sib_err, Err(human_money_core::error::VoucherCoreError::VoucherInQuarantine)),
+        matches!(
+            sib_err,
+            Err(human_money_core::error::VoucherCoreError::VoucherInQuarantine)
+        ),
         "Unrecognized fork branch sharing ds_tag must remain blocked, got {sib_err:?}"
     );
 }

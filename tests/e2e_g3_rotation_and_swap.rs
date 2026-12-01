@@ -1777,15 +1777,11 @@ fn verify_dead_anchor_fraud_sst_exposure(
     let exposed_eve = alice
         .with_wallet(|w| {
             w.proof_store.proofs.values().any(|entry| {
-                entry
-                    .proof
-                    .suspected_identity
-                    .as_deref()
-                    .or(Some(entry.proof.offender_id.as_str()))
-                    .and_then(|id| {
-                        human_money_core::services::crypto::get_pubkey_from_user_id(id).ok()
-                    })
-                    .is_some_and(|k| k.to_bytes() == eve_pk)
+                human_money_core::services::crypto::get_pubkey_from_user_id(
+                    &entry.proof.offender_id,
+                )
+                .ok()
+                .is_some_and(|k| k.to_bytes() == eve_pk)
             })
         })
         .unwrap();

@@ -49,8 +49,11 @@ impl MockTimeGuard {
 fn new_dummy_fingerprint(t_id: &str) -> TransactionFingerprint {
     TransactionFingerprint {
         ds_tag: "".to_string(),
-        trap_r: "".to_string(),
-        trap_s: "".to_string(),
+        commitment_c: "".to_string(),
+        trap_p: "".to_string(),
+        sigma_c: "".to_string(),
+        sigma_z_x: "".to_string(),
+        sigma_z_h: "".to_string(),
         t_id: t_id.to_string(),
         encrypted_timestamp: 0,
         created_at_ms: 0,
@@ -773,9 +776,29 @@ fn test_local_double_spend_detection_lifecycle() {
 
     let loser_local_id = loser_local_id.clone();
     let standards = freetaler_standards_map();
-    let req = single_transfer_req(&bob.user_id, &loser_local_id, "100");
-    let transfer_attempt =
-        alice_wallet.execute_multi_transfer_and_bundle(alice, &standards, req, Some(&archive));
+    let offender_req = single_transfer_req(&bob.user_id, &loser_local_id, "100");
+    let offender_attempt = alice_wallet.execute_multi_transfer_and_bundle(
+        alice,
+        &standards,
+        offender_req,
+        Some(&archive),
+    );
+    assert!(
+        matches!(
+            offender_attempt,
+            Err(human_money_core::Error::KnownOffenderTransactionBlocked { .. })
+        ),
+        "SST V5 autonomous attribution must block transfers to double-spender Bob, got: {:?}",
+        offender_attempt
+    );
+
+    let charlie_req = single_transfer_req(&charlie.user_id, &loser_local_id, "100");
+    let transfer_attempt = alice_wallet.execute_multi_transfer_and_bundle(
+        alice,
+        &standards,
+        charlie_req,
+        Some(&archive),
+    );
     assert!(
         matches!(
             transfer_attempt,

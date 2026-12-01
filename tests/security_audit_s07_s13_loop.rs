@@ -126,8 +126,11 @@ fn s08_f5_hop_plaintext_to_bytes_enforces_invariants() {
     let mut pt = HopPlaintextPayload {
         is_genesis: false,
         l2_voucher_id: [1u8; 32],
-        trap_r: [0u8; 32],
-        trap_s: [2u8; 32],
+        commitment_c: [0u8; 32],
+        trap_p: [2u8; 32],
+        sigma_c: [2u8; 32],
+        sigma_z_x: [2u8; 32],
+        sigma_z_h: [2u8; 32],
         privacy_guard_hash: None,
         encrypted_timestamp: 1,
         created_at_ms: 2,
@@ -139,12 +142,12 @@ fn s08_f5_hop_plaintext_to_bytes_enforces_invariants() {
         matches!(
             err_traps,
             Error::Validation(ValidationError::SecurityViolation(ref msg))
-                if msg.contains("non-zero traps")
+                if msg.contains("non-zero")
         ),
-        "non-genesis zero trap_r must fail with SecurityViolation, got: {err_traps:?}"
+        "non-genesis zero commitment_c must fail with SecurityViolation, got: {err_traps:?}"
     );
 
-    pt.trap_r = [4u8; 32];
+    pt.commitment_c = [4u8; 32];
     pt.privacy_guard_hash = Some([0u8; 32]);
     let err_guard = pt.to_bytes().unwrap_err();
     assert!(
@@ -169,8 +172,42 @@ fn s08_f5_hop_plaintext_to_bytes_enforces_invariants() {
     );
 
     pt.deletable_at_ms = Some(1000);
+    let err_non_genesis_del = pt.to_bytes().unwrap_err();
+    assert!(
+        matches!(
+            err_non_genesis_del,
+            Error::Validation(ValidationError::SecurityViolation(ref msg))
+                if msg.contains("non-genesis hop plaintext must not carry deletable_at_ms")
+        ),
+        "non-genesis Some(1000) deletable_at_ms must fail with SecurityViolation, got: {err_non_genesis_del:?}"
+    );
+
+    pt.deletable_at_ms = None;
     let bytes = pt.to_bytes().unwrap();
     assert_eq!(bytes.len(), HOP_PLAINTEXT_LEN);
+    let decoded_spend = HopPlaintextPayload::from_bytes(&bytes).unwrap();
+    assert!(!decoded_spend.is_genesis);
+    assert_eq!(decoded_spend.deletable_at_ms, None);
+
+    let genesis_pt = HopPlaintextPayload {
+        is_genesis: true,
+        l2_voucher_id: pt.l2_voucher_id,
+        commitment_c: [0u8; 32],
+        trap_p: [0u8; 32],
+        sigma_c: [0u8; 32],
+        sigma_z_x: [0u8; 32],
+        sigma_z_h: [0u8; 32],
+        privacy_guard_hash: None,
+        encrypted_timestamp: pt.encrypted_timestamp,
+        created_at_ms: pt.created_at_ms,
+        deletable_at_ms: Some(1000),
+        layer2_signature: pt.layer2_signature,
+    };
+    let genesis_bytes = genesis_pt.to_bytes().unwrap();
+    assert_eq!(genesis_bytes.len(), HOP_PLAINTEXT_LEN);
+    let decoded_genesis = HopPlaintextPayload::from_bytes(&genesis_bytes).unwrap();
+    assert!(decoded_genesis.is_genesis);
+    assert_eq!(decoded_genesis.deletable_at_ms, Some(1000));
 }
 
 #[test]
@@ -1113,11 +1150,10 @@ mod s07_s13_open_points_regressions {
                 proof: ProofOfDoubleSpend {
                     proof_id: id.into(),
                     offender_id: ACTORS.bob.user_id.clone(),
-                    suspected_identity: None,
                     fork_point_prev_hash: "fp".into(),
                     conflicting_transactions: vec![],
                     fingerprints: vec![],
-                    victim_witnesses: vec![],
+                    relay_evidence: None,
                     deletable_at: "2030-01-01T00:00:00Z".into(),
                     reporter_id: ACTORS.alice.user_id.clone(),
                     report_timestamp: "2026-01-01T00:00:00Z".into(),

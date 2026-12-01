@@ -169,7 +169,7 @@ fn prevent_trapezoidal_identity_leak() {
     let l2_vid = extract_layer2_voucher_id(&voucher).unwrap();
 
     let mut tx = voucher.transactions.pop().unwrap();
-    tx.trap_data.as_mut().unwrap().trap_s = "creator:fY7@did:key:z6Mk...".to_string();
+    tx.trap_data.as_mut().unwrap().sigma_c = "creator:fY7@did:key:z6Mk...".to_string();
     voucher.transactions.push(resign_transaction_ext(
         tx,
         &ACTORS.issuer.signing_key,
@@ -178,13 +178,13 @@ fn prevent_trapezoidal_identity_leak() {
     ));
 
     let err = validate_voucher_against_standard(&voucher, &standard)
-        .expect_err("Validator must reject cleartext DID markers inside trap shard fields");
+        .expect_err("Validator must reject cleartext DID markers inside trap proof fields");
     assert!(
         matches!(
             err,
-            VoucherCoreError::Validation(ValidationError::TrapDataInvalid { .. })
+            VoucherCoreError::Validation(ValidationError::InvalidSstProof { .. })
         ),
-        "Expected TrapDataInvalid, got {:?}",
+        "Expected InvalidSstProof, got {:?}",
         err
     );
 }

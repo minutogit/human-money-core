@@ -700,8 +700,11 @@ use human_money_core::models::conflict::{
 fn dummy_fingerprint(key: &str) -> TransactionFingerprint {
     TransactionFingerprint {
         ds_tag: key.to_string(),
-        trap_r: "u_value".to_string(),
-        trap_s: "blinded".to_string(),
+        commitment_c: "c_value".to_string(),
+        trap_p: "p_value".to_string(),
+        sigma_c: "sc_value".to_string(),
+        sigma_z_x: "zx_value".to_string(),
+        sigma_z_h: "zh_value".to_string(),
         t_id: "tid".to_string(),
         encrypted_timestamp: 0,
         created_at_ms: 0,

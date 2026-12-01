@@ -3,7 +3,7 @@ use human_money_core::models::secure_container::{
     ContainerConfig, PayloadType, PrivacyMode, SecureContainer,
 };
 use human_money_core::services::bundle_processor::create_and_encrypt_bundle;
-use human_money_core::test_utils::{setup_voucher_with_one_tx, ACTORS};
+use human_money_core::test_utils::{ACTORS, setup_voucher_with_one_tx};
 use std::fs;
 use std::path::Path;
 
@@ -24,7 +24,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         b"{\"test\": \"payload_data\"}",
         PayloadType::Generic("test".into()),
     )?;
-    fs::write(c1_dir.join("seed_asym_trial.json"), serde_json::to_vec_pretty(&c_asym)?)?;
+    fs::write(
+        c1_dir.join("seed_asym_trial.json"),
+        serde_json::to_vec_pretty(&c_asym)?,
+    )?;
 
     // Asymmetric hashed routing
     let c_hashed = SecureContainer::seal(
@@ -33,7 +36,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         b"{\"test\": \"payload_hashed\"}",
         PayloadType::Generic("test".into()),
     )?;
-    fs::write(c1_dir.join("seed_asym_hashed.json"), serde_json::to_vec_pretty(&c_hashed)?)?;
+    fs::write(
+        c1_dir.join("seed_asym_hashed.json"),
+        serde_json::to_vec_pretty(&c_hashed)?,
+    )?;
 
     // Symmetric password
     let c_sym = SecureContainer::seal(
@@ -42,7 +48,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         b"{\"test\": \"payload_sym\"}",
         PayloadType::Generic("test".into()),
     )?;
-    fs::write(c1_dir.join("seed_sym.json"), serde_json::to_vec_pretty(&c_sym)?)?;
+    fs::write(
+        c1_dir.join("seed_sym.json"),
+        serde_json::to_vec_pretty(&c_sym)?,
+    )?;
 
     // Cleartext
     let c_clear = SecureContainer::seal(
@@ -51,7 +60,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         b"{\"test\": \"payload_clear\"}",
         PayloadType::Generic("test".into()),
     )?;
-    fs::write(c1_dir.join("seed_clear.json"), serde_json::to_vec_pretty(&c_clear)?)?;
+    fs::write(
+        c1_dir.join("seed_clear.json"),
+        serde_json::to_vec_pretty(&c_clear)?,
+    )?;
 
     // 2. Corpus for fuzz_bundle_ingress
     let c2_dir = base_dir.join("fuzz_bundle_ingress");
@@ -68,7 +80,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("Alice".into()),
     )?;
     fs::write(c2_dir.join("seed_sealed_bundle.bin"), &bundle_bytes)?;
-    fs::write(c2_dir.join("seed_bundle_raw.json"), serde_json::to_vec_pretty(&bundle_obj)?)?;
+    fs::write(
+        c2_dir.join("seed_bundle_raw.json"),
+        serde_json::to_vec_pretty(&bundle_obj)?,
+    )?;
 
     // 3. Corpus for fuzz_voucher_and_standard_parser
     let c3_dir = base_dir.join("fuzz_voucher_and_standard_parser");
@@ -88,7 +103,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Voucher JSON
     let voucher_json = serde_json::to_vec_pretty(&voucher)?;
     fs::write(c3_dir.join("seed_voucher.json"), &voucher_json)?;
-    fs::write(c3_dir.join("seed_rfc3339.txt"), b"2026-09-19T19:00:00.000000Z")?;
+    fs::write(
+        c3_dir.join("seed_rfc3339.txt"),
+        b"2026-09-19T19:00:00.000000Z",
+    )?;
     fs::write(c3_dir.join("seed_iso_duration.txt"), b"P3Y6M")?;
 
     // 4. Corpus for fuzz_conflict_proof_and_sst
@@ -97,10 +115,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let proof = ProofOfDoubleSpend {
         fingerprints: Vec::new(),
-        victim_witnesses: Vec::new(),
+        relay_evidence: None,
         proof_id: "test_proof_id_1234567890".into(),
         offender_id: alice.user_id.clone(),
-        suspected_identity: Some(alice.user_id.clone()),
         fork_point_prev_hash: "00000000000000000000000000000000".into(),
         conflicting_transactions: voucher.transactions.clone(),
         deletable_at: "2030-01-01T00:00:00Z".into(),
@@ -112,7 +129,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         resolutions: None,
         non_redeemable_test_voucher: false,
     };
-    fs::write(c4_dir.join("seed_proof.json"), serde_json::to_vec_pretty(&proof)?)?;
+    fs::write(
+        c4_dir.join("seed_proof.json"),
+        serde_json::to_vec_pretty(&proof)?,
+    )?;
 
     let fp = TransactionFingerprint {
         ds_tag: "tag123456".into(),
@@ -121,13 +141,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         layer2_signature: "sig123".into(),
         sender_ephemeral_pub: "ephem_pub_123".into(),
         deletable_at: "2030-01-01T00:00:00Z".into(),
-        trap_r: "trap_r_sample".into(),
-        trap_s: "trap_s_sample".into(),
+        commitment_c: "commitment_c_sample".into(),
+        trap_p: "trap_p_sample".into(),
+        sigma_c: "sigma_c_sample".into(),
+        sigma_z_x: "sigma_z_x_sample".into(),
+        sigma_z_h: "sigma_z_h_sample".into(),
         layer2_voucher_id: "v_id".into(),
         privacy_guard_hash: "guard_hash".into(),
         created_at_ms: 1234567890,
     };
-    fs::write(c4_dir.join("seed_fingerprint.json"), serde_json::to_vec_pretty(&fp)?)?;
+    fs::write(
+        c4_dir.join("seed_fingerprint.json"),
+        serde_json::to_vec_pretty(&fp)?,
+    )?;
 
     println!("Corpus successfully seeded across all 4 targets!");
     Ok(())

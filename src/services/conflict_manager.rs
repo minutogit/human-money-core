@@ -22,14 +22,6 @@ use chrono::{DateTime, Datelike, NaiveDate, SecondsFormat};
 /// transactions whose trap shards are missing or carry the genesis
 /// placeholder (HMSEC-SA06-11).
 ///
-/// Such transactions claim to be spends (they carry `trap_data`) yet switch
-/// the SST attribution channel off by format choice. Their fingerprints must
-/// never classify as genesis entries (`is_init_fingerprint`), otherwise
-/// gossip ingress, export filtering, cleanup and SST collision extraction
-/// would silently skip them and double-spends of such forks could never
-/// reach remote victims.
-pub const VOID_SPEND_SHARD_MARKER: &str = "invalid";
-
 /// Maximum number of foreign fingerprints admitted per `ds_tag` bucket in local storage (DoS prevention).
 /// While network transmission budgets scale dynamically ($V \times 10$ standard / $V \times 3$ quarantine),
 /// this storage cap prevents unbounded heap accumulation for any single voucher input chain.
@@ -87,66 +79,39 @@ pub fn create_fingerprint_for_transaction(
         end_of_month_dt.to_rfc3339_opts(SecondsFormat::Micros, true)
     };
 
-    // 2. Create the fingerprint with the rounded timestamp.
-    // NEW: We use the 'ds_tag' from the TrapData as the canonical DS tag and
-    // carry the SST shard pair (trap_r, trap_s) so any gossip peer
-    // can authenticate the fingerprint and later extract identities on
-    // collision. Only for 'init' (which has no trap) do we calculate the tag
-    // manually and bind the canonical "none" placeholders.
-    let (tag, trap_r, trap_s) = if transaction.t_type == "init" {
-        // SECURITY (WH4-01-202): Genesis/init transactions NEVER carry spend traps.
-        // Even if crafted trap_data was embedded, init fingerprints always bind
-        // the canonical "none" placeholders and derive the fallback tag from
-        // prev_hash and sender_ephemeral_pub.
+    // 2. Build the fingerprint carrying the full SST V5 zero-knowledge proof
+    // (`commitment_c`, `trap_p`, `sigma_c`, `sigma_z_x`, `sigma_z_h`), or canonical
+    // `"none"` placeholders for genesis (`init`) transactions.
+    let (tag, commitment_c, trap_p, sigma_c, sigma_z_x, sigma_z_h) = if transaction.t_type == "init"
+    {
         let fallback_tag = crate::services::crypto::get_ds_tag(
             &transaction.prev_hash,
             transaction.sender_ephemeral_pub.as_deref().unwrap_or(""),
         )?;
+        let none = crate::services::l2_gateway::TRAP_NONE_PLACEHOLDER.to_string();
         (
             fallback_tag,
-            crate::services::l2_gateway::TRAP_NONE_PLACEHOLDER.to_string(),
-            crate::services::l2_gateway::TRAP_NONE_PLACEHOLDER.to_string(),
+            none.clone(),
+            none.clone(),
+            none.clone(),
+            none.clone(),
+            none,
         )
     } else if let Some(trap) = &transaction.trap_data {
-        // SECURITY (HMSEC-SA06-11): a transaction WITH trap_data claims to be
-        // a spend. If its shards are empty or carry the canonical genesis
-        // placeholder, the SST attribution channel is switched off by format
-        // choice. Such shards are replaced with the dedicated void marker so
-        // the resulting fingerprint can never masquerade as a genesis entry
-        // in gossip classification (ingress/export/cleanup/extraction).
-        // Genuine genesis transactions have no trap_data and take the
-        // fallback branch below, preserving the "none" placeholders.
-        if trap.trap_r.is_empty()
-            || trap.trap_s.is_empty()
-            || trap.trap_r == crate::services::l2_gateway::TRAP_NONE_PLACEHOLDER
-            || trap.trap_s == crate::services::l2_gateway::TRAP_NONE_PLACEHOLDER
-        {
-            (
-                trap.ds_tag.clone(),
-                VOID_SPEND_SHARD_MARKER.to_string(),
-                VOID_SPEND_SHARD_MARKER.to_string(),
-            )
-        } else {
-            (
-                trap.ds_tag.clone(),
-                trap.trap_r.clone(),
-                trap.trap_s.clone(),
-            )
-        }
-    } else {
-        let fallback_tag = crate::services::crypto::get_ds_tag(
-            &transaction.prev_hash,
-            transaction.sender_ephemeral_pub.as_deref().unwrap_or(""),
-        )?;
         (
-            fallback_tag,
-            crate::services::l2_gateway::TRAP_NONE_PLACEHOLDER.to_string(),
-            crate::services::l2_gateway::TRAP_NONE_PLACEHOLDER.to_string(),
+            trap.ds_tag.clone(),
+            trap.commitment_c.clone(),
+            trap.trap_p.clone(),
+            trap.sigma_c.clone(),
+            trap.sigma_z_x.clone(),
+            trap.sigma_z_h.clone(),
         )
+    } else {
+        return Err(VoucherCoreError::MissingTrapData);
     };
 
     // For 'init' fingerprints the RAW transaction-level deletable_at is kept
-    // (it is cryptographically bound into the V4 layer2_signature and init
+    // (it is cryptographically bound into the V5 layer2_signature and init
     // fingerprints never leave the wallet via gossip). For spends the
     // anonymized month-rounded voucher validity is used for retention only.
     let effective_deletable_at = if transaction.t_type == "init" {
@@ -158,10 +123,6 @@ pub fn create_fingerprint_for_transaction(
         valid_until_rounded
     };
 
-    // V4 Protocol (audit_02_11): the voucher container id is signature-bound.
-    // Genesis locks signed the canonical "none" placeholder (a genesis lock
-    // cannot bind its own derived id); spends bind their real hex id so the
-    // fingerprint's embedded signature stays verifiable by every peer.
     let fp_layer2_voucher_id = if transaction.t_type == "init" {
         crate::services::l2_gateway::TRAP_NONE_PLACEHOLDER.to_string()
     } else {
@@ -178,8 +139,11 @@ pub fn create_fingerprint_for_transaction(
         layer2_signature: transaction.layer2_signature.clone().unwrap_or_default(),
         sender_ephemeral_pub: transaction.sender_ephemeral_pub.clone().unwrap_or_default(),
         deletable_at: effective_deletable_at,
-        trap_r,
-        trap_s,
+        commitment_c,
+        trap_p,
+        sigma_c,
+        sigma_z_x,
+        sigma_z_h,
         layer2_voucher_id: fp_layer2_voucher_id,
         privacy_guard_hash: crate::services::l2_gateway::privacy_guard_commitment(
             transaction.privacy_guard.as_deref(),
@@ -188,27 +152,10 @@ pub fn create_fingerprint_for_transaction(
     })
 }
 
-/// SECURITY GATE (V4 Protocol): Verifies that a fingerprint's embedded
-/// `layer2_signature` was produced by the holder of the ephemeral key named
-/// in [`TransactionFingerprint::sender_ephemeral_pub`] over the canonical
-/// `HMC_TX_AUTH_V4` digest.
-///
-/// This transforms gossip fingerprints from unauthenticated rumors into
-/// self-authenticating instant proofs: any peer can verify authorship at
-/// ingress without waiting for heavy transaction chains.
-///
-/// Challenge-tag selection mirrors [`crate::services::l2_gateway::derive_challenge_tag`]:
-/// - init/no-trap fingerprint (see [`is_init_fingerprint`]): challenge tag is
-///   `fp.t_id`, and the raw `deletable_at` is bound into the digest.
-/// - otherwise (spend fingerprint): challenge tag is `fp.ds_tag`.
-///
-/// The hardened digest additionally binds the voucher container id
-/// (`fp.layer2_voucher_id`, audit_02_11) and the canonical privacy-guard
-/// commitment (`fp.privacy_guard_hash`, HMSEC-SA04-08).
-///
-/// Returns `false` for malformed inputs (invalid base58, wrong lengths,
-/// missing key/signature) — fail-closed.
-pub fn verify_fingerprint_signature(fp: &TransactionFingerprint) -> bool {
+/// SECURITY GATE (V5 Protocol): Verifies a fingerprint's embedded
+/// `layer2_signature` under [`TransactionFingerprint::sender_ephemeral_pub`] over
+/// the canonical `HMC_TX_AUTH_V5` digest, WITHOUT re-running the SST V5 Sigma proof.
+pub(crate) fn verify_fingerprint_l2_signature(fp: &TransactionFingerprint) -> bool {
     let ephem_pub_bytes = match crate::services::crypto::decode_bs58_fixed::<32>(
         &fp.sender_ephemeral_pub,
         "sender_ephemeral_pub",
@@ -261,8 +208,11 @@ pub fn verify_fingerprint_signature(fp: &TransactionFingerprint) -> bool {
         &challenge_tag,
         &t_id_bytes,
         &ephem_pub_bytes,
-        &fp.trap_r,
-        &fp.trap_s,
+        &fp.commitment_c,
+        &fp.trap_p,
+        &fp.sigma_c,
+        &fp.sigma_z_x,
+        &fp.sigma_z_h,
         fp.encrypted_timestamp,
         fp.created_at_ms,
         deletable_at,
@@ -280,31 +230,59 @@ pub fn verify_fingerprint_signature(fp: &TransactionFingerprint) -> bool {
     is_valid
 }
 
-/// Canonical marker for genesis ('init') fingerprints, which carry no trap
-/// shards and therefore have no gossip detection value.
+/// SECURITY GATE (V5 Protocol): Verifies that a fingerprint's SST V5 Sigma proof
+/// (for spend fingerprints) and embedded `HMC_TX_AUTH_V5` `layer2_signature` under
+/// [`TransactionFingerprint::sender_ephemeral_pub`] both validate.
 ///
-/// # V4 Protocol (SST)
-/// A fingerprint counts as init/no-trap ONLY when BOTH shards carry the
-/// canonical `"none"` placeholder — exactly what
-/// [`create_fingerprint_for_transaction`] emits for genuine genesis
-/// transactions.
+/// Challenge-tag selection mirrors [`crate::services::l2_gateway::derive_challenge_tag`]:
+/// - init/no-trap fingerprint (see [`is_init_fingerprint`]): challenge tag is
+///   `fp.t_id`, and the raw `deletable_at` is bound into the digest.
+/// - otherwise (spend fingerprint): challenge tag is `fp.ds_tag`.
 ///
-/// # SECURITY (WH3-00-902 / AUDIT-02-09): empty shards are NOT genesis
-/// The previous rule additionally equated EMPTY shard strings with genesis.
-/// That equivalence is attacker-exploitable: a hand-crafted SPEND transaction
-/// with `TrapData { trap_r: "", trap_s: "" }` passes L1 chain validation (the
-/// layer2_signature binds the empty shard strings verbatim), so its gossip
-/// fingerprint is an authenticated spend claim. Classifying it as init made
-/// every peer silently drop it at ingress, load purge and cleanup — a
-/// double-spend fork broadcast this way stayed invisible network-wide while
-/// its honestly-sharded sibling circulated. Empty-shard fingerprints are
-/// therefore treated as spend-typed entries: they stay in the detection
-/// pipeline and survive all gates only when their embedded signature
-/// authenticates them (`verify_fingerprint_signature`), keeping collisions
-/// visible without weakening any cryptographic gate.
+/// Returns `false` for malformed inputs (invalid base58, wrong lengths,
+/// missing key/signature, or invalid SST V5 Sigma proof) — fail-closed.
+pub fn verify_fingerprint_signature(fp: &TransactionFingerprint) -> bool {
+    if !is_init_fingerprint(fp) {
+        let ephem_pub_bytes = match crate::services::crypto::decode_bs58_fixed::<32>(
+            &fp.sender_ephemeral_pub,
+            "sender_ephemeral_pub",
+        ) {
+            Ok(v) => v,
+            Err(e) => {
+                log::debug!(
+                    "Fingerprint signature verification failed: invalid sender_ephemeral_pub: {e:?}"
+                );
+                return false;
+            }
+        };
+        let trap = crate::services::trap_manager::trap_data_from_fingerprint(fp);
+        if let Err(e) = crate::services::trap_manager::verify_sst_v5_proof(
+            &trap,
+            &ephem_pub_bytes,
+            &fp.ds_tag,
+            &fp.t_id,
+            &fp.privacy_guard_hash,
+        ) {
+            log::debug!(
+                "Fingerprint SST V5 proof verification failed for t_id={}: {e}",
+                fp.t_id
+            );
+            return false;
+        }
+    }
+
+    verify_fingerprint_l2_signature(fp)
+}
+
+/// Canonical marker for genesis ('init') fingerprints, which carry no SST V5 proof
+/// (`"none"` across all 5 proof fields and `layer2_voucher_id`) and never circulate in gossip.
 pub fn is_init_fingerprint(fp: &TransactionFingerprint) -> bool {
-    fp.trap_r == crate::services::l2_gateway::TRAP_NONE_PLACEHOLDER
-        && fp.trap_s == crate::services::l2_gateway::TRAP_NONE_PLACEHOLDER
+    let none = crate::services::l2_gateway::TRAP_NONE_PLACEHOLDER;
+    fp.commitment_c == none
+        && fp.trap_p == none
+        && fp.sigma_c == none
+        && fp.sigma_z_x == none
+        && fp.sigma_z_h == none
 }
 
 /// Canonical "did THIS user author this transaction?" predicate.
@@ -395,46 +373,54 @@ pub(crate) fn purge_unauthenticated_foreign_fingerprints(
     foreign.retain(|_, fps| !fps.is_empty());
 }
 
-/// True when two fingerprints represent the exact same spend content
-/// (ignoring signature re-randomization and local `deletable_at` retention).
+/// True when two fingerprints represent the exact same spend transaction content
+/// on `(ds_tag, sender_ephemeral_pub, t_id)`. Re-encrypting `privacy_guard` keeps `t_id`
+/// and output commitments identical, so it deduplicates cleanly and is never a conflict.
 pub(crate) fn same_spend_evidence(a: &TransactionFingerprint, b: &TransactionFingerprint) -> bool {
-    a.ds_tag == b.ds_tag
-        && a.sender_ephemeral_pub == b.sender_ephemeral_pub
-        && a.t_id == b.t_id
-        && a.privacy_guard_hash == b.privacy_guard_hash
-        && a.trap_r == b.trap_r
-        && a.trap_s == b.trap_s
-        && a.encrypted_timestamp == b.encrypted_timestamp
-        && a.created_at_ms == b.created_at_ms
-        && a.layer2_voucher_id == b.layer2_voucher_id
+    a.ds_tag == b.ds_tag && a.sender_ephemeral_pub == b.sender_ephemeral_pub && a.t_id == b.t_id
 }
 
-/// Stable spend-content ordering; signature/retention variants are replays.
+/// Stable spend-content ordering; signature/guard-reencryption variants deduplicate on
+/// `(ds_tag, sender_ephemeral_pub, t_id)`.
 pub(crate) fn sort_and_dedup_fingerprints(fingerprints: &mut Vec<TransactionFingerprint>) {
     fingerprints.sort_by(|a, b| {
         (
-            &a.ds_tag,
-            &a.t_id,
-            &a.sender_ephemeral_pub,
-            &a.privacy_guard_hash,
-            &a.trap_r,
-            &a.trap_s,
-            a.encrypted_timestamp,
-            a.created_at_ms,
-            &a.layer2_voucher_id,
-            &a.layer2_signature,
+            (
+                a.ds_tag.as_str(),
+                a.sender_ephemeral_pub.as_str(),
+                a.t_id.as_str(),
+                a.commitment_c.as_str(),
+                a.trap_p.as_str(),
+                a.sigma_c.as_str(),
+            ),
+            (
+                a.sigma_z_x.as_str(),
+                a.sigma_z_h.as_str(),
+                a.encrypted_timestamp,
+                a.created_at_ms,
+                a.layer2_voucher_id.as_str(),
+                a.privacy_guard_hash.as_str(),
+                a.layer2_signature.as_str(),
+            ),
         )
             .cmp(&(
-                &b.ds_tag,
-                &b.t_id,
-                &b.sender_ephemeral_pub,
-                &b.privacy_guard_hash,
-                &b.trap_r,
-                &b.trap_s,
-                b.encrypted_timestamp,
-                b.created_at_ms,
-                &b.layer2_voucher_id,
-                &b.layer2_signature,
+                (
+                    b.ds_tag.as_str(),
+                    b.sender_ephemeral_pub.as_str(),
+                    b.t_id.as_str(),
+                    b.commitment_c.as_str(),
+                    b.trap_p.as_str(),
+                    b.sigma_c.as_str(),
+                ),
+                (
+                    b.sigma_z_x.as_str(),
+                    b.sigma_z_h.as_str(),
+                    b.encrypted_timestamp,
+                    b.created_at_ms,
+                    b.layer2_voucher_id.as_str(),
+                    b.privacy_guard_hash.as_str(),
+                    b.layer2_signature.as_str(),
+                ),
             ))
     });
     fingerprints.dedup_by(|a, b| same_spend_evidence(a, b));
@@ -497,38 +483,7 @@ pub fn check_for_double_spend(
                 .map(|fp| &fp.t_id)
                 .collect::<std::collections::HashSet<_>>();
 
-            // SECURITY (HMSEC-SA04-08): guard/input EQUIVOCATION detection.
-            // Two handovers of ONE input share a single t_id, so the classic
-            // `unique_t_ids > 1` gate never fires. When two same-t_id entries
-            // within the same (ds_tag, sender_ephemeral_pub) group diverge in any
-            // SIGNATURE-BOUND evidence field, the signer equivocated and this
-            // subgroup IS genuine fraud evidence.
-            let has_equivocation = {
-                let mut first_by_t_id: HashMap<&str, &TransactionFingerprint> = HashMap::new();
-                let mut diverged = false;
-                for fp in &group_fps {
-                    match first_by_t_id.get(fp.t_id.as_str()) {
-                        Some(prev) => {
-                            if prev.trap_r != fp.trap_r
-                                || prev.trap_s != fp.trap_s
-                                || prev.encrypted_timestamp != fp.encrypted_timestamp
-                                || prev.created_at_ms != fp.created_at_ms
-                                || prev.layer2_voucher_id != fp.layer2_voucher_id
-                                || prev.privacy_guard_hash != fp.privacy_guard_hash
-                            {
-                                diverged = true;
-                                break;
-                            }
-                        }
-                        None => {
-                            first_by_t_id.insert(fp.t_id.as_str(), fp);
-                        }
-                    }
-                }
-                diverged
-            };
-
-            if unique_t_ids.len() > 1 || has_equivocation {
+            if unique_t_ids.len() > 1 {
                 colliding_fps.extend(group_fps);
             }
         }
@@ -539,8 +494,8 @@ pub fn check_for_double_spend(
             // knows the involved fingerprints from any source — either from
             // the own transaction history (local_history) or received via gossip
             // (foreign_fingerprints). In both cases, the fingerprints carry the
-            // cryptographic SST shard data (trap_r, trap_s) for identity
-            // extraction.
+            // public SST V5 Pedersen-VRF Sigma proof (`commitment_c`, `trap_p`,
+            // `sigma_c`, `sigma_z_x`, `sigma_z_h`) for autonomous extraction.
             let is_verifiable = known_fingerprints.local_history.contains_key(&hash)
                 || known_fingerprints.foreign_fingerprints.contains_key(&hash);
             if is_verifiable {
@@ -664,7 +619,12 @@ pub fn fingerprint_matches_transaction(fp: &TransactionFingerprint, tx: &Transac
         && tx.layer2_signature.as_deref() == Some(fp.layer2_signature.as_str())
         && tx.sender_ephemeral_pub.as_deref() == Some(fp.sender_ephemeral_pub.as_str())
         && tx.trap_data.as_ref().is_some_and(|t| {
-            t.ds_tag == fp.ds_tag && t.trap_r == fp.trap_r && t.trap_s == fp.trap_s
+            t.ds_tag == fp.ds_tag
+                && t.commitment_c == fp.commitment_c
+                && t.trap_p == fp.trap_p
+                && t.sigma_c == fp.sigma_c
+                && t.sigma_z_x == fp.sigma_z_x
+                && t.sigma_z_h == fp.sigma_z_h
         })
         && (tx.t_type.contains("placeholder")
             || crate::services::l2_gateway::privacy_guard_commitment(tx.privacy_guard.as_deref())
@@ -673,12 +633,8 @@ pub fn fingerprint_matches_transaction(fp: &TransactionFingerprint, tx: &Transac
 
 /// SECURITY GATE: Structural collision validation for imported proofs.
 ///
-/// Ensures the contained transactions form a plausible double-spend:
-/// - at least two transactions,
-/// - all share `fork_point_prev_hash` as their direct predecessor,
-/// - distinct signed spend contents (same-ID guard/shard equivocation is allowed),
-/// - a revealed `sender_ephemeral_pub` (32 bytes),
-/// - one identical recomputed `ds_tag` (`hash(prev_hash || sender_ephemeral_pub)`).
+/// Ensures the contained transactions form a genuine double spend on `(ds_tag, E)`
+/// with distinct `t_id`s sharing `fork_point_prev_hash`.
 pub fn verify_proof_structure(proof: &ProofOfDoubleSpend) -> Result<(), VoucherCoreError> {
     let txs = &proof.conflicting_transactions;
     if txs.len() < 2 {
@@ -688,43 +644,15 @@ pub fn verify_proof_structure(proof: &ProofOfDoubleSpend) -> Result<(), VoucherC
         )));
     }
 
-    let mut seen_evidence = std::collections::HashSet::new();
+    let mut seen_t_ids = std::collections::HashSet::new();
     let mut input_keys = std::collections::HashSet::new();
     let mut ds_tags = std::collections::HashSet::new();
 
-    for (index, tx) in txs.iter().enumerate() {
+    for tx in txs {
         input_keys.insert(tx.sender_ephemeral_pub.as_deref());
-        let original = proof
-            .fingerprints
-            .get(index)
-            .filter(|fp| fingerprint_matches_transaction(fp, tx));
-        let guard_hash = original
-            .map(|fp| fp.privacy_guard_hash.clone())
-            .unwrap_or_else(|| {
-                crate::services::l2_gateway::privacy_guard_commitment(tx.privacy_guard.as_deref())
-            });
-        let trap_pair = tx
-            .trap_data
-            .as_ref()
-            .map(|t| (t.trap_r.as_str(), t.trap_s.as_str()));
-        let authenticated_metadata = original.map(|fp| {
-            (
-                fp.encrypted_timestamp,
-                fp.created_at_ms,
-                fp.layer2_voucher_id.as_str(),
-            )
-        });
-        let full_transaction_time = original.is_none().then_some(tx.t_time.as_str());
-        if !seen_evidence.insert((
-            &tx.t_id,
-            trap_pair,
-            guard_hash,
-            authenticated_metadata,
-            full_transaction_time,
-        )) {
+        if !seen_t_ids.insert(&tx.t_id) {
             return Err(VoucherCoreError::ProofImport(
-                "Cannot import proof: duplicate evidence among conflicting transactions."
-                    .to_string(),
+                "Cannot import proof: duplicate t_id among conflicting transactions.".to_string(),
             ));
         }
         if tx.prev_hash != proof.fork_point_prev_hash {
@@ -733,22 +661,14 @@ pub fn verify_proof_structure(proof: &ProofOfDoubleSpend) -> Result<(), VoucherC
             ));
         }
 
-        // Synthetic placeholder transactions
-        // built from self-authenticating gossip fingerprints cannot recompute
-        // their ds_tag from a real prev_hash (the true fork predecessor is not
-        // part of the fingerprint). Their structural integrity instead follows
-        // from the verified V4 layer2_signature checked at gossip ingress;
-        // here we only enforce internal consistency: prev_hash == fork point
-        // == claimed ds_tag and a well-formed revealed ephemeral key.
         if tx.t_type == "gossip_soft_placeholder" {
             let trap = tx.trap_data.as_ref().ok_or_else(|| {
                 VoucherCoreError::ProofImport(
                     "Cannot import proof: gossip soft placeholder missing trap_data.".to_string(),
                 )
             })?;
-            if trap.trap_r == crate::services::l2_gateway::TRAP_NONE_PLACEHOLDER
-                && trap.trap_s == crate::services::l2_gateway::TRAP_NONE_PLACEHOLDER
-            {
+            let none = crate::services::l2_gateway::TRAP_NONE_PLACEHOLDER;
+            if trap.commitment_c == none && trap.trap_p == none && trap.sigma_c == none {
                 return Err(VoucherCoreError::ProofImport(
                     "Cannot import proof: init placeholder cannot prove a spend collision."
                         .to_string(),
@@ -767,7 +687,6 @@ pub fn verify_proof_structure(proof: &ProofOfDoubleSpend) -> Result<(), VoucherC
                     "Cannot import proof: gossip soft placeholder ds_tag does not match the fork point.".to_string(),
                 ));
             }
-            // The claimed tag participates in the single-collision invariant.
             ds_tags.insert(trap.ds_tag.clone());
             let eph_pub_raw = tx.sender_ephemeral_pub.as_ref().ok_or_else(|| {
                 VoucherCoreError::ProofImport(
@@ -794,7 +713,6 @@ pub fn verify_proof_structure(proof: &ProofOfDoubleSpend) -> Result<(), VoucherC
                     .to_string(),
             )
         })?;
-        // Validate 32-byte length before tag computation (preserves original ProofImport mapping).
         let _ =
             crate::services::crypto::decode_bs58_fixed::<32>(eph_pub_raw, "sender_ephemeral_pub")
                 .map_err(|e| VoucherCoreError::ProofImport(e.to_string()))?;
@@ -826,21 +744,6 @@ pub fn verify_proof_structure(proof: &ProofOfDoubleSpend) -> Result<(), VoucherC
 }
 
 /// Creates a tamper-proof, portable proof (`ProofOfDoubleSpend`).
-///
-/// This function is solely responsible for creating the proof object.
-/// It receives all necessary, already validated data and signs it.
-/// The deterministic `proof_id` is generated here.
-///
-/// # Arguments
-/// * `offender_id` - The ID of the offender.
-/// * `fork_point_prev_hash` - The `prev_hash` where transactions branch off.
-/// * `conflicting_transactions` - The verified conflicting transactions.
-/// * `deletable_at` - The expiration/retention timestamp.
-/// * `reporter_identity` - The identity of the wallet owner creating the proof.
-/// * `non_redeemable_test_voucher` - Flag indicating whether it is a test voucher.
-///
-/// # Returns
-/// A `Result` containing the created `ProofOfDoubleSpend` object on success.
 pub fn create_proof_of_double_spend(
     offender_id: String,
     fork_point_prev_hash: String,
@@ -849,8 +752,6 @@ pub fn create_proof_of_double_spend(
     reporter_identity: &UserIdentity,
     non_redeemable_test_voucher: bool,
 ) -> Result<ProofOfDoubleSpend, VoucherCoreError> {
-    // 1. Create and sign the proof object.
-    // SECURITY FIX: Use raw bytes for proof_id derivation (centralized helper).
     let proof_id = derive_proof_id(&offender_id, &fork_point_prev_hash)?;
     let reporter_signature_bytes =
         sign_ed25519(&reporter_identity.signing_key, proof_id.as_bytes());
@@ -858,10 +759,9 @@ pub fn create_proof_of_double_spend(
 
     let proof = ProofOfDoubleSpend {
         fingerprints: Vec::new(),
-        victim_witnesses: Vec::new(),
+        relay_evidence: None,
         proof_id,
         offender_id,
-        suspected_identity: None,
         fork_point_prev_hash,
         conflicting_transactions,
         deletable_at,
@@ -1020,7 +920,7 @@ pub(crate) fn verify_resolution_endorsement_integrity(
 ///
 /// Any non-offender participant (direct recipient, downstream offline victim, guarantor,
 /// or community witness) may attach an advisory resolution endorsement. Self-endorsement
-/// by `offender_id` or `suspected_identity` is unconditionally rejected.
+/// by `offender_id` is unconditionally rejected.
 pub(crate) fn verify_resolution_endorsement_authorization(
     proof: &ProofOfDoubleSpend,
     endorsement: &ResolutionEndorsement,
@@ -1039,14 +939,8 @@ pub(crate) fn verify_resolution_endorsement_authorization(
         .ok()
         .as_ref()
         == Some(endorser_pk);
-    let is_suspected_pk = proof
-        .suspected_identity
-        .as_deref()
-        .and_then(|s| crate::services::crypto::get_pubkey_from_user_id(s).ok())
-        .as_ref()
-        == Some(endorser_pk);
 
-    if is_offender_pk || is_suspected_pk {
+    if is_offender_pk {
         return Err(VoucherCoreError::Validation(
             crate::error::ValidationError::SecurityViolation(
                 "Cannot add endorsement: offender cannot endorse their own conflict resolution"
@@ -1071,8 +965,8 @@ pub(crate) fn verify_resolution_endorsement_for_proof_key(
 
 /// Removes all expired fingerprints from non-critical stores.
 ///
-/// # V4 Protocol (Alt-Fingerprint Purge)
-/// Foreign fingerprints that fail the V4 signature gate (unauthenticated or
+/// # V5 Protocol (Alt-Fingerprint Purge)
+/// Foreign fingerprints that fail the V5 signature gate (unauthenticated or
 /// tampered entries) are purged as well: they cannot be authenticated and
 /// must never participate in instant-proof conflict resolution.
 /// Returns the number of removed entries.
@@ -1192,9 +1086,9 @@ pub fn export_own_fingerprints(
 
 /// Imports and merges foreign fingerprints into memory.
 ///
-/// # V4 Protocol (Ingress Gate)
+/// # V5 Protocol (Ingress Gate)
 /// Only self-authenticating fingerprints are accepted: entries must carry a
-/// valid `layer2_signature` over the canonical `HMC_TX_AUTH_V4` digest and
+/// valid SST V5 Sigma proof, a valid `layer2_signature` over `HMC_TX_AUTH_V5`, and
 /// must not be genesis ('init') fingerprints (no detection value). Invalid
 /// entries are silently dropped.
 ///

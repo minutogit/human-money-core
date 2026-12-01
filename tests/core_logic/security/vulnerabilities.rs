@@ -75,6 +75,7 @@ fn attach_test_privacy_guard(
     let derived_recv =
         human_money_core::test_utils::derive_recipient_holder_key(recipient, &seed_b58);
     tx.receiver_ephemeral_pub_hash = Some(get_hash(derived_recv.verifying_key().to_bytes()));
+    tx.receiver_commitment_hash = Some(get_hash(derived_recv.commitment_bytes().unwrap()));
 
     tx.privacy_guard = Some(
         human_money_core::services::crypto::encrypt_recipient_payload(
@@ -318,12 +319,18 @@ fn create_hacked_tx(
             .unwrap_or_else(|| hacked_tx.t_id.clone())
     };
 
-    // V3 protocol (HMC_TX_AUTH_V3): bind the SST shard pair and the
-    // encrypted timestamp. Genesis-style transactions without trap data use
-    // the canonical "none" placeholders.
-    let (trap_r_str, trap_s_str) = match &hacked_tx.trap_data {
-        Some(td) => (td.trap_r.as_str(), td.trap_s.as_str()),
+    let (c_str, p_str, sc_str, zx_str, zh_str) = match &hacked_tx.trap_data {
+        Some(td) => (
+            td.commitment_c.as_str(),
+            td.trap_p.as_str(),
+            td.sigma_c.as_str(),
+            td.sigma_z_x.as_str(),
+            td.sigma_z_h.as_str(),
+        ),
         None => (
+            human_money_core::services::l2_gateway::TRAP_NONE_PLACEHOLDER,
+            human_money_core::services::l2_gateway::TRAP_NONE_PLACEHOLDER,
+            human_money_core::services::l2_gateway::TRAP_NONE_PLACEHOLDER,
             human_money_core::services::l2_gateway::TRAP_NONE_PLACEHOLDER,
             human_money_core::services::l2_gateway::TRAP_NONE_PLACEHOLDER,
         ),
@@ -335,19 +342,18 @@ fn create_hacked_tx(
         human_money_core::services::utils::parse_timestamp_ms(&hacked_tx.t_time).unwrap_or(0);
 
     let payload_hash = human_money_core::services::l2_gateway::calculate_l2_payload_hash_raw(
-        // V3 Protocol (audit_02_11): the voucher container id is bound into
-        // the digest (callers pass the real hex id; hacked txs are spends).
         v_id,
         &challenge_ds_tag,
         &to_32(t_id_raw.clone()),
         &to_32(sender_pub_raw),
-        trap_r_str,
-        trap_s_str,
+        c_str,
+        p_str,
+        sc_str,
+        zx_str,
+        zh_str,
         encrypted_timestamp,
         created_at_ms,
         hacked_tx.deletable_at.as_deref(),
-        // SECURITY (HMSEC-SA04-08): bind the canonical privacy-guard
-        // commitment of the transaction ("" when no guard is present).
         &human_money_core::services::l2_gateway::privacy_guard_commitment(
             hacked_tx.privacy_guard.as_deref(),
         ),
@@ -391,13 +397,11 @@ fn create_test_voucher_data_with_amount(
 fn generate_valid_trap_for_test(
     tx: &Transaction,
     sender_permanent_key: &ed25519_dalek::SigningKey,
+    holder_secret: &human_money_core::services::crypto::EphemeralKey,
 ) -> human_money_core::models::voucher::TrapData {
     use human_money_core::services::crypto::get_hash_from_slices;
-    use human_money_core::services::trap_manager::generate_sst_trap;
+    use human_money_core::services::trap_manager::generate_sst_v5_proof;
 
-    // V3 (SST) rule: the canonical t_id preimage EXCLUDES trap_data and
-    // privacy_guard — mirror production creation exactly, because the shard
-    // depends on tau(t_id).
     let mut stripped = tx.clone();
     stripped.t_id = String::new();
     stripped.layer2_signature = None;
@@ -411,11 +415,20 @@ fn generate_valid_trap_for_test(
         .into_vec()
         .unwrap_or_default();
     let ds_tag = get_hash_from_slices(&[&prev_hash_bytes, &eph_bytes]);
-    let eph32: [u8; 32] = human_money_core::test_utils::bound_test_point(sender_permanent_key);
+    let guard_hash = human_money_core::services::l2_gateway::privacy_guard_commitment(
+        tx.privacy_guard.as_deref(),
+    );
 
-    generate_sst_trap(sender_permanent_key, &ds_tag, &eph32, &t_id, "", &[0u8; 32])
-        .unwrap()
-        .0
+    generate_sst_v5_proof(
+        sender_permanent_key,
+        &holder_secret.blinding_scalar().unwrap(),
+        &holder_secret.public_point().unwrap(),
+        &holder_secret.commitment_point().unwrap(),
+        &ds_tag,
+        &t_id,
+        &guard_hash,
+    )
+    .unwrap()
 }
 
 fn add_p2pkh_layer(
@@ -437,7 +450,9 @@ fn add_p2pkh_layer(
 
     tx.sender_ephemeral_pub = Some(holder_pub_str.clone());
     tx.receiver_ephemeral_pub_hash = Some(next_hash);
+    tx.receiver_commitment_hash = Some(get_hash(b"test-recv-commitment"));
     tx.change_ephemeral_pub_hash = None; // Default: no change
+    tx.change_commitment_hash = None;
     tx.layer2_signature = None;
     tx.t_id = "".to_string();
 }
@@ -831,10 +846,6 @@ fn test_attack_create_inconsistent_transaction() {
         ..Default::default()
     };
     add_p2pkh_layer(&mut overspend_tx_unsigned, &hacker_holder_secret);
-    overspend_tx_unsigned.trap_data = Some(generate_valid_trap_for_test(
-        &overspend_tx_unsigned,
-        &ACTORS.hacker.signing_key,
-    ));
     let v_id =
         human_money_core::services::l2_gateway::extract_layer2_voucher_id(voucher_in_hacker_wallet)
             .unwrap();
@@ -844,6 +855,11 @@ fn test_attack_create_inconsistent_transaction() {
         &ACTORS.victim.identity,
         &ACTORS.hacker.user_id,
     );
+    overspend_tx_unsigned.trap_data = Some(generate_valid_trap_for_test(
+        &overspend_tx_unsigned,
+        &ACTORS.hacker.signing_key,
+        &hacker_holder_secret,
+    ));
     let overspend_tx = create_hacked_tx(
         &hacker_holder_secret,
         Some(&ACTORS.hacker.signing_key),
@@ -913,12 +929,15 @@ fn test_attack_inconsistent_split_transaction() {
         ..Default::default()
     };
     add_p2pkh_layer(&mut inconsistent_tx_unsigned, &holder_key);
-    // Provide valid distinct change anchor so validation reaches amount conservation (InsufficientFundsInChain).
+    // Provide valid distinct change anchors so validation reaches amount conservation (InsufficientFundsInChain).
     inconsistent_tx_unsigned.change_ephemeral_pub_hash =
         Some(get_hash(b"change-ephemeral-key-anchor"));
+    inconsistent_tx_unsigned.change_commitment_hash =
+        Some(get_hash(b"change-commitment-key-anchor"));
     inconsistent_tx_unsigned.trap_data = Some(generate_valid_trap_for_test(
         &inconsistent_tx_unsigned,
         &ACTORS.hacker.signing_key,
+        &holder_key,
     ));
     let v_id = human_money_core::services::l2_gateway::extract_layer2_voucher_id(&voucher).unwrap();
     let inconsistent_tx = create_hacked_tx(
@@ -1089,26 +1108,86 @@ fn test_attack_full_transfer_amount_mismatch() {
     )
     .unwrap();
 
-    let malicious_tx = Transaction {
+    let holder_key =
+        human_money_core::test_utils::derive_holder_key(&voucher, &creator_identity.signing_key);
+    let eph_pub_str = bs58::encode(holder_key.verifying_key().to_bytes()).into_string();
+    let prev_hash = get_hash(to_canonical_json(voucher.transactions.last().unwrap()).unwrap());
+    let ds_tag = crypto::get_ds_tag(&prev_hash, &eph_pub_str).unwrap();
+    let (recv_e, recv_c) =
+        crypto::derive_stealth_output_pair(&creator_identity.public_key, &[0x44u8; 32]).unwrap();
+    let mut malicious_tx = Transaction {
         t_id: String::new(),
-        prev_hash: get_hash(to_canonical_json(voucher.transactions.last().unwrap()).unwrap()),
+        prev_hash,
         t_type: "transfer".to_string(),
         amount: "99.00".to_string(),
         sender_id: Some(creator.id.expect("Creator ID should exist")),
         recipient_id: human_money_core::models::voucher::ANONYMOUS_ID.to_string(),
         t_time: get_current_timestamp(),
         sender_remaining_amount: None,
+        sender_ephemeral_pub: Some(eph_pub_str),
+        receiver_ephemeral_pub_hash: Some(get_hash(recv_e.compress().to_bytes())),
+        receiver_commitment_hash: Some(get_hash(recv_c.compress().to_bytes())),
         ..Default::default()
     };
+    malicious_tx.t_id = get_hash(to_canonical_json(&malicious_tx).unwrap());
+    malicious_tx.trap_data = Some(
+        human_money_core::services::trap_manager::generate_sst_v5_proof(
+            &creator_identity.signing_key,
+            &holder_key.blinding_scalar().unwrap(),
+            &holder_key.public_point().unwrap(),
+            &holder_key.commitment_point().unwrap(),
+            &ds_tag,
+            &malicious_tx.t_id,
+            "",
+        )
+        .unwrap(),
+    );
     voucher.transactions.push(malicious_tx);
 
     let result = SignatureBypassGuard::run(|| {
         voucher_validation::validate_voucher_against_standard(&voucher, standard)
     });
-    assert!(matches!(
-        result.unwrap_err(),
-        VoucherCoreError::Validation(ValidationError::InsufficientFundsInChain { .. })
-    ));
+    assert!(
+        matches!(
+            result,
+            Err(VoucherCoreError::Validation(
+                ValidationError::InsufficientFundsInChain { .. }
+            ))
+        ),
+        "expected InsufficientFundsInChain for 99.00 mismatch on full transfer, got: {result:?}"
+    );
+
+    // Also verify overspending (> available 100.00) fails with InsufficientFundsInChain.
+    let mut over_tx = voucher.transactions.pop().unwrap();
+    over_tx.amount = "101.00".to_string();
+    over_tx.t_id = String::new();
+    over_tx.trap_data = None;
+    over_tx.t_id = get_hash(to_canonical_json(&over_tx).unwrap());
+    over_tx.trap_data = Some(
+        human_money_core::services::trap_manager::generate_sst_v5_proof(
+            &creator_identity.signing_key,
+            &holder_key.blinding_scalar().unwrap(),
+            &holder_key.public_point().unwrap(),
+            &holder_key.commitment_point().unwrap(),
+            &ds_tag,
+            &over_tx.t_id,
+            "",
+        )
+        .unwrap(),
+    );
+    voucher.transactions.push(over_tx);
+    let result_over = SignatureBypassGuard::run(|| {
+        voucher_validation::validate_voucher_against_standard(&voucher, standard)
+    });
+    assert!(
+        matches!(
+            result_over,
+            Err(VoucherCoreError::Validation(
+                ValidationError::InsufficientFundsInChain { .. }
+            ))
+        ),
+        "expected InsufficientFundsInChain for 101.00 vs 100.00, got: {result_over:?}"
+    );
 }
 
 #[test]

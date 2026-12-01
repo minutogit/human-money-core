@@ -2,11 +2,10 @@
 //!
 //! Targeted mutation hardening regression tests for:
 //! - `src/services/conflict_manager.rs` (`check_for_double_spend`, `derive_proof_id`)
-//! - `src/services/trap_manager.rs` (`verify_input_owner`)
+//! - `src/services/crypto/keys.rs` (`derive_stealth_output_pair`)
 //!
-//! Specifically closes coverage gaps on same-t_id equivocation detection,
-//! individual signature-bound evidence fields, input authority validation,
-//! and proof ID derivation determinism.
+//! Covers SST V5 same-t_id re-encryption neutrality, distinct-t_id conflict detection,
+//! stealth output commitment binding, and proof ID derivation determinism.
 
 use ed25519_dalek::SigningKey;
 use human_money_core::{
@@ -14,8 +13,10 @@ use human_money_core::{
     models::conflict::{KnownFingerprints, OwnFingerprints, TransactionFingerprint},
     services::{
         conflict_manager::{check_for_double_spend, derive_proof_id},
-        crypto::{create_user_id, derive_owned_ephemeral_key},
-        trap_manager::verify_input_owner,
+        crypto::{
+            create_user_id, derive_owned_ephemeral_key, derive_stealth_output_pair,
+            get_pubkey_from_user_id,
+        },
     },
 };
 
@@ -27,8 +28,11 @@ fn sample_base_fingerprint(ds_tag: &str, t_id: &str) -> TransactionFingerprint {
         layer2_signature: "sig_dummy_base".to_string(),
         sender_ephemeral_pub: "eph_pub_dummy_base".to_string(),
         deletable_at: "2030-01-01T00:00:00Z".to_string(),
-        trap_r: "trap_r_val_1".to_string(),
-        trap_s: "trap_s_val_1".to_string(),
+        commitment_c: "c_val_1".to_string(),
+        trap_p: "p_val_1".to_string(),
+        sigma_c: "sc_val_1".to_string(),
+        sigma_z_x: "zx_val_1".to_string(),
+        sigma_z_h: "zh_val_1".to_string(),
         layer2_voucher_id: "voucher_uuid_1".to_string(),
         privacy_guard_hash: "guard_commitment_hash_1".to_string(),
         created_at_ms: 1_700_000_000_000,
@@ -91,54 +95,15 @@ fn test_retention_metadata_only_divergence_no_conflict() {
 }
 
 #[test]
-fn test_same_tid_equivocation_on_trap_r() {
-    let tag = "tag_equiv_trap_r";
+fn test_same_tid_reencryption_and_metadata_variants_are_deduplicated_under_v5() {
+    // SST V5 invariant: because t_id binds recipient and output commitments (E, C),
+    // re-encrypting privacy_guard or changing relay metadata for the exact same
+    // (ds_tag, sender_ephemeral_pub, t_id) must deduplicate without triggering a conflict.
+    let tag = "tag_v5_reencrypt";
     let fp1 = sample_base_fingerprint(tag, "tx_same");
     let mut fp2 = sample_base_fingerprint(tag, "tx_same");
-    fp2.trap_r = "trap_r_diverged_variant".to_string();
-
-    let own = OwnFingerprints::default();
-    let mut known = KnownFingerprints::default();
-    known.local_history.insert(tag.to_string(), vec![fp1]);
-    known
-        .foreign_fingerprints
-        .insert(tag.to_string(), vec![fp2]);
-
-    let res = check_for_double_spend(&own, &known);
-    assert!(
-        res.verifiable_conflicts.contains_key(tag),
-        "Same-t_id equivocation on trap_r must be detected as verifiable conflict"
-    );
-    assert_eq!(res.verifiable_conflicts.get(tag).unwrap().len(), 2);
-}
-
-#[test]
-fn test_same_tid_equivocation_on_trap_s() {
-    let tag = "tag_equiv_trap_s";
-    let fp1 = sample_base_fingerprint(tag, "tx_same");
-    let mut fp2 = sample_base_fingerprint(tag, "tx_same");
-    fp2.trap_s = "trap_s_diverged_variant".to_string();
-
-    let own = OwnFingerprints::default();
-    let mut known = KnownFingerprints::default();
-    known.local_history.insert(tag.to_string(), vec![fp1]);
-    known
-        .foreign_fingerprints
-        .insert(tag.to_string(), vec![fp2]);
-
-    let res = check_for_double_spend(&own, &known);
-    assert!(
-        res.verifiable_conflicts.contains_key(tag),
-        "Same-t_id equivocation on trap_s must be detected as verifiable conflict"
-    );
-    assert_eq!(res.verifiable_conflicts.get(tag).unwrap().len(), 2);
-}
-
-#[test]
-fn test_same_tid_equivocation_on_encrypted_timestamp() {
-    let tag = "tag_equiv_enc_ts";
-    let fp1 = sample_base_fingerprint(tag, "tx_same");
-    let mut fp2 = sample_base_fingerprint(tag, "tx_same");
+    fp2.privacy_guard_hash = "guard_commitment_reencrypted".to_string();
+    fp2.sigma_c = "sc_reencrypted".to_string();
     fp2.encrypted_timestamp = 1_700_000_000_999_999_999;
 
     let own = OwnFingerprints::default();
@@ -150,76 +115,10 @@ fn test_same_tid_equivocation_on_encrypted_timestamp() {
 
     let res = check_for_double_spend(&own, &known);
     assert!(
-        res.verifiable_conflicts.contains_key(tag),
-        "Same-t_id equivocation on encrypted_timestamp must be detected as verifiable conflict"
+        res.verifiable_conflicts.is_empty(),
+        "Re-encrypted honest tx with same (ds_tag, E, t_id) must deduplicate in SST V5"
     );
-    assert_eq!(res.verifiable_conflicts.get(tag).unwrap().len(), 2);
-}
-
-#[test]
-fn test_same_tid_equivocation_on_created_at_ms() {
-    let tag = "tag_equiv_created_at";
-    let fp1 = sample_base_fingerprint(tag, "tx_same");
-    let mut fp2 = sample_base_fingerprint(tag, "tx_same");
-    fp2.created_at_ms = 1_700_000_999_999;
-
-    let own = OwnFingerprints::default();
-    let mut known = KnownFingerprints::default();
-    known.local_history.insert(tag.to_string(), vec![fp1]);
-    known
-        .foreign_fingerprints
-        .insert(tag.to_string(), vec![fp2]);
-
-    let res = check_for_double_spend(&own, &known);
-    assert!(
-        res.verifiable_conflicts.contains_key(tag),
-        "Same-t_id equivocation on created_at_ms must be detected as verifiable conflict"
-    );
-    assert_eq!(res.verifiable_conflicts.get(tag).unwrap().len(), 2);
-}
-
-#[test]
-fn test_same_tid_equivocation_on_layer2_voucher_id() {
-    let tag = "tag_equiv_l2_voucher";
-    let fp1 = sample_base_fingerprint(tag, "tx_same");
-    let mut fp2 = sample_base_fingerprint(tag, "tx_same");
-    fp2.layer2_voucher_id = "voucher_uuid_diverged".to_string();
-
-    let own = OwnFingerprints::default();
-    let mut known = KnownFingerprints::default();
-    known.local_history.insert(tag.to_string(), vec![fp1]);
-    known
-        .foreign_fingerprints
-        .insert(tag.to_string(), vec![fp2]);
-
-    let res = check_for_double_spend(&own, &known);
-    assert!(
-        res.verifiable_conflicts.contains_key(tag),
-        "Same-t_id equivocation on layer2_voucher_id must be detected as verifiable conflict"
-    );
-    assert_eq!(res.verifiable_conflicts.get(tag).unwrap().len(), 2);
-}
-
-#[test]
-fn test_same_tid_equivocation_on_privacy_guard_hash() {
-    let tag = "tag_equiv_privacy_guard";
-    let fp1 = sample_base_fingerprint(tag, "tx_same");
-    let mut fp2 = sample_base_fingerprint(tag, "tx_same");
-    fp2.privacy_guard_hash = "guard_commitment_diverged".to_string();
-
-    let own = OwnFingerprints::default();
-    let mut known = KnownFingerprints::default();
-    known.local_history.insert(tag.to_string(), vec![fp1]);
-    known
-        .foreign_fingerprints
-        .insert(tag.to_string(), vec![fp2]);
-
-    let res = check_for_double_spend(&own, &known);
-    assert!(
-        res.verifiable_conflicts.contains_key(tag),
-        "Same-t_id equivocation on privacy_guard_hash must be detected as verifiable conflict"
-    );
-    assert_eq!(res.verifiable_conflicts.get(tag).unwrap().len(), 2);
+    assert!(res.unverifiable_warnings.is_empty());
 }
 
 #[test]
@@ -334,62 +233,45 @@ fn test_derive_proof_id_anonymous_fallback_deterministic() {
 }
 
 // =============================================================================
-// 3. INPUT AUTHORITY VERIFICATION (verify_input_owner)
+// 3. STEALTH OUTPUT OPENING BINDING (derive_stealth_output_pair)
 // =============================================================================
 
 #[test]
-fn test_verify_input_owner_accepts_valid_and_rejects_corrupted() {
+fn test_stealth_output_pair_input_authority_accepts_valid_and_rejects_corrupted() {
     let secret = [55u8; 32];
     let seed = [99u8; 32];
     let sk = SigningKey::from_bytes(&secret);
     let input_key = derive_owned_ephemeral_key(&sk, &seed).expect("key derivation failed");
     let eph_pub = input_key.verifying_key().to_bytes();
+    let commit_bytes = input_key.commitment_bytes().expect("commitment bytes");
     let did = create_user_id(&sk.verifying_key(), None).expect("did creation failed");
-    let seed_b58 = bs58::encode(seed).into_string();
 
-    // 1. Valid case
-    let valid_res = verify_input_owner(&did, &seed_b58, &eph_pub);
-    assert!(
-        valid_res.is_ok(),
-        "Valid input owner opening must succeed: {:?}",
-        valid_res.err()
-    );
+    // 1. Valid case: derived (E, C) match input_key exactly
+    let pk = get_pubkey_from_user_id(&did).expect("valid did");
+    let (derived_e, derived_c) = derive_stealth_output_pair(&pk, &seed).expect("pair derivation");
+    assert_eq!(derived_e.compress().to_bytes(), eph_pub);
+    assert_eq!(derived_c.compress().to_bytes(), commit_bytes);
 
-    // 2. Corrupted eph_pub must be rejected with exact Crypto mismatch error
+    // 2. Corrupted eph_pub must not equal derived E
     let mut bad_eph_pub = eph_pub;
     bad_eph_pub[0] ^= 0xFF;
-    let corrupted_eph_res = verify_input_owner(&did, &seed_b58, &bad_eph_pub);
-    assert!(
-        matches!(
-            corrupted_eph_res,
-            Err(VoucherCoreError::Crypto(ref msg))
-                if msg == "Spent output is not derived from the declared owner identity"
-        ),
-        "Mismatched ephemeral point must be rejected with exact Crypto error, got {:?}",
-        corrupted_eph_res
-    );
+    assert_ne!(derived_e.compress().to_bytes(), bad_eph_pub);
 
-    // 3. Mismatched seed must be rejected with exact Crypto mismatch error
-    let bad_seed = bs58::encode([100u8; 32]).into_string();
-    let bad_seed_res = verify_input_owner(&did, &bad_seed, &eph_pub);
-    assert!(
-        matches!(
-            bad_seed_res,
-            Err(VoucherCoreError::Crypto(ref msg))
-                if msg == "Spent output is not derived from the declared owner identity"
-        ),
-        "Mismatched input seed must be rejected with exact Crypto error, got {:?}",
-        bad_seed_res
-    );
+    // 3. Mismatched seed must produce distinct (E', C') != (E, C)
+    let (other_e, other_c) =
+        derive_stealth_output_pair(&pk, &[100u8; 32]).expect("alternate pair derivation");
+    assert_ne!(other_e.compress().to_bytes(), eph_pub);
+    assert_ne!(other_c.compress().to_bytes(), commit_bytes);
 
-    // 4. Invalid DID must fail with KeyOrId(InvalidDidFormat)
-    let invalid_did_res = verify_input_owner("did:key:invalid", &seed_b58, &eph_pub);
+    // 4. Invalid DID must fail cleanly with GetPubkeyError::InvalidDidFormat
+    let invalid_did_res = get_pubkey_from_user_id("did:key:invalid");
     assert!(
         matches!(
             invalid_did_res,
-            Err(VoucherCoreError::KeyOrId(ref msg)) if msg.contains("Invalid user ID format")
+            Err(human_money_core::services::crypto::GetPubkeyError::DecodingFailed(_))
+                | Err(human_money_core::services::crypto::GetPubkeyError::InvalidDidFormat)
         ),
-        "Invalid DID format must return KeyOrId(InvalidDidFormat), got {:?}",
+        "Invalid DID format must return GetPubkeyError, got {:?}",
         invalid_did_res
     );
 }

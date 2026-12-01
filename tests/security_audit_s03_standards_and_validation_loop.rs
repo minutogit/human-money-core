@@ -15,16 +15,16 @@ use human_money_core::models::voucher::{
 use human_money_core::models::voucher_standard_definition::{DynamicRule, PrivacyMode};
 use human_money_core::services::conflict_manager::encrypt_transaction_timestamp;
 use human_money_core::services::crypto::{
-    EphemeralKey, decode_bs58_fixed, derive_ephemeral_key_pair, derive_stealth_ephemeral_point,
-    ed25519_pk_to_curve_point, encrypt_recipient_payload, get_ds_tag, get_hash,
-    get_hash_from_slices, get_prefix_from_user_id, sign_ed25519,
+    EphemeralKey, decode_bs58_fixed, derive_ephemeral_key_pair, derive_stealth_output_pair,
+    encrypt_recipient_payload, get_ds_tag, get_hash, get_hash_from_slices, get_prefix_from_user_id,
+    sign_ed25519,
 };
 use human_money_core::services::dynamic_policy_engine::{DynamicPolicyEngine, PolicyEngineError};
 use human_money_core::services::l2_gateway::{
     TRAP_NONE_PLACEHOLDER, calculate_l2_payload_hash_raw, extract_layer2_voucher_id,
     privacy_guard_commitment,
 };
-use human_money_core::services::trap_manager::{generate_sst_trap, shard_from_witness};
+use human_money_core::services::trap_manager::generate_sst_v5_proof;
 use human_money_core::services::utils::{parse_timestamp_ms, to_canonical_json};
 use human_money_core::services::voucher_validation::{
     StandardRegistry, ValidationPipeline, get_failing_custom_rules, validate_privacy_mode,
@@ -538,6 +538,9 @@ fn s03_f4_validation_rejects_spoofed_standard_name_and_whitespace_test_prefix() 
         &genesis_pub.to_bytes(),
         TRAP_NONE_PLACEHOLDER,
         TRAP_NONE_PLACEHOLDER,
+        TRAP_NONE_PLACEHOLDER,
+        TRAP_NONE_PLACEHOLDER,
+        TRAP_NONE_PLACEHOLDER,
         enc_ts,
         created_ms,
         voucher.transactions[0].deletable_at.as_deref(),
@@ -683,60 +686,52 @@ fn build_signed_crafted_tx(
         },
         amount: amount.to_string(),
         sender_remaining_amount: sender_remaining_amount.map(str::to_string),
-        receiver_ephemeral_pub_hash,
+        receiver_ephemeral_pub_hash: receiver_ephemeral_pub_hash.clone(),
+        receiver_commitment_hash: receiver_ephemeral_pub_hash
+            .as_ref()
+            .map(|_| get_hash(b"crafted-recv-c")),
         sender_ephemeral_pub: Some(eph_pub_b58),
         privacy_guard: None,
         trap_data: None,
         layer2_signature: None,
         deletable_at: None,
-        change_ephemeral_pub_hash,
+        change_ephemeral_pub_hash: change_ephemeral_pub_hash.clone(),
+        change_commitment_hash: change_ephemeral_pub_hash
+            .as_ref()
+            .map(|_| get_hash(b"crafted-chg-c")),
+        genesis_blinding_scalar: None,
         sender_identity_signature: None,
     };
 
     tx.t_id = get_hash(to_canonical_json(&tx).unwrap());
     let t_id_32 = decode_bs58_fixed::<32>(&tx.t_id, "t_id").unwrap();
-
-    let (_, sst_witness) = generate_sst_trap(
-        sender_perm_sk,
-        &ds_tag,
-        &eph_pub_bytes,
-        &tx.t_id,
-        "",
-        &sender_eph_key.input_seed().unwrap(),
-    )
-    .unwrap();
+    let blinding_h = sender_eph_key.blinding_scalar().unwrap();
+    let e_point = sender_eph_key.public_point().unwrap();
+    let c_point = sender_eph_key.commitment_point().unwrap();
 
     let payload = RecipientPayload {
         sender_permanent_did: sender_id.to_string(),
         target_prefix: recipient_id.split(':').next().unwrap_or("").to_string(),
         timestamp: 1,
         next_key_seed: bs58::encode([0x5Au8; 32]).into_string(),
-        trap_k_point: Some(sst_witness.k_trap.clone()),
-        dleq_c: Some(sst_witness.dleq_c.clone()),
-        dleq_s: Some(sst_witness.dleq_s.clone()),
-        input_key_seed: Some(sst_witness.input_seed.clone()),
-        trap_r_sig: Some(sst_witness.r_sig.clone()),
-        trap_s_sig: Some(sst_witness.s_sig.clone()),
-        trap_m_r: Some(sst_witness.m_r.clone()),
-        trap_m_s: Some(sst_witness.m_s.clone()),
+        input_key_seed: Some(bs58::encode(sender_eph_key.input_seed().unwrap()).into_string()),
     };
     let guard_bytes = to_canonical_json(&payload).unwrap().into_bytes();
     tx.privacy_guard =
         Some(encrypt_recipient_payload(&guard_bytes, recipient_pk, recipient_id).unwrap());
 
     let guard_hash = privacy_guard_commitment(tx.privacy_guard.as_deref());
-    let id_point = ed25519_pk_to_curve_point(&sender_perm_sk.verifying_key()).unwrap();
-    tx.trap_data = Some(
-        shard_from_witness(
-            &sst_witness,
-            &id_point,
-            &ds_tag,
-            &eph_pub_bytes,
-            &tx.t_id,
-            &guard_hash,
-        )
-        .unwrap(),
-    );
+    let trap = generate_sst_v5_proof(
+        sender_perm_sk,
+        &blinding_h,
+        &e_point,
+        &c_point,
+        &ds_tag,
+        &tx.t_id,
+        &guard_hash,
+    )
+    .unwrap();
+    tx.trap_data = Some(trap);
 
     let l2_vid = extract_layer2_voucher_id(voucher).unwrap();
     let trap = tx.trap_data.as_ref().unwrap();
@@ -745,8 +740,11 @@ fn build_signed_crafted_tx(
         &ds_tag,
         &t_id_32,
         &eph_pub_bytes,
-        &trap.trap_r,
-        &trap.trap_s,
+        &trap.commitment_c,
+        &trap.trap_p,
+        &trap.sigma_c,
+        &trap.sigma_z_x,
+        &trap.sigma_z_h,
         encrypt_transaction_timestamp(&tx).unwrap(),
         parse_timestamp_ms(&tx.t_time).unwrap(),
         tx.deletable_at.as_deref(),
@@ -837,8 +835,9 @@ fn s03_f5_missing_p2pkh_output_anchors_and_unexpected_change_anchor_rejected() {
         res_pipe_missing_recv
     );
 
-    // Compute valid 32-byte receiver hash for B and C
-    let recv_pt = derive_stealth_ephemeral_point(&recipient.public_key, &[0x5Au8; 32]).unwrap();
+    // Compute valid 32-byte receiver pair for B and C
+    let (recv_pt, _recv_c) =
+        derive_stealth_output_pair(&recipient.public_key, &[0x5Au8; 32]).unwrap();
     let valid_recv_hash = get_hash(recv_pt.compress().as_bytes());
     let valid_change_hash = get_hash([0x33u8; 32]);
 
@@ -888,8 +887,12 @@ fn s03_f5_missing_p2pkh_output_anchors_and_unexpected_change_anchor_rejected() {
     let res_spurious_change =
         validate_voucher_against_standard(&v_transfer_spurious_change, standard);
     assert!(
-        matches!(res_spurious_change, Err(VoucherCoreError::Validation(ValidationError::InvalidTransaction(ref msg))) if msg.contains("change_ephemeral_pub_hash")),
-        "S03-F5 FAIL: expected InvalidTransaction(spurious change_ephemeral_pub_hash), got {:?}",
+        matches!(
+            res_spurious_change,
+            Err(VoucherCoreError::Validation(ValidationError::ChangeCommitmentHashMismatch { ref reason, .. }))
+                if reason.contains("must not carry change anchors")
+        ),
+        "S03-F5 FAIL: expected ChangeCommitmentHashMismatch(spurious change anchor), got {:?}",
         res_spurious_change
     );
 }
@@ -940,6 +943,31 @@ fn s03_f5_pipeline_rejects_anonymous_redeem_to_non_creator() {
             .expect("extract l2 voucher id");
     let mut forged_tx = spoofed_redeem_voucher.transactions.pop().unwrap();
     forged_tx.t_type = "redeem".to_string();
+    let mut preimage = forged_tx.clone();
+    preimage.t_id = String::new();
+    preimage.trap_data = None;
+    preimage.layer2_signature = None;
+    preimage.sender_identity_signature = None;
+    preimage.privacy_guard = None;
+    forged_tx.t_id = human_money_core::services::crypto::get_hash(
+        human_money_core::services::utils::to_canonical_json(&preimage).unwrap(),
+    );
+    let ds_tag = forged_tx.trap_data.as_ref().unwrap().ds_tag.clone();
+    let guard_hash = human_money_core::services::l2_gateway::privacy_guard_commitment(
+        forged_tx.privacy_guard.as_deref(),
+    );
+    forged_tx.trap_data = Some(
+        human_money_core::services::trap_manager::generate_sst_v5_proof(
+            &bob.signing_key,
+            &bob_eph.blinding_scalar().unwrap(),
+            &bob_eph.public_point().unwrap(),
+            &bob_eph.commitment_point().unwrap(),
+            &ds_tag,
+            &forged_tx.t_id,
+            &guard_hash,
+        )
+        .unwrap(),
+    );
     let forged_tx = human_money_core::test_utils::resign_transaction_ext(
         forged_tx,
         &bob.signing_key,

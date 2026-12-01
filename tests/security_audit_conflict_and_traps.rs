@@ -43,8 +43,8 @@ use human_money_core::models::voucher_standard_definition::{
 use human_money_core::services::conflict_manager::{
     check_for_double_spend, create_fingerprint_for_transaction,
 };
-use human_money_core::services::crypto::ed25519_pk_to_curve_point;
-use human_money_core::services::trap_manager::{extract_sst_identity, generate_sst_trap};
+use human_money_core::services::crypto::{derive_owned_ephemeral_key, ed25519_pk_to_curve_point};
+use human_money_core::services::trap_manager::{extract_sst_v5_identity, generate_sst_v5_proof};
 use human_money_core::services::voucher_validation::validate_voucher_against_standard;
 use human_money_core::test_utils::{
     ACTORS, REGULAR_TEST_STANDARD, add_voucher_to_wallet, create_custom_standard, derive_holder_key,
@@ -174,26 +174,20 @@ fn audit_1_stealth_framing_is_rejected_by_proof_verification_gate() {
 
     for branch in [&mut branch_a, &mut branch_b] {
         let mut tx = branch.transactions.last().unwrap().clone();
-        let old_trap = tx.trap_data.clone().expect("spend must carry trap shards");
-        let _eph: [u8; 32] = bs58::decode(tx.sender_ephemeral_pub.as_deref().unwrap())
-            .into_vec()
-            .unwrap()
-            .try_into()
-            .unwrap();
-        // Fabrication: valid encodings, wrong signer. tau(t_id) stays bound
-        // to the real transaction ids, so both shards remain collidable.
-        let (forged_trap, _) = generate_sst_trap(
+        let old_trap = tx.trap_data.clone().expect("spend must carry SST V5 proof");
+        let hacker_eph =
+            derive_owned_ephemeral_key(&ACTORS.hacker.identity.signing_key, &[0x21u8; 32]).unwrap();
+        let forged_trap = generate_sst_v5_proof(
             &ACTORS.hacker.identity.signing_key,
+            &hacker_eph.blinding_scalar().unwrap(),
+            &hacker_eph.public_point().unwrap(),
+            &hacker_eph.commitment_point().unwrap(),
             &old_trap.ds_tag,
-            &human_money_core::test_utils::bound_test_point(&ACTORS.hacker.identity.signing_key),
             &tx.t_id,
             "",
-            &[0u8; 32],
         )
         .unwrap();
         tx.trap_data = Some(forged_trap);
-        // NOTE: the attacker re-signs so the HMC_TX_AUTH_V3 digest covers the
-        // forged shards — exactly like in the original exploit.
         let signed = human_money_core::test_utils::resign_transaction_ext(
             tx,
             &ACTORS.alice.identity.signing_key,
@@ -203,36 +197,46 @@ fn audit_1_stealth_framing_is_rejected_by_proof_verification_gate() {
         *branch.transactions.last_mut().unwrap() = signed;
     }
 
-    // Both manipulated chains still pass standard validation: in stealth mode
-    // there is NO sender identity to verify the trap against at chain level.
-    // This residual gap is why attribution-time verification is mandatory.
-    assert!(validate_voucher_against_standard(&branch_a, &standard).is_ok());
-    assert!(validate_voucher_against_standard(&branch_b, &standard).is_ok());
+    // In SST V5, even re-signed forged proofs under another identity fail at L1 chain level!
+    assert!(matches!(
+        validate_voucher_against_standard(&branch_a, &standard),
+        Err(VoucherCoreError::Validation(
+            ValidationError::CommitmentHashMismatch { .. }
+        )) | Err(VoucherCoreError::Validation(
+            ValidationError::InvalidSstProof { .. }
+        ))
+    ));
+    assert!(matches!(
+        validate_voucher_against_standard(&branch_b, &standard),
+        Err(VoucherCoreError::Validation(
+            ValidationError::CommitmentHashMismatch { .. }
+        )) | Err(VoucherCoreError::Validation(
+            ValidationError::InvalidSstProof { .. }
+        ))
+    ));
 
     let fp_a = create_fingerprint_for_transaction(last_tx(&branch_a), &branch_a).unwrap();
     let fp_b = create_fingerprint_for_transaction(last_tx(&branch_b), &branch_b).unwrap();
     assert_eq!(fp_a.ds_tag, fp_b.ds_tag, "ds_tags must collide");
     assert_ne!(fp_a.t_id, fp_b.t_id, "distinct transactions required");
 
-    // Extraction from mismatched-input traps fails.
-    let eph_bytes: [u8; 32] = bs58::decode(&fp_a.sender_ephemeral_pub)
-        .into_vec()
-        .unwrap()
-        .try_into()
-        .unwrap();
-    let extracted = extract_sst_identity(&fp_a.ds_tag, &eph_bytes, &fp_a, &fp_b);
+    // Extraction from mismatched-input traps fails at Sigma/commitment verification.
+    let extracted = extract_sst_v5_identity(&fp_a, &fp_b);
     assert!(
         matches!(
             extracted,
-            Err(VoucherCoreError::Crypto(ref msg))
-                if msg.contains("reconstructed signature masks do not match")
+            Err(VoucherCoreError::Validation(
+                ValidationError::InvalidSstProof { .. }
+            )) | Err(VoucherCoreError::Validation(
+                ValidationError::CommitmentMismatchInConflict { .. }
+            ))
         ),
-        "traps for another input must fail self-verifying mask reconstruction, got: {:?}",
+        "traps for another input must fail self-verifying V5 verification, got: {:?}",
         extracted
     );
 
     // Positive control: the HONEST traps reconstruct to the true sender
-    // identity point (V4 is prefix-free — no prefix parameter exists).
+    // identity point.
     let now = Utc::now();
     let t1 = (now - Duration::seconds(20)).to_rfc3339();
     let t2 = (now - Duration::seconds(10)).to_rfc3339();
@@ -241,20 +245,14 @@ fn audit_1_stealth_framing_is_rejected_by_proof_verification_gate() {
     });
     let alice_point = ed25519_pk_to_curve_point(&ACTORS.alice.identity.public_key).unwrap();
     let fp_honest_a = create_fingerprint_for_transaction(last_tx(&honest_a), &honest_a).unwrap();
-    let eph_honest: [u8; 32] = bs58::decode(&fp_honest_a.sender_ephemeral_pub)
-        .into_vec()
-        .unwrap()
-        .try_into()
-        .unwrap();
-    // Single transaction is not enough (duplicate shard must be rejected):
-    let dup_res =
-        extract_sst_identity(&fp_honest_a.ds_tag, &eph_honest, &fp_honest_a, &fp_honest_a);
+    // Single transaction is not enough (duplicate proof must be rejected):
+    let dup_res = extract_sst_v5_identity(&fp_honest_a, &fp_honest_a);
     assert!(
         matches!(
             dup_res,
-            Err(VoucherCoreError::Crypto(ref msg)) if msg.contains("identical tau")
+            Err(VoucherCoreError::Crypto(ref msg)) if msg.contains("Identical t_id")
         ),
-        "Single/duplicate shard must fail with identical tau error, got: {:?}",
+        "Single/duplicate shard must fail with identical t_id error, got: {:?}",
         dup_res
     );
 
@@ -263,7 +261,7 @@ fn audit_1_stealth_framing_is_rejected_by_proof_verification_gate() {
     });
     let fp_honest_b = create_fingerprint_for_transaction(last_tx(&honest_b), &honest_b).unwrap();
     assert_eq!(
-        extract_sst_identity(&fp_honest_a.ds_tag, &eph_honest, &fp_honest_a, &fp_honest_b).unwrap(),
+        extract_sst_v5_identity(&fp_honest_a, &fp_honest_b).unwrap(),
         alice_point,
         "honest double-spend traps MUST reconstruct to the true sender identity"
     );
@@ -295,13 +293,13 @@ fn audit_2_public_mode_rejects_tampered_trap_shards_control() {
     assert!(validate_voucher_against_standard(&branch, &standard).is_ok());
 
     // Same class of tampering as in audit_1, but WITHOUT re-signing: flip a
-    // bit inside the response shard s_i (keeps Base58 valid).
+    // bit inside the commitment/proof point `trap_p` (keeps Base58 valid).
     {
         let tx = branch.transactions.last_mut().unwrap();
         let trap = tx.trap_data.as_mut().unwrap();
-        let mut s_bytes = bs58::decode(&trap.trap_s).into_vec().unwrap();
-        s_bytes[0] ^= 0x01;
-        trap.trap_s = bs58::encode(s_bytes).into_string();
+        let mut p_bytes = bs58::decode(&trap.trap_p).into_vec().unwrap();
+        p_bytes[0] ^= 0x01;
+        trap.trap_p = bs58::encode(p_bytes).into_string();
     }
 
     // The layer2 digest no longer matches the stored shards -> rejected.
@@ -370,10 +368,10 @@ fn audit_3_time_shifted_double_spends_are_now_fully_attributable() {
     assert_eq!(fp_a.ds_tag, fp_b.ds_tag, "same input => same ds_tag");
     assert_ne!(fp_a.t_id, fp_b.t_id);
     assert_ne!(
-        fp_a.trap_r, fp_b.trap_r,
-        "FIX: distinct t_ids force distinct shard evaluation points"
+        fp_a.trap_p, fp_b.trap_p,
+        "FIX: distinct t_ids force distinct trap evaluation points"
     );
-    assert_ne!(fp_a.trap_s, fp_b.trap_s);
+    assert_ne!(fp_a.sigma_z_x, fp_b.sigma_z_x);
 
     // The conflict is classified as verifiable...
     let own = human_money_core::models::conflict::OwnFingerprints {
@@ -392,12 +390,7 @@ fn audit_3_time_shifted_double_spends_are_now_fully_attributable() {
     assert_eq!(result.verifiable_conflicts.len(), 1, "conflict detected");
 
     // ...and mathematical unmasking now SUCCEEDS, recovering the true sender.
-    let eph_bytes: [u8; 32] = bs58::decode(&fp_a.sender_ephemeral_pub)
-        .into_vec()
-        .unwrap()
-        .try_into()
-        .unwrap();
-    let recovered = extract_sst_identity(&fp_a.ds_tag, &eph_bytes, &fp_a, &fp_b)
+    let recovered = extract_sst_v5_identity(&fp_a, &fp_b)
         .expect("distinct t_ids guarantee successful extraction");
     let alice_point = ed25519_pk_to_curve_point(&ACTORS.alice.identity.public_key).unwrap();
     assert_eq!(
@@ -443,24 +436,39 @@ fn audit_4_non_canonical_scalar_is_rejected_instead_of_misattributing() {
     let sk = &ACTORS.alice.identity.signing_key;
     let id_point = ed25519_pk_to_curve_point(&sk.verifying_key()).unwrap();
     let ds_tag = "audit4_collision_tag".to_string();
-    let eph = human_money_core::test_utils::bound_test_point(sk);
+    let eph_key = derive_owned_ephemeral_key(sk, &[0x41u8; 32]).unwrap();
+    let e_pt = eph_key.public_point().unwrap();
+    let c_pt = eph_key.commitment_point().unwrap();
+    let h_blind = eph_key.blinding_scalar().unwrap();
+    let eph_b58 = bs58::encode(e_pt.compress().to_bytes()).into_string();
 
-    // Two honest shards for distinct forks.
-    let (t1, _) = generate_sst_trap(sk, &ds_tag, &eph, "fork_one", "", &[0u8; 32]).unwrap();
-    let (t2, _) = generate_sst_trap(sk, &ds_tag, &eph, "fork_two", "", &[0u8; 32]).unwrap();
+    // Two honest proofs for distinct forks (valid 32-byte Base58 t_ids).
+    let tid_one = human_money_core::services::crypto::get_hash(b"fork_one");
+    let tid_two = human_money_core::services::crypto::get_hash(b"fork_two");
+    let tid_three = human_money_core::services::crypto::get_hash(b"fork_three");
+    let t1 = generate_sst_v5_proof(sk, &h_blind, &e_pt, &c_pt, &ds_tag, &tid_one, "").unwrap();
+    let t2 = generate_sst_v5_proof(sk, &h_blind, &e_pt, &c_pt, &ds_tag, &tid_two, "").unwrap();
 
-    let fp =
-        |t_id: &str, trap: &human_money_core::models::voucher::TrapData| TransactionFingerprint {
+    let fp = |t_id: &str, trap: &human_money_core::models::voucher::TrapData| {
+        let mut f = TransactionFingerprint {
             ds_tag: ds_tag.clone(),
             t_id: t_id.to_string(),
-            trap_r: trap.trap_r.clone(),
-            trap_s: trap.trap_s.clone(),
+            sender_ephemeral_pub: eph_b58.clone(),
+            commitment_c: trap.commitment_c.clone(),
+            trap_p: trap.trap_p.clone(),
+            sigma_c: trap.sigma_c.clone(),
+            sigma_z_x: trap.sigma_z_x.clone(),
+            sigma_z_h: trap.sigma_z_h.clone(),
+            layer2_voucher_id: "none".to_string(),
             ..Default::default()
         };
+        human_money_core::test_utils::sign_fingerprint_with_key(&mut f, &eph_key);
+        f
+    };
 
     // Attacker re-encodes the response scalar of the second fork
     // NON-CANONICALLY (same reduced scalar, different bytes).
-    let s2_bytes: [u8; 32] = bs58::decode(&t2.trap_s)
+    let s2_bytes: [u8; 32] = bs58::decode(&t2.sigma_z_x)
         .into_vec()
         .unwrap()
         .try_into()
@@ -474,42 +482,42 @@ fn audit_4_non_canonical_scalar_is_rejected_instead_of_misattributing() {
     }
     assert_eq!(carry, 0, "s < l implies no overflow");
 
-    let mut fp_attack = fp("fork_two", &t2);
-    fp_attack.trap_s = bs58::encode(s2_plus_l).into_string();
-    let fp_one = fp("fork_one", &t1);
-    assert_ne!(fp_one.trap_s, fp_attack.trap_s, "strings differ");
+    let mut fp_attack = fp(&tid_two, &t2);
+    fp_attack.sigma_z_x = bs58::encode(s2_plus_l).into_string();
+    let fp_one = fp(&tid_one, &t1);
+    assert_ne!(fp_one.sigma_z_x, fp_attack.sigma_z_x, "strings differ");
 
     // FIX: extraction REJECTS the non-canonical encoding outright instead of
     // silently returning a garbage identity.
-    let result = extract_sst_identity(&ds_tag, &eph, &fp_one, &fp_attack);
+    let result = extract_sst_v5_identity(&fp_one, &fp_attack);
     let err = result.expect_err("non-canonical scalars must be rejected");
     assert!(
-        format!("{}", err).contains("canonical"),
+        matches!(
+            err,
+            VoucherCoreError::Validation(ValidationError::InvalidSstProof { ref reason, .. })
+                if reason.contains("canonical")
+        ),
         "unexpected error: {}",
         err
     );
 
-    // Additional guard: byte-identical shard VALUES under two t_ids are a
-    // replay artifact, not a fork, and error explicitly.
-    let fp_replay = TransactionFingerprint {
-        ds_tag: ds_tag.clone(),
-        t_id: "fork_two".to_string(),
-        trap_r: t1.trap_r.clone(),
-        trap_s: t1.trap_s.clone(),
-        ..Default::default()
-    };
-    let identical = extract_sst_identity(&ds_tag, &eph, &fp_one, &fp_replay);
-    let err2 = identical.expect_err("identical shard values must abort extraction");
+    // Additional guard: copying proof bytes under a distinct t_id fails Sigma check.
+    let fp_replay = fp(&tid_two, &t1);
+    let identical = extract_sst_v5_identity(&fp_one, &fp_replay);
+    let err2 = identical.expect_err("replayed proof under distinct t_id must fail");
     assert!(
-        format!("{}", err2).contains("identical trap shards"),
+        matches!(
+            err2,
+            VoucherCoreError::Validation(ValidationError::InvalidSstProof { .. })
+        ),
         "unexpected error: {}",
         err2
     );
 
     // Sanity: distinct honest forks still work end-to-end.
-    let (t3, _) = generate_sst_trap(sk, &ds_tag, &eph, "fork_three", "", &[0u8; 32]).unwrap();
-    let recovered = extract_sst_identity(&ds_tag, &eph, &fp_one, &fp("fork_three", &t3))
-        .expect("honest pair must extract");
+    let t3 = generate_sst_v5_proof(sk, &h_blind, &e_pt, &c_pt, &ds_tag, &tid_three, "").unwrap();
+    let recovered =
+        extract_sst_v5_identity(&fp_one, &fp(&tid_three, &t3)).expect("honest pair must extract");
     assert_eq!(
         recovered.compress().to_bytes(),
         id_point.compress().to_bytes()
@@ -565,10 +573,9 @@ fn audit_5_forged_proof_import_is_rejected_and_victim_stays_active() {
 
     let forged_proof = ProofOfDoubleSpend {
         fingerprints: Vec::new(),
-        victim_witnesses: Vec::new(),
+        relay_evidence: None,
         proof_id: "FORGED_PROOF_ID".to_string(),
         offender_id: ACTORS.hacker.user_id.clone(),
-        suspected_identity: None,
         fork_point_prev_hash: "FORGED_FORK".to_string(),
         conflicting_transactions: vec![fake_winner, fake_loser],
         deletable_at: "2099-12-31T23:59:59Z".to_string(),
@@ -679,12 +686,6 @@ fn audit_6_genuine_signed_proof_still_quarantines_the_loser() {
         create_fingerprint_for_transaction(last_tx(&branch_first), &branch_first).unwrap(),
         create_fingerprint_for_transaction(last_tx(&branch_second), &branch_second).unwrap(),
     ];
-    human_money_core::test_utils::disclose_proof_receipt(
-        &mut genuine_proof,
-        &ACTORS.alice.identity,
-        &holder_key.input_seed().unwrap(),
-        0,
-    );
     wallet
         .import_proof(genuine_proof)
         .expect("genuine proof must be accepted");

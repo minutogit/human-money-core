@@ -11,4 +11,4 @@ mod ingress;
 mod maintenance;
 mod proofs;
 
-pub(crate) use ingress::{extract_victim_witness_from_tx, resolve_conflict_offline};
+pub(crate) use ingress::resolve_conflict_offline;

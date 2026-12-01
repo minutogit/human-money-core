@@ -10,9 +10,8 @@ use crate::services::mnemonic::{MnemonicLanguage, MnemonicProcessor};
 use argon2::{Algorithm, Argon2, Params, Version};
 use base64::{Engine as _, engine::general_purpose};
 use curve25519_dalek::constants::ED25519_BASEPOINT_POINT;
-use curve25519_dalek::edwards::{CompressedEdwardsY, EdwardsPoint};
+use curve25519_dalek::edwards::EdwardsPoint;
 use curve25519_dalek::scalar::Scalar;
-use curve25519_dalek::traits::IsIdentity;
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey as EdPublicKey};
 use sha2::{Digest as _, Sha512};
 use zeroize::Zeroizing;
@@ -139,18 +138,7 @@ pub fn get_short_hash_from_user_id(user_id: &str) -> [u8; 4] {
 /// Rejects identity and non-torsion-free (small-order / mixed-torsion) points fail-closed.
 /// This is required to use the ID in the trap equation ($V = m \cdot U + ID$) and stealth blinding.
 pub fn ed25519_pk_to_curve_point(ed_pub: &EdPublicKey) -> Result<EdwardsPoint, VoucherCoreError> {
-    let point = CompressedEdwardsY::from_slice(ed_pub.as_bytes())
-        .map_err(|_| VoucherCoreError::Crypto("Invalid Ed25519 public key bytes".to_string()))?
-        .decompress()
-        .ok_or_else(|| {
-            VoucherCoreError::Crypto("Failed to decompress Ed25519 public key point".to_string())
-        })?;
-    if point.is_identity() || !point.is_torsion_free() {
-        return Err(VoucherCoreError::Crypto(
-            "Ed25519 public key is not a prime-order curve point".to_string(),
-        ));
-    }
-    Ok(point)
+    crate::services::trap_manager::parse_strict_point_bytes(ed_pub.as_bytes(), "Ed25519 public key")
 }
 
 /// Signs a message with an Ed25519 signing key.

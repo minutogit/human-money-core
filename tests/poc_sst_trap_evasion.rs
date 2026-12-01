@@ -9,13 +9,12 @@ use human_money_core::error::{ValidationError, VoucherCoreError};
 use human_money_core::models::conflict::TransactionFingerprint;
 use human_money_core::models::voucher::TrapData;
 use human_money_core::services::crypto::{
-    EphemeralKey, derive_stealth_ephemeral_point, derive_stealth_secret_key,
-    ed25519_pk_to_curve_point, get_hash, get_secret_scalar,
+    EphemeralKey, derive_owned_ephemeral_key, derive_stealth_output_pair,
+    derive_stealth_secret_and_commitment, ed25519_pk_to_curve_point, get_hash, get_secret_scalar,
 };
 use human_money_core::services::trap_manager::{
-    SST_DOMAIN_STEALTH_BLIND, TrapWitness, compute_sst_challenge, compute_tau,
-    compute_trap_message_mu, extract_sst_identity, generate_sst_trap, sst_scalar,
-    verify_sst_witness,
+    SST_DOMAIN_STEALTH_BLIND, extract_sst_v5_identity, generate_sst_v5_proof, sst_scalar,
+    verify_sst_v5_proof,
 };
 use rand::RngCore;
 
@@ -31,110 +30,79 @@ fn rand_scalar() -> Scalar {
     Scalar::from_bytes_mod_order_wide(&b)
 }
 
-fn did_of(sk: &ed25519_dalek::SigningKey) -> String {
-    let mut mc = vec![0xed, 0x01];
-    mc.extend_from_slice(sk.verifying_key().as_bytes());
-    format!("did:key:z{}", bs58::encode(mc).into_string())
-}
-
-fn fp(t_id: &str, trap: &TrapData) -> TransactionFingerprint {
+fn fp(t_id: &str, eph_b58: &str, trap: &TrapData) -> TransactionFingerprint {
     TransactionFingerprint {
         ds_tag: trap.ds_tag.clone(),
         t_id: t_id.to_string(),
-        trap_r: trap.trap_r.clone(),
-        trap_s: trap.trap_s.clone(),
+        sender_ephemeral_pub: eph_b58.to_string(),
+        commitment_c: trap.commitment_c.clone(),
+        trap_p: trap.trap_p.clone(),
+        sigma_c: trap.sigma_c.clone(),
+        sigma_z_x: trap.sigma_z_x.clone(),
+        sigma_z_h: trap.sigma_z_h.clone(),
         ..Default::default()
     }
 }
 
-/// A modified client builds the trap of fork B with a FRESH random nonce and
-/// FRESH random masks. It is a perfectly valid Schnorr signature under the
-/// attacker's own did:key, so the L1 witness check of recipient B passes.
-fn malicious_sst_trap(
-    sk: &ed25519_dalek::SigningKey,
-    ds_tag: &str,
-    eph: &[u8; 32],
-    t_id: &str,
-) -> (TrapData, TrapWitness) {
-    let x = get_secret_scalar(sk);
-    let mu = compute_trap_message_mu(ds_tag, eph);
-    let r = rand_scalar(); // NOT H(x || mu)
-    let r_sig = r * ED25519_BASEPOINT_POINT;
-    let c = compute_sst_challenge(&mu, &r_sig);
-    let s_sig = r + c * x;
-    let m_r = rand_scalar() * ED25519_BASEPOINT_POINT; // NOT hash_to_curve(x||...)
-    let m_s = rand_scalar(); // NOT H(x||...)
-    let tau = compute_tau(ds_tag, t_id, "");
-    let r_i = r_sig + tau * m_r;
-    let s_i = s_sig + tau * m_s;
-    let (_, mut witness) = generate_sst_trap(sk, ds_tag, eph, t_id, "", &[0; 32]).unwrap();
-    witness.r_sig = bs58::encode(r_sig.compress().as_bytes()).into_string();
-    witness.s_sig = bs58::encode(s_sig.as_bytes()).into_string();
-    witness.m_r = bs58::encode(m_r.compress().as_bytes()).into_string();
-    witness.m_s = bs58::encode(m_s.as_bytes()).into_string();
-    (
-        TrapData {
-            ds_tag: ds_tag.to_string(),
-            trap_r: bs58::encode(r_i.compress().as_bytes()).into_string(),
-            trap_s: bs58::encode(s_i.as_bytes()).into_string(),
-        },
-        witness,
-    )
-}
-
-/// Fresh signature nonces with arbitrary masks fail L1 verification because
-/// the masks must derive from the base signature. Valid alternative signatures
-/// are covered by the victim-disclosure regression in trap_manager.
-/// Honest generation on both forks succeeds and correctly extracts the attacker's identity.
+/// In SST V5, any forged TrapData (e.g. arbitrary P_i or garbage Sigma proof) is
+/// rejected publicly in zero knowledge by `verify_sst_v5_proof` on every hop.
+/// Honest generation on two colliding forks extracts the attacker's permanent identity.
 #[test]
 fn poc_fresh_nonce_per_fork_evades_identity_extraction() {
     let attacker = ed25519_dalek::SigningKey::from_bytes(&rand32());
-    let did = did_of(&attacker);
+    let seed = rand32();
+    let (_x, h, e_pt, c_pt, _) = derive_stealth_secret_and_commitment(&attacker, &seed).unwrap();
+    let eph = e_pt.compress().to_bytes();
+    let eph_b58 = bs58::encode(eph).into_string();
     let ds_tag = bs58::encode(rand32()).into_string();
-    let input_seed = [0u8; 32];
-    let eph = human_money_core::test_utils::bound_test_point(&attacker);
     let t_a = bs58::encode(rand32()).into_string();
     let t_b = bs58::encode(rand32()).into_string();
 
-    // Fork A: completely honest generation.
-    let (trap_a, mut wit_a) =
-        generate_sst_trap(&attacker, &ds_tag, &eph, &t_a, "", &[0u8; 32]).unwrap();
-    // Fork B: modified client with fresh random nonce/masks.
-    let (trap_b, wit_b) = malicious_sst_trap(&attacker, &ds_tag, &eph, &t_b);
+    // Fork A: honest SST V5 proof generation.
+    let trap_a = generate_sst_v5_proof(&attacker, &h, &e_pt, &c_pt, &ds_tag, &t_a, "").unwrap();
+    verify_sst_v5_proof(&trap_a, &eph, &ds_tag, &t_a, "").unwrap();
 
-    // Recipient A accepts payment (honest generation).
-    wit_a.input_seed = bs58::encode(input_seed).into_string();
-    verify_sst_witness(&wit_a, &trap_a, &did, &ds_tag, &eph, &t_a, "").unwrap();
+    // Fork B attack: arbitrary / mismatched trap point P_i without valid Sigma proof.
+    let mut trap_forged = trap_a.clone();
+    let fake_p = (rand_scalar() * ED25519_BASEPOINT_POINT)
+        .compress()
+        .to_bytes();
+    trap_forged.trap_p = bs58::encode(fake_p).into_string();
 
-    // Recipient B REJECTS payment under Fix 1!
-    let res_b = verify_sst_witness(&wit_b, &trap_b, &did, &ds_tag, &eph, &t_b, "");
+    let res_b = verify_sst_v5_proof(&trap_forged, &eph, &ds_tag, &t_b, "");
     assert!(
         matches!(
             res_b,
-            Err(VoucherCoreError::Crypto(ref msg))
-                if msg.contains("non-deterministic signature masks")
+            Err(VoucherCoreError::Validation(
+                ValidationError::InvalidSstProof { .. }
+            ))
         ),
-        "Fix 1 enforced: recipient must reject forged/fresh-nonce trap masks, got: {res_b:?}"
+        "SST V5 enforced: forged trap point / Sigma proof must fail publicly, got: {res_b:?}"
     );
 
-    // If both forks are generated honestly under the attacker's key:
-    let (trap_b_honest, mut wit_b_honest) =
-        generate_sst_trap(&attacker, &ds_tag, &eph, &t_b, "", &[0u8; 32]).unwrap();
-    wit_b_honest.input_seed = wit_a.input_seed.clone();
-    verify_sst_witness(&wit_b_honest, &trap_b_honest, &did, &ds_tag, &eph, &t_b, "").unwrap();
+    // Honest generation on both forks deterministically extracts attacker's permanent identity:
+    let trap_b_honest =
+        generate_sst_v5_proof(&attacker, &h, &e_pt, &c_pt, &ds_tag, &t_b, "").unwrap();
+    verify_sst_v5_proof(&trap_b_honest, &eph, &ds_tag, &t_b, "").unwrap();
 
-    let x_hat = extract_sst_identity(&ds_tag, &eph, &fp(&t_a, &trap_a), &fp(&t_b, &trap_b_honest))
-        .expect("extraction must succeed on honest colliding forks");
+    let eph_key = derive_owned_ephemeral_key(&attacker, &seed).unwrap();
+    let mut fp_a = fp(&t_a, &eph_b58, &trap_a);
+    let mut fp_b = fp(&t_b, &eph_b58, &trap_b_honest);
+    human_money_core::test_utils::sign_fingerprint_with_key(&mut fp_a, &eph_key);
+    human_money_core::test_utils::sign_fingerprint_with_key(&mut fp_b, &eph_key);
+
+    let x_hat =
+        extract_sst_v5_identity(&fp_a, &fp_b).expect("extraction must succeed on colliding forks");
     let real = ed25519_pk_to_curve_point(&attacker.verifying_key()).unwrap();
     assert_eq!(x_hat, real, "attacker is successfully identified");
 }
 
 /// FIX 2 VERIFIED: Exclusive Recipient Key Custody via Stealth-Key Derivation.
-/// Under Fix 2, Alice picks a recipient_seed, but the spendable key requires Bob's
-/// private scalar: x_eph = x_Bob + h mod q.
+/// Under SST V5, Alice picks a recipient_seed, but the spendable key requires Bob's
+/// private scalar: e = x_Bob + h mod q.
 /// Alice cannot spend Bob's output:
 /// 1) Her seed-derived key does not match the output's receiver_ephemeral_pub_hash.
-/// 2) She cannot forge a valid Ed25519 signature under P_eph without Bob's private key.
+/// 2) She cannot forge a valid Ed25519 signature under E without Bob's private key.
 /// Cross-identity forks are completely eliminated.
 #[test]
 fn poc_retained_recipient_seed_cross_identity_fork_evades_extraction() {
@@ -142,30 +110,43 @@ fn poc_retained_recipient_seed_cross_identity_fork_evades_extraction() {
     let bob = ed25519_dalek::SigningKey::from_bytes(&rand32()); // honest recipient
     let recipient_seed = rand32(); // Alice generates this seed for Bob
 
-    // Alice derives the public stealth anchor point P_eph = X_Bob + h * G
-    let p_eph = derive_stealth_ephemeral_point(&bob.verifying_key(), &recipient_seed).unwrap();
+    // Alice derives the public stealth anchor pair (E = X_Bob + h * G, C = X_Bob + h * B)
+    let (p_eph, c_eph) = derive_stealth_output_pair(&bob.verifying_key(), &recipient_seed).unwrap();
     let expected_anchor = get_hash(p_eph.compress().as_bytes());
+    let expected_c_anchor = get_hash(c_eph.compress().as_bytes());
 
     // Bob derives his stealth key using his private signing key and the seed
-    let (bob_scalar, bob_point, bob_vk) = derive_stealth_secret_key(&bob, &recipient_seed).unwrap();
+    let (bob_scalar, bob_blinding, bob_point, bob_commit, bob_vk) =
+        derive_stealth_secret_and_commitment(&bob, &recipient_seed).unwrap();
     assert_eq!(
         bob_point, p_eph,
-        "Bob derives the exact public point Alice committed to"
+        "Bob derives the exact public point E Alice committed to"
+    );
+    assert_eq!(
+        bob_commit, c_eph,
+        "Bob derives the exact commitment C Alice committed to"
     );
     assert_eq!(
         get_hash(bob_vk.as_bytes()),
         expected_anchor,
         "Bob's derived verifying key matches the stealth anchor hash"
     );
+    assert_eq!(
+        get_hash(bob_commit.compress().as_bytes()),
+        expected_c_anchor,
+        "Bob's derived commitment matches C_anchor"
+    );
 
     // Bob can sign an output transaction under P_eph
     let message = b"transfer_to_charlie_payload";
-    let bob_eph = EphemeralKey::Stealth {
-        secret_scalar: bob_scalar,
-        public_point: bob_point,
-        verifying_key: bob_vk,
-        input_seed: recipient_seed,
-    };
+    let bob_eph = EphemeralKey::from_stealth_components(
+        *bob_scalar,
+        *bob_blinding,
+        bob_point,
+        bob_commit,
+        recipient_seed,
+    )
+    .unwrap();
     let bob_sig = bob_eph.sign(message);
     assert!(
         bob_vk.verify_strict(message, &bob_sig).is_ok(),
@@ -354,63 +335,83 @@ fn poc_genesis_resignature_creates_two_uncolliding_copies() {
     );
 }
 
-/// FIX 5 (Regression): In `extract_sst_identity`, `fp1.sender_ephemeral_pub` and
-/// `fp2.sender_ephemeral_pub` are checked against `eph_pub` to prevent cross-key evasion.
+/// FIX 5 (Regression): In `extract_sst_v5_identity`, `fp1.sender_ephemeral_pub` and
+/// `fp2.sender_ephemeral_pub` must match (same revealed key E).
 #[test]
 fn poc_extract_sst_identity_missing_ephemeral_pub_equality_guard() {
     let sk_a = ed25519_dalek::SigningKey::from_bytes(&rand32());
     let sk_b = ed25519_dalek::SigningKey::from_bytes(&rand32());
     let ds_tag = bs58::encode(rand32()).into_string();
-    let eph_a = human_money_core::test_utils::bound_test_point(&sk_a);
-    let eph_b = human_money_core::test_utils::bound_test_point(&sk_b);
+    let eph_a_key = derive_owned_ephemeral_key(&sk_a, &rand32()).unwrap();
+    let eph_b_key = derive_owned_ephemeral_key(&sk_b, &rand32()).unwrap();
+    let eph_a_b58 = bs58::encode(eph_a_key.verifying_key().to_bytes()).into_string();
+    let eph_b_b58 = bs58::encode(eph_b_key.verifying_key().to_bytes()).into_string();
     let t_a = bs58::encode(rand32()).into_string();
     let t_b = bs58::encode(rand32()).into_string();
 
-    let (trap_a, _) = generate_sst_trap(&sk_a, &ds_tag, &eph_a, &t_a, "", &[0u8; 32]).unwrap();
-    let (trap_b, _) = generate_sst_trap(&sk_b, &ds_tag, &eph_b, &t_b, "", &[0u8; 32]).unwrap();
+    let trap_a = generate_sst_v5_proof(
+        &sk_a,
+        &eph_a_key.blinding_scalar().unwrap(),
+        &eph_a_key.public_point().unwrap(),
+        &eph_a_key.commitment_point().unwrap(),
+        &ds_tag,
+        &t_a,
+        "",
+    )
+    .unwrap();
+    let trap_b = generate_sst_v5_proof(
+        &sk_b,
+        &eph_b_key.blinding_scalar().unwrap(),
+        &eph_b_key.public_point().unwrap(),
+        &eph_b_key.commitment_point().unwrap(),
+        &ds_tag,
+        &t_b,
+        "",
+    )
+    .unwrap();
 
-    let mut fp_a = fp(&t_a, &trap_a);
-    fp_a.sender_ephemeral_pub = bs58::encode(eph_a).into_string();
-    let mut fp_b = fp(&t_b, &trap_b);
-    fp_b.sender_ephemeral_pub = bs58::encode(eph_b).into_string();
+    let mut fp_a = fp(&t_a, &eph_a_b58, &trap_a);
+    let mut fp_b = fp(&t_b, &eph_b_b58, &trap_b);
+    human_money_core::test_utils::sign_fingerprint_with_key(&mut fp_a, &eph_a_key);
+    human_money_core::test_utils::sign_fingerprint_with_key(&mut fp_b, &eph_b_key);
 
-    // extract_sst_identity now rejects two fingerprints with DIFFERENT sender_ephemeral_pub:
-    let res = extract_sst_identity(&ds_tag, &eph_a, &fp_a, &fp_b);
+    // extract_sst_v5_identity rejects two fingerprints with DIFFERENT sender_ephemeral_pub:
+    let res = extract_sst_v5_identity(&fp_a, &fp_b);
     assert!(
         matches!(
             res,
             Err(VoucherCoreError::Crypto(ref msg))
-                if msg.contains("sender_ephemeral_pub mismatch")
+                if msg.contains("do not share the same ephemeral key E")
         ),
-        "extract_sst_identity must enforce sender_ephemeral_pub equality against eph_pub, got: {res:?}"
+        "extract_sst_v5_identity must enforce sender_ephemeral_pub equality, got: {res:?}"
     );
 }
 
 /// FIX 4 (Regression): When a wallet holds ONE conflicting transaction locally and
-/// learns of the second fork via a gossip fingerprint (`missing_t_ids`),
-/// `verify_and_create_proof` now populates `soft_placeholder` with `trap_data`,
-/// `sender_ephemeral_pub`, `layer2_signature`, and `t_time` from the fingerprint.
-/// The resulting placeholder preserves extractable SST shard data.
+/// learns of the second fork via a gossip fingerprint, `verify_and_create_proof`
+/// preserves SST V5 fields (`commitment_c`, `trap_p`, `sigma_*`) on `soft_placeholder`.
 #[test]
 fn poc_mixed_local_and_gossip_proof_omits_trap_data_and_fails_import() {
     use human_money_core::models::voucher::Transaction;
 
     let offender = ed25519_dalek::SigningKey::from_bytes(&rand32());
     let ds_tag = bs58::encode(rand32()).into_string();
-    let eph = human_money_core::test_utils::bound_test_point(&offender);
-    let eph_str = bs58::encode(eph).into_string();
+    let seed = rand32();
+    let offender_key = derive_owned_ephemeral_key(&offender, &seed).unwrap();
+    let (_x, h, e_pt, c_pt, _) = derive_stealth_secret_and_commitment(&offender, &seed).unwrap();
+    let eph_str = bs58::encode(e_pt.compress().to_bytes()).into_string();
     let t_a = bs58::encode(rand32()).into_string();
     let t_b = bs58::encode(rand32()).into_string();
 
-    let (trap_a, _) = generate_sst_trap(&offender, &ds_tag, &eph, &t_a, "", &[0u8; 32]).unwrap();
-    let (trap_b, _) = generate_sst_trap(&offender, &ds_tag, &eph, &t_b, "", &[0u8; 32]).unwrap();
+    let trap_a = generate_sst_v5_proof(&offender, &h, &e_pt, &c_pt, &ds_tag, &t_a, "").unwrap();
+    let trap_b = generate_sst_v5_proof(&offender, &h, &e_pt, &c_pt, &ds_tag, &t_b, "").unwrap();
 
     // Fingerprint extraction succeeds (this is what ingress.rs does):
-    let mut fp_a = fp(&t_a, &trap_a);
-    fp_a.sender_ephemeral_pub = eph_str.clone();
-    let mut fp_b = fp(&t_b, &trap_b);
-    fp_b.sender_ephemeral_pub = eph_str;
-    let extracted_id = extract_sst_identity(&ds_tag, &eph, &fp_a, &fp_b).unwrap();
+    let mut fp_a = fp(&t_a, &eph_str, &trap_a);
+    let mut fp_b = fp(&t_b, &eph_str, &trap_b);
+    human_money_core::test_utils::sign_fingerprint_with_key(&mut fp_a, &offender_key);
+    human_money_core::test_utils::sign_fingerprint_with_key(&mut fp_b, &offender_key);
+    let extracted_id = extract_sst_v5_identity(&fp_a, &fp_b).unwrap();
     let real_id = ed25519_pk_to_curve_point(&offender.verifying_key()).unwrap();
     assert_eq!(extracted_id, real_id);
 
@@ -423,21 +424,33 @@ fn poc_mixed_local_and_gossip_proof_omits_trap_data_and_fails_import() {
         layer2_signature: Some(fp_b.layer2_signature.clone()),
         trap_data: Some(TrapData {
             ds_tag: fp_b.ds_tag.clone(),
-            trap_r: fp_b.trap_r.clone(),
-            trap_s: fp_b.trap_s.clone(),
+            commitment_c: fp_b.commitment_c.clone(),
+            trap_p: fp_b.trap_p.clone(),
+            sigma_c: fp_b.sigma_c.clone(),
+            sigma_z_x: fp_b.sigma_z_x.clone(),
+            sigma_z_h: fp_b.sigma_z_h.clone(),
         }),
         t_time: fp_b.encrypted_timestamp.to_string(),
         ..Default::default()
     };
 
-    // Placeholder retains trap shards & ephemeral key for V4 extraction:
+    // Placeholder retains trap shards & ephemeral key for V5 extraction:
     let syn_trap = synthetic_tx_b.trap_data.as_ref().unwrap();
-    let mut fp_from_syn = fp(&synthetic_tx_b.t_id, syn_trap);
-    fp_from_syn.sender_ephemeral_pub = synthetic_tx_b.sender_ephemeral_pub.clone().unwrap();
-    let re_extracted = extract_sst_identity(&ds_tag, &eph, &fp_a, &fp_from_syn);
+    let mut fp_from_syn = fp(
+        &synthetic_tx_b.t_id,
+        synthetic_tx_b.sender_ephemeral_pub.as_deref().unwrap(),
+        syn_trap,
+    );
+    fp_from_syn.layer2_signature = synthetic_tx_b.layer2_signature.clone().unwrap();
+    fp_from_syn.encrypted_timestamp = fp_b.encrypted_timestamp;
+    fp_from_syn.created_at_ms = fp_b.created_at_ms;
+    fp_from_syn.deletable_at = fp_b.deletable_at;
+    fp_from_syn.layer2_voucher_id = fp_b.layer2_voucher_id;
+    fp_from_syn.privacy_guard_hash = fp_b.privacy_guard_hash;
+    let re_extracted = extract_sst_v5_identity(&fp_a, &fp_from_syn);
     assert_eq!(
         re_extracted.unwrap(),
         extracted_id,
-        "Proof produced from 1 local tx + 1 gossip fingerprint must preserve SST extraction data!"
+        "Proof produced from 1 local tx + 1 gossip fingerprint must preserve SST V5 extraction data!"
     );
 }

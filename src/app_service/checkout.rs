@@ -713,7 +713,7 @@ impl AppService {
     }
 
     /// Verifies and durably records an upstream double-spend conflict (`ConflictSeen` competing
-    /// 605B `LockEntry`), quarantining affected local vouchers and attempting SST V4 identity extraction.
+    /// 701B `LockEntry`), quarantining affected local vouchers and performing SST V5 identity extraction.
     pub fn record_checkout_upstream_conflict(
         &mut self,
         bundle_data: &[u8],

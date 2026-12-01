@@ -3,7 +3,7 @@ use human_money_core::error::ValidationError;
 use human_money_core::models::voucher::RecipientPayload;
 use human_money_core::services::crypto::{
     create_user_id, decode_base64, decode_bs58_fixed, decrypt_recipient_payload,
-    derive_stealth_ephemeral_point, encode_base64, encrypt_recipient_payload,
+    derive_stealth_output_pair, encode_base64, encrypt_recipient_payload,
     generate_ed25519_keypair_for_tests, get_hash,
 };
 use human_money_core::services::voucher_validation::validate_voucher_against_standard;
@@ -116,7 +116,7 @@ fn test_premature_reveal() {
     assert_eq!(tx.t_type, "split");
 
     let seed_arr = decode_bs58_fixed::<32>(&secrets.recipient_seed, "recipient_seed").unwrap();
-    let eph_point = derive_stealth_ephemeral_point(&recipient.public_key, &seed_arr).unwrap();
+    let (eph_point, _) = derive_stealth_output_pair(&recipient.public_key, &seed_arr).unwrap();
     let eph_bytes = eph_point.compress().to_bytes();
     let recipient_eph_b58 = bs58::encode(&eph_bytes).into_string();
     let expected_hash = get_hash(eph_bytes);
