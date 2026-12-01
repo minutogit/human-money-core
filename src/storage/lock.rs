@@ -96,6 +96,30 @@ fn write_new_lock_file(path: &Path, pid_str: &str) -> Result<(), std::io::Error>
 // RAII guard (moved from `storage::mod`)
 // ---------------------------------------------------------------------------
 
+#[cfg(not(target_arch = "wasm32"))]
+fn classify_tx_lock_result(
+    is_android: bool,
+    res: Result<(), std::fs::TryLockError>,
+) -> Result<bool, StorageError> {
+    match res {
+        Ok(()) => Ok(true),
+        Err(std::fs::TryLockError::WouldBlock) => Err(StorageError::LockFailed(
+            "Wallet transaction is busy: lock is held by another instance".to_string(),
+        )),
+        Err(std::fs::TryLockError::Error(io_err))
+            if is_android && io_err.kind() == std::io::ErrorKind::Unsupported =>
+        {
+            eprintln!(
+                "Warning: OS flock unavailable on Android ({io_err}); relying on in-process lock"
+            );
+            Ok(false)
+        }
+        Err(std::fs::TryLockError::Error(io_err)) => Err(StorageError::LockFailed(format!(
+            "Wallet transaction lock I/O error: {io_err}"
+        ))),
+    }
+}
+
 /// An RAII guard that ensures a lock is automatically released when the guard
 /// goes out of scope.
 ///
@@ -159,27 +183,12 @@ impl WalletLockGuard {
                 opts.mode(0o600);
             }
             let file = opts.open(&tx_lock_path)?;
-            let locked_file = match file.try_lock() {
-                Ok(()) => Some(file),
-                Err(std::fs::TryLockError::WouldBlock) => {
-                    return Err(StorageError::LockFailed(
-                        "Wallet transaction is busy: lock is held by another instance".to_string(),
-                    ));
-                }
-                #[cfg(target_os = "android")]
-                Err(std::fs::TryLockError::Error(io_err)) => {
-                    eprintln!(
-                        "Warning: OS flock unavailable on Android ({io_err}); relying on in-process lock"
-                    );
+            let locked_file =
+                if classify_tx_lock_result(cfg!(target_os = "android"), file.try_lock())? {
+                    Some(file)
+                } else {
                     None
-                }
-                #[cfg(not(target_os = "android"))]
-                Err(std::fs::TryLockError::Error(io_err)) => {
-                    return Err(StorageError::LockFailed(format!(
-                        "Wallet transaction lock I/O error: {io_err}"
-                    )));
-                }
-            };
+                };
             Ok::<_, StorageError>(locked_file)
         })();
         #[cfg(not(target_arch = "wasm32"))]
@@ -359,4 +368,42 @@ fn release_lock_at(lock_file_path: &Path) -> Result<(), StorageError> {
 /// recovery keeps working.
 pub(crate) fn release_lock(storage: &FileStorage) -> Result<(), StorageError> {
     release_lock_at(storage.get_lock_file_path())
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use std::fs::TryLockError;
+    use std::io::{Error, ErrorKind};
+
+    #[test]
+    fn test_classify_tx_lock_result_only_ignores_android_unsupported() {
+        assert!(classify_tx_lock_result(true, Ok(())).unwrap());
+        assert!(
+            !classify_tx_lock_result(
+                true,
+                Err(TryLockError::Error(Error::from(ErrorKind::Unsupported))),
+            )
+            .unwrap()
+        );
+
+        assert!(matches!(
+            classify_tx_lock_result(true, Err(TryLockError::WouldBlock)),
+            Err(StorageError::LockFailed(ref msg)) if msg.contains("busy")
+        ));
+        assert!(matches!(
+            classify_tx_lock_result(
+                true,
+                Err(TryLockError::Error(Error::from(ErrorKind::PermissionDenied))),
+            ),
+            Err(StorageError::LockFailed(ref msg)) if msg.contains("I/O error")
+        ));
+        assert!(matches!(
+            classify_tx_lock_result(
+                false,
+                Err(TryLockError::Error(Error::from(ErrorKind::Unsupported))),
+            ),
+            Err(StorageError::LockFailed(ref msg)) if msg.contains("I/O error")
+        ));
+    }
 }
