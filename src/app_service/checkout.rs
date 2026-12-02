@@ -666,9 +666,8 @@ impl AppService {
                         "purchase did not import exactly one voucher",
                     ));
                 }
-                let mut purchased_ds_tags = std::collections::HashSet::with_capacity(
-                    voucher_for_eval.transactions.len(),
-                );
+                let mut purchased_ds_tags =
+                    std::collections::HashSet::with_capacity(voucher_for_eval.transactions.len());
                 for tx in &voucher_for_eval.transactions {
                     match l2_gateway::derive_challenge_tag(tx) {
                         Ok(tag) => {
@@ -718,34 +717,20 @@ impl AppService {
                         "imported purchase voucher is not active",
                     ));
                 }
-                if let Some(init) = voucher_instance.voucher.transactions.first() {
-                    let entry = wallet
-                        .profile
-                        .l2_quorum_certificates
-                        .entry(init.t_id.clone())
-                        .or_default();
-                    if let Err(err) = l2_gateway::merge_existing_quorum_certificates(
-                        entry,
+                let init_t_id_opt = voucher_instance
+                    .voucher
+                    .transactions
+                    .first()
+                    .map(|init| init.t_id.clone());
+                if let Some(ref init_t_id) = init_t_id_opt
+                    && let Err(err) = wallet.merge_and_prune_l2_qcs(
+                        init_t_id,
                         &new_qcs,
                         &purchase.context.manifest,
                         &purchase.context.anchor_id,
-                        None,
-                        crate::services::bundle_processor::MAX_QUORUM_CERTIFICATES_PER_VOUCHER,
-                    ) {
-                        return TransactionOutcome::Rollback(err);
-                    }
-                    for qc in &new_qcs {
-                        if !entry
-                            .iter()
-                            .any(|existing| existing.slot == qc.slot && existing.child_lock == qc.child_lock)
-                            && entry.len()
-                                >= crate::services::bundle_processor::MAX_QUORUM_CERTIFICATES_PER_VOUCHER
-                        {
-                            return TransactionOutcome::Rollback(Error::Validation(
-                                crate::error::ValidationError::InvalidL2Proof,
-                            ));
-                        }
-                    }
+                    )
+                {
+                    return TransactionOutcome::Rollback(err);
                 }
 
                 if !wallet.profile.mark_checkout_purchase_completed(purchase_id) {

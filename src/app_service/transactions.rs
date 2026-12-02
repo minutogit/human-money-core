@@ -89,31 +89,8 @@ fn verify_and_insert_qcs(
         }
     }
 
-    let entry = wallet
-        .profile
-        .l2_quorum_certificates
-        .entry(init_t_id.to_string())
-        .or_default();
     for ((aid, manifest), target_qcs) in matched_by_target {
-        crate::services::l2_gateway::merge_existing_quorum_certificates(
-            entry,
-            &target_qcs,
-            manifest,
-            aid,
-            None,
-            crate::services::bundle_processor::MAX_QUORUM_CERTIFICATES_PER_VOUCHER,
-        )?;
-        // Enforce capacity fail-closed if a new distinct slot QC could not fit.
-        for qc in &target_qcs {
-            if !entry
-                .iter()
-                .any(|existing| existing.slot == qc.slot && existing.child_lock == qc.child_lock)
-                && entry.len()
-                    >= crate::services::bundle_processor::MAX_QUORUM_CERTIFICATES_PER_VOUCHER
-            {
-                return Err(Error::Validation(ValidationError::InvalidL2Proof));
-            }
-        }
+        wallet.merge_and_prune_l2_qcs(init_t_id, &target_qcs, manifest, aid)?;
     }
     Ok(())
 }
@@ -566,6 +543,34 @@ impl AppService {
                 Err(e) => TransactionOutcome::Rollback(e),
             },
         )
+    }
+
+    /// Merges newly observed `LockReceipt`s into `QuorumCertificate`s for `init_t_id`
+    /// (completing partial quorums and pruning archived split entries under the storage cap).
+    /// Returns `Ok(true)` if wallet state was updated and persisted.
+    pub fn merge_l2_receipts_for_voucher(
+        &mut self,
+        init_t_id: &str,
+        anchor_id: &[u8; 32],
+        manifest: &humoco_proto::AnchorManifest,
+        receipts: &[humoco_proto::LockReceipt],
+        password: Option<&str>,
+    ) -> Result<bool, Error> {
+        self.require_access_mode(AccessMode::ReceiveOnly, password)?;
+        if receipts.is_empty() {
+            return Ok(false);
+        }
+        manifest
+            .verify_anchor_id(anchor_id)
+            .map_err(|_| Error::Validation(ValidationError::InvalidL2Proof))?;
+        let key = init_t_id.to_string();
+        self.with_transactional_mut(password, move |wallet, _, _, _| {
+            match wallet.merge_and_prune_l2_receipts(&key, receipts, manifest, anchor_id, None) {
+                Ok(true) => TransactionOutcome::Commit(true),
+                Ok(false) => TransactionOutcome::Abort(false),
+                Err(e) => TransactionOutcome::Rollback(e),
+            }
+        })
     }
 
     /// Validates a new or migrated `AnchorManifest` and monotonically updates the wallet cache

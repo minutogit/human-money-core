@@ -646,23 +646,26 @@ pub fn first_unconfirmed_hop_index(
         .ok_or_else(|| invalid_l2("offline N=0 voucher has no anchor_id"))?;
     manifest.verify_anchor_id(&anchor_id).map_err(invalid_l2)?;
 
-    let mut covered = 0usize;
+    let mut slots_and_children = Vec::with_capacity(voucher.transactions.len());
     for tx in &voucher.transactions {
         let ds_tag = derive_challenge_tag_bytes(tx)?;
         let slot = derive_slot(&anchor_id, &ds_tag);
         let child = crypto::decode_bs58_fixed::<32>(&tx.t_id, "tx.t_id")?;
+        slots_and_children.push((slot, child));
+    }
+
+    for (idx, &(slot, child)) in slots_and_children.iter().enumerate().rev() {
         let Some(qc) = quorum_certificates
             .iter()
             .find(|q| q.slot == slot && q.child_lock == child)
         else {
-            break;
+            continue;
         };
-        if qc.verify_for_manifest(manifest, &anchor_id).is_err() {
-            break;
+        if qc.verify_for_manifest(manifest, &anchor_id).is_ok() {
+            return Ok(idx + 1);
         }
-        covered += 1;
     }
-    Ok(covered)
+    Ok(0)
 }
 
 /// Validates and merges distinct `FirstWrite` server receipts into `target` `QuorumCertificate`s

@@ -546,18 +546,12 @@ impl AppService {
                         .map(|e| bs58::encode(e.child_lock).into_string())
                 });
             if let Some(init_t_id) = init_t_id_for_qc {
-                let qc_entry = wallet
-                    .profile
-                    .l2_quorum_certificates
-                    .entry(init_t_id)
-                    .or_default();
-                let _ = l2_gateway::merge_quorum_certificates(
-                    qc_entry,
+                let _ = wallet.merge_and_prune_l2_receipts(
+                    &init_t_id,
                     &deduped,
                     &intent_snapshot.manifest,
                     &intent_snapshot.anchor_id,
                     Some(&intent_slots),
-                    crate::services::bundle_processor::MAX_QUORUM_CERTIFICATES_PER_VOUCHER,
                 );
             }
 

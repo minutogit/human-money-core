@@ -12,15 +12,17 @@ use human_money_core::models::layer2_api::{
 use human_money_core::models::profile::PublicProfile;
 use human_money_core::models::voucher::{NewVoucherData, ValueDefinition};
 use human_money_core::services::bundle_processor::{
-    create_and_encrypt_bundle_with_causal_outputs, open_and_verify_bundle,
+    MAX_QUORUM_CERTIFICATES_PER_VOUCHER, create_and_encrypt_bundle_with_causal_outputs,
+    open_and_verify_bundle,
 };
 use human_money_core::services::crypto::{
     create_user_id, decode_bs58_fixed, derive_ed25519_keypair,
 };
 use human_money_core::services::l2_causality;
 use human_money_core::services::l2_gateway::{
-    evaluate_bundle_checkout, is_creator_redeem_for_recipient, is_past_l2_retention_ms,
-    l2_retention_deadline_ms, merge_quorum_certificates, sign_root_mig_auth,
+    derive_challenge_tag_bytes, evaluate_bundle_checkout, first_unconfirmed_hop_index,
+    is_creator_redeem_for_recipient, is_past_l2_retention_ms, l2_retention_deadline_ms,
+    merge_quorum_certificates, sign_root_mig_auth,
 };
 use human_money_core::services::utils::{current_unix_timestamp_ms, parse_timestamp_ms};
 use human_money_core::test_utils::{self, ACTORS, REGULAR_TEST_STANDARD};
@@ -1419,4 +1421,284 @@ fn update_manifest_purges_stale_revision_receipts_and_qc_merger_isolates_bad_ent
     assert_eq!(qcs.len(), 1);
     assert_eq!(qcs[0].receipts.len(), 2);
     let _ = voucher;
+}
+
+#[test]
+fn first_unconfirmed_hop_index_uses_highest_verified_frontier_qc_when_earlier_hops_pruned() {
+    let _guard = SigBypassGuard::strict();
+    let dir = TempDir::new().unwrap();
+    let pw = "pw-rev-frontier";
+    let (mut alice, _) = test_utils::setup_service_with_profile(
+        &dir.path().join("alice"),
+        &ACTORS.alice,
+        "Alice",
+        pw,
+    );
+    let (mut bob, _) =
+        test_utils::setup_service_with_profile(&dir.path().join("bob"), &ACTORS.bob, "Bob", pw);
+    let bob_did = bob.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+
+    let sk1 = SigningKey::from_bytes(&[91u8; 32]);
+    let alice_mig = alice_mig_signing_key(b"frontier-scan");
+    let retain_q = encode_quarter(2035, 4).unwrap();
+    let (manifest, tickets, anchor_id) = build_committee(
+        alice_mig.verifying_key().to_bytes(),
+        None,
+        std::slice::from_ref(&sk1),
+        1,
+        retain_q,
+    );
+    let (_voucher, lid) = mint_anchored_voucher(
+        &mut alice,
+        pw,
+        &alice_mig,
+        Some(b"frontier-scan"),
+        &manifest,
+        &tickets,
+        anchor_id,
+        "50",
+    );
+
+    let standards = freetaler_map();
+    let bundle_ab = alice
+        .create_transfer_bundle(
+            MultiTransferRequest {
+                recipient_id: bob_did,
+                sources: vec![SourceTransfer {
+                    local_instance_id: lid,
+                    amount_to_send: "20".into(),
+                }],
+                notes: None,
+                sender_profile_name: None,
+                use_privacy_mode: Some(false),
+                wot_sync_json: None,
+                contact_card_json: None,
+            },
+            &standards,
+            None,
+            Some(pw),
+        )
+        .unwrap()
+        .bundle_bytes;
+    bob.receive_bundle(&bundle_ab, &standards, None, Some(pw), true)
+        .unwrap();
+    let v_bob = bob
+        .with_wallet(|w| {
+            w.voucher_store
+                .vouchers
+                .values()
+                .next()
+                .unwrap()
+                .voucher
+                .clone()
+        })
+        .unwrap();
+    assert_eq!(v_bob.transactions.len(), 2);
+
+    // Build QC ONLY for hop 1 (hop 0 pruned): backwards frontier search must still return 2!
+    let tx1 = &v_bob.transactions[1];
+    let slot1 = derive_slot(&anchor_id, &derive_challenge_tag_bytes(tx1).unwrap());
+    let child1 = decode_bs58_fixed::<32>(&tx1.t_id, "tx1.t_id").unwrap();
+    let qc1 = QuorumCertificate {
+        slot: slot1,
+        child_lock: child1,
+        receipts: vec![sign_receipt(
+            &sk1, &anchor_id, slot1, child1, [0x42; 32], retain_q, 1, [0x11; 32],
+        )],
+    };
+    assert_eq!(
+        first_unconfirmed_hop_index(&v_bob, &manifest, std::slice::from_ref(&qc1)).unwrap(),
+        2
+    );
+
+    // Tampered QC signature on hop 1 must fall back to 0 when hop 0 is absent.
+    let mut bad_qc1 = qc1;
+    bad_qc1.receipts[0].sig[0] ^= 0xFF;
+    assert_eq!(
+        first_unconfirmed_hop_index(&v_bob, &manifest, &[bad_qc1]).unwrap(),
+        0
+    );
+}
+
+#[test]
+fn split_qc_cap_prunes_archived_splits_preserves_active_frontiers_and_never_rolls_back_checkout() {
+    let _guard = SigBypassGuard::strict();
+    let dir = TempDir::new().unwrap();
+    let pw = "pw-split-cap";
+    let (mut alice, _) = test_utils::setup_service_with_profile(
+        &dir.path().join("alice"),
+        &ACTORS.alice,
+        "Alice",
+        pw,
+    );
+    let (mut bob, _) =
+        test_utils::setup_service_with_profile(&dir.path().join("bob"), &ACTORS.bob, "Bob", pw);
+    let bob_did = bob.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let alice_did = alice.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+
+    let sk1 = SigningKey::from_bytes(&[92u8; 32]);
+    let alice_mig = alice_mig_signing_key(b"split-cap");
+    let retain_q = encode_quarter(2035, 4).unwrap();
+    let (manifest, tickets, anchor_id) = build_committee(
+        alice_mig.verifying_key().to_bytes(),
+        None,
+        std::slice::from_ref(&sk1),
+        1,
+        retain_q,
+    );
+    let (v0, lid_a) = mint_anchored_voucher(
+        &mut alice,
+        pw,
+        &alice_mig,
+        Some(b"split-cap"),
+        &manifest,
+        &tickets,
+        anchor_id,
+        "50",
+    );
+    bob.update_l2_anchor_manifest(manifest.clone(), Some(pw))
+        .unwrap();
+
+    let init_t_id = v0.transactions[0].t_id.clone();
+    let standards = freetaler_map();
+
+    // Send 10 to Bob -> Alice keeps an Active split change branch.
+    let b_ab = alice
+        .create_transfer_bundle(
+            MultiTransferRequest {
+                recipient_id: bob_did,
+                sources: vec![SourceTransfer {
+                    local_instance_id: lid_a,
+                    amount_to_send: "10".into(),
+                }],
+                notes: None,
+                sender_profile_name: None,
+                use_privacy_mode: Some(false),
+                wot_sync_json: None,
+                contact_card_json: None,
+            },
+            &standards,
+            None,
+            Some(pw),
+        )
+        .unwrap()
+        .bundle_bytes;
+    bob.receive_bundle(&b_ab, &standards, None, Some(pw), true)
+        .unwrap();
+    let lid_b = bob
+        .with_wallet(|w| w.voucher_store.vouchers.keys().next().unwrap().clone())
+        .unwrap();
+    let b_ba = bob
+        .create_transfer_bundle(
+            MultiTransferRequest {
+                recipient_id: alice_did,
+                sources: vec![SourceTransfer {
+                    local_instance_id: lid_b,
+                    amount_to_send: "10".into(),
+                }],
+                notes: None,
+                sender_profile_name: None,
+                use_privacy_mode: Some(false),
+                wot_sync_json: None,
+                contact_card_json: None,
+            },
+            &standards,
+            None,
+            Some(pw),
+        )
+        .unwrap()
+        .bundle_bytes;
+
+    // Seed Alice's QC map to the exact 257 cap: 256 archived split slots + 1 active change frontier slot.
+    let active_change_slot = alice
+        .with_wallet(|w| {
+            let change = w
+                .voucher_store
+                .vouchers
+                .values()
+                .find(|v| matches!(v.status, human_money_core::VoucherStatus::Active))
+                .unwrap();
+            derive_slot(
+                &anchor_id,
+                &derive_challenge_tag_bytes(change.voucher.transactions.last().unwrap()).unwrap(),
+            )
+        })
+        .unwrap();
+    let mk_qc = |slot: [u8; 32], child: [u8; 32]| QuorumCertificate {
+        slot,
+        child_lock: child,
+        receipts: vec![sign_receipt(
+            &sk1, &anchor_id, slot, child, [0x51; 32], retain_q, 1, [0x21; 32],
+        )],
+    };
+    let mut seed_qcs = Vec::with_capacity(MAX_QUORUM_CERTIFICATES_PER_VOUCHER);
+    seed_qcs.push(mk_qc(active_change_slot, [0xAA; 32]));
+    for i in 0u16..(MAX_QUORUM_CERTIFICATES_PER_VOUCHER as u16 - 1) {
+        let mut s = [0u8; 32];
+        s[0..2].copy_from_slice(&i.to_le_bytes());
+        s[2] = 0x77;
+        seed_qcs.push(mk_qc(s, [0xBB; 32]));
+    }
+    alice
+        .record_l2_quorum_certificates(&init_t_id, seed_qcs, Some(pw))
+        .unwrap();
+
+    // Checkout of Bob's returned split (hop #258+) must commit Green cleanly and prune archived splits!
+    let now_ms = current_unix_timestamp_ms();
+    let ctx = alice
+        .begin_checkout_purchase("p-split-cap", &b_ba, now_ms, Some(pw))
+        .unwrap();
+    let incoming_slot = ctx.target_slot;
+    let r_checkout = sign_receipt(
+        &sk1,
+        &anchor_id,
+        incoming_slot,
+        ctx.target_child_lock,
+        [0x52; 32],
+        retain_q,
+        1,
+        ctx.recipient_nonce,
+    );
+    let comp = alice
+        .complete_checkout_purchase(
+            "p-split-cap",
+            &b_ba,
+            &[r_checkout],
+            &[sk1.verifying_key().to_bytes()],
+            &[],
+            &standards,
+            now_ms + 50,
+            Some(pw),
+        )
+        .expect("full archived split QC cache must prune old splits instead of rolling back Green checkout");
+    assert!(comp.newly_committed);
+
+    // Also verify merge_l2_receipts_for_voucher succeeds above cap without dropping active frontier!
+    let extra_slot = [0xEE; 32];
+    let r_extra = sign_receipt(
+        &sk1, &anchor_id, extra_slot, [0xDD; 32], [0x53; 32], retain_q, 1, [0x22; 32],
+    );
+    let merged = alice
+        .merge_l2_receipts_for_voucher(&init_t_id, &anchor_id, &manifest, &[r_extra], Some(pw))
+        .unwrap();
+    assert!(merged);
+
+    let stored = alice
+        .with_wallet(|w| {
+            w.profile
+                .l2_quorum_certificates
+                .get(&init_t_id)
+                .cloned()
+                .unwrap_or_default()
+        })
+        .unwrap();
+    assert!(stored.len() <= MAX_QUORUM_CERTIFICATES_PER_VOUCHER);
+    assert!(
+        stored.iter().any(|qc| qc.slot == active_change_slot),
+        "active split frontier QC must stay"
+    );
+    assert!(
+        stored.iter().any(|qc| qc.slot == extra_slot),
+        "newly merged catchup QC must stay"
+    );
 }

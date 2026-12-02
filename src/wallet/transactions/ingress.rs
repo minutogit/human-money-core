@@ -356,7 +356,7 @@ impl Wallet {
                                 &effective_manifest,
                                 &expected_anchor,
                                 Some(&voucher_slots),
-                                bundle_processor::MAX_QUORUM_CERTIFICATES_PER_VOUCHER,
+                                usize::MAX,
                             );
                         }
                     }
@@ -486,19 +486,7 @@ impl Wallet {
         for (init_t_id, (aid, qcs)) in staged.qcs {
             let anchor_hex = hex::encode(aid);
             if let Some(manifest) = self.profile.l2_anchor_manifests.get(&anchor_hex).cloned() {
-                let entry = self
-                    .profile
-                    .l2_quorum_certificates
-                    .entry(init_t_id)
-                    .or_default();
-                let _ = crate::services::l2_gateway::merge_existing_quorum_certificates(
-                    entry,
-                    &qcs,
-                    &manifest,
-                    &aid,
-                    None,
-                    bundle_processor::MAX_QUORUM_CERTIFICATES_PER_VOUCHER,
-                );
+                let _ = self.merge_and_prune_l2_qcs(&init_t_id, &qcs, &manifest, &aid);
             }
         }
     }

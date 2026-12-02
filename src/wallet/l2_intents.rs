@@ -107,11 +107,7 @@ impl Wallet {
             voucher,
             batch_start,
             &self.profile.l2_causal_outputs,
-            if batch_start == 0 {
-                root_mig_sig
-            } else {
-                None
-            },
+            if batch_start == 0 { root_mig_sig } else { None },
             pow_base_bits,
         )?;
         let transaction_bytes = serde_json::to_vec(transaction)?;
@@ -220,5 +216,179 @@ impl Wallet {
             .l2_send_intents
             .insert(local_id.into(), intent.clone());
         Ok(intent)
+    }
+
+    /// Collects `(frontier_slots, non_archived_slots)` still needed for `init_t_id` on `anchor_id`
+    /// across non-archived voucher instances and unresolved durable send intents.
+    fn collect_protected_l2_qc_slots(
+        &self,
+        init_t_id: &str,
+        anchor_id: &[u8; 32],
+    ) -> (
+        std::collections::HashSet<[u8; 32]>,
+        std::collections::HashSet<[u8; 32]>,
+    ) {
+        use std::collections::HashSet;
+        let mut frontier_slots = HashSet::new();
+        let mut non_archived_slots = HashSet::new();
+
+        for inst in self.voucher_store.vouchers.values() {
+            if inst.voucher.layer2_anchor != Some(*anchor_id)
+                || inst.voucher.transactions.first().map(|t| t.t_id.as_str()) != Some(init_t_id)
+                || matches!(
+                    inst.status,
+                    crate::wallet::instance::VoucherStatus::Archived
+                )
+            {
+                continue;
+            }
+            let len = inst.voucher.transactions.len();
+            for (idx, tx) in inst.voucher.transactions.iter().enumerate() {
+                if let Ok(ds_tag) = l2_gateway::derive_challenge_tag_bytes(tx) {
+                    let slot = humoco_proto::derive_slot(anchor_id, &ds_tag);
+                    non_archived_slots.insert(slot);
+                    if idx + 1 == len {
+                        frontier_slots.insert(slot);
+                    }
+                }
+            }
+        }
+
+        for intent in self.profile.l2_send_intents.values() {
+            if intent.terminal_resolution.is_none() && intent.anchor_id == *anchor_id {
+                for entry in &intent.entries {
+                    frontier_slots.insert(entry.slot);
+                    non_archived_slots.insert(entry.slot);
+                    if entry.parent_slot != [0u8; 32] {
+                        frontier_slots.insert(entry.parent_slot);
+                        non_archived_slots.insert(entry.parent_slot);
+                    }
+                }
+            }
+        }
+
+        (frontier_slots, non_archived_slots)
+    }
+
+    /// Prunes stored `QuorumCertificate`s down to `cap` oldest-first:
+    /// 1) slots belonging only to archived splits, 2) older intermediate hops of active splits,
+    /// 3) oldest remaining entries except newly protected `incoming_keys`.
+    fn prune_qcs_to_cap(
+        qcs: &mut Vec<humoco_proto::QuorumCertificate>,
+        incoming_keys: &std::collections::HashSet<([u8; 32], [u8; 32])>,
+        frontier_slots: &std::collections::HashSet<[u8; 32]>,
+        non_archived_slots: &std::collections::HashSet<[u8; 32]>,
+        cap: usize,
+    ) -> bool {
+        if qcs.len() <= cap {
+            return false;
+        }
+        let mut evict_where = |predicate: &dyn Fn(&humoco_proto::QuorumCertificate) -> bool| {
+            let mut excess = qcs.len().saturating_sub(cap);
+            if excess == 0 {
+                return;
+            }
+            qcs.retain(|qc| {
+                if excess > 0 && !incoming_keys.contains(&(qc.slot, qc.child_lock)) && predicate(qc)
+                {
+                    excess -= 1;
+                    false
+                } else {
+                    true
+                }
+            });
+        };
+
+        evict_where(&|qc| !non_archived_slots.contains(&qc.slot));
+        evict_where(&|qc| !frontier_slots.contains(&qc.slot));
+        evict_where(&|_| true);
+
+        if qcs.len() > cap {
+            let overflow = qcs.len() - cap;
+            qcs.drain(..overflow);
+        }
+        true
+    }
+
+    /// Merges verified `QuorumCertificate`s for `init_t_id` and prunes superseded archived split
+    /// certificates so local profile storage stays within `MAX_QUORUM_CERTIFICATES_PER_VOUCHER`.
+    pub(crate) fn merge_and_prune_l2_qcs(
+        &mut self,
+        init_t_id: &str,
+        incoming_qcs: &[humoco_proto::QuorumCertificate],
+        manifest: &humoco_proto::AnchorManifest,
+        anchor_id: &[u8; 32],
+    ) -> Result<bool, crate::error::VoucherCoreError> {
+        let (frontier_slots, non_archived_slots) =
+            self.collect_protected_l2_qc_slots(init_t_id, anchor_id);
+        let incoming_keys: std::collections::HashSet<([u8; 32], [u8; 32])> = incoming_qcs
+            .iter()
+            .filter(|qc| qc.verify_for_manifest(manifest, anchor_id).is_ok())
+            .map(|qc| (qc.slot, qc.child_lock))
+            .collect();
+        let entry = self
+            .profile
+            .l2_quorum_certificates
+            .entry(init_t_id.to_string())
+            .or_default();
+        let changed = l2_gateway::merge_existing_quorum_certificates(
+            entry,
+            incoming_qcs,
+            manifest,
+            anchor_id,
+            None,
+            usize::MAX,
+        )?;
+        let pruned = Self::prune_qcs_to_cap(
+            entry,
+            &incoming_keys,
+            &frontier_slots,
+            &non_archived_slots,
+            crate::services::bundle_processor::MAX_QUORUM_CERTIFICATES_PER_VOUCHER,
+        );
+        Ok(changed || pruned)
+    }
+
+    /// Merges verified `LockReceipt`s into `QuorumCertificate`s for `init_t_id` and prunes
+    /// superseded archived split certificates under `MAX_QUORUM_CERTIFICATES_PER_VOUCHER`.
+    pub(crate) fn merge_and_prune_l2_receipts(
+        &mut self,
+        init_t_id: &str,
+        incoming_receipts: &[humoco_proto::LockReceipt],
+        manifest: &humoco_proto::AnchorManifest,
+        anchor_id: &[u8; 32],
+        allowed_slots: Option<&std::collections::HashSet<[u8; 32]>>,
+    ) -> Result<bool, crate::error::VoucherCoreError> {
+        let (frontier_slots, non_archived_slots) =
+            self.collect_protected_l2_qc_slots(init_t_id, anchor_id);
+        let incoming_keys: std::collections::HashSet<([u8; 32], [u8; 32])> = incoming_receipts
+            .iter()
+            .filter(|r| {
+                r.kind == humoco_proto::LockReceiptKind::FirstWrite
+                    && allowed_slots.is_none_or(|slots| slots.contains(&r.slot))
+            })
+            .map(|r| (r.slot, r.child_lock))
+            .collect();
+        let entry = self
+            .profile
+            .l2_quorum_certificates
+            .entry(init_t_id.to_string())
+            .or_default();
+        let changed = l2_gateway::merge_quorum_certificates(
+            entry,
+            incoming_receipts,
+            manifest,
+            anchor_id,
+            allowed_slots,
+            usize::MAX,
+        )?;
+        let pruned = Self::prune_qcs_to_cap(
+            entry,
+            &incoming_keys,
+            &frontier_slots,
+            &non_archived_slots,
+            crate::services::bundle_processor::MAX_QUORUM_CERTIFICATES_PER_VOUCHER,
+        );
+        Ok(changed || pruned)
     }
 }
