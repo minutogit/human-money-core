@@ -392,6 +392,16 @@ impl DetachedSignature {
             d.validate_geo()?;
         }
 
+        for ticket in &self.genesis_tickets {
+            if !ticket.verify() {
+                return Err(VoucherCoreError::Validation(
+                    ValidationError::SecurityViolation(
+                        "Invalid GenesisTicket carried in DetachedSignature".to_string(),
+                    ),
+                ));
+            }
+        }
+
         {
             let sig = &mut self.signature;
             sig.signer_id = signer_identity.user_id.clone();

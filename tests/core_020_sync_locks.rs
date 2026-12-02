@@ -1056,27 +1056,25 @@ fn plan03_detached_signature_carries_bound_tickets_and_resends_idempotently() {
         t
     };
     let bad_unbound = mk_ticket(&s2, anchor_id, None);
-    let bad_unbound_bytes = bob
-        .create_detached_signature_response_bundle_with_tickets(
+    let mut bad_sig_bound = mk_ticket(&s2, anchor_id, Some(root_slot));
+    bad_sig_bound.sig = [0xAA; 64];
+    let wrong_slot_tkt = mk_ticket(&s2, anchor_id, Some([0x44; 32]));
+
+    // Outbound bundle helper refuses unbound, forged-sig, and wrong-slot tickets
+    assert!(matches!(
+        bob.create_detached_signature_response_bundle_with_tickets(
             &opened_req.voucher,
             "guarantor",
             Some("Verified offline"),
             None,
-            vec![bad_unbound],
+            vec![bad_unbound.clone()],
             human_money_core::ContainerConfig::Cleartext,
             Some(pw_b),
         )
-        .unwrap();
-    let err_unbound = alice
-        .process_and_attach_signature(&bad_unbound_bytes, &standards, None, Some(pw_a))
-        .unwrap_err();
-    assert!(matches!(
-        err_unbound,
-        VoucherCoreError::Validation(ValidationError::SecurityViolation(_))
+        .unwrap_err(),
+        VoucherCoreError::Validation(ValidationError::SecurityViolation(ref msg))
+            if msg == "DetachedSignature GenesisTicket must bind strictly to voucher root_slot"
     ));
-    let mut bad_sig_bound = mk_ticket(&s2, anchor_id, Some(root_slot));
-    bad_sig_bound.sig = [0xAA; 64];
-    // Outbound guard refuses sealing invalid GenesisTicket
     assert!(matches!(
         bob.create_detached_signature_response_bundle_with_tickets(
             &opened_req.voucher,
@@ -1088,52 +1086,131 @@ fn plan03_detached_signature_carries_bound_tickets_and_resends_idempotently() {
             Some(pw_b),
         )
         .unwrap_err(),
-        VoucherCoreError::Validation(ValidationError::SecurityViolation(_))
+        VoucherCoreError::Validation(ValidationError::SecurityViolation(ref msg))
+            if msg == "DetachedSignature carries invalid GenesisTicket"
     ));
-    // Ingress guard on Alice ALSO refuses a tampered ticket crafted by a malicious signer
-    let (bob_w, bob_ident) = bob.get_unlocked_for_test();
-    let forged_bytes = bob_w
-        .create_detached_signature_response(
-            bob_ident,
-            &opened_req.voucher,
-            human_money_core::models::signature::DetachedSignature::new(
-                human_money_core::VoucherSignature {
-                    role: "guarantor".to_string(),
-                    ..Default::default()
-                },
-            )
-            .with_genesis_tickets(vec![bad_sig_bound]),
-            None,
-            human_money_core::ContainerConfig::Cleartext,
-        )
-        .unwrap();
-    let ingress_tamper_err = alice
-        .process_and_attach_signature(&forged_bytes, &standards, None, Some(pw_a))
-        .unwrap_err();
-    assert!(
-        matches!(
-            ingress_tamper_err,
-            VoucherCoreError::Validation(ValidationError::SecurityViolation(_))
-        ),
-        "Expected SecurityViolation for tampered ticket on ingress, got {ingress_tamper_err:?}"
-    );
-
-    let wrong_slot_bytes = bob
-        .create_detached_signature_response_bundle_with_tickets(
+    assert!(matches!(
+        bob.create_detached_signature_response_bundle_with_tickets(
             &opened_req.voucher,
             "guarantor",
             Some("Verified offline"),
             None,
-            vec![mk_ticket(&s2, anchor_id, Some([0x44; 32]))],
+            vec![wrong_slot_tkt.clone()],
             human_money_core::ContainerConfig::Cleartext,
             Some(pw_b),
         )
+        .unwrap_err(),
+        VoucherCoreError::Validation(ValidationError::SecurityViolation(ref msg))
+            if msg == "DetachedSignature GenesisTicket must bind strictly to voucher root_slot"
+    ));
+
+    // Direct first-time complete_and_sign path refuses invalid/unbound tickets, and Alice's
+    // ingress guard refuses raw forged containers crafted outside complete_and_sign.
+    let (bob_w, bob_ident) = bob.get_unlocked_for_test();
+    assert!(matches!(
+        bob_w
+            .create_detached_signature_response(
+                bob_ident,
+                &opened_req.voucher,
+                human_money_core::models::signature::DetachedSignature::new(
+                    human_money_core::VoucherSignature {
+                        role: "guarantor".to_string(),
+                        ..Default::default()
+                    },
+                )
+                .with_genesis_tickets(vec![bad_sig_bound.clone()]),
+                None,
+                human_money_core::ContainerConfig::Cleartext,
+            )
+            .unwrap_err(),
+        VoucherCoreError::Validation(ValidationError::SecurityViolation(ref msg))
+            if msg == "DetachedSignature carries invalid GenesisTicket"
+    ));
+    assert!(matches!(
+        bob_w
+            .create_detached_signature_response(
+                bob_ident,
+                &opened_req.voucher,
+                human_money_core::models::signature::DetachedSignature::new(
+                    human_money_core::VoucherSignature {
+                        role: "guarantor".to_string(),
+                        ..Default::default()
+                    },
+                )
+                .with_genesis_tickets(vec![bad_unbound.clone()]),
+                None,
+                human_money_core::ContainerConfig::Cleartext,
+            )
+            .unwrap_err(),
+        VoucherCoreError::Validation(ValidationError::SecurityViolation(ref msg))
+            if msg == "DetachedSignature GenesisTicket must bind strictly to voucher root_slot"
+    ));
+
+    let seal_raw_detached = |tickets: Vec<GenesisTicket>| {
+        let tampered = human_money_core::models::signature::DetachedSignature::new(
+            human_money_core::VoucherSignature {
+                role: "guarantor".to_string(),
+                statement: Some("Verified offline".to_string()),
+                ..Default::default()
+            },
+        )
+        .complete_and_sign(
+            bob_ident,
+            None,
+            &opened_req.voucher.voucher_id,
+            &opened_req.voucher.transactions[0].t_id,
+        )
+        .unwrap()
+        .with_genesis_tickets(tickets);
+        let payload = human_money_core::services::utils::to_canonical_json(&tampered).unwrap();
+        let container = human_money_core::models::secure_container::SecureContainer::seal(
+            bob_ident,
+            &human_money_core::ContainerConfig::Cleartext,
+            payload.as_bytes(),
+            human_money_core::models::secure_container::PayloadType::DetachedSignature,
+        )
         .unwrap();
+        serde_json::to_vec(&container).unwrap()
+    };
+
+    let err_unbound = alice
+        .process_and_attach_signature(
+            &seal_raw_detached(vec![bad_unbound]),
+            &standards,
+            None,
+            Some(pw_a),
+        )
+        .unwrap_err();
+    assert!(matches!(
+        err_unbound,
+        VoucherCoreError::Validation(ValidationError::SecurityViolation(ref msg))
+            if msg == "DetachedSignature GenesisTicket must bind strictly to voucher root_slot"
+    ));
+
+    let ingress_tamper_err = alice
+        .process_and_attach_signature(
+            &seal_raw_detached(vec![bad_sig_bound]),
+            &standards,
+            None,
+            Some(pw_a),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(
+            ingress_tamper_err,
+            VoucherCoreError::Validation(ValidationError::SecurityViolation(ref msg))
+                if msg == "Invalid GenesisTicket carried in DetachedSignature"
+        ),
+        "Expected exact SecurityViolation for tampered ticket on ingress, got {ingress_tamper_err:?}"
+    );
+
+    let wrong_slot_bytes = seal_raw_detached(vec![wrong_slot_tkt]);
     assert!(matches!(
         alice
             .process_and_attach_signature(&wrong_slot_bytes, &standards, None, Some(pw_a))
             .unwrap_err(),
-        VoucherCoreError::Validation(ValidationError::SecurityViolation(_))
+        VoucherCoreError::Validation(ValidationError::SecurityViolation(ref msg))
+            if msg == "DetachedSignature GenesisTicket must bind strictly to voucher root_slot"
     ));
 
     let rogue_sk = SigningKey::from_bytes(&[199u8; 32]);
@@ -1152,7 +1229,8 @@ fn plan03_detached_signature_carries_bound_tickets_and_resends_idempotently() {
         alice
             .process_and_attach_signature(&rogue_bytes, &standards, None, Some(pw_a))
             .unwrap_err(),
-        VoucherCoreError::Validation(ValidationError::SecurityViolation(_))
+        VoucherCoreError::Validation(ValidationError::SecurityViolation(ref msg))
+            if msg == "DetachedSignature GenesisTicket lock_pub is not in voucher committee"
     ));
 
     // Step 2: Later online resend WITH bound ticket reuses exact signature_id & merges idempotently!

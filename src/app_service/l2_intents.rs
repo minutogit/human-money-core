@@ -235,11 +235,11 @@ impl AppService {
                     } else {
                         None
                     },
-                    if wave_idx == 0 {
-                        heal_qcs.clone()
-                    } else {
-                        Vec::new()
-                    },
+                    heal_qcs
+                        .iter()
+                        .filter(|qc| chunk.iter().any(|e| e.slot == qc.slot))
+                        .cloned()
+                        .collect(),
                 )?;
                 srv_waves.push((srv.clone(), req));
             }
@@ -1444,5 +1444,167 @@ mod tests {
             .unwrap();
         assert!(!spend_res.bundle_bytes.is_empty());
         assert_eq!(app.unresolved_l2_send_intents().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn test_expire_intent_if_overdue_exact_boundary_and_idempotency() {
+        let dir = tempdir().unwrap();
+        let (mut app, _keys, _manifest, standards) = intent_fixture(dir.path());
+        let local_id = app
+            .with_wallet(|w| w.voucher_store.vouchers.keys().next().cloned())
+            .unwrap()
+            .unwrap();
+
+        app.create_transfer_bundle_with_l2_intents(
+            crate::wallet::types::MultiTransferRequest {
+                recipient_id: ACTORS.bob.identity.user_id.clone(),
+                sources: vec![crate::wallet::types::SourceTransfer {
+                    local_instance_id: local_id.clone(),
+                    amount_to_send: "40.00".into(),
+                }],
+                notes: None,
+                sender_profile_name: None,
+                use_privacy_mode: Some(false),
+                wot_sync_json: None,
+                contact_card_json: None,
+            },
+            &standards,
+            None,
+            Some("pw"),
+            0,
+        )
+        .unwrap();
+
+        let intent = app.pending_l2_send_intent(&local_id).unwrap();
+        let deadline_ms = intent
+            .retention_deadline_ms()
+            .unwrap_or(intent.root_valid_until_ms)
+            .max(intent.root_valid_until_ms);
+
+        // Missing intent returns None
+        assert_eq!(
+            app.expire_intent_if_overdue("nonexistent", deadline_ms + 1000, Some("pw"))
+                .unwrap(),
+            None
+        );
+
+        // Strictly before deadline (deadline_ms - 1): stays pending -> None
+        assert_eq!(
+            app.expire_intent_if_overdue(&local_id, deadline_ms - 1, Some("pw"))
+                .unwrap(),
+            None
+        );
+        assert!(
+            app.pending_l2_send_intent(&local_id)
+                .unwrap()
+                .terminal_resolution
+                .is_none()
+        );
+
+        // Exact boundary (now_ms == deadline_ms): transitions to Expired { resolved_at_ms: deadline_ms }
+        let expired = app
+            .expire_intent_if_overdue(&local_id, deadline_ms, Some("pw"))
+            .unwrap()
+            .expect("must expire at exact deadline");
+        assert_eq!(
+            expired,
+            IntentTerminalResolution::Expired {
+                resolved_at_ms: deadline_ms,
+            }
+        );
+
+        // Subsequent call preserves existing terminal resolution without mutating resolved_at_ms
+        let repeat = app
+            .expire_intent_if_overdue(&local_id, deadline_ms + 50_000, Some("pw"))
+            .unwrap()
+            .expect("already terminal intent returns stored resolution");
+        assert_eq!(
+            repeat,
+            IntentTerminalResolution::Expired {
+                resolved_at_ms: deadline_ms,
+            }
+        );
+    }
+
+    #[test]
+    fn test_build_intent_committee_request_chunks_attaches_heal_qcs_to_later_waves() {
+        let dir = tempdir().unwrap();
+        let (mut app, keys, manifest, standards) = intent_fixture(dir.path());
+        let local_id = app
+            .with_wallet(|w| w.voucher_store.vouchers.keys().next().cloned())
+            .unwrap()
+            .unwrap();
+
+        app.create_transfer_bundle_with_l2_intents(
+            crate::wallet::types::MultiTransferRequest {
+                recipient_id: ACTORS.bob.identity.user_id.clone(),
+                sources: vec![crate::wallet::types::SourceTransfer {
+                    local_instance_id: local_id.clone(),
+                    amount_to_send: "40.00".into(),
+                }],
+                notes: None,
+                sender_profile_name: None,
+                use_privacy_mode: Some(false),
+                wot_sync_json: None,
+                contact_card_json: None,
+            },
+            &standards,
+            None,
+            Some("pw"),
+            0,
+        )
+        .unwrap();
+
+        // Extend the intent entries to 66 entries so chunking yields wave 0 (64) + wave 1 (2),
+        // and place a valid QuorumCertificate specifically on entry #65 (in wave 1) from S1+S2.
+        let mut wave1_slot = [0u8; 32];
+        app.with_transactional_mut(Some("pw"), |wallet, _, _, _| {
+            let intent = wallet.profile.l2_send_intents.get_mut(&local_id).unwrap();
+            let base = intent.entries[0].clone();
+            while intent.entries.len() < 66 {
+                let mut e = base.clone();
+                let idx = intent.entries.len() as u8;
+                e.slot[0] ^= idx;
+                e.slot[31] = idx;
+                intent.entries.push(e);
+            }
+            let target = &intent.entries[65];
+            wave1_slot = target.slot;
+            let nonce = [0x99; 32];
+            for sk in [&keys[0], &keys[1]] {
+                let bucket = humoco_proto::derive_bucket(
+                    &manifest.rev1_anchor_id().unwrap(),
+                    sk.verifying_key().as_bytes(),
+                );
+                let mut r = LockReceipt {
+                    kind: LockReceiptKind::FirstWrite,
+                    lock_pub: sk.verifying_key().to_bytes(),
+                    bucket,
+                    slot: target.slot,
+                    child_lock: target.child_lock,
+                    entry_hash: target.entry_hash().unwrap(),
+                    retain_until_quarter: manifest.retain_until_quarter,
+                    write_seq: 1,
+                    bucket_head: [0x11; 32],
+                    recipient_nonce: nonce,
+                    sig: [0; 64],
+                };
+                r.sig = sk.sign(&r.digest()).to_bytes();
+                intent.collected_receipts.push(r);
+            }
+            TransactionOutcome::Commit(())
+        })
+        .unwrap();
+
+        let waves = app
+            .build_intent_committee_request_chunks(&local_id, &[0x55; 32], &HashMap::new(), true)
+            .unwrap();
+        assert_eq!(waves.len(), 2, "66 entries must split into 2 waves");
+        assert!(
+            waves[0][0].1.quorum_certificates.is_empty(),
+            "wave 0 must not carry wave 1 QCs"
+        );
+        assert_eq!(waves[1][0].1.quorum_certificates.len(), 1);
+        assert_eq!(waves[1][0].1.quorum_certificates[0].slot, wave1_slot);
     }
 }

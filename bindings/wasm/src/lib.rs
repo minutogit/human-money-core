@@ -682,8 +682,7 @@ name = "Future Standard"
     fn fix_19a_4_tampered_signed_standard_sets_valid_false_and_error() {
         let signed_toml = include_str!("../../../voucher_standards/freetaler_v1/standard.toml");
         assert!(signed_toml.contains("unit = \"Taler\""));
-        let tampered_toml =
-            signed_toml.replacen("unit = \"Taler\"", "unit = \"TamperedTaler\"", 1);
+        let tampered_toml = signed_toml.replacen("unit = \"Taler\"", "unit = \"TamperedTaler\"", 1);
 
         let diag_json = parse_and_diagnose_standard(&tampered_toml).unwrap();
         let diag: StandardDiagnosticResult = serde_json::from_str(&diag_json).unwrap();

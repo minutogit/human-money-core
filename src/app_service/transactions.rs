@@ -1043,8 +1043,6 @@ impl AppService {
                         .into(),
                     );
                 }
-                let detached = DetachedSignature::new(existing_sig.clone())
-                    .with_genesis_tickets(genesis_tickets);
                 let init_t_id = match voucher_to_sign.transactions.first() {
                     Some(tx) => tx.t_id.as_str(),
                     None => {
@@ -1053,6 +1051,15 @@ impl AppService {
                         ));
                     }
                 };
+                if let Err(e) = crate::wallet::Wallet::validate_detached_genesis_tickets(
+                    &genesis_tickets,
+                    voucher_to_sign.layer2_anchor,
+                    init_t_id,
+                ) {
+                    return TransactionOutcome::Rollback(e);
+                }
+                let detached = DetachedSignature::new(existing_sig.clone())
+                    .with_genesis_tickets(genesis_tickets);
                 if let Err(e) = detached.validate(init_t_id) {
                     return TransactionOutcome::Rollback(e);
                 }

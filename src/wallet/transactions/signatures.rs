@@ -148,6 +148,52 @@ impl Wallet {
         Ok(bytes)
     }
 
+    /// Validates attached `GenesisTicket`s for a `DetachedSignature` against the
+    /// voucher's optional Layer-2 `anchor_id` and `root_slot`.
+    pub(crate) fn validate_detached_genesis_tickets(
+        tickets: &[humoco_proto::GenesisTicket],
+        layer2_anchor: Option<[u8; 32]>,
+        init_t_id: &str,
+    ) -> Result<(), VoucherCoreError> {
+        if tickets.is_empty() {
+            return Ok(());
+        }
+        let Some(anchor_id) = layer2_anchor else {
+            return Err(VoucherCoreError::Validation(
+                ValidationError::SecurityViolation(
+                    "Cannot attach GenesisTickets to an unanchored (N=0) voucher".into(),
+                ),
+            ));
+        };
+        let ds = crate::services::crypto::decode_bs58_fixed::<32>(init_t_id, "init.t_id")?;
+        let expected_root_slot = humoco_proto::derive_slot(&anchor_id, &ds);
+        for ticket in tickets {
+            if !ticket.verify() {
+                return Err(VoucherCoreError::Validation(
+                    ValidationError::SecurityViolation(
+                        "DetachedSignature carries invalid GenesisTicket".into(),
+                    ),
+                ));
+            }
+            if ticket.anchor_id != anchor_id {
+                return Err(VoucherCoreError::Validation(
+                    ValidationError::SecurityViolation(
+                        "DetachedSignature GenesisTicket anchor_id mismatches voucher".into(),
+                    ),
+                ));
+            }
+            if ticket.bound_root_slot != Some(expected_root_slot) {
+                return Err(VoucherCoreError::Validation(
+                    ValidationError::SecurityViolation(
+                        "DetachedSignature GenesisTicket must bind strictly to voucher root_slot"
+                            .into(),
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn create_detached_signature_response_inner(
         &self,
         identity: &UserIdentity,
@@ -182,6 +228,12 @@ impl Wallet {
             .first()
             .ok_or_else(|| VoucherCoreError::Validation(ValidationError::VoucherHasNoTransactions))?
             .t_id;
+
+        Self::validate_detached_genesis_tickets(
+            &signature_data.genesis_tickets,
+            voucher_to_sign.layer2_anchor,
+            init_t_id,
+        )?;
 
         let signed_signature = signature_data.complete_and_sign(
             identity,
@@ -282,7 +334,7 @@ impl Wallet {
         // local_instance_ids. HashMap iteration order is randomized, so
         // deterministically select and guard the receiving candidate BEFORE
         // reading `transactions[0]` and validating `init_t_id`.
-        let (target_local_id, voucher_layer2_anchor, root_slot) = {
+        let (target_local_id, voucher_layer2_anchor, init_t_id) = {
             let mut candidates: Vec<&mut crate::wallet::instance::VoucherInstance> = self
                 .voucher_store
                 .vouchers
@@ -327,40 +379,33 @@ impl Wallet {
             }
             // HMC-SEC-06-04: Graceful error instead of an index panic if the
             // stored voucher has an empty transaction chain.
-            let init_t_id = &best
+            let init_t_id = best
                 .voucher
                 .transactions
                 .first()
                 .ok_or_else(|| {
                     VoucherCoreError::Validation(ValidationError::VoucherHasNoTransactions)
                 })?
-                .t_id;
-            signature.validate(init_t_id)?;
-            let root_slot = if let Some(aid) = best.voucher.layer2_anchor {
-                let ds = crate::services::crypto::decode_bs58_fixed::<32>(init_t_id, "init.t_id")?;
-                Some(humoco_proto::derive_slot(&aid, &ds))
-            } else {
-                None
-            };
+                .t_id
+                .clone();
+            signature.validate(&init_t_id)?;
             (
                 best.local_instance_id.clone(),
                 best.voucher.layer2_anchor,
-                root_slot,
+                init_t_id,
             )
         };
 
         let incoming_tickets = signature.genesis_tickets.clone();
         if !incoming_tickets.is_empty() {
-            let Some(anchor_id) = voucher_layer2_anchor else {
-                return Err(VoucherCoreError::Validation(
-                    ValidationError::SecurityViolation(
-                        "Cannot attach GenesisTickets to an unanchored (N=0) voucher".into(),
-                    ),
-                ));
-            };
-            let expected_root_slot = root_slot.ok_or_else(|| {
+            Self::validate_detached_genesis_tickets(
+                &incoming_tickets,
+                voucher_layer2_anchor,
+                &init_t_id,
+            )?;
+            let anchor_id = voucher_layer2_anchor.ok_or_else(|| {
                 VoucherCoreError::Validation(ValidationError::SecurityViolation(
-                    "Missing root_slot for anchored voucher".into(),
+                    "Cannot attach GenesisTickets to an unanchored (N=0) voucher".into(),
                 ))
             })?;
             let anchor_hex = hex::encode(anchor_id);
@@ -368,28 +413,6 @@ impl Wallet {
             let committees_opt = manifest_opt.and_then(|m| m.verified_committees().ok());
 
             for ticket in &incoming_tickets {
-                if !ticket.verify() {
-                    return Err(VoucherCoreError::Validation(
-                        ValidationError::SecurityViolation(
-                            "DetachedSignature carries invalid GenesisTicket".into(),
-                        ),
-                    ));
-                }
-                if ticket.anchor_id != anchor_id {
-                    return Err(VoucherCoreError::Validation(
-                        ValidationError::SecurityViolation(
-                            "DetachedSignature GenesisTicket anchor_id mismatches voucher".into(),
-                        ),
-                    ));
-                }
-                if ticket.bound_root_slot != Some(expected_root_slot) {
-                    return Err(VoucherCoreError::Validation(
-                        ValidationError::SecurityViolation(
-                            "DetachedSignature GenesisTicket must bind strictly to voucher root_slot"
-                                .into(),
-                        ),
-                    ));
-                }
                 if let Some(manifest) = manifest_opt {
                     if ticket.retain_until_quarter != manifest.retain_until_quarter {
                         return Err(VoucherCoreError::Validation(
