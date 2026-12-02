@@ -1699,6 +1699,7 @@ fn build_sa06_soft_proof(
     human_money_core::services::conflict_manager::create_proof_of_double_spend(
         format!("ephemeral:{eph_b58}"),
         prev_hash.clone(),
+        ds_tag.clone(),
         vec![mk_tx(1), mk_tx(2)],
         "2099-01-01T00:00:00Z".to_string(),
         reporter_identity,

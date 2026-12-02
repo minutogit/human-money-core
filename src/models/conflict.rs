@@ -155,7 +155,7 @@ pub struct RelayEvidenceEnvelope {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProofOfDoubleSpend {
     /// The unique, deterministic ID of this conflict:
-    /// `proof_id = hash(offender_id + fork_point_prev_hash)`.
+    /// `proof_id = hash(offender_id + ds_tag)`.
     pub proof_id: String,
 
     /// Permanent `did:key` offender extracted autonomously via SST V5 Lagrange interpolation
@@ -164,6 +164,9 @@ pub struct ProofOfDoubleSpend {
 
     /// The `prev_hash` from which the fraudulent transactions fork.
     pub fork_point_prev_hash: String,
+
+    /// Canonical 32-byte Base58 double-spend tag `(prev_hash, sender_ephemeral_pub)` of this fork.
+    pub ds_tag: String,
 
     /// The complete, conflicting transactions that prove the fraud.
     pub conflicting_transactions: Vec<Transaction>,

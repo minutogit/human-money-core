@@ -99,6 +99,7 @@ fn build_verified_sst_proof(
     let mut proof = create_proof_of_double_spend(
         offender.user_id.clone(),
         fork,
+        ds_tag,
         txs,
         "2099-01-01T00:00:00Z".into(),
         victim,
@@ -332,6 +333,7 @@ fn s01_f2_init_fingerprint_cannot_forge_double_spend_proof_or_alias_voucher_id()
     let mut forged_proof = create_proof_of_double_spend(
         format!("ephemeral:{}", fp_a.sender_ephemeral_pub),
         fp_a.ds_tag.clone(),
+        fp_a.ds_tag.clone(),
         vec![tx_from_fp(&fp_a), tx_from_fp(&fp_b)],
         "2099-01-01T00:00:00Z".into(),
         &ACTORS.bob.identity,
@@ -393,6 +395,7 @@ fn s01_f3_whitespace_obfuscated_ephemeral_offender_cannot_bypass_gate_3c() {
     let proof = create_proof_of_double_spend(
         format!(" ephemeral:{eph_b58}"),
         fork,
+        crypto::get_ds_tag(&bs58::encode([0x33u8; 32]).into_string(), &eph_b58).unwrap(),
         vec![tx1, tx2],
         "2099-01-01T00:00:00Z".into(),
         &ACTORS.victim.identity,
@@ -536,13 +539,14 @@ fn s01_f4_import_proof_equal_timestamp_tie_breaker_is_order_independent() {
     let local_id = "inst_low".to_string();
 
     let mk_proof = |txs: Vec<Transaction>| {
-        let fps = txs
+        let fps: Vec<TransactionFingerprint> = txs
             .iter()
             .map(|tx| create_fingerprint_for_transaction(tx, &base_voucher).unwrap())
             .collect();
         let mut p = create_proof_of_double_spend(
             format!("ephemeral:{eph_b58}"),
             fork.clone(),
+            fps[0].ds_tag.clone(),
             txs,
             "2099-01-01T00:00:00Z".into(),
             &ACTORS.victim.identity,
@@ -643,6 +647,7 @@ fn s01_f4_import_proof_does_not_quarantine_when_all_candidates_disqualified() {
     let mut proof = create_proof_of_double_spend(
         format!("ephemeral:{eph_b58}"),
         fork,
+        fp_1.ds_tag.clone(),
         vec![tx_1, tx_2],
         "2099-01-01T00:00:00Z".into(),
         &ACTORS.victim.identity,
@@ -687,6 +692,7 @@ fn s01_f9_get_proof_id_for_voucher_does_not_false_match_anonymous_stealth_vouche
     let proof_fork = bs58::encode([0x77u8; 32]).into_string();
     let proof = create_proof_of_double_spend(
         "anonymous".into(),
+        proof_fork.clone(),
         proof_fork.clone(),
         vec![
             Transaction {
@@ -1516,6 +1522,7 @@ fn s01_q1_invariant_2_eviction_priority_independent_of_foreign_endorsements() {
         let fork = crypto::get_hash(format!("evict-fork-{idx}"));
         let mut proof = create_proof_of_double_spend(
             offender_id,
+            fork.clone(),
             fork,
             vec![Transaction::default(), Transaction::default()],
             "2099-01-01T00:00:00Z".into(),
@@ -1649,9 +1656,11 @@ fn s01_q1_invariant_4_open_auth_stealth_gossip_non_self_and_field_bounds() {
         );
 
         // Ephemeral proof self-endorsement check uses `offender_id`; a non-offender witness endorsement succeeds cleanly
+        let suspect_fork = crypto::get_hash("suspect-fork");
         let suspect_proof = create_proof_of_double_spend(
             format!("ephemeral:{}", bs58::encode([7u8; 32]).into_string()),
-            crypto::get_hash("suspect-fork"),
+            suspect_fork.clone(),
+            suspect_fork,
             vec![Transaction::default(), Transaction::default()],
             "2099-01-01T00:00:00Z".into(),
             victim_b3,

@@ -441,9 +441,20 @@ fn make_endorsed_victim_proof_entry(
     prev_b58: &str,
     txs: Vec<Transaction>,
 ) -> ProofStoreEntry {
+    let ds_tag = txs
+        .iter()
+        .find_map(|tx| {
+            tx.trap_data
+                .as_ref()
+                .map(|td| td.ds_tag.as_str())
+                .filter(|s| human_money_core::services::crypto::decode_bs58_fixed::<32>(s, "ds").is_ok())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| prev_b58.to_string());
     let mut proof = conflict_manager::create_proof_of_double_spend(
         "ephemeral:dummy".into(),
         prev_b58.to_string(),
+        ds_tag,
         txs,
         "2099-01-01T00:00:00Z".into(),
         reporter,
@@ -1297,6 +1308,7 @@ fn s01_r5_get_proof_id_for_voucher_prioritizes_tx_id_over_recipient_id() {
                     proof_id: weak_id,
                     offender_id: "ephemeral:w".into(),
                     fork_point_prev_hash: "other-prev".into(),
+                    ds_tag: "ds-other".into(),
                     conflicting_transactions: vec![Transaction {
                         t_id: format!("unrelated-tx-{salt}"),
                         recipient_id: bob.user_id.clone(),
@@ -1325,6 +1337,7 @@ fn s01_r5_get_proof_id_for_voucher_prioritizes_tx_id_over_recipient_id() {
                     proof_id: strong_id.clone(),
                     offender_id: "ephemeral:s".into(),
                     fork_point_prev_hash: "prev-m1".into(),
+                    ds_tag: "ds-m1".into(),
                     conflicting_transactions: vec![Transaction {
                         t_id: "tx-exact-match1".into(),
                         ..Default::default()

@@ -1466,6 +1466,7 @@ fn s04_f6_coin_selection_overflow_guard_and_unspendable_exclusion() {
                 proof_id: "proof-victim".into(),
                 offender_id: charlie.user_id.clone(),
                 fork_point_prev_hash: "prev".into(),
+                ds_tag: "ds-victim".into(),
                 conflicting_transactions: vec![Transaction {
                     t_id: "victim-conflicting-tx".into(),
                     ..Default::default()

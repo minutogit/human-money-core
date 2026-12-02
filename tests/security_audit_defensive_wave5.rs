@@ -257,6 +257,7 @@ fn wave5_foreign_equivocation_same_tid_divergent_shards_both_stored_and_detected
     let result = conflict_manager::check_for_double_spend(
         &wallet.own_fingerprints,
         &wallet.known_fingerprints,
+        &wallet.proof_store,
     );
     assert!(
         result.verifiable_conflicts.contains_key(&ds_tag),

@@ -94,7 +94,18 @@ fn build_test_proof(
     txs: Vec<Transaction>,
 ) -> ProofOfDoubleSpend {
     let reporter = &ACTORS.charlie;
-    let proof_id = derive_proof_id(offender_id, fork_point_prev_hash).unwrap();
+    let ds_tag = txs
+        .iter()
+        .find_map(|tx| tx.trap_data.as_ref().map(|t| t.ds_tag.clone()))
+        .or_else(|| {
+            txs.iter().find_map(|tx| {
+                tx.sender_ephemeral_pub.as_deref().and_then(|e| {
+                    human_money_core::services::crypto::get_ds_tag(fork_point_prev_hash, e).ok()
+                })
+            })
+        })
+        .unwrap_or_else(|| fork_point_prev_hash.to_string());
+    let proof_id = derive_proof_id(offender_id, &ds_tag).unwrap();
     let signature = sign_ed25519(&reporter.signing_key, proof_id.as_bytes());
 
     ProofOfDoubleSpend {
@@ -103,6 +114,7 @@ fn build_test_proof(
         proof_id,
         offender_id: offender_id.to_string(),
         fork_point_prev_hash: fork_point_prev_hash.to_string(),
+        ds_tag,
         conflicting_transactions: txs,
         deletable_at: (Utc::now() + Duration::days(90)).to_rfc3339(),
         reporter_id: reporter.user_id.clone(),

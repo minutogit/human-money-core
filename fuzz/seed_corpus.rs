@@ -119,6 +119,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         proof_id: "test_proof_id_1234567890".into(),
         offender_id: alice.user_id.clone(),
         fork_point_prev_hash: "00000000000000000000000000000000".into(),
+        ds_tag: "11111111111111111111111111111111".into(),
         conflicting_transactions: voucher.transactions.clone(),
         deletable_at: "2030-01-01T00:00:00Z".into(),
         reporter_id: bob.user_id.clone(),

@@ -249,7 +249,11 @@ fn test_double_spend_detection_classifies_conflicts_correctly() {
         .foreign_fingerprints
         .insert(tag.to_string(), vec![fp_b.clone()]);
 
-    let result = check_for_double_spend(&own, &known);
+    let result = check_for_double_spend(
+        &own,
+        &known,
+        &human_money_core::models::conflict::ProofStore::default(),
+    );
     assert!(
         result.verifiable_conflicts.contains_key(tag),
         "Conflict known from local_history must be verifiable"
@@ -265,7 +269,11 @@ fn test_double_spend_detection_classifies_conflicts_correctly() {
         .foreign_fingerprints
         .insert(tag.to_string(), vec![fp_a.clone(), fp_b.clone()]);
 
-    let result2 = check_for_double_spend(&own2, &known2);
+    let result2 = check_for_double_spend(
+        &own2,
+        &known2,
+        &human_money_core::models::conflict::ProofStore::default(),
+    );
     assert!(
         result2.verifiable_conflicts.contains_key(tag),
         "Gossip-only conflict must also be verifiable"
@@ -277,7 +285,11 @@ fn test_double_spend_detection_classifies_conflicts_correctly() {
     own3.history.insert(tag.to_string(), vec![fp_a, fp_b]);
     let known3 = KnownFingerprints::default();
 
-    let result3 = check_for_double_spend(&own3, &known3);
+    let result3 = check_for_double_spend(
+        &own3,
+        &known3,
+        &human_money_core::models::conflict::ProofStore::default(),
+    );
     assert!(
         result3.unverifiable_warnings.contains_key(tag),
         "Conflict only in own.history without local/foreign must be unverifiable"
@@ -300,7 +312,11 @@ fn test_double_spend_detection_no_false_positives() {
         .local_history
         .insert(tag.to_string(), vec![fp.clone()]);
 
-    let result = check_for_double_spend(&own, &known);
+    let result = check_for_double_spend(
+        &own,
+        &known,
+        &human_money_core::models::conflict::ProofStore::default(),
+    );
     assert!(
         result.verifiable_conflicts.is_empty(),
         "No conflict for single t_id"
@@ -330,7 +346,11 @@ fn test_double_spend_detection_merges_all_three_sources() {
         .foreign_fingerprints
         .insert(tag.to_string(), vec![fp_b]);
 
-    let result = check_for_double_spend(&own, &known);
+    let result = check_for_double_spend(
+        &own,
+        &known,
+        &human_money_core::models::conflict::ProofStore::default(),
+    );
 
     // Conflict must arise from merge of own.history + foreign_fingerprints
     // local_history has the tag -> verifiable
@@ -361,12 +381,14 @@ fn test_proof_id_is_deterministic_and_derived_from_input() {
     // We need a valid did-key structure (offender_id)
     // Use alice.user_id which has the correct format
     let offender_id = ACTORS.alice.user_id.clone();
-    let fork_hash = bs58::encode(b"fork-point-hash").into_string();
-    let fork_hash2 = bs58::encode(b"different-hash").into_string();
+    let fork_hash = bs58::encode([1u8; 32]).into_string();
+    let ds_tag = bs58::encode([2u8; 32]).into_string();
+    let ds_tag2 = bs58::encode([3u8; 32]).into_string();
 
     let proof1 = create_proof_of_double_spend(
         offender_id.clone(),
         fork_hash.clone(),
+        ds_tag.clone(),
         vec![],
         "2030-12-31T23:59:59.999999Z".to_string(),
         reporter,
@@ -377,6 +399,7 @@ fn test_proof_id_is_deterministic_and_derived_from_input() {
     let proof2 = create_proof_of_double_spend(
         offender_id.clone(),
         fork_hash.clone(),
+        ds_tag.clone(),
         vec![],
         "2030-12-31T23:59:59.999999Z".to_string(),
         reporter,
@@ -393,11 +416,12 @@ fn test_proof_id_is_deterministic_and_derived_from_input() {
     // Non-trivial
     assert!(!proof1.proof_id.is_empty(), "Proof ID must not be empty");
 
-    // Changes with different fork_hash
+    // Changes with different ds_tag
     // (Mutant `+ -> -` in slice concatenation would produce the same hash here)
     let proof_other_hash = create_proof_of_double_spend(
         offender_id,
-        fork_hash2,
+        fork_hash,
+        ds_tag2,
         vec![],
         "2030-12-31T23:59:59.999999Z".to_string(),
         reporter,
@@ -406,7 +430,7 @@ fn test_proof_id_is_deterministic_and_derived_from_input() {
     .unwrap();
     assert_ne!(
         proof1.proof_id, proof_other_hash.proof_id,
-        "Different fork_point_prev_hash must produce different proof_id"
+        "Different ds_tag must produce different proof_id"
     );
 }
 
@@ -415,10 +439,13 @@ fn test_proof_id_is_deterministic_and_derived_from_input() {
 #[test]
 fn test_proof_creation_fallback_for_anonymous_offender_id() {
     let reporter = &ACTORS.reporter.identity;
-    let fork_hash = bs58::encode(b"some-hash").into_string();
+    let fork_hash = bs58::encode([4u8; 32]).into_string();
+    let ds_tag = bs58::encode([5u8; 32]).into_string();
+    let ds_tag_other = bs58::encode([6u8; 32]).into_string();
     let proof = create_proof_of_double_spend(
         "anonymous".to_string(),
         fork_hash.clone(),
+        ds_tag.clone(),
         vec![],
         "2030-12-31T23:59:59.999999Z".to_string(),
         reporter,
@@ -433,7 +460,8 @@ fn test_proof_creation_fallback_for_anonymous_offender_id() {
 
     let proof_again = create_proof_of_double_spend(
         "anonymous".to_string(),
-        fork_hash,
+        fork_hash.clone(),
+        ds_tag,
         vec![],
         "2030-12-31T23:59:59.999999Z".to_string(),
         reporter,
@@ -447,7 +475,8 @@ fn test_proof_creation_fallback_for_anonymous_offender_id() {
 
     let proof_other = create_proof_of_double_spend(
         "anonymous".to_string(),
-        bs58::encode(b"other-hash").into_string(),
+        fork_hash,
+        ds_tag_other,
         vec![],
         "2030-12-31T23:59:59.999999Z".to_string(),
         reporter,
@@ -783,7 +812,11 @@ fn test_replay_deduplication_across_sources() {
         .foreign_fingerprints
         .insert(tag.to_string(), vec![fp.clone()]);
 
-    let result = check_for_double_spend(&own, &known);
+    let result = check_for_double_spend(
+        &own,
+        &known,
+        &human_money_core::models::conflict::ProofStore::default(),
+    );
 
     // Even though the tag exists in all three sources, it is always the same t_id
     // -> after HashSet deduplication only 1 unique t_id remains -> no conflict

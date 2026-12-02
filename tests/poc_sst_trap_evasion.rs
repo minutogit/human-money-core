@@ -328,7 +328,8 @@ fn poc_genesis_resignature_creates_two_uncolliding_copies() {
             .collect(),
         ..Default::default()
     };
-    let result = check_for_double_spend(&own, &known);
+    let empty_store = human_money_core::models::conflict::ProofStore::default();
+    let result = check_for_double_spend(&own, &known, &empty_store);
     assert!(
         !result.verifiable_conflicts.is_empty(),
         "double spend must be detected and verified"

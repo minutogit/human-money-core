@@ -41,7 +41,8 @@ fn create_mock_proof(offender_id: &str) -> ProofOfDoubleSpend {
         relay_evidence: None,
         proof_id,
         offender_id: offender_id.to_string(),
-        fork_point_prev_hash,
+        fork_point_prev_hash: fork_point_prev_hash.clone(),
+        ds_tag: fork_point_prev_hash,
         conflicting_transactions: vec![
             human_money_core::models::voucher::Transaction {
                 recipient_id: reporter.user_id.clone(),
@@ -324,9 +325,15 @@ fn test_conflict_override_persistence() {
         );
         tx
     };
+    let ds_tag = human_money_core::services::crypto::get_ds_tag(
+        &fork_point_prev_hash,
+        &ephemeral_pub,
+    )
+    .unwrap();
     let genuine_proof = human_money_core::services::conflict_manager::create_proof_of_double_spend(
         format!("ephemeral:{ephemeral_pub}"),
         fork_point_prev_hash.clone(),
+        ds_tag,
         vec![mk_tx(0x41), mk_tx(0x42)],
         "2050-01-01T00:00:00Z".to_string(),
         &ACTORS.bob.identity,

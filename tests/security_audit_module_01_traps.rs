@@ -697,6 +697,8 @@ mod security_audit_module_01 {
     ) -> ProofOfDoubleSpend {
         let fork_point = get_hash_from_slices(&[b"audit-f05-fork"]);
         let shared_eph = random_b58_32(); // single input anchor => single ds_tag
+        let ds_tag = human_money_core::services::crypto::get_ds_tag(&fork_point, &shared_eph)
+            .expect("ds_tag");
 
         let make_tx = |t_id: String| {
             let mut tx = human_money_core::models::voucher::Transaction::default();
@@ -711,7 +713,7 @@ mod security_audit_module_01 {
 
         let conflicting_transactions = vec![make_tx(random_b58_32()), make_tx(random_b58_32())];
 
-        let proof_id = derive_proof_id(&offender_id, &fork_point).unwrap();
+        let proof_id = derive_proof_id(&offender_id, &ds_tag).unwrap();
         let signature = sign_ed25519(&reporter.signing_key, proof_id.as_bytes());
 
         ProofOfDoubleSpend {
@@ -720,6 +722,7 @@ mod security_audit_module_01 {
             proof_id,
             offender_id,
             fork_point_prev_hash: fork_point,
+            ds_tag,
             conflicting_transactions,
             deletable_at: "2099-01-01T00:00:00Z".to_string(),
             reporter_id: reporter.user_id.clone(),
@@ -794,7 +797,7 @@ mod security_audit_module_01 {
         };
 
         let conflicting_transactions = vec![make_tx(1), make_tx(2)];
-        let proof_id = derive_proof_id(&offender_id, &fork_point).unwrap();
+        let proof_id = derive_proof_id(&offender_id, &ds_tag).unwrap();
         let signature = sign_ed25519(&reporter.signing_key, proof_id.as_bytes());
 
         ProofOfDoubleSpend {
@@ -803,6 +806,7 @@ mod security_audit_module_01 {
             proof_id,
             offender_id,
             fork_point_prev_hash: fork_point,
+            ds_tag,
             conflicting_transactions,
             deletable_at: "2099-01-01T00:00:00Z".to_string(),
             reporter_id: reporter.user_id.clone(),
@@ -876,7 +880,7 @@ mod security_audit_module_01 {
             human_money_core::services::crypto::create_user_id(&offender_sk.verifying_key(), None)
                 .unwrap();
         let prev_hash_b58 = random_b58_32();
-        let (trap_a, t_id_a, trap_b, t_id_b, _ds_tag, eph_b58, eph_key) =
+        let (trap_a, t_id_a, trap_b, t_id_b, ds_tag, eph_b58, eph_key) =
             build_honest_sst_forks(&offender_sk, &prev_hash_b58, &[0x22u8; 32]);
 
         let make_tx = |t_type: &str, t_id: String, trap: Option<TrapData>| {
@@ -898,7 +902,7 @@ mod security_audit_module_01 {
             make_tx("gossip_soft_placeholder", t_id_a, Some(trap_a)),
             make_tx("transfer", t_id_b, Some(trap_b)),
         ];
-        let proof_id = derive_proof_id(&offender_did, &prev_hash_b58).unwrap();
+        let proof_id = derive_proof_id(&offender_did, &ds_tag).unwrap();
         let sig = sign_ed25519(&reporter.signing_key, proof_id.as_bytes());
         let proof = ProofOfDoubleSpend {
             fingerprints: human_money_core::test_utils::sign_proof_fingerprints(
@@ -909,6 +913,7 @@ mod security_audit_module_01 {
             proof_id,
             offender_id: offender_did.clone(),
             fork_point_prev_hash: prev_hash_b58,
+            ds_tag,
             conflicting_transactions: conflicting,
             deletable_at: "2099-01-01T00:00:00Z".to_string(),
             reporter_id: reporter.user_id.clone(),
@@ -962,7 +967,7 @@ mod security_audit_module_01 {
             ctrl_t_id_a,
             ctrl_trap_b,
             ctrl_t_id_b,
-            _ctrl_ds_tag,
+            ctrl_ds_tag,
             ctrl_eph,
             ctrl_eph_key,
         ) = build_honest_sst_forks(&attacker_sk, &ctrl_prev, &[0x33u8; 32]);
@@ -1001,7 +1006,7 @@ mod security_audit_module_01 {
         );
 
         let ctrl_offender = reporter.user_id.clone();
-        let ctrl_proof_id = derive_proof_id(&ctrl_offender, &ctrl_prev).unwrap();
+        let ctrl_proof_id = derive_proof_id(&ctrl_offender, &ctrl_ds_tag).unwrap();
         let ctrl_signature = sign_ed25519(&reporter.signing_key, ctrl_proof_id.as_bytes());
         ProofOfDoubleSpend {
             relay_evidence: None,
@@ -1012,6 +1017,7 @@ mod security_audit_module_01 {
             proof_id: ctrl_proof_id,
             offender_id: ctrl_offender,
             fork_point_prev_hash: ctrl_prev,
+            ds_tag: ctrl_ds_tag,
             conflicting_transactions: ctrl_txs,
             deletable_at: "2099-01-01T00:00:00Z".to_string(),
             reporter_id: reporter.user_id.clone(),
@@ -1112,7 +1118,7 @@ mod security_audit_module_01 {
             "fabricated shards must fail SST V5 Sigma verification deterministically, got {extract_res:?}"
         );
 
-        let forged_proof_id = derive_proof_id(&framed_did, &atk_prev).unwrap();
+        let forged_proof_id = derive_proof_id(&framed_did, &atk_ds_tag).unwrap();
         let forged_signature = sign_ed25519(&reporter.signing_key, forged_proof_id.as_bytes());
         let forged_framing = ProofOfDoubleSpend {
             fingerprints: human_money_core::test_utils::sign_proof_fingerprints(
@@ -1123,6 +1129,7 @@ mod security_audit_module_01 {
             proof_id: forged_proof_id,
             offender_id: framed_did,
             fork_point_prev_hash: atk_prev,
+            ds_tag: atk_ds_tag,
             conflicting_transactions: attack_txs,
             deletable_at: "2099-01-01T00:00:00Z".to_string(),
             reporter_id: reporter.user_id.clone(),
@@ -1378,7 +1385,7 @@ mod security_audit_module_01 {
             // Whitespace-obfuscated ephemeral and non-canonical "anonymous" claims fail closed.
             let mut ws_proof = build_structural_proof(format!(" {eph_offender}"), &reporter);
             ws_proof.proof_id =
-                derive_proof_id(&ws_proof.offender_id, &ws_proof.fork_point_prev_hash).unwrap();
+                derive_proof_id(&ws_proof.offender_id, &ws_proof.ds_tag).unwrap();
             let sig = sign_ed25519(&reporter.signing_key, ws_proof.proof_id.as_bytes());
             ws_proof.reporter_signature = bs58::encode(sig.to_bytes()).into_string();
             let ws_res = wallet.import_proof(ws_proof);
@@ -1888,7 +1895,7 @@ mod security_audit_module_01 {
 
         // SST V5: an invalid-Sigma junk fingerprint in the proof's own fingerprint list
         // fails the self-authenticating V5 ingress/fingerprint gate fail-closed.
-        let junk_proof_id = derive_proof_id(&offender_did, &prev_hash_b58).unwrap();
+        let junk_proof_id = derive_proof_id(&offender_did, &ds_tag).unwrap();
         let junk_sig = sign_ed25519(&reporter.signing_key, junk_proof_id.as_bytes());
         let junk_proof = ProofOfDoubleSpend {
             fingerprints: human_money_core::test_utils::sign_proof_fingerprints(
@@ -1899,6 +1906,7 @@ mod security_audit_module_01 {
             proof_id: junk_proof_id,
             offender_id: offender_did.clone(),
             fork_point_prev_hash: prev_hash_b58.clone(),
+            ds_tag: ds_tag.clone(),
             conflicting_transactions: conflicting_with_junk,
             deletable_at: "2099-01-01T00:00:00Z".to_string(),
             reporter_id: reporter.user_id.clone(),
@@ -1944,7 +1952,7 @@ mod security_audit_module_01 {
             make_tx(t_id_b, trap_b),
             make_tx(t_id_c, trap_c),
         ];
-        let proof_id = derive_proof_id(&offender_did, &prev_hash_b58).unwrap();
+        let proof_id = derive_proof_id(&offender_did, &ds_tag).unwrap();
         let signature = sign_ed25519(&reporter.signing_key, proof_id.as_bytes());
         let proof = ProofOfDoubleSpend {
             fingerprints: human_money_core::test_utils::sign_proof_fingerprints(
@@ -1955,6 +1963,7 @@ mod security_audit_module_01 {
             proof_id,
             offender_id: offender_did,
             fork_point_prev_hash: prev_hash_b58,
+            ds_tag,
             conflicting_transactions: conflicting_3way,
             deletable_at: "2099-01-01T00:00:00Z".to_string(),
             reporter_id: reporter.user_id.clone(),

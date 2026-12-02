@@ -465,7 +465,11 @@ mod internal_logic {
         // (different SipHash seeds per call) must yield ONE stable outcome.
         let mut observed: Vec<String> = Vec::new();
         for _ in 0..40 {
-            let result = conflict_manager::check_for_double_spend(&wallet.own_fingerprints, &known);
+            let result = conflict_manager::check_for_double_spend(
+                &wallet.own_fingerprints,
+                &known,
+                &wallet.proof_store,
+            );
             let bucket = result
                 .verifiable_conflicts
                 .get(&ds_tag)

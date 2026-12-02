@@ -423,6 +423,7 @@ fn build_signed_ephemeral_proof(
     let mut proof = create_proof_of_double_spend(
         offender_id,
         fork_point,
+        ds_tag,
         txs,
         "2099-01-01T00:00:00Z".to_string(),
         reporter,
@@ -601,7 +602,7 @@ fn a1_3_import_proof_fail_closed_and_tier_eviction() {
             build_signed_ephemeral_proof(&ACTORS.alice.identity, 1, "2026-01-01T00:00:00Z");
         proof.offender_id = bad_id.clone();
         proof.proof_id =
-            derive_proof_id(&bad_id, &proof.fork_point_prev_hash).unwrap_or_else(|_| "bad".into());
+            derive_proof_id(&bad_id, &proof.ds_tag).unwrap_or_else(|_| "bad".into());
         let sig = sign_ed25519(
             &ACTORS.alice.identity.signing_key,
             proof.proof_id.as_bytes(),
@@ -1464,7 +1465,7 @@ fn audit_p5_placeholder_proof_upgrades_to_full_proof_preserving_local_override()
     let c_pt = eph_key.commitment_point().unwrap();
 
     let mk_placeholder_tx = |idx: u8| {
-        let t_id_32 = [fork_seed.wrapping_mul(3).wrapping_add(idx); 32];
+        let t_id_32 = [fork_seed.wrapping_mul(2).wrapping_add(idx); 32];
         let t_id = bs58::encode(t_id_32).into_string();
         let trap = human_money_core::services::trap_manager::generate_sst_v5_proof(
             &owner_sk,
@@ -1513,6 +1514,7 @@ fn audit_p5_placeholder_proof_upgrades_to_full_proof_preserving_local_override()
     let placeholder_proof = create_proof_of_double_spend(
         format!("ephemeral:{shared_eph}"),
         fork_point,
+        ds_tag,
         placeholder_txs,
         "2099-01-01T00:00:00Z".to_string(),
         reporter,

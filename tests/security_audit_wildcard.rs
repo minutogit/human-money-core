@@ -1425,6 +1425,7 @@ fn w42_build_signed_proof(
     let mut proof = create_proof_of_double_spend(
         offender_did,
         fork,
+        ds_tag,
         vec![tx_a, tx_b],
         "2099-01-01T00:00:00Z".to_string(),
         identity,

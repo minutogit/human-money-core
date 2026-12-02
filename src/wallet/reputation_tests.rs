@@ -19,6 +19,8 @@ mod tests {
     fn create_signed_proof(offender_id: &str) -> ProofOfDoubleSpend {
         let fork_point_prev_hash = bs58::encode([1u8; 32]).into_string();
         let ephemeral_pub = bs58::encode([7u8; 32]).into_string();
+        let ds_tag =
+            crate::services::crypto::get_ds_tag(&fork_point_prev_hash, &ephemeral_pub).unwrap();
 
         let mut tx1 = Transaction {
             t_id: "t1".to_string(),
@@ -36,6 +38,7 @@ mod tests {
         crate::services::conflict_manager::create_proof_of_double_spend(
             offender_id.to_string(),
             fork_point_prev_hash,
+            ds_tag,
             vec![tx1, tx2],
             "2099-01-01T00:00:00Z".to_string(),
             &ACTORS.alice.identity,
@@ -205,6 +208,7 @@ mod tests {
             crate::services::conflict_manager::create_proof_of_double_spend(
                 offender.clone(),
                 fork_point,
+                ds_tag.clone(),
                 txs,
                 "2099-01-01T00:00:00Z".to_string(),
                 &ACTORS.alice.identity,

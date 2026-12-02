@@ -297,7 +297,7 @@ fn same_transaction_id_with_distinct_guards_is_valid_conflict_evidence() {
         sender_ephemeral_pub: Some(eph_s),
         privacy_guard: Some("guard A".into()),
         trap_data: Some(TrapData {
-            ds_tag,
+            ds_tag: ds_tag.clone(),
             ..Default::default()
         }),
         ..Default::default()
@@ -307,6 +307,7 @@ fn same_transaction_id_with_distinct_guards_is_valid_conflict_evidence() {
     let mut proof = conflict_manager::create_proof_of_double_spend(
         "anonymous".into(),
         prev_hash,
+        ds_tag,
         vec![tx.clone(), other],
         String::new(),
         &human_money_core::test_utils::ACTORS.alice.identity,
@@ -353,6 +354,7 @@ fn same_id_signed_metadata_equivocation_survives_proof_import() {
     let fps = sign_proof_fingerprints(&mut txs, &input);
     let mut proof = conflict_manager::create_proof_of_double_spend(
         owner.user_id.clone(),
+        tag.clone(),
         tag,
         txs,
         "2099-01-01T00:00:00Z".into(),
@@ -703,6 +705,7 @@ fn private_handover_witness_does_not_authorize_fabricated_double_spend_reports()
     let proof = conflict_manager::create_proof_of_double_spend(
         owner.user_id.clone(),
         previous,
+        tag,
         transactions,
         "2099-01-01T00:00:00Z".into(),
         reporter,
@@ -865,6 +868,7 @@ fn synthetic_signed_evidence_cannot_quarantine_an_unrelated_transaction_id() {
     let fps = sign_proof_fingerprints(&mut txs, &input);
     let mut proof = conflict_manager::create_proof_of_double_spend(
         offender.user_id.clone(),
+        tag.clone(),
         tag,
         txs,
         "2099-01-01T00:00:00Z".into(),

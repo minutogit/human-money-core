@@ -1151,6 +1151,7 @@ mod s07_s13_open_points_regressions {
                     proof_id: id.into(),
                     offender_id: ACTORS.bob.user_id.clone(),
                     fork_point_prev_hash: "fp".into(),
+                    ds_tag: "ds".into(),
                     conflicting_transactions: vec![],
                     fingerprints: vec![],
                     relay_evidence: None,

@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use crate::error::VoucherCoreError;
 use crate::models::conflict::{
-    KnownFingerprints, OwnFingerprints, ProofOfDoubleSpend, ResolutionEndorsement,
+    KnownFingerprints, OwnFingerprints, ProofOfDoubleSpend, ProofStore, ResolutionEndorsement,
     TransactionFingerprint,
 };
 use crate::models::profile::{UserIdentity, VoucherStore};
@@ -37,6 +37,9 @@ pub const MAX_RESOLUTION_ENDORSEMENTS: usize = 32;
 
 /// Maximum UTF-8 byte length allowed for `ResolutionEndorsement::notes`.
 pub const MAX_ENDORSEMENT_NOTES_BYTES: usize = 512;
+
+/// Maximum number of colliding spend branches retained per `ProofOfDoubleSpend` when merging N-way forks.
+pub const MAX_CONFLICT_BRANCHES: usize = 16;
 
 /// Maximum UTF-8 byte length allowed for `ResolutionEndorsement::resolution_timestamp`.
 const MAX_ENDORSEMENT_TIMESTAMP_BYTES: usize = 64;
@@ -426,11 +429,12 @@ pub(crate) fn sort_and_dedup_fingerprints(fingerprints: &mut Vec<TransactionFing
     fingerprints.dedup_by(|a, b| same_spend_evidence(a, b));
 }
 
-/// Performs a complete double-spend check by combining own and foreign
-/// fingerprints and checking for collisions.
+/// Performs a complete double-spend check by combining own, foreign, and persisted `ProofStore`
+/// evidence and checking for collisions.
 pub fn check_for_double_spend(
     own_fingerprints: &OwnFingerprints,
     known_fingerprints: &KnownFingerprints,
+    proof_store: &ProofStore,
 ) -> DoubleSpendCheckResult {
     let mut result = DoubleSpendCheckResult::default();
 
@@ -453,6 +457,54 @@ pub fn check_for_double_spend(
             let entry = all_fingerprints_map.entry(hash.clone()).or_default();
             for fp in fps {
                 entry.insert(fp.clone());
+            }
+        }
+    }
+
+    // 1b. Include persisted fraud evidence from `proof_store` (regardless of ConflictRole) so
+    // clearing volatile `foreign_fingerprints` (> 180d) cannot resurrect known losing or 3rd branches.
+    let mut proof_store_tags: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for entry in proof_store.proofs.values() {
+        if !entry.local_override {
+            proof_store_tags.insert(entry.proof.ds_tag.as_str());
+        }
+        for fp in &entry.proof.fingerprints {
+            all_fingerprints_map
+                .entry(fp.ds_tag.clone())
+                .or_default()
+                .insert(fp.clone());
+        }
+        if entry.proof.fingerprints.is_empty() {
+            for tx in &entry.proof.conflicting_transactions {
+                if let (Some(eph), Some(sig), Some(trap)) = (
+                    &tx.sender_ephemeral_pub,
+                    &tx.layer2_signature,
+                    &tx.trap_data,
+                ) {
+                    let fp = TransactionFingerprint {
+                        ds_tag: trap.ds_tag.clone(),
+                        t_id: tx.t_id.clone(),
+                        commitment_c: trap.commitment_c.clone(),
+                        trap_p: trap.trap_p.clone(),
+                        sigma_c: trap.sigma_c.clone(),
+                        sigma_z_x: trap.sigma_z_x.clone(),
+                        sigma_z_h: trap.sigma_z_h.clone(),
+                        sender_ephemeral_pub: eph.clone(),
+                        layer2_signature: sig.clone(),
+                        privacy_guard_hash: crate::services::l2_gateway::privacy_guard_commitment(
+                            tx.privacy_guard.as_deref(),
+                        ),
+                        layer2_voucher_id: String::new(),
+                        encrypted_timestamp: tx.t_time.parse::<u128>().unwrap_or(0),
+                        created_at_ms: crate::services::utils::parse_timestamp_ms(&tx.t_time)
+                            .unwrap_or(0),
+                        deletable_at: entry.proof.deletable_at.clone(),
+                    };
+                    all_fingerprints_map
+                        .entry(fp.ds_tag.clone())
+                        .or_default()
+                        .insert(fp);
+                }
             }
         }
     }
@@ -491,13 +543,11 @@ pub fn check_for_double_spend(
         if !colliding_fps.is_empty() {
             sort_and_dedup_fingerprints(&mut colliding_fps);
             // 3. Classify a conflict as "verifiable" if the wallet owner
-            // knows the involved fingerprints from any source — either from
-            // the own transaction history (local_history) or received via gossip
-            // (foreign_fingerprints). In both cases, the fingerprints carry the
-            // public SST V5 Pedersen-VRF Sigma proof (`commitment_c`, `trap_p`,
-            // `sigma_c`, `sigma_z_x`, `sigma_z_h`) for autonomous extraction.
+            // knows the involved fingerprints from local_history, foreign_fingerprints,
+            // or persisted proof_store evidence.
             let is_verifiable = known_fingerprints.local_history.contains_key(&hash)
-                || known_fingerprints.foreign_fingerprints.contains_key(&hash);
+                || known_fingerprints.foreign_fingerprints.contains_key(&hash)
+                || proof_store_tags.contains(hash.as_str());
             if is_verifiable {
                 result
                     .verifiable_conflicts
@@ -515,7 +565,7 @@ pub fn check_for_double_spend(
 /// Derives the deterministic `proof_id` for a double-spend conflict.
 ///
 /// Formula (canonical, shared by creation AND import verification):
-/// `proof_id = SHA3-256_len_prefixed(offender_pk_bytes || fork_prev_hash_bytes)`.
+/// `proof_id = SHA3-256_len_prefixed(offender_pk_bytes || ds_tag_bytes)`.
 ///
 /// For anonymous/unresolvable offender identifiers the raw bytes of the
 /// identifier string are used as a deterministic fallback.
@@ -529,16 +579,11 @@ pub fn check_for_double_spend(
 /// bypassed. Canonical inputs are unaffected (byte-for-byte compatible).
 pub fn derive_proof_id(
     offender_id: &str,
-    fork_point_prev_hash: &str,
+    ds_tag: &str,
 ) -> Result<String, VoucherCoreError> {
     if offender_id.len() > 256 {
         return Err(VoucherCoreError::ProofImport(
             "Invalid offender_id length".to_string(),
-        ));
-    }
-    if fork_point_prev_hash.len() > 128 {
-        return Err(VoucherCoreError::ProofImport(
-            "Invalid fork_point_prev_hash length".to_string(),
         ));
     }
     let sanitized: String = offender_id.chars().filter(|c| !c.is_whitespace()).collect();
@@ -563,20 +608,19 @@ pub fn derive_proof_id(
         })?
     } else {
         // Fallback for anonymous offenders (Gossip soft proofs):
-        // If there is no DID format, use the hash of the offender_id string
+        // If there is no DID format, use the bytes of the offender_id string
         // as a replacement for the public key bytes. This enables deterministic
         // proof_id calculation even for conflicts where the identity of the
         // offender has not yet been mathematically extracted.
         sanitized.into_bytes()
     };
 
-    let fork_prev_hash_bytes = bs58::decode(fork_point_prev_hash).into_vec().map_err(|_| {
-        VoucherCoreError::ProofImport("Invalid fork_point_prev_hash format".to_string())
-    })?;
+    let ds_tag_bytes = crate::services::crypto::decode_bs58_fixed::<32>(ds_tag, "ds_tag")
+        .map_err(|_| VoucherCoreError::ProofImport("Invalid ds_tag format".to_string()))?;
 
     Ok(get_hash_from_slices(&[
         &offender_pk_bytes,
-        &fork_prev_hash_bytes,
+        &ds_tag_bytes,
     ]))
 }
 
@@ -634,8 +678,14 @@ pub fn fingerprint_matches_transaction(fp: &TransactionFingerprint, tx: &Transac
 /// SECURITY GATE: Structural collision validation for imported proofs.
 ///
 /// Ensures the contained transactions form a genuine double spend on `(ds_tag, E)`
-/// with distinct `t_id`s sharing `fork_point_prev_hash`.
+/// with distinct `t_id`s sharing `fork_point_prev_hash` and bound to `proof_id`.
 pub fn verify_proof_structure(proof: &ProofOfDoubleSpend) -> Result<(), VoucherCoreError> {
+    crate::services::crypto::decode_bs58_fixed::<32>(&proof.ds_tag, "ds_tag").map_err(|_| {
+        VoucherCoreError::ProofImport(
+            "Cannot import proof: invalid proof ds_tag format.".to_string(),
+        )
+    })?;
+
     let txs = &proof.conflicting_transactions;
     if txs.len() < 2 {
         return Err(VoucherCoreError::ProofImport(format!(
@@ -735,9 +785,29 @@ pub fn verify_proof_structure(proof: &ProofOfDoubleSpend) -> Result<(), VoucherC
             "Conflicting evidence must share one ephemeral input key".into(),
         ));
     }
-    if ds_tags.len() != 1 {
+    if ds_tags.len() != 1 || !ds_tags.contains(&proof.ds_tag) {
         return Err(VoucherCoreError::ProofImport(
-            "Cannot import proof: transactions do not collide on a single ds_tag.".to_string(),
+            "Cannot import proof: transactions do not collide on a single ds_tag matching proof.ds_tag."
+                .to_string(),
+        ));
+    }
+    if proof
+        .fingerprints
+        .iter()
+        .any(|fp| fp.ds_tag != proof.ds_tag)
+    {
+        return Err(VoucherCoreError::ProofImport(
+            "Cannot import proof: fingerprint ds_tag does not match proof.ds_tag.".to_string(),
+        ));
+    }
+    let expected_proof_id = derive_proof_id(&proof.offender_id, &proof.ds_tag)?;
+    if proof.proof_id != expected_proof_id {
+        return Err(crate::Error::Wallet(
+            crate::error::WalletError::InvariantViolation {
+                message:
+                    "Cannot import proof: proof_id is inconsistent with offender/ds_tag data."
+                        .to_string(),
+            },
         ));
     }
     Ok(())
@@ -747,12 +817,13 @@ pub fn verify_proof_structure(proof: &ProofOfDoubleSpend) -> Result<(), VoucherC
 pub fn create_proof_of_double_spend(
     offender_id: String,
     fork_point_prev_hash: String,
+    ds_tag: String,
     conflicting_transactions: Vec<Transaction>,
     deletable_at: String,
     reporter_identity: &UserIdentity,
     non_redeemable_test_voucher: bool,
 ) -> Result<ProofOfDoubleSpend, VoucherCoreError> {
-    let proof_id = derive_proof_id(&offender_id, &fork_point_prev_hash)?;
+    let proof_id = derive_proof_id(&offender_id, &ds_tag)?;
     let reporter_signature_bytes =
         sign_ed25519(&reporter_identity.signing_key, proof_id.as_bytes());
     let reporter_signature = bs58::encode(reporter_signature_bytes.to_bytes()).into_string();
@@ -763,6 +834,7 @@ pub fn create_proof_of_double_spend(
         proof_id,
         offender_id,
         fork_point_prev_hash,
+        ds_tag,
         conflicting_transactions,
         deletable_at,
         reporter_id: reporter_identity.user_id.clone(),
@@ -775,6 +847,184 @@ pub fn create_proof_of_double_spend(
     };
 
     Ok(proof)
+}
+
+/// Pure helper that merges new branch/fingerprint/placeholder-upgrade/metadata evidence from
+/// `incoming` into `existing` for the same `(proof_id, ds_tag)`.
+///
+/// Guarantees:
+/// - Never downgrades a real `fork_point_prev_hash` (`!= ds_tag`) to a placeholder `ds_tag`.
+/// - Upgrades placeholder `gossip_soft_placeholder` transactions to real full transactions by `t_id`
+///   and normalizes remaining placeholder `prev_hash` values so `verify_proof_structure` stays valid.
+/// - Merges conflicting branches without dropping prior branches (enforcing `MAX_CONFLICT_BRANCHES`
+///   while prioritizing `local_t_ids` and non-placeholder branches).
+/// - Merges deduplicated fingerprints, longer `deletable_at`, missing display metadata, and
+///   additional `resolutions` without overwriting existing endorsements.
+pub fn merge_proof_of_double_spend(
+    existing: &mut ProofOfDoubleSpend,
+    mut incoming: ProofOfDoubleSpend,
+    local_t_ids: &std::collections::HashSet<String>,
+) -> Result<bool, VoucherCoreError> {
+    if existing.proof_id != incoming.proof_id || existing.ds_tag != incoming.ds_tag {
+        return Err(VoucherCoreError::ProofImport(
+            "Cannot merge proofs with differing proof_id or ds_tag".to_string(),
+        ));
+    }
+
+    let mut changed = false;
+
+    // 1. Canonicalize fork_point_prev_hash: real prev_hash always beats placeholder (== ds_tag).
+    let existing_has_real_prev = existing.fork_point_prev_hash != existing.ds_tag
+        && existing
+            .conflicting_transactions
+            .iter()
+            .any(|tx| tx.t_type != "gossip_soft_placeholder");
+    let incoming_has_real_prev = incoming.fork_point_prev_hash != incoming.ds_tag
+        && incoming
+            .conflicting_transactions
+            .iter()
+            .any(|tx| tx.t_type != "gossip_soft_placeholder");
+
+    if !existing_has_real_prev && incoming_has_real_prev {
+        existing.fork_point_prev_hash = incoming.fork_point_prev_hash.clone();
+        changed = true;
+    }
+
+    let canonical_prev_hash = existing.fork_point_prev_hash.clone();
+    for tx in &mut existing.conflicting_transactions {
+        if tx.t_type == "gossip_soft_placeholder" && tx.prev_hash != canonical_prev_hash {
+            tx.prev_hash = canonical_prev_hash.clone();
+            changed = true;
+        }
+    }
+    for tx in &mut incoming.conflicting_transactions {
+        if tx.t_type == "gossip_soft_placeholder" && tx.prev_hash != canonical_prev_hash {
+            tx.prev_hash = canonical_prev_hash.clone();
+        }
+    }
+
+    // 2. Merge conflicting transactions by t_id (real tx replaces placeholder).
+    for in_tx in incoming.conflicting_transactions {
+        if let Some(pos) = existing
+            .conflicting_transactions
+            .iter()
+            .position(|tx| tx.t_id == in_tx.t_id)
+        {
+            if existing.conflicting_transactions[pos].t_type == "gossip_soft_placeholder"
+                && in_tx.t_type != "gossip_soft_placeholder"
+            {
+                existing.conflicting_transactions[pos] = in_tx;
+                changed = true;
+            }
+        } else {
+            existing.conflicting_transactions.push(in_tx);
+            changed = true;
+        }
+    }
+
+    // 3. Merge and deduplicate fingerprints.
+    let pre_fp_len = existing.fingerprints.len();
+    for fp in incoming.fingerprints {
+        if !existing
+            .fingerprints
+            .iter()
+            .any(|e| same_spend_evidence(e, &fp))
+        {
+            existing.fingerprints.push(fp);
+            changed = true;
+        }
+    }
+    sort_and_dedup_fingerprints(&mut existing.fingerprints);
+    if existing.fingerprints.len() != pre_fp_len {
+        changed = true;
+    }
+
+    // 4. Enforce DoS cap (`MAX_CONFLICT_BRANCHES = 16`), prioritizing local branches and full txs.
+    if existing.conflicting_transactions.len() > MAX_CONFLICT_BRANCHES {
+        let mut prioritized = std::mem::take(&mut existing.conflicting_transactions);
+        prioritized.sort_by(|a, b| {
+            let key_a = (
+                u8::from(!local_t_ids.contains(&a.t_id)),
+                u8::from(a.t_type == "gossip_soft_placeholder"),
+                a.t_id.as_str(),
+            );
+            let key_b = (
+                u8::from(!local_t_ids.contains(&b.t_id)),
+                u8::from(b.t_type == "gossip_soft_placeholder"),
+                b.t_id.as_str(),
+            );
+            key_a.cmp(&key_b)
+        });
+        prioritized.truncate(MAX_CONFLICT_BRANCHES);
+        prioritized.sort_by(|a, b| a.t_id.cmp(&b.t_id));
+        existing.conflicting_transactions = prioritized;
+
+        let kept_ids: std::collections::HashSet<&str> = existing
+            .conflicting_transactions
+            .iter()
+            .map(|tx| tx.t_id.as_str())
+            .collect();
+        existing
+            .fingerprints
+            .retain(|fp| kept_ids.contains(fp.t_id.as_str()));
+        changed = true;
+    } else {
+        existing
+            .conflicting_transactions
+            .sort_by(|a, b| a.t_id.cmp(&b.t_id));
+    }
+
+    // 5. Merge deletable_at (max valid RFC3339), non-empty metadata, and non-overwriting resolutions.
+    if let Ok(in_dt) = DateTime::parse_from_rfc3339(&incoming.deletable_at) {
+        let should_update = match DateTime::parse_from_rfc3339(&existing.deletable_at) {
+            Ok(ex_dt) => in_dt > ex_dt,
+            Err(_) => true,
+        };
+        if should_update {
+            existing.deletable_at = incoming.deletable_at;
+            changed = true;
+        }
+    }
+    if existing
+        .affected_voucher_name
+        .as_deref()
+        .is_none_or(str::is_empty)
+        && let Some(name) = incoming.affected_voucher_name
+        && !name.is_empty()
+    {
+        existing.affected_voucher_name = Some(name);
+        changed = true;
+    }
+    if existing
+        .voucher_standard_uuid
+        .as_deref()
+        .is_none_or(str::is_empty)
+        && let Some(uuid) = incoming.voucher_standard_uuid
+        && !uuid.is_empty()
+    {
+        existing.voucher_standard_uuid = Some(uuid);
+        changed = true;
+    }
+    if let Some(in_res) = incoming.resolutions {
+        let existing_res = existing.resolutions.get_or_insert_with(Vec::new);
+        for r in in_res {
+            if existing_res.len() >= MAX_RESOLUTION_ENDORSEMENTS {
+                break;
+            }
+            let already_has = existing_res.iter().any(|e| {
+                e.endorsement_id == r.endorsement_id || e.endorser_id == r.endorser_id
+            });
+            if !already_has {
+                existing_res.push(r);
+                changed = true;
+            }
+        }
+        if existing_res.is_empty() {
+            existing.resolutions = None;
+        }
+    }
+
+    Ok(changed)
 }
 
 /// Creates and signs a resolution endorsement (`ResolutionEndorsement`) for an

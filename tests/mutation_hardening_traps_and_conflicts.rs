@@ -56,7 +56,8 @@ fn test_identical_fingerprints_no_conflict() {
         .foreign_fingerprints
         .insert(tag.to_string(), vec![fp2]);
 
-    let res = check_for_double_spend(&own, &known);
+    let empty_store = human_money_core::models::conflict::ProofStore::default();
+    let res = check_for_double_spend(&own, &known, &empty_store);
     assert!(
         res.verifiable_conflicts.is_empty(),
         "Identical fingerprints must be deduplicated and not trigger a conflict"
@@ -83,7 +84,8 @@ fn test_retention_metadata_only_divergence_no_conflict() {
         .foreign_fingerprints
         .insert(tag.to_string(), vec![fp2]);
 
-    let res = check_for_double_spend(&own, &known);
+    let empty_store = human_money_core::models::conflict::ProofStore::default();
+    let res = check_for_double_spend(&own, &known, &empty_store);
     assert!(
         res.verifiable_conflicts.is_empty(),
         "Metadata-only differences (deletable_at, signature replay) must not trigger equivocation conflict"
@@ -113,7 +115,8 @@ fn test_same_tid_reencryption_and_metadata_variants_are_deduplicated_under_v5() 
         .foreign_fingerprints
         .insert(tag.to_string(), vec![fp2]);
 
-    let res = check_for_double_spend(&own, &known);
+    let empty_store = human_money_core::models::conflict::ProofStore::default();
+    let res = check_for_double_spend(&own, &known, &empty_store);
     assert!(
         res.verifiable_conflicts.is_empty(),
         "Re-encrypted honest tx with same (ds_tag, E, t_id) must deduplicate in SST V5"
@@ -134,7 +137,8 @@ fn test_distinct_tid_double_spend() {
         .foreign_fingerprints
         .insert(tag.to_string(), vec![fp2]);
 
-    let res = check_for_double_spend(&own, &known);
+    let empty_store = human_money_core::models::conflict::ProofStore::default();
+    let res = check_for_double_spend(&own, &known, &empty_store);
     assert!(
         res.verifiable_conflicts.contains_key(tag),
         "Distinct t_id on same ds_tag must be detected as verifiable conflict"
@@ -152,7 +156,8 @@ fn test_unverifiable_warning_when_only_in_own_history() {
     own.history.insert(tag.to_string(), vec![fp1, fp2]);
     let known = KnownFingerprints::default();
 
-    let res = check_for_double_spend(&own, &known);
+    let empty_store = human_money_core::models::conflict::ProofStore::default();
+    let res = check_for_double_spend(&own, &known, &empty_store);
     assert!(
         res.verifiable_conflicts.is_empty(),
         "Conflict unknown to local_history or foreign_fingerprints cannot be verifiable"

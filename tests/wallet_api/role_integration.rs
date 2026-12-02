@@ -288,10 +288,12 @@ fn test_integration_detects_victim_role() {
 
     // SECURITY: proofs must be properly signed and internally consistent
     // (import_proof enforces structure, reporter signature and proof-id).
+    let ds_tag = tx_early.trap_data.as_ref().unwrap().ds_tag.clone();
     let mut genuine_proof =
         human_money_core::services::conflict_manager::create_proof_of_double_spend(
             id_alice.clone(),
             prev_tx_hash.clone(),
+            ds_tag,
             vec![tx_early.clone(), tx_late.clone()],
             (Utc::now() + Duration::days(1)).to_rfc3339(),
             &ACTORS.charlie.identity,
@@ -568,10 +570,12 @@ fn test_integration_detects_victim_role_on_loser_only() {
     }
 
     // --- 5. Build proof (properly signed by an honest third party) ---
+    let ds_tag = tx_early.trap_data.as_ref().unwrap().ds_tag.clone();
     let mut genuine_proof =
         human_money_core::services::conflict_manager::create_proof_of_double_spend(
             id_bob.clone(),
             prev_tx_hash.clone(),
+            ds_tag,
             vec![tx_early.clone(), tx_late.clone()],
             (Utc::now() + Duration::days(1)).to_rfc3339(),
             &ACTORS.charlie.identity,

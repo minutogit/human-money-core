@@ -448,6 +448,13 @@ impl Wallet {
         // Rejects a NEW bundle containing vouchers whose latest transaction
         // (fingerprint) is already known. Prevents modified replay attacks.
         self.check_bundle_fingerprints_against_history(&bundle.vouchers)?;
+
+        // --- LAYER 2b: PROOF-STORE UPSTREAM CONFLICT CHECK (PLAN-05) ---
+        // Blocks incoming losing, earliest, or 3rd branches matching any persisted
+        // ProofStore conflict (Witness or Victim, regardless of 180d fingerprint expiry).
+        for voucher in &bundle.vouchers {
+            self.assert_no_upstream_conflict(voucher)?;
+        }
         Ok(())
     }
 
@@ -630,6 +637,7 @@ impl Wallet {
         let check_result = conflict_manager::check_for_double_spend(
             &self.own_fingerprints,
             &self.known_fingerprints,
+            &self.proof_store,
         );
 
         // Collect all conflicts (both verifiable and warnings) for processing.

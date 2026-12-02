@@ -227,6 +227,7 @@ impl Wallet {
             if let Ok(mut proof) = conflict_manager::create_proof_of_double_spend(
                 offender_id,
                 hop_tx.prev_hash.clone(),
+                ds_tag_str.clone(),
                 vec![hop_tx.clone(), competing_tx],
                 voucher.valid_until.clone(),
                 identity,
@@ -368,10 +369,10 @@ impl Wallet {
         has_active_this_branch && has_quarantined_other_branch
     }
 
-    /// Defense-in-depth spend gate blocking outgoing transfers/claims when any hop in `voucher`
-    /// is referenced by an unresolved, non-overridden `Victim` double-spend proof.
+    /// Defense-in-depth spend & ingress gate blocking vouchers when any hop in `voucher`
+    /// is referenced by an unresolved, non-overridden double-spend proof (regardless of `ConflictRole`).
     ///
-    /// Per `S01-F12`, `local_override == true` is the sole truth overriding a `Victim` block;
+    /// Per `S01-F12`, `local_override == true` is the sole truth overriding a block;
     /// third-party `ResolutionEndorsement`s are advisory only and never disable this gate.
     pub fn assert_no_upstream_conflict(&self, voucher: &Voucher) -> Result<(), VoucherCoreError> {
         let tx_ids: std::collections::HashSet<&str> = voucher
@@ -379,26 +380,33 @@ impl Wallet {
             .iter()
             .map(|tx| tx.t_id.as_str())
             .collect();
-        let ds_tags: std::collections::HashSet<&str> = voucher
-            .transactions
-            .iter()
-            .filter_map(|tx| tx.trap_data.as_ref().map(|td| td.ds_tag.as_str()))
-            .collect();
-        let has_blocking_victim_proof = self.proof_store.proofs.values().any(|entry| {
+        let mut ds_tags: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for tx in &voucher.transactions {
+            if let Some(td) = &tx.trap_data {
+                ds_tags.insert(td.ds_tag.clone());
+            }
+            if let Some(eph) = tx.sender_ephemeral_pub.as_deref()
+                && let Ok(recomputed) = crate::services::crypto::get_ds_tag(&tx.prev_hash, eph)
+            {
+                ds_tags.insert(recomputed);
+            }
+        }
+        let has_blocking_proof = self.proof_store.proofs.values().any(|entry| {
             let matches_voucher = !entry.local_override
-                && entry.conflict_role == crate::models::conflict::ConflictRole::Victim
-                && (entry.proof.conflicting_transactions.iter().any(|tx| {
-                    tx_ids.contains(tx.t_id.as_str())
-                        || tx
-                            .trap_data
-                            .as_ref()
-                            .is_some_and(|td| ds_tags.contains(td.ds_tag.as_str()))
-                }) || entry.proof.fingerprints.iter().any(|fp| {
-                    tx_ids.contains(fp.t_id.as_str()) || ds_tags.contains(fp.ds_tag.as_str())
-                }));
+                && (ds_tags.contains(&entry.proof.ds_tag)
+                    || entry.proof.conflicting_transactions.iter().any(|tx| {
+                        tx_ids.contains(tx.t_id.as_str())
+                            || tx
+                                .trap_data
+                                .as_ref()
+                                .is_some_and(|td| ds_tags.contains(&td.ds_tag))
+                    })
+                    || entry.proof.fingerprints.iter().any(|fp| {
+                        tx_ids.contains(fp.t_id.as_str()) || ds_tags.contains(&fp.ds_tag)
+                    }));
             matches_voucher && !self.is_local_earliest_wins_survivor(voucher, &tx_ids, &entry.proof)
         });
-        if has_blocking_victim_proof {
+        if has_blocking_proof {
             return Err(VoucherCoreError::VoucherInQuarantine);
         }
         Ok(())
@@ -406,7 +414,7 @@ impl Wallet {
 
     /// Offline resolution helper that captures pre-statuses, runs the
     /// `Earliest Wins` heuristic, and collects newly quarantined events.
-    fn apply_offline_resolution_and_collect(
+    pub(in crate::wallet) fn apply_offline_resolution_and_collect(
         voucher_store: &mut crate::models::profile::VoucherStore,
         fingerprints: &[crate::models::conflict::TransactionFingerprint],
         quarantined_events: &mut Vec<(String, String, crate::models::wallet_event::EventBffData)>,
@@ -416,10 +424,15 @@ impl Wallet {
             .iter()
             .filter(|(_, inst)| {
                 fingerprints.iter().any(|fp| {
-                    inst.voucher
-                        .transactions
-                        .iter()
-                        .any(|tx| tx.t_id == fp.t_id)
+                    inst.voucher.transactions.iter().any(|tx| {
+                        tx.t_id == fp.t_id
+                            || (tx.sender_ephemeral_pub.as_deref()
+                                == Some(fp.sender_ephemeral_pub.as_str())
+                                && tx
+                                    .trap_data
+                                    .as_ref()
+                                    .is_some_and(|td| td.ds_tag == fp.ds_tag))
+                    })
                 })
             })
             .map(|(lid, inst)| (lid.clone(), inst.status.clone()))

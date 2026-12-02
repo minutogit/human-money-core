@@ -41,6 +41,7 @@ fn create_mock_proof_of_double_spend(
         reporter_id: victim_id.to_string(),
         resolutions,
         fork_point_prev_hash: "dummy_hash".to_string(),
+        ds_tag: "dummy_ds_tag".to_string(),
         deletable_at: (Utc::now() + Duration::days(365)).to_rfc3339(),
         report_timestamp: Utc::now().to_rfc3339(),
         reporter_signature: "dummy_sig".to_string(),

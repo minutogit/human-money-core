@@ -386,7 +386,8 @@ fn audit_3_time_shifted_double_spends_are_now_fully_attributable() {
             .collect(),
         ..Default::default()
     };
-    let result = check_for_double_spend(&own, &known);
+    let empty_store = human_money_core::models::conflict::ProofStore::default();
+    let result = check_for_double_spend(&own, &known, &empty_store);
     assert_eq!(result.verifiable_conflicts.len(), 1, "conflict detected");
 
     // ...and mathematical unmasking now SUCCEEDS, recovering the true sender.
@@ -577,6 +578,7 @@ fn audit_5_forged_proof_import_is_rejected_and_victim_stays_active() {
         proof_id: "FORGED_PROOF_ID".to_string(),
         offender_id: ACTORS.hacker.user_id.clone(),
         fork_point_prev_hash: "FORGED_FORK".to_string(),
+        ds_tag: bs58::encode([0x11u8; 32]).into_string(),
         conflicting_transactions: vec![fake_winner, fake_loser],
         deletable_at: "2099-12-31T23:59:59Z".to_string(),
         reporter_id: "did:key:zATTACKER".to_string(),
@@ -668,10 +670,14 @@ fn audit_6_genuine_signed_proof_still_quarantines_the_loser() {
         .insert("ctrl-1".to_string(), instance);
 
     // Bob (an honest third party) reports the conflict with a proper proof.
+    let ds_tag = create_fingerprint_for_transaction(last_tx(&branch_first), &branch_first)
+        .unwrap()
+        .ds_tag;
     let mut genuine_proof =
         human_money_core::services::conflict_manager::create_proof_of_double_spend(
             ACTORS.alice.user_id.clone(),
             fork_prev,
+            ds_tag,
             vec![
                 last_tx(&branch_first).clone(),
                 last_tx(&branch_second).clone(),

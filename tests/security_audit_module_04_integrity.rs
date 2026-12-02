@@ -1367,7 +1367,8 @@ fn sa04_08_guard_equivocation_must_produce_attributable_evidence() {
     known_same_id
         .foreign_fingerprints
         .insert(fp_ab.ds_tag.clone(), vec![fp_ab]);
-    let same_id_res = check_for_double_spend(&own, &known_same_id);
+    let empty_store = human_money_core::models::conflict::ProofStore::default();
+    let same_id_res = check_for_double_spend(&own, &known_same_id, &empty_store);
     assert!(!same_id_res.verifiable_conflicts.contains_key(&fp_a.ds_tag));
 
     let mut known_fork = KnownFingerprints::default();
@@ -1377,7 +1378,7 @@ fn sa04_08_guard_equivocation_must_produce_attributable_evidence() {
     known_fork
         .foreign_fingerprints
         .insert(fp_fork.ds_tag.clone(), vec![fp_fork]);
-    let fork_res = check_for_double_spend(&own, &known_fork);
+    let fork_res = check_for_double_spend(&own, &known_fork, &empty_store);
     assert!(fork_res.verifiable_conflicts.contains_key(&fp_a.ds_tag));
 }
 

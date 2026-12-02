@@ -1187,7 +1187,7 @@ fn test_v5_import_proof_rejects_cross_fork_replay() {
     let fp_b1 = create_fingerprint_for_transaction(&tx_b1, &v_b1).unwrap();
 
     // Positive baseline: valid proof on (tx_a1, tx_a2) imports cleanly.
-    let valid_proof_id = derive_proof_id(&bob.user_id, &tx_a1.prev_hash).unwrap();
+    let valid_proof_id = derive_proof_id(&bob.user_id, &fp_a1.ds_tag).unwrap();
     let reporter_sig = bs58::encode(
         charlie
             .signing_key
@@ -1199,6 +1199,7 @@ fn test_v5_import_proof_rejects_cross_fork_replay() {
         proof_id: valid_proof_id.clone(),
         offender_id: bob.user_id.clone(),
         fork_point_prev_hash: tx_a1.prev_hash.clone(),
+        ds_tag: fp_a1.ds_tag.clone(),
         conflicting_transactions: vec![tx_a1.clone(), tx_a2],
         fingerprints: vec![fp_a1.clone(), fp_a2],
         relay_evidence: None,
@@ -1221,6 +1222,7 @@ fn test_v5_import_proof_rejects_cross_fork_replay() {
         proof_id: valid_proof_id,
         offender_id: bob.user_id.clone(),
         fork_point_prev_hash: tx_a1.prev_hash.clone(),
+        ds_tag: fp_a1.ds_tag.clone(),
         conflicting_transactions: vec![tx_a1, tx_b1],
         fingerprints: vec![fp_a1, fp_b1],
         relay_evidence: None,
@@ -1255,6 +1257,7 @@ fn test_v5_relay_evidence_envelope_serde_roundtrip() {
         proof_id: "p1".to_string(),
         offender_id: ACTORS.bob.identity.user_id.clone(),
         fork_point_prev_hash: tx.prev_hash.clone(),
+        ds_tag: "ds-none".to_string(),
         conflicting_transactions: vec![tx.clone(), tx.clone()],
         fingerprints: vec![],
         relay_evidence: None,
