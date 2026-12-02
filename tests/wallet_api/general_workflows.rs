@@ -1116,6 +1116,7 @@ fn api_app_service_get_voucher_details_returns_correct_data() {
             MnemonicLanguage::English,
             "test-id".to_string(),
             true,
+            human_money_core::ProfileCreationOrigin::Fresh,
         )
         .expect("Alice profile creation failed");
 

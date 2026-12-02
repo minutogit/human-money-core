@@ -18,6 +18,7 @@ fn test_voucher_creation_emits_event() {
         human_money_core::MnemonicLanguage::English,
         "device-id".to_string(),
         true,
+        human_money_core::ProfileCreationOrigin::Fresh,
     )
     .expect("Failed to create profile");
 
@@ -89,6 +90,7 @@ fn test_status_transition_emits_event() {
         human_money_core::MnemonicLanguage::English,
         "device-id".to_string(),
         true,
+        human_money_core::ProfileCreationOrigin::Fresh,
     )
     .expect("Failed to create profile");
 

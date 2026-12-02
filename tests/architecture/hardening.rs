@@ -296,6 +296,7 @@ mod tests {
             human_money_core::services::mnemonic::MnemonicLanguage::English,
             "dummy-device-123".to_string(),
             true,
+            human_money_core::ProfileCreationOrigin::Fresh,
         );
         assert!(
             matches!(
@@ -323,6 +324,7 @@ mod tests {
             human_money_core::services::mnemonic::MnemonicLanguage::English,
             "dummy-device-123".to_string(),
             true,
+            human_money_core::ProfileCreationOrigin::Fresh,
         );
         assert!(
             matches!(
@@ -347,6 +349,7 @@ mod tests {
                 human_money_core::services::mnemonic::MnemonicLanguage::English,
                 "dummy-device-123".to_string(),
                 true,
+                human_money_core::ProfileCreationOrigin::Fresh,
             )
             .expect(
                 "Positive baseline: create_profile must succeed without insecure instance_id file",

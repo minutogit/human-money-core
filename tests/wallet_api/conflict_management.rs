@@ -266,7 +266,7 @@ fn test_cleanup_proofs_removes_expired_only() {
 fn test_conflict_override_persistence() {
     let dir = tempdir().unwrap();
     let mut service = AppService::new(dir.path()).unwrap();
-    service.create_profile("PersistTest", "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about", None, Some("al"), "pwd123", MnemonicLanguage::English, "test-id".to_string(), true).unwrap();
+    service.create_profile("PersistTest", "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about", None, Some("al"), "pwd123", MnemonicLanguage::English, "test-id".to_string(), true, human_money_core::ProfileCreationOrigin::Fresh).unwrap();
 
     // Import a proof directly. SECURITY: imports must be properly signed and
     // structurally valid (import_proof enforces the gates).

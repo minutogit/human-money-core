@@ -183,6 +183,7 @@ pub fn setup_service_with_profile(
             MnemonicLanguage::English,
             "test-id".to_string(),
             true,
+            crate::ProfileCreationOrigin::Fresh,
         )
         .unwrap_or_else(|e| {
             panic!(

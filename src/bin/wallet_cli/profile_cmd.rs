@@ -495,6 +495,7 @@ fn handle_create(
         lang_enum,
         ctx.device_id.clone(),
         true,
+        human_money_core::ProfileCreationOrigin::Fresh,
     )?;
 
     let has_meta = first_name.is_some()

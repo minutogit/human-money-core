@@ -562,7 +562,14 @@ impl AppService {
             &crate::wallet::Wallet,
         ) -> Result<Vec<(String, Vec<u8>)>, Error>,
     {
-        self.require_access_mode(crate::storage::AccessMode::ReceiveOnly, password)?;
+        self.require_access_mode(
+            if force_accept_tolerance_bundle {
+                crate::storage::AccessMode::Full
+            } else {
+                crate::storage::AccessMode::ReceiveOnly
+            },
+            password,
+        )?;
         if bundle_data.len() > crate::services::bundle_processor::MAX_CONTAINER_BYTES {
             return Err(invalid("purchase bundle too large"));
         }
@@ -1461,6 +1468,7 @@ mod tests {
         let bogus_ev = crate::models::layer2_api::ReceiveL2Evidence {
             quorum_certificates: &[],
             competing_entries: &bogus_competing,
+            outgoing_slot_states: &[],
         };
         let bogus_err = fix
             .receiver
@@ -1502,6 +1510,7 @@ mod tests {
         let ev = crate::models::layer2_api::ReceiveL2Evidence {
             quorum_certificates: &[],
             competing_entries: &competing,
+            outgoing_slot_states: &[],
         };
         let proc = fix
             .receiver

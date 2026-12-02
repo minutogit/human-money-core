@@ -576,6 +576,7 @@ fn test_core021_3rev_chain_drawer_voucher_and_monotonic_manifest() {
         MnemonicLanguage::English,
         "dev1".into(),
         true,
+        human_money_core::ProfileCreationOrigin::Fresh,
     )
     .unwrap();
     app.update_l2_anchor_manifest(f.rev1, Some("pw")).unwrap();
@@ -610,6 +611,7 @@ fn setup_bob_app_with_anchored_voucher(
             MnemonicLanguage::English,
             "dev".into(),
             true,
+            human_money_core::ProfileCreationOrigin::Fresh,
         )
         .unwrap();
     let app_bob_uid = app_bob
@@ -1107,6 +1109,7 @@ fn require_access_mode_supports_timeout_zero_pin_and_master_override() {
         MnemonicLanguage::English,
         "dev-1".to_string(),
         true,
+        human_money_core::ProfileCreationOrigin::Fresh,
     )
     .unwrap();
     svc.enable_secondary_auth("master-secret-123", "123456", SecondaryScope::DailyPay)
@@ -1198,6 +1201,7 @@ fn make_real_double_spend_proof(
             MnemonicLanguage::English,
             "d1".into(),
             true,
+            human_money_core::ProfileCreationOrigin::Fresh,
         )
         .unwrap();
     let mut off_b = AppService::new(dir_b.path()).unwrap();
@@ -1211,6 +1215,7 @@ fn make_real_double_spend_proof(
             MnemonicLanguage::English,
             "d2".into(),
             true,
+            human_money_core::ProfileCreationOrigin::Fresh,
         )
         .unwrap();
     let (mut recv, _) =

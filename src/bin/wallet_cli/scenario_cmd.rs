@@ -362,6 +362,7 @@ fn execute_step(
                 MnemonicLanguage::English,
                 device_id,
                 true,
+                human_money_core::ProfileCreationOrigin::Fresh,
             )?;
 
             if first_name.is_some() || last_name.is_some() || gender.is_some() {

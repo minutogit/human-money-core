@@ -23,6 +23,7 @@ fn test_wallet_integrity_missing_item() {
         MnemonicLanguage::English,
         "test-id".to_string(),
         true,
+        human_money_core::ProfileCreationOrigin::Fresh,
     )
     .unwrap();
 
@@ -73,6 +74,7 @@ fn test_wallet_integrity_manipulated_item() {
         MnemonicLanguage::English,
         "test-id".to_string(),
         true,
+        human_money_core::ProfileCreationOrigin::Fresh,
     )
     .unwrap();
 
@@ -122,6 +124,7 @@ fn test_wallet_integrity_unknown_item() {
         MnemonicLanguage::English,
         "test-id".to_string(),
         true,
+        human_money_core::ProfileCreationOrigin::Fresh,
     )
     .unwrap();
 
@@ -170,6 +173,7 @@ fn test_wallet_integrity_missing_digest() {
         MnemonicLanguage::English,
         "test-id".to_string(),
         true,
+        human_money_core::ProfileCreationOrigin::Fresh,
     )
     .unwrap();
 
@@ -214,6 +218,7 @@ fn test_wallet_integrity_invalid_signature() {
         MnemonicLanguage::English,
         "test-id".to_string(),
         true,
+        human_money_core::ProfileCreationOrigin::Fresh,
     )
     .unwrap();
 
@@ -268,6 +273,7 @@ fn test_wallet_integrity_repair() {
         MnemonicLanguage::English,
         "test-id".to_string(),
         true,
+        human_money_core::ProfileCreationOrigin::Fresh,
     )
     .unwrap();
 
@@ -323,6 +329,7 @@ fn test_wallet_integrity_missing_bundles_meta_after_restart() {
         MnemonicLanguage::English,
         "test-id".to_string(),
         true,
+        human_money_core::ProfileCreationOrigin::Fresh,
     )
     .unwrap();
 
@@ -418,6 +425,7 @@ fn test_storage_integrity_after_save_sealed_blob() {
         MnemonicLanguage::English,
         "test-id".to_string(),
         true,
+        human_money_core::ProfileCreationOrigin::Fresh,
     )
     .unwrap();
 
@@ -494,6 +502,7 @@ fn test_storage_integrity_after_login_anchor_write() {
         MnemonicLanguage::English,
         "test-id".to_string(),
         true,
+        human_money_core::ProfileCreationOrigin::Fresh,
     )
     .unwrap();
 

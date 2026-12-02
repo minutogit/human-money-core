@@ -24,6 +24,7 @@ fn test_wallet_cloning_protection_and_handover() {
             human_money_core::services::mnemonic::MnemonicLanguage::English,
             instance_a.clone(),
             true,
+            human_money_core::ProfileCreationOrigin::Fresh,
         )
         .unwrap();
 
@@ -102,6 +103,7 @@ fn test_legacy_wallet_migration() {
                 human_money_core::services::mnemonic::MnemonicLanguage::English,
                 "temp-device-id".to_string(),
                 true,
+                human_money_core::ProfileCreationOrigin::Fresh,
             )
             .unwrap();
         service.list_profiles().unwrap()[0].folder_name.clone()

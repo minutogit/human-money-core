@@ -760,6 +760,7 @@ mod tests {
             crate::MnemonicLanguage::English,
             "device-a".into(),
             true,
+            crate::ProfileCreationOrigin::Fresh,
         )
         .unwrap();
         (dir, app)

@@ -79,8 +79,17 @@ impl Wallet {
         manifest: Option<&AnchorManifest>,
     ) -> Result<VoucherLockReadTarget, VoucherCoreError> {
         let (_, instance) = self.find_voucher_instance_deterministic(voucher_id_or_local_id)?;
+        self.build_voucher_read_targets_for_voucher(identity, &instance.voucher, manifest)
+    }
 
-        let anchor_id = instance.voucher.layer2_anchor.ok_or_else(|| {
+    /// Derives the outgoing Sync Lock slot `k+1` read target for a standalone `Voucher`.
+    pub fn build_voucher_read_targets_for_voucher(
+        &self,
+        identity: &UserIdentity,
+        voucher: &crate::models::voucher::Voucher,
+        manifest: Option<&AnchorManifest>,
+    ) -> Result<VoucherLockReadTarget, VoucherCoreError> {
+        let anchor_id = voucher.layer2_anchor.ok_or_else(|| {
             VoucherCoreError::Validation(crate::error::ValidationError::SecurityViolation(
                 "offline voucher (N=0) has no Sync Lock committee".into(),
             ))
@@ -108,8 +117,7 @@ impl Wallet {
             VoucherCoreError::Validation(crate::error::ValidationError::SecurityViolation(e.into()))
         })?;
 
-        let last_tx = instance
-            .voucher
+        let last_tx = voucher
             .transactions
             .last()
             .ok_or(crate::Error::Wallet(
@@ -117,7 +125,7 @@ impl Wallet {
             ))?;
         let prev_hash =
             crate::services::crypto::get_hash(crate::services::utils::to_canonical_json(last_tx)?);
-        let holder_ephem = self.rederive_secret_seed(&instance.voucher, identity)?;
+        let holder_ephem = self.rederive_secret_seed(voucher, identity)?;
         let holder_pub_bs58 = bs58::encode(holder_ephem.verifying_key().to_bytes()).into_string();
         let ds_tag_str = crate::services::crypto::get_ds_tag(&prev_hash, &holder_pub_bs58)?;
         let ds_tag = crate::services::crypto::decode_bs58_fixed::<32>(&ds_tag_str, "ds_tag")?;
@@ -150,7 +158,7 @@ impl Wallet {
         })
     }
 
-    fn verify_confirmed_empty_slot(
+    pub(crate) fn verify_confirmed_empty_slot(
         &self,
         voucher: &crate::models::voucher::Voucher,
         coverage: (usize, usize, u16),
@@ -254,97 +262,13 @@ impl Wallet {
                 }
             }
             ObservedSlotState::Entry(entry) => {
-                let anchor_id = instance.voucher.layer2_anchor.ok_or_else(|| {
-                    VoucherCoreError::Validation(crate::error::ValidationError::SecurityViolation(
-                        "offline N=0 voucher cannot reconcile Sync Lock entry".into(),
-                    ))
-                })?;
-                let effective_manifest = anchor_manifest.or_else(|| {
-                    self.profile
-                        .l2_anchor_manifests
-                        .get(&hex::encode(anchor_id))
-                });
-                if let Some(m) = effective_manifest {
-                    m.verify_anchor_id(&anchor_id).map_err(|e| {
-                        VoucherCoreError::Validation(
-                            crate::error::ValidationError::SecurityViolation(e.into()),
-                        )
-                    })?;
-                }
-                let creator_mig_pub = effective_manifest.map(|m| m.authority.creator_mig_pub);
-
-                let last_tx = instance
-                    .voucher
-                    .transactions
-                    .last()
-                    .ok_or(crate::Error::Wallet(
-                        crate::error::WalletError::MissingTransactions,
-                    ))?;
-                let lock_t_id_str = bs58::encode(entry.child_lock).into_string();
-                if lock_t_id_str == last_tx.t_id {
-                    return Err(VoucherCoreError::Validation(
-                        crate::error::ValidationError::SecurityViolation(
-                            "successor lock cannot match current transaction id".into(),
-                        ),
-                    ));
-                }
-
-                let expected_l2_voucher_id =
-                    l2_gateway::extract_layer2_voucher_id(&instance.voucher)?;
-                let prev_hash = crate::services::crypto::get_hash(
-                    crate::services::utils::to_canonical_json(last_tx)?,
-                );
-                let holder_ephem = self.rederive_secret_seed(&instance.voucher, identity)?;
-                let holder_pub_bytes = holder_ephem.verifying_key().to_bytes();
-                let expected_holder_pub = bs58::encode(holder_pub_bytes).into_string();
-                let expected_outgoing_ds_tag =
-                    crate::services::crypto::get_ds_tag(&prev_hash, &expected_holder_pub)?;
-                let expected_ds_tag_bytes = crate::services::crypto::decode_bs58_fixed::<32>(
-                    &expected_outgoing_ds_tag,
-                    "outgoing_ds_tag",
-                )?;
-
-                let expected_depth =
-                    u32::try_from(instance.voucher.transactions.len()).map_err(|_| {
-                        VoucherCoreError::Validation(
-                            crate::error::ValidationError::SecurityViolation(
-                                "voucher transaction chain depth overflows u32".into(),
-                            ),
-                        )
-                    })?;
-                if entry.depth != expected_depth {
-                    return Err(VoucherCoreError::Validation(
-                        crate::error::ValidationError::SecurityViolation(format!(
-                            "reconciliation LockEntry depth {} mismatches expected spend depth {}",
-                            entry.depth, expected_depth
-                        )),
-                    ));
-                }
-                let (expected_branch, expected_commitment_hash) =
-                    l2_gateway::resolve_parent_output_branch_and_commitment(
-                        last_tx,
-                        &holder_pub_bytes,
-                    )?;
-                if entry.output_branch != expected_branch {
-                    return Err(VoucherCoreError::Validation(
-                        crate::error::ValidationError::SecurityViolation(format!(
-                            "reconciliation LockEntry output_branch {} mismatches expected {}",
-                            entry.output_branch, expected_branch
-                        )),
-                    ));
-                }
-                l2_gateway::verify_lock_entry_proof(
+                let lock_t_id_str = self.verify_outgoing_slot_entry(
+                    identity,
+                    &instance.voucher,
                     entry,
-                    &anchor_id,
-                    &expected_ds_tag_bytes,
-                    &expected_l2_voucher_id,
-                    creator_mig_pub.as_ref(),
-                    Some(&holder_pub_bytes),
+                    anchor_manifest,
                     pow_base_bits,
-                    None,
-                    expected_commitment_hash,
                 )?;
-
                 if !matches!(instance.status, VoucherStatus::Quarantined { .. }) {
                     self.update_voucher_status(&local_id, VoucherStatus::Archived);
                 }
@@ -353,6 +277,98 @@ impl Wallet {
                 })
             }
         }
+    }
+
+    /// Verifies a Sync Lock `Entry` against a voucher's outgoing slot `k+1` (both Public and Stealth)
+    /// and returns the encoded `child_lock` transaction identifier on success.
+    pub(crate) fn verify_outgoing_slot_entry(
+        &self,
+        identity: &UserIdentity,
+        voucher: &crate::models::voucher::Voucher,
+        entry: &humoco_proto::LockEntry,
+        anchor_manifest: Option<&AnchorManifest>,
+        pow_base_bits: u32,
+    ) -> Result<String, VoucherCoreError> {
+        let anchor_id = voucher.layer2_anchor.ok_or_else(|| {
+            VoucherCoreError::Validation(crate::error::ValidationError::SecurityViolation(
+                "offline N=0 voucher cannot reconcile Sync Lock entry".into(),
+            ))
+        })?;
+        let effective_manifest = anchor_manifest.or_else(|| {
+            self.profile
+                .l2_anchor_manifests
+                .get(&hex::encode(anchor_id))
+        });
+        if let Some(m) = effective_manifest {
+            m.verify_anchor_id(&anchor_id).map_err(|e| {
+                VoucherCoreError::Validation(crate::error::ValidationError::SecurityViolation(
+                    e.into(),
+                ))
+            })?;
+        }
+        let creator_mig_pub = effective_manifest.map(|m| m.authority.creator_mig_pub);
+
+        let last_tx = voucher.transactions.last().ok_or(crate::Error::Wallet(
+            crate::error::WalletError::MissingTransactions,
+        ))?;
+        let lock_t_id_str = bs58::encode(entry.child_lock).into_string();
+        if lock_t_id_str == last_tx.t_id {
+            return Err(VoucherCoreError::Validation(
+                crate::error::ValidationError::SecurityViolation(
+                    "successor lock cannot match current transaction id".into(),
+                ),
+            ));
+        }
+
+        let expected_l2_voucher_id = l2_gateway::extract_layer2_voucher_id(voucher)?;
+        let prev_hash = crate::services::crypto::get_hash(
+            crate::services::utils::to_canonical_json(last_tx)?,
+        );
+        let holder_ephem = self.rederive_secret_seed(voucher, identity)?;
+        let holder_pub_bytes = holder_ephem.verifying_key().to_bytes();
+        let expected_holder_pub = bs58::encode(holder_pub_bytes).into_string();
+        let expected_outgoing_ds_tag =
+            crate::services::crypto::get_ds_tag(&prev_hash, &expected_holder_pub)?;
+        let expected_ds_tag_bytes = crate::services::crypto::decode_bs58_fixed::<32>(
+            &expected_outgoing_ds_tag,
+            "outgoing_ds_tag",
+        )?;
+
+        let expected_depth = u32::try_from(voucher.transactions.len()).map_err(|_| {
+            VoucherCoreError::Validation(crate::error::ValidationError::SecurityViolation(
+                "voucher transaction chain depth overflows u32".into(),
+            ))
+        })?;
+        if entry.depth != expected_depth {
+            return Err(VoucherCoreError::Validation(
+                crate::error::ValidationError::SecurityViolation(format!(
+                    "reconciliation LockEntry depth {} mismatches expected spend depth {}",
+                    entry.depth, expected_depth
+                )),
+            ));
+        }
+        let (expected_branch, expected_commitment_hash) =
+            l2_gateway::resolve_parent_output_branch_and_commitment(last_tx, &holder_pub_bytes)?;
+        if entry.output_branch != expected_branch {
+            return Err(VoucherCoreError::Validation(
+                crate::error::ValidationError::SecurityViolation(format!(
+                    "reconciliation LockEntry output_branch {} mismatches expected {}",
+                    entry.output_branch, expected_branch
+                )),
+            ));
+        }
+        l2_gateway::verify_lock_entry_proof(
+            entry,
+            &anchor_id,
+            &expected_ds_tag_bytes,
+            &expected_l2_voucher_id,
+            creator_mig_pub.as_ref(),
+            Some(&holder_pub_bytes),
+            pow_base_bits,
+            None,
+            expected_commitment_hash,
+        )?;
+        Ok(lock_t_id_str)
     }
 
     /// Reconciles a historical hop (`hop_index < voucher.transactions.len()`) against an observed

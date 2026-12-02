@@ -217,6 +217,15 @@ pub enum Error {
     )]
     BundlePredatesCurrentEpoch,
 
+    /// Layer-2 Sync Lock confirmed that a received pre-epoch voucher was already spent at its outgoing slot.
+    #[error(
+        "Bundle rejected: Voucher '{voucher_id}' was already spent on Layer-2 (successor lock: {successor_t_id})."
+    )]
+    BundleAlreadySpentOnL2 {
+        voucher_id: String,
+        successor_t_id: String,
+    },
+
     /// Race condition protection: The acknowledge_seal_sync was called with a hash
     /// that no longer matches the latest local seal (new transaction during upload).
     #[error(

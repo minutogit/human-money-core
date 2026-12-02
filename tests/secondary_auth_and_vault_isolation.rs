@@ -35,6 +35,7 @@ fn setup_creator_profile(
         MnemonicLanguage::English,
         device_id.into(),
         true,
+        human_money_core::ProfileCreationOrigin::Fresh,
     )
     .unwrap();
     let folder = app.list_profiles().unwrap()[0].folder_name.clone();

@@ -1301,6 +1301,7 @@ fn s01_q2_conflict_app_service_enforces_access_mode_tiers() {
         MnemonicLanguage::English,
         "dev-q2".into(),
         true,
+        human_money_core::ProfileCreationOrigin::Fresh,
     )
     .unwrap();
     let folder = app.list_profiles().unwrap()[0].folder_name.clone();

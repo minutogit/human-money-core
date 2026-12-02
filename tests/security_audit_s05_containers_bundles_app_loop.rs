@@ -500,6 +500,7 @@ fn s05_f5_receive_bundle_access_mode_detached_sig_gating_and_fail_closed_seal() 
     let bad_ev = ReceiveL2Evidence {
         quorum_certificates: &qcs_slice,
         competing_entries: &[],
+        outgoing_slot_states: &[],
     };
     let err = alice
         .receive_bundle_with_companions(

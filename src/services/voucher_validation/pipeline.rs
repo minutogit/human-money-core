@@ -247,6 +247,7 @@ impl ValidationPipeline {
                         })
                     })?;
 
+                let mut max_pre_epoch_delta: Option<chrono::Duration> = None;
                 for voucher in &bundle.vouchers {
                     if let Some(last_tx) = voucher.transactions.last() {
                         let tx_dt = chrono::DateTime::parse_from_rfc3339(&last_tx.t_time)
@@ -258,24 +259,25 @@ impl ValidationPipeline {
                             })?;
                         if tx_dt < epoch_dt {
                             let delta = epoch_dt - tx_dt;
-                            const ZONE_1_LIMIT_MINUTES: i64 = 15;
-                            const ZONE_2_LIMIT_HOURS: i64 = 24;
-                            const ZONE_3_LIMIT_DAYS: i64 = 28;
-
-                            if delta > chrono::Duration::days(ZONE_3_LIMIT_DAYS) {
-                                return Err(crate::Error::BundlePredatesCurrentEpoch);
-                            } else if delta > chrono::Duration::hours(ZONE_2_LIMIT_HOURS) {
-                                if !force_accept {
-                                    return Err(
-                                        crate::Error::BundleInExtendedRecoveryToleranceZone,
-                                    );
-                                }
-                            } else if delta > chrono::Duration::minutes(ZONE_1_LIMIT_MINUTES)
-                                && !force_accept
-                            {
-                                return Err(crate::Error::BundleInRecoveryToleranceZone);
-                            }
+                            max_pre_epoch_delta = Some(match max_pre_epoch_delta {
+                                Some(prev) => prev.max(delta),
+                                None => delta,
+                            });
                         }
+                    }
+                }
+                if let Some(delta) = max_pre_epoch_delta {
+                    const ZONE_2_LIMIT_HOURS: i64 = 24;
+                    const ZONE_3_LIMIT_DAYS: i64 = 28;
+
+                    if delta > chrono::Duration::days(ZONE_3_LIMIT_DAYS) {
+                        return Err(crate::Error::BundlePredatesCurrentEpoch);
+                    } else if delta > chrono::Duration::hours(ZONE_2_LIMIT_HOURS) {
+                        if !force_accept {
+                            return Err(crate::Error::BundleInExtendedRecoveryToleranceZone);
+                        }
+                    } else if !force_accept {
+                        return Err(crate::Error::BundleInRecoveryToleranceZone);
                     }
                 }
             }

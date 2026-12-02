@@ -66,6 +66,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             MnemonicLanguage::English,
             "example-id".to_string(),
             true,
+            human_money_core::ProfileCreationOrigin::Fresh,
         )?;
     } // Drop to close
 
@@ -80,6 +81,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         MnemonicLanguage::English,
         "example-id".to_string(),
         true,
+        human_money_core::ProfileCreationOrigin::Fresh,
     )?;
     service_alice.unlock_session(password, 60)?;
     let alice_id = service_alice.with_wallet(|w| w.get_user_id().to_string())?;
@@ -94,6 +96,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         MnemonicLanguage::English,
         "example-id".to_string(),
         true,
+        human_money_core::ProfileCreationOrigin::Fresh,
     )?;
     service_bob.unlock_session(password, 60)?;
     let bob_id = service_bob.with_wallet(|w| w.get_user_id().to_string())?;

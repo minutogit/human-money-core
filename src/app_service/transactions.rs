@@ -703,6 +703,76 @@ impl AppService {
         )
     }
 
+    /// Inspects an incoming container and derives outgoing Layer-2 Sync Lock read targets
+    /// (slot `k+1`) for every anchored voucher in the bundle.
+    ///
+    /// Intended for host apps to probe L2 slots read-only (static `N` committee servers)
+    /// before retrying an incoming transfer with `force_accept_tolerance_bundle = true`.
+    pub fn inspect_incoming_bundle_outgoing_targets(
+        &self,
+        bundle_data: &[u8],
+    ) -> Result<Vec<(String, crate::wallet::reconciliation::VoucherLockReadTarget)>, Error> {
+        let is_detached_sig =
+            crate::models::secure_container::SecureContainer::from_json_bytes(bundle_data)
+                .is_ok_and(|c| {
+                    c.c == crate::models::secure_container::PayloadType::DetachedSignature
+                });
+        if is_detached_sig {
+            return Ok(Vec::new());
+        }
+        self.with_unlocked_ref(|wallet, identity, _storage| {
+            let bundle = crate::services::bundle_processor::open_and_verify_bundle(
+                identity,
+                bundle_data,
+            )?;
+            let mut targets = Vec::new();
+            for voucher in &bundle.vouchers {
+                if let Some(anchor_id) = voucher.layer2_anchor {
+                    let manifest = bundle.anchor_manifests.get(&hex::encode(anchor_id));
+                    let target = wallet.build_voucher_read_targets_for_voucher(
+                        identity,
+                        voucher,
+                        manifest,
+                    )?;
+                    targets.push((voucher.voucher_id.clone(), target));
+                }
+            }
+            Ok(targets)
+        })
+    }
+
+    /// Read-only verification of a single candidate `LockEntry` from a committee server
+    /// against an incoming bundle's voucher outgoing slot `k+1`, so a host app can filter out
+    /// forged/rogue server entries without letting one rogue node block bundle receipt.
+    pub fn verify_incoming_bundle_outgoing_entry(
+        &self,
+        bundle_data: &[u8],
+        voucher_id: &str,
+        entry: &humoco_proto::LockEntry,
+    ) -> Result<String, Error> {
+        self.with_unlocked_ref(|wallet, identity, _storage| {
+            let bundle = crate::services::bundle_processor::open_and_verify_bundle(
+                identity,
+                bundle_data,
+            )?;
+            let voucher = bundle
+                .vouchers
+                .iter()
+                .find(|v| v.voucher_id == voucher_id)
+                .ok_or_else(|| Error::VoucherNotFound(voucher_id.to_string()))?;
+            let manifest = voucher
+                .layer2_anchor
+                .and_then(|aid| bundle.anchor_manifests.get(&hex::encode(aid)));
+            wallet.verify_outgoing_slot_entry(
+                identity,
+                voucher,
+                entry,
+                manifest,
+                humoco_proto::crypto::DEFAULT_LOCK_POW_BASE_BITS,
+            )
+        })
+    }
+
     /// Atomically processes a received bundle together with optional verified L2 evidence
     /// (quorum certificates and/or upstream conflict entries) and host-supplied companion blobs
     /// inside a single undo-journaled transaction.
@@ -737,10 +807,15 @@ impl AppService {
                 .is_ok_and(|c| {
                     c.c == crate::models::secure_container::PayloadType::DetachedSignature
                 });
+        if force_accept_tolerance_bundle {
+            self.require_access_mode(AccessMode::Full, password)?;
+        }
         if is_detached_sig {
             self.require_access_mode(AccessMode::DailyPay, password)?;
             if l2_evidence.is_some_and(|ev| {
-                !ev.quorum_certificates.is_empty() || !ev.competing_entries.is_empty()
+                !ev.quorum_certificates.is_empty()
+                    || !ev.competing_entries.is_empty()
+                    || !ev.outgoing_slot_states.is_empty()
             }) {
                 return Err(Error::Validation(ValidationError::InvalidL2Proof));
             }
@@ -797,6 +872,133 @@ impl AppService {
                                 ));
                             }
                             Err(e) => return TransactionOutcome::Rollback(e),
+                        }
+                    }
+                }
+            }
+
+            if !is_detached_sig
+                && epoch > 0
+                && let Some(ref epoch_str) = epoch_start_time
+            {
+                let epoch_dt = match chrono::DateTime::parse_from_rfc3339(epoch_str) {
+                    Ok(dt) => dt.with_timezone(&chrono::Utc),
+                    Err(e) => {
+                        return TransactionOutcome::Rollback(Error::Wallet(
+                            crate::error::WalletError::InvalidTimestamp {
+                                reason: format!("Failed to parse epoch_start_time: {e}"),
+                            },
+                        ));
+                    }
+                };
+                for local_id in &proc_result.involved_vouchers {
+                    let Some(instance) = temp_wallet.voucher_store.vouchers.get(local_id).cloned()
+                    else {
+                        continue;
+                    };
+                    if matches!(
+                        instance.status,
+                        crate::wallet::instance::VoucherStatus::Quarantined { .. }
+                    ) {
+                        continue;
+                    }
+                    let Some(last_tx) = instance.voucher.transactions.last() else {
+                        continue;
+                    };
+                    let tx_dt = match chrono::DateTime::parse_from_rfc3339(&last_tx.t_time) {
+                        Ok(dt) => dt.with_timezone(&chrono::Utc),
+                        Err(e) => {
+                            return TransactionOutcome::Rollback(Error::Wallet(
+                                crate::error::WalletError::InvalidTimestamp {
+                                    reason: format!("Failed to parse transaction time: {e}"),
+                                },
+                            ));
+                        }
+                    };
+                    if tx_dt >= epoch_dt {
+                        continue;
+                    }
+                    let voucher_id = instance.voucher.voucher_id.clone();
+                    let observed_opt = l2_evidence.and_then(|ev| {
+                        ev.outgoing_slot_states
+                            .iter()
+                            .find(|(id, _)| id == &voucher_id)
+                            .map(|(_, obs)| obs)
+                    });
+                    if instance.voucher.layer2_anchor.is_some() {
+                        match observed_opt {
+                            Some(crate::models::layer2_api::ObservedSlotState::Entry(entry)) => {
+                                match temp_wallet.verify_outgoing_slot_entry(
+                                    identity,
+                                    &instance.voucher,
+                                    entry,
+                                    None,
+                                    humoco_proto::crypto::DEFAULT_LOCK_POW_BASE_BITS,
+                                ) {
+                                    Ok(successor_t_id) => {
+                                        return TransactionOutcome::Rollback(
+                                            Error::BundleAlreadySpentOnL2 {
+                                                voucher_id,
+                                                successor_t_id,
+                                            },
+                                        );
+                                    }
+                                    Err(e) => return TransactionOutcome::Rollback(e),
+                                }
+                            }
+                            Some(
+                                crate::models::layer2_api::ObservedSlotState::ConfirmedEmpty {
+                                    responded_404,
+                                    total_servers,
+                                    threshold,
+                                },
+                            ) => {
+                                let verified_empty = temp_wallet
+                                    .verify_confirmed_empty_slot(
+                                        &instance.voucher,
+                                        (*responded_404, *total_servers, *threshold),
+                                        None,
+                                        false,
+                                        true,
+                                    )
+                                    .is_ok();
+                                if !verified_empty
+                                    && instance.status
+                                        == crate::wallet::instance::VoucherStatus::Active
+                                {
+                                    temp_wallet.update_voucher_status(
+                                        local_id,
+                                        crate::wallet::instance::VoucherStatus::PendingReconciliation {
+                                            has_l2_anchor: true,
+                                        },
+                                    );
+                                }
+                            }
+                            None => {
+                                if instance.status == crate::wallet::instance::VoucherStatus::Active
+                                {
+                                    temp_wallet.update_voucher_status(
+                                        local_id,
+                                        crate::wallet::instance::VoucherStatus::PendingReconciliation {
+                                            has_l2_anchor: true,
+                                        },
+                                    );
+                                }
+                            }
+                        }
+                    } else {
+                        if observed_opt.is_some() {
+                            return TransactionOutcome::Rollback(Error::Validation(
+                                crate::error::ValidationError::InvalidL2Proof,
+                            ));
+                        }
+                        if instance.status == crate::wallet::instance::VoucherStatus::Active {
+                            temp_wallet.update_voucher_status(
+                                local_id,
+                                crate::wallet::instance::VoucherStatus::PendingReconciliation {
+                                    has_l2_anchor: false,
+                                },
+                            );
                         }
                     }
                 }

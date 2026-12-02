@@ -232,6 +232,7 @@ fn test_inspect_backup_sync_state_strictly_matches_unlocked_user() {
         MnemonicLanguage::English,
         "dev-a".into(),
         true,
+        human_money_core::ProfileCreationOrigin::Fresh,
     )
     .expect("create alice");
 
@@ -269,6 +270,7 @@ fn test_inspect_backup_sync_state_strictly_matches_unlocked_user() {
             MnemonicLanguage::English,
             "dev-b".into(),
             true,
+            human_money_core::ProfileCreationOrigin::Fresh,
         )
         .expect("create bob");
 
@@ -319,6 +321,7 @@ fn test_wallet_transaction_validate_header_field_boundaries() {
         MnemonicLanguage::English,
         "dev-1".into(),
         true,
+        human_money_core::ProfileCreationOrigin::Fresh,
     )
     .expect("create profile");
 
@@ -493,6 +496,7 @@ fn test_wallet_transaction_validate_file_entry_bounds_and_paths() {
         MnemonicLanguage::English,
         "dev-1".into(),
         true,
+        human_money_core::ProfileCreationOrigin::Fresh,
     )
     .expect("create profile");
 
@@ -638,6 +642,7 @@ fn test_wallet_transaction_recover_refuses_restoring_unlocked_seal_over_active_f
         MnemonicLanguage::English,
         "dev-1".into(),
         true,
+        human_money_core::ProfileCreationOrigin::Fresh,
     )
     .expect("create profile");
 
@@ -741,6 +746,7 @@ fn test_wallet_transaction_recover_idempotent_commit_invariants() {
         MnemonicLanguage::English,
         "dev-1".into(),
         true,
+        human_money_core::ProfileCreationOrigin::Fresh,
     )
     .expect("create profile");
 

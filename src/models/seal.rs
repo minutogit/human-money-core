@@ -34,6 +34,16 @@ pub struct WalletSeal {
     pub signature: String,
 }
 
+/// Distinguishes a brand-new identity creation from a seed-only mnemonic recovery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProfileCreationOrigin {
+    /// Brand-new identity/mnemonic generated or newly initialized at epoch 0.
+    Fresh,
+    /// Identity reconstructed exclusively from an existing seed/mnemonic without local backup,
+    /// starting at epoch 1 so pre-recovery incoming bundles hit tolerance-zone checks.
+    SeedOnlyRecovery,
+}
+
 impl WalletSeal {
     /// Creates the very first seal for a brand-new wallet (Epoch 0).
     ///
@@ -54,6 +64,26 @@ impl WalletSeal {
         initial_state_hash: &str,
         local_instance_id: &str,
     ) -> Result<Self, VoucherCoreError> {
+        Self::create_with_epoch(user_id, identity, initial_state_hash, local_instance_id, 0)
+    }
+
+    /// Creates an initial WalletSeal for a seed-only recovery (Epoch 1, `tx_nonce = 0`).
+    pub fn create_seed_recovery_initial(
+        user_id: &str,
+        identity: &UserIdentity,
+        initial_state_hash: &str,
+        local_instance_id: &str,
+    ) -> Result<Self, VoucherCoreError> {
+        Self::create_with_epoch(user_id, identity, initial_state_hash, local_instance_id, 1)
+    }
+
+    fn create_with_epoch(
+        user_id: &str,
+        identity: &UserIdentity,
+        initial_state_hash: &str,
+        local_instance_id: &str,
+        epoch: u32,
+    ) -> Result<Self, VoucherCoreError> {
         if local_instance_id.trim().is_empty() {
             return Err(VoucherCoreError::Validation(
                 crate::error::ValidationError::InvalidTransaction(
@@ -67,7 +97,7 @@ impl WalletSeal {
         let payload = SealPayload {
             version: CURRENT_SEAL_VERSION,
             user_id: user_id.to_string(),
-            epoch: 0,
+            epoch,
             epoch_start_time: now.clone(),
             tx_nonce: 0,
             prev_seal_hash: get_hash(""), // Deterministic genesis hash

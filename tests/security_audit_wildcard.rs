@@ -141,6 +141,7 @@ fn audit_00_wildcard_01_signing_request_oversized_must_be_rejected() {
         human_money_core::MnemonicLanguage::English,
         "device-id".to_string(),
         true,
+        human_money_core::ProfileCreationOrigin::Fresh,
     )
     .unwrap();
 
@@ -1077,6 +1078,7 @@ fn audit_00_wildcard_37_tampered_envelope_signature_must_be_rejected() {
         human_money_core::MnemonicLanguage::English,
         "device-id".to_string(),
         true,
+        human_money_core::ProfileCreationOrigin::Fresh,
     )
     .unwrap();
 
@@ -1119,6 +1121,7 @@ fn audit_00_wildcard_38_folder_name_collision_must_not_occur() {
         human_money_core::MnemonicLanguage::English,
         "device-a".to_string(),
         true,
+        human_money_core::ProfileCreationOrigin::Fresh,
     )
     .expect("first profile with (ab, c) must succeed");
     app.logout();
@@ -1132,6 +1135,7 @@ fn audit_00_wildcard_38_folder_name_collision_must_not_occur() {
         human_money_core::MnemonicLanguage::English,
         "device-b".to_string(),
         true,
+        human_money_core::ProfileCreationOrigin::Fresh,
     )
     .expect("second profile with (a, bc) must not collide with (ab, c)");
 
@@ -1171,6 +1175,7 @@ fn audit_00_wildcard_39_target_dir_traversal_must_be_rejected_or_contained() {
             human_money_core::MnemonicLanguage::English,
             "device-id".to_string(),
             true,
+            human_money_core::ProfileCreationOrigin::Fresh,
         )
         .unwrap();
         a
@@ -1555,6 +1560,7 @@ fn audit_00_wildcard_43_l2_ephemeral_must_be_random() {
         human_money_core::MnemonicLanguage::English,
         "device-id".to_string(),
         true,
+        human_money_core::ProfileCreationOrigin::Fresh,
     )
     .unwrap();
     app.register_l2_anchor_template(manifest, vec![], Some("password123"))

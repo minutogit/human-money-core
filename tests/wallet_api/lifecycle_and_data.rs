@@ -248,6 +248,7 @@ mod tests {
             MnemonicLanguage::English,
             "test-id".to_string(),
             true,
+            human_money_core::ProfileCreationOrigin::Fresh,
         );
         assert!(matches!(
             create_err,

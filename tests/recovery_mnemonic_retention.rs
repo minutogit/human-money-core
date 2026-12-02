@@ -96,7 +96,7 @@ fn test_mnemonic_entropy_conversion_roundtrip() {
     }
 }
 
-/// Test 2: create_profile(..., retain_mnemonic = true) -> export_mnemonic
+/// Test 2: create_profile(..., retain_mnemonic = true, human_money_core::ProfileCreationOrigin::Fresh) -> export_mnemonic
 /// (valid password succeeds, wrong password fails, empty password fails, has_bip39_passphrase accurate while passphrase never stored)
 #[test]
 fn test_create_profile_retain_mnemonic_and_password_verified_export() {
@@ -115,6 +115,7 @@ fn test_create_profile_retain_mnemonic_and_password_verified_export() {
         MnemonicLanguage::English,
         "device-a".into(),
         true,
+        human_money_core::ProfileCreationOrigin::Fresh,
     )
     .expect("Profile creation must succeed");
 
@@ -163,7 +164,7 @@ fn test_create_profile_retain_mnemonic_and_password_verified_export() {
 }
 
 /// Test 3: Silent-Wipe protection test
-/// create_profile(..., true) -> create_new_voucher (triggers wallet.save()) -> logout -> login -> export_mnemonic
+/// create_profile(..., true, human_money_core::ProfileCreationOrigin::Fresh) -> create_new_voucher (triggers wallet.save()) -> logout -> login -> export_mnemonic
 /// still returns exact original words and language.
 #[test]
 fn test_silent_wipe_protection_after_voucher_mutation_and_relogin() {
@@ -181,6 +182,7 @@ fn test_silent_wipe_protection_after_voucher_mutation_and_relogin() {
         MnemonicLanguage::German,
         "device-bob".into(),
         true,
+        human_money_core::ProfileCreationOrigin::Fresh,
     )
     .expect("Profile creation must succeed");
 
@@ -253,6 +255,7 @@ fn test_backup_roundtrip_preserves_mnemonic_retention() {
         MnemonicLanguage::English,
         "device-alpha".into(),
         true,
+        human_money_core::ProfileCreationOrigin::Fresh,
     )
     .expect("Profile creation must succeed");
 
@@ -317,7 +320,7 @@ fn test_backup_roundtrip_preserves_mnemonic_retention() {
 }
 
 /// Test 5: retain_mnemonic = false test
-/// create_profile(..., false) -> export_mnemonic returns Ok(None) and check_integrity() passes cleanly.
+/// create_profile(..., false, human_money_core::ProfileCreationOrigin::Fresh) -> export_mnemonic returns Ok(None) and check_integrity() passes cleanly.
 #[test]
 fn test_retain_mnemonic_false_expert_mode() {
     let dir = tempdir().unwrap();
@@ -333,7 +336,8 @@ fn test_retain_mnemonic_false_expert_mode() {
         password,
         MnemonicLanguage::English,
         "device-zk".into(),
-        false, // Do NOT retain mnemonic
+        false, // Do NOT retain mnemonic,
+        human_money_core::ProfileCreationOrigin::Fresh,
     )
     .expect("Profile creation must succeed");
 

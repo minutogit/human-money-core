@@ -276,6 +276,7 @@ impl AppService {
         language: MnemonicLanguage,
         local_instance_id: String,
         retain_mnemonic: bool,
+        origin: crate::models::seal::ProfileCreationOrigin,
     ) -> Result<(), Error> {
         if password.is_empty() {
             return Err(crate::storage::StorageError::EmptyPassword.into());
@@ -321,7 +322,11 @@ impl AppService {
         let persist_res = (|| -> Result<(), Error> {
             wallet.save(&mut storage, &identity, &AuthMethod::Password(password))?;
 
-            // --- WALLET SEAL: Create initial seal (Epoch 0) ---
+            // --- WALLET SEAL: Create initial seal (Epoch 0 for Fresh, Epoch 1 for SeedOnlyRecovery) ---
+            let initial_epoch = match origin {
+                crate::models::seal::ProfileCreationOrigin::Fresh => 0,
+                crate::models::seal::ProfileCreationOrigin::SeedOnlyRecovery => 1,
+            };
             let merkle_root =
                 crate::models::seal::calculate_voucher_merkle_root(&wallet.voucher_store.vouchers);
             let own_fp_hash = crate::storage::seal_service::SealService::calculate_state_hash(
@@ -329,17 +334,27 @@ impl AppService {
             )?;
             let genesis_hash =
                 crate::storage::seal_service::SealService::calculate_comprehensive_state_hash(
-                    0,
+                    initial_epoch,
                     0,
                     &merkle_root,
                     &own_fp_hash,
                 );
-            let initial_seal = WalletSeal::create_initial(
-                &identity.user_id,
-                &identity,
-                &genesis_hash,
-                &local_instance_id,
-            )?;
+            let initial_seal = match origin {
+                crate::models::seal::ProfileCreationOrigin::Fresh => WalletSeal::create_initial(
+                    &identity.user_id,
+                    &identity,
+                    &genesis_hash,
+                    &local_instance_id,
+                )?,
+                crate::models::seal::ProfileCreationOrigin::SeedOnlyRecovery => {
+                    WalletSeal::create_seed_recovery_initial(
+                        &identity.user_id,
+                        &identity,
+                        &genesis_hash,
+                        &local_instance_id,
+                    )?
+                }
+            };
 
             let seal_record = LocalSealRecord {
                 seal: initial_seal.clone(),
@@ -1732,6 +1747,7 @@ mod tests {
                 MnemonicLanguage::English,
                 "test-id".to_string(),
                 true,
+                crate::ProfileCreationOrigin::Fresh,
             )
             .unwrap();
         drop(bob_app);
@@ -1823,6 +1839,7 @@ mod tests {
                 MnemonicLanguage::English,
                 "test-id".to_string(),
                 true,
+                crate::ProfileCreationOrigin::Fresh,
             )
             .unwrap();
 

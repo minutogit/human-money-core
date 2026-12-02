@@ -202,6 +202,7 @@ fn setup_l2_committee_for_alice(
         MnemonicLanguage::English,
         "alice-l2-test".to_string(),
         false,
+        human_money_core::ProfileCreationOrigin::Fresh,
     )
     .expect("create_profile");
 

@@ -163,6 +163,7 @@ fn init_sender_app_with_freetaler(
             MnemonicLanguage::English,
             "test-id".to_string(),
             true,
+            human_money_core::ProfileCreationOrigin::Fresh,
         )
         .unwrap();
 

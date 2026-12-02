@@ -288,6 +288,8 @@ pub struct ReceiveL2Evidence<'a> {
     pub quorum_certificates: &'a [(String, Vec<QuorumCertificate>)],
     /// Verified competing `LockEntry` items paired with the corresponding committee's `pow_base_bits`.
     pub competing_entries: &'a [(LockEntry, u32)],
+    /// Outgoing slot `k+1` observations for pre-epoch incoming vouchers, keyed by `voucher_id`.
+    pub outgoing_slot_states: &'a [(String, ObservedSlotState<'a>)],
 }
 
 #[cfg(test)]

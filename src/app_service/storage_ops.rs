@@ -1383,6 +1383,7 @@ mod tests {
             MnemonicLanguage::English,
             "device-id".to_string(),
             true,
+            crate::ProfileCreationOrigin::Fresh,
         )
         .unwrap();
         app.unlock_session("password123", 3600).unwrap();
@@ -1722,6 +1723,7 @@ signature = "placeholder"
             MnemonicLanguage::English,
             "device-bob".to_string(),
             true,
+            crate::ProfileCreationOrigin::Fresh,
         )
         .unwrap();
 
@@ -1764,6 +1766,7 @@ signature = "placeholder"
             MnemonicLanguage::English,
             "device-bob".to_string(),
             true,
+            crate::ProfileCreationOrigin::Fresh,
         )
         .unwrap();
 
@@ -1814,6 +1817,7 @@ signature = "placeholder"
             MnemonicLanguage::English,
             "device-bob".to_string(),
             true,
+            crate::ProfileCreationOrigin::Fresh,
         )
         .unwrap();
 

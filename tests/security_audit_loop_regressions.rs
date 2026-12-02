@@ -956,6 +956,7 @@ fn a2_3_prefixed_sai_self_clone_detected_in_reconciliation() {
             MnemonicLanguage::English,
             "dev-cafe".into(),
             true,
+            human_money_core::ProfileCreationOrigin::Fresh,
         )
         .unwrap();
     let mut shop_app = AppService::new(&dir.path().join("shop")).unwrap();
@@ -969,6 +970,7 @@ fn a2_3_prefixed_sai_self_clone_detected_in_reconciliation() {
             MnemonicLanguage::English,
             "dev-shop".into(),
             true,
+            human_money_core::ProfileCreationOrigin::Fresh,
         )
         .unwrap();
 

@@ -489,6 +489,7 @@ fn test_k9_lock_lifecycle_drop_same_profile_relogin_and_handover() {
         MnemonicLanguage::English,
         "dev-1".into(),
         true,
+        human_money_core::ProfileCreationOrigin::Fresh,
     )
     .unwrap();
     app.create_profile(
@@ -500,6 +501,7 @@ fn test_k9_lock_lifecycle_drop_same_profile_relogin_and_handover() {
         MnemonicLanguage::English,
         "dev-1".into(),
         true,
+        human_money_core::ProfileCreationOrigin::Fresh,
     )
     .unwrap();
     let profiles = app.list_profiles().unwrap();
