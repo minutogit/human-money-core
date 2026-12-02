@@ -348,7 +348,7 @@ mod s07_s13_open_points_regressions {
     use human_money_core::test_utils::{REGULAR_TEST_STANDARD, setup_service_with_profile};
     use human_money_core::wallet::types::{MultiTransferRequest, SourceTransfer};
     use humoco_proto::{
-        AnchorAuthority, NominatedBy, ServerEntry, derive_bucket, derive_slot, encode_quarter,
+        AnchorAuthority, NominatedBy, derive_bucket, derive_slot, encode_quarter,
     };
     use std::collections::HashMap;
     use std::fs::File;
@@ -678,27 +678,27 @@ mod s07_s13_open_points_regressions {
                 revision: 1,
                 threshold: 2,
                 servers: vec![
-                    ServerEntry {
-                        write_url: "https://s1.example/sync.php".into(),
-                        read_url: "https://s1.example/locks".into(),
-                        admin_pub: keys[0].verifying_key().to_bytes(),
-                        lock_pub: keys[0].verifying_key().to_bytes(),
-                        nominated_by: NominatedBy::Creator,
-                    },
-                    ServerEntry {
-                        write_url: "https://s2.example/sync.php".into(),
-                        read_url: "https://s2.example/locks".into(),
-                        admin_pub: keys[1].verifying_key().to_bytes(),
-                        lock_pub: keys[1].verifying_key().to_bytes(),
-                        nominated_by: NominatedBy::Guarantor(0),
-                    },
-                    ServerEntry {
-                        write_url: "https://s3.example/sync.php".into(),
-                        read_url: "https://s3.example/locks".into(),
-                        admin_pub: keys[2].verifying_key().to_bytes(),
-                        lock_pub: keys[2].verifying_key().to_bytes(),
-                        nominated_by: NominatedBy::Guarantor(0),
-                    },
+                    human_money_core::test_utils::signed_server_entry(
+                        "https://s1.example/sync.php",
+                        "https://s1.example/locks",
+                        &keys[0],
+                        keys[0].verifying_key().to_bytes(),
+                        NominatedBy::Creator,
+                    ),
+                    human_money_core::test_utils::signed_server_entry(
+                        "https://s2.example/sync.php",
+                        "https://s2.example/locks",
+                        &keys[1],
+                        keys[1].verifying_key().to_bytes(),
+                        NominatedBy::Guarantor(0),
+                    ),
+                    human_money_core::test_utils::signed_server_entry(
+                        "https://s3.example/sync.php",
+                        "https://s3.example/locks",
+                        &keys[2],
+                        keys[2].verifying_key().to_bytes(),
+                        NominatedBy::Guarantor(0),
+                    ),
                 ],
                 successors: vec![],
                 authority: AnchorAuthority {

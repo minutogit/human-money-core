@@ -191,20 +191,30 @@ impl AppService {
                         return Ok(purchase.context.clone());
                     }
                     let anchor_hex = hex::encode(purchase.context.anchor_id);
-                    let cached_higher = wallet
+                    let cached_manifest = wallet
                         .profile
                         .l2_anchor_manifests
                         .get(&anchor_hex)
-                        .filter(|m| {
-                            m.revision > purchase.context.manifest.revision
-                                && m.verify_anchor_id(&purchase.context.anchor_id).is_ok()
-                        })
+                        .filter(|m| m.verify_anchor_id(&purchase.context.anchor_id).is_ok())
                         .cloned();
+                    let upgraded_manifest = cached_manifest.and_then(|cached| {
+                        if cached.revision > purchase.context.manifest.revision {
+                            Some(cached)
+                        } else if cached.revision == purchase.context.manifest.revision {
+                            let mut merged = purchase.context.manifest.clone();
+                            match merged.merge_same_revision_locators(&cached) {
+                                Ok(true) => Some(merged),
+                                _ => None,
+                            }
+                        } else {
+                            None
+                        }
+                    });
 
                     if now_ms < purchase.expires_at_ms
                         && now_ms < purchase.context.root_valid_until_ms
                     {
-                        if let Some(newer) = cached_higher {
+                        if let Some(newer) = upgraded_manifest {
                             let stored = wallet
                                 .profile
                                 .l2_checkout_purchases
@@ -225,7 +235,7 @@ impl AppService {
                         .min(purchase.context.root_valid_until_ms);
                     let mut context = purchase.context;
                     context.recipient_nonce = nonce;
-                    if let Some(newer) = cached_higher {
+                    if let Some(newer) = upgraded_manifest {
                         context.manifest = newer;
                     }
                     let stored = wallet
@@ -261,12 +271,31 @@ impl AppService {
                     .get(&anchor_hex)
                     .filter(|m| m.verify_anchor_id(&anchor_id).is_ok())
                     .cloned();
+                if bundle.anchor_manifests.contains_key(&anchor_hex)
+                    && bundle.anchor_manifest_for(&anchor_id).is_none()
+                {
+                    return Err(invalid("bundle contains invalid AnchorManifest sidecar"));
+                }
                 let sidecar_manifest = bundle.anchor_manifest_for(&anchor_id).cloned();
                 let (manifest, manifest_to_cache) = match (sidecar_manifest, cached_manifest) {
-                    (Some(sidecar), Some(cached)) => {
+                    (Some(sidecar), Some(mut cached)) => {
                         if sidecar.revision > cached.revision {
                             let staged = Some((anchor_hex.clone(), sidecar.clone()));
                             (sidecar, staged)
+                        } else if sidecar.revision == cached.revision {
+                            let changed =
+                                cached.merge_same_revision_locators(&sidecar).map_err(|e| {
+                                    invalid(&format!(
+                                        "conflicting AnchorManifest at revision {}: {e}",
+                                        sidecar.revision
+                                    ))
+                                })?;
+                            let staged = if changed {
+                                Some((anchor_hex.clone(), cached.clone()))
+                            } else {
+                                None
+                            };
+                            (cached, staged)
                         } else {
                             (cached, None)
                         }
@@ -632,9 +661,24 @@ impl AppService {
                         "purchase did not import exactly one voucher",
                     ));
                 }
-                if !outcome.check_result.verifiable_conflicts.is_empty()
-                    || !outcome.check_result.unverifiable_warnings.is_empty()
-                {
+                let mut purchased_ds_tags = std::collections::HashSet::with_capacity(
+                    voucher_for_eval.transactions.len(),
+                );
+                for tx in &voucher_for_eval.transactions {
+                    match l2_gateway::derive_challenge_tag(tx) {
+                        Ok(tag) => {
+                            purchased_ds_tags.insert(tag);
+                        }
+                        Err(e) => return TransactionOutcome::Rollback(e),
+                    }
+                }
+                let has_voucher_conflict = outcome
+                    .check_result
+                    .verifiable_conflicts
+                    .keys()
+                    .chain(outcome.check_result.unverifiable_warnings.keys())
+                    .any(|tag| purchased_ds_tags.contains(tag));
+                if has_voucher_conflict {
                     return TransactionOutcome::Rollback(invalid(
                         "imported purchase bundle has conflicts or warnings",
                     ));
@@ -751,7 +795,7 @@ mod tests {
     };
     use ed25519_dalek::{Signer, SigningKey};
     use humoco_proto::{
-        AnchorAuthority, AnchorManifest, GenesisTicket, LockReceiptKind, NominatedBy, ServerEntry,
+        AnchorAuthority, AnchorManifest, GenesisTicket, LockReceiptKind, NominatedBy,
         derive_slot, encode_quarter,
     };
     use tempfile::tempdir;
@@ -813,27 +857,27 @@ mod tests {
             revision: 1,
             threshold: 2,
             servers: vec![
-                ServerEntry {
-                    write_url: "https://s1.example/sync.php".into(),
-                    read_url: "https://s1.example/locks".into(),
-                    admin_pub: server_keys[0].verifying_key().to_bytes(),
-                    lock_pub: server_keys[0].verifying_key().to_bytes(),
-                    nominated_by: NominatedBy::Creator,
-                },
-                ServerEntry {
-                    write_url: "https://s2.example/sync.php".into(),
-                    read_url: "https://s2.example/locks".into(),
-                    admin_pub: server_keys[1].verifying_key().to_bytes(),
-                    lock_pub: server_keys[1].verifying_key().to_bytes(),
-                    nominated_by: NominatedBy::Guarantor(0),
-                },
-                ServerEntry {
-                    write_url: "https://s3.example/sync.php".into(),
-                    read_url: "https://s3.example/locks".into(),
-                    admin_pub: server_keys[2].verifying_key().to_bytes(),
-                    lock_pub: server_keys[2].verifying_key().to_bytes(),
-                    nominated_by: NominatedBy::Guarantor(0),
-                },
+                crate::test_utils::signed_server_entry(
+                    "https://s1.example/sync.php",
+                    "https://s1.example/locks",
+                    &server_keys[0],
+                    server_keys[0].verifying_key().to_bytes(),
+                    NominatedBy::Creator,
+                ),
+                crate::test_utils::signed_server_entry(
+                    "https://s2.example/sync.php",
+                    "https://s2.example/locks",
+                    &server_keys[1],
+                    server_keys[1].verifying_key().to_bytes(),
+                    NominatedBy::Guarantor(0),
+                ),
+                crate::test_utils::signed_server_entry(
+                    "https://s3.example/sync.php",
+                    "https://s3.example/locks",
+                    &server_keys[2],
+                    server_keys[2].verifying_key().to_bytes(),
+                    NominatedBy::Guarantor(0),
+                ),
             ],
             successors: vec![],
             authority: AnchorAuthority {

@@ -1143,7 +1143,17 @@ fn setup_expired_voucher_for_bob(
     });
     let standards_map = HashMap::from([(std_def.immutable.identity.uuid.clone(), std_def.clone())]);
 
+    struct ResetMockTime;
+    impl Drop for ResetMockTime {
+        fn drop(&mut self) {
+            human_money_core::services::utils::set_mock_time(None);
+        }
+    }
+    let _reset_clock = ResetMockTime;
     let now = Utc::now();
+    human_money_core::services::utils::set_mock_time(Some(
+        (now - Duration::days(740)).to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
+    ));
     let voucher = create_backdated_signed_voucher(
         alice,
         &std_def,
@@ -1151,7 +1161,6 @@ fn setup_expired_voucher_for_bob(
         now - Duration::days(740),
         now - Duration::days(10),
     );
-    assert!(voucher.is_expired(None));
 
     let nonce_bytes = bs58::decode(&voucher.voucher_nonce).into_vec().unwrap();
     let holder_key = derive_holder_ephemeral_key(
@@ -1160,6 +1169,10 @@ fn setup_expired_voucher_for_bob(
         get_prefix_from_user_id(&alice.user_id),
     )
     .unwrap();
+
+    human_money_core::services::utils::set_mock_time(Some(
+        (now - Duration::days(20)).to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
+    ));
     let (transferred_voucher, _) = voucher
         .create_transfer_transaction(
             &std_def,
@@ -1189,6 +1202,8 @@ fn setup_expired_voucher_for_bob(
     let recv_bob = bob_w
         .process_encrypted_transaction_bundle(bob, &bundle_bytes, None, &standards_map)
         .unwrap();
+    drop(_reset_clock);
+    assert!(voucher.is_expired(None));
     let bob_lid = recv_bob.involved_vouchers[0].clone();
     bob_w.update_voucher_status(&bob_lid, bob_status);
 

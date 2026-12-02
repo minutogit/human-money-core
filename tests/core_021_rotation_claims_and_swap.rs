@@ -45,13 +45,13 @@ use tempfile::{TempDir, tempdir};
 fn make_server(idx: u8, nominated_by: NominatedBy) -> (SigningKey, ServerEntry) {
     let sk = SigningKey::from_bytes(&[idx; 32]);
     let pk = sk.verifying_key().to_bytes();
-    let entry = ServerEntry {
-        write_url: format!("https://sync{idx}.example/sync.php"),
-        read_url: format!("https://sync{idx}.example/humoco_sync_data"),
-        admin_pub: pk,
-        lock_pub: pk,
+    let entry = human_money_core::test_utils::signed_server_entry(
+        format!("https://sync{idx}.example/sync.php"),
+        format!("https://sync{idx}.example/humoco_sync_data"),
+        &sk,
+        pk,
         nominated_by,
-    };
+    );
     (sk, entry)
 }
 

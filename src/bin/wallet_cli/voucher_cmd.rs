@@ -467,6 +467,9 @@ pub fn handle_voucher(ctx: &CliContext, cmd: VoucherCommand) -> Result<()> {
                     .into_iter()
                     .filter(|s| match s_lower.as_str() {
                         "active" => matches!(s.status, VoucherStatus::Active),
+                        "pending_reconciliation" => {
+                            matches!(s.status, VoucherStatus::PendingReconciliation { .. })
+                        }
                         "incomplete" => matches!(s.status, VoucherStatus::Incomplete { .. }),
                         "quarantined" => matches!(s.status, VoucherStatus::Quarantined { .. }),
                         "archived" => matches!(s.status, VoucherStatus::Archived),
@@ -500,6 +503,13 @@ pub fn handle_voucher(ctx: &CliContext, cmd: VoucherCommand) -> Result<()> {
                         VoucherStatus::Quarantined { .. } => "Quarantined".to_string(),
                         VoucherStatus::Endorsed { role } => format!("Endorsed ({role})"),
                         VoucherStatus::Expired => "Expired".to_string(),
+                        VoucherStatus::PendingReconciliation { has_l2_anchor } => {
+                            if *has_l2_anchor {
+                                "PendingL2Check".to_string()
+                            } else {
+                                "PendingConfirm".to_string()
+                            }
+                        }
                     };
                     let display_id = truncate_str(&v.local_instance_id, 14);
                     let display_std = truncate_str(&v.display_standard_name, 16);

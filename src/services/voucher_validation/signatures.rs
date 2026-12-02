@@ -60,6 +60,167 @@ pub fn validate_required_signatures_policy(
     Ok(())
 }
 
+/// Validates structural, cryptographic, and attribution invariants of a single attached
+/// [`VoucherSignature`] against `voucher`, returning `(parsed_signer_pk, is_creator)`.
+fn validate_attached_signature_entry(
+    signature_obj: &VoucherSignature,
+    voucher: &Voucher,
+    init_t_id: &str,
+    init_tx_hash: &str,
+    seen_signers: &mut HashSet<[u8; 32]>,
+) -> Result<(EdPublicKey, bool), VoucherCoreError> {
+    let is_creator = signature_obj.role == "creator";
+
+    // SECURITY: Strict canonical identity firewall. Only user IDs that satisfy
+    // the exact canonical grammar without whitespace obfuscation may enter
+    // signed containers.
+    let parsed_signer =
+        ValidatedUserId::parse_exact(&signature_obj.signer_id).map_err(|e| {
+            ValidationError::InvalidCreatorId(format!(
+                "Signer ID '{}' violates the canonical identity grammar: {}",
+                signature_obj.signer_id, e
+            ))
+        })?;
+    let pk = *parsed_signer.public_key();
+
+    // SECURITY: Creator attribution binding (HMC-SEC-02-04). A signature
+    // claiming the "creator" role must resolve to the exact public key
+    // named by `voucher.creator_profile.id`.
+    if is_creator {
+        let creator_id = voucher.creator_profile.id.as_deref().ok_or_else(|| {
+            ValidationError::BusinessRuleViolated(
+                "Creator-role signature present but the creator profile has no id.".to_string(),
+            )
+        })?;
+        let creator_parsed = ValidatedUserId::parse_exact(creator_id)
+            .map_err(|e| ValidationError::InvalidCreatorId(e.to_string()))?;
+        if pk.to_bytes() != creator_parsed.public_key().to_bytes() {
+            return Err(ValidationError::BusinessRuleViolated(format!(
+                "Creator-role signer '{}' does not match the attributed creator '{}'.",
+                signature_obj.signer_id, creator_id
+            ))
+            .into());
+        }
+    }
+
+    if !seen_signers.insert(pk.to_bytes()) {
+        return Err(ValidationError::DuplicateIdentityDetected {
+            signer_id: signature_obj.signer_id.clone(),
+        }
+        .into());
+    }
+
+    // SECURITY (AUDIT-W4-INT-502): instant-based comparison, mirroring
+    // the chain-level time-ordering hardening (offset confusion).
+    if super::chain::parse_rfc3339_instant(
+        &signature_obj.signature_time,
+        "Signature",
+        &signature_obj.signature_id,
+    )? < super::chain::parse_rfc3339_instant(
+        &voucher.creation_date,
+        "Signature",
+        &signature_obj.signature_id,
+    )? {
+        return Err(ValidationError::InvalidTimeOrder {
+            entity: "Signature".to_string(),
+            id: signature_obj.signature_id.clone(),
+            time1: voucher.creation_date.clone(),
+            time2: signature_obj.signature_time.clone(),
+        }
+        .into());
+    }
+
+    let bound_hash = if is_creator { init_tx_hash } else { init_t_id };
+
+    if let Some(ref details) = signature_obj.details {
+        details.validate_geo()?;
+    }
+    crate::models::signature::validate_attached_signature_statement(
+        signature_obj.statement.as_deref(),
+    )?;
+
+    is_signature_valid(signature_obj, &pk, &voucher.voucher_id, bound_hash)?;
+
+    Ok((pk, is_creator))
+}
+
+/// Verifies cryptographic draft integrity of a voucher in a signing request or detached
+/// signature response without requiring `min_sigs` or open custom CEL rules to be satisfied yet.
+pub(crate) fn verify_signing_request_voucher_integrity(
+    voucher: &Voucher,
+) -> Result<(), VoucherCoreError> {
+    if voucher.transactions.is_empty() {
+        return Err(ValidationError::VoucherHasNoTransactions.into());
+    }
+    super::identity::verify_voucher_hash(voucher)?;
+    super::identity::verify_anti_spoofing(voucher)?;
+    voucher.creator_profile.validate_geo()?;
+
+    let creation_dt = super::chain::parse_rfc3339_instant(
+        &voucher.creation_date,
+        "Voucher",
+        &voucher.voucher_id,
+    )?;
+    let valid_until_dt = super::chain::parse_rfc3339_instant(
+        &voucher.valid_until,
+        "Voucher",
+        &voucher.voucher_id,
+    )?;
+    if valid_until_dt <= creation_dt {
+        return Err(ValidationError::InvalidDateLogic {
+            creation: voucher.creation_date.clone(),
+            valid_until: voucher.valid_until.clone(),
+        }
+        .into());
+    }
+
+    if voucher.transactions.len() != 1 {
+        return Err(VoucherCoreError::VoucherAlreadyInCirculation);
+    }
+
+    let init_tx = &voucher.transactions[0];
+    let l2_vid = crate::services::l2_gateway::extract_layer2_voucher_id(voucher)?;
+    super::chain::verify_transaction_basics(init_tx, voucher, true)?;
+    super::chain::verify_transaction_integrity_and_signature(init_tx, &l2_vid)?;
+    super::chain::verify_transaction_output_anchors(init_tx)?;
+
+    let init_tx_hash =
+        crate::services::crypto::get_hash(crate::services::utils::to_canonical_json(init_tx)?);
+    let mut seen_signers: HashSet<[u8; 32]> = HashSet::new();
+    let mut creator_sig_count: usize = 0;
+
+    let creator_id = voucher.creator_profile.id.as_deref().ok_or_else(|| {
+        ValidationError::InvalidCreatorId(
+            "Voucher in signing request is missing creator_profile.id.".to_string(),
+        )
+    })?;
+    let _ = ValidatedUserId::parse_exact(creator_id)
+        .map_err(|e| ValidationError::InvalidCreatorId(e.to_string()))?;
+
+    for signature_obj in &voucher.signatures {
+        let (_pk, is_creator) = validate_attached_signature_entry(
+            signature_obj,
+            voucher,
+            &init_tx.t_id,
+            &init_tx_hash,
+            &mut seen_signers,
+        )?;
+        if is_creator {
+            creator_sig_count += 1;
+        }
+    }
+
+    if creator_sig_count != 1 {
+        return Err(ValidationError::InvalidCreatorSignature {
+            creator_id: creator_id.to_string(),
+            data_hash: init_tx_hash,
+        }
+        .into());
+    }
+
+    Ok(())
+}
+
 pub fn verify_signatures(
     voucher: &Voucher,
     standard: &VoucherStandardDefinition,
@@ -113,83 +274,13 @@ pub fn verify_signatures(
             additional_sig_count += 1;
         }
 
-        // SECURITY: Strict canonical identity firewall. Only user IDs that satisfy
-        // the exact canonical grammar without whitespace obfuscation may enter
-        // signed containers.
-        let parsed_signer =
-            ValidatedUserId::parse_exact(&signature_obj.signer_id).map_err(|e| {
-                ValidationError::InvalidCreatorId(format!(
-                    "Signer ID '{}' violates the canonical identity grammar: {}",
-                    signature_obj.signer_id, e
-                ))
-            })?;
-        let pk = *parsed_signer.public_key();
-
-        // SECURITY: Creator attribution binding (HMC-SEC-02-04). A signature
-        // claiming the "creator" role must resolve to the exact public key
-        // named by `voucher.creator_profile.id`. The comparison is performed
-        // on the raw 32-byte keys (not identity strings), so root and
-        // prefixed SAI representations of the SAME permanent key remain
-        // interchangeable, while a foreign key can never hijack the creator
-        // attribution (guaranty/reputation fraud vector).
-        if signature_obj.role == "creator" {
-            let creator_id = voucher.creator_profile.id.as_deref().ok_or_else(|| {
-                ValidationError::BusinessRuleViolated(
-                    "Creator-role signature present but the creator profile has no id.".to_string(),
-                )
-            })?;
-            let creator_parsed = ValidatedUserId::parse_exact(creator_id)
-                .map_err(|e| ValidationError::InvalidCreatorId(e.to_string()))?;
-            if pk.to_bytes() != creator_parsed.public_key().to_bytes() {
-                return Err(ValidationError::BusinessRuleViolated(format!(
-                    "Creator-role signer '{}' does not match the attributed creator '{}'.",
-                    signature_obj.signer_id, creator_id
-                ))
-                .into());
-            }
-        }
-
-        if !seen_signers.insert(pk.to_bytes()) {
-            return Err(ValidationError::DuplicateIdentityDetected {
-                signer_id: signature_obj.signer_id.clone(),
-            }
-            .into());
-        }
-
-        // SECURITY (AUDIT-W4-INT-502): instant-based comparison, mirroring
-        // the chain-level time-ordering hardening (offset confusion).
-        if super::chain::parse_rfc3339_instant(
-            &signature_obj.signature_time,
-            "Signature",
-            &signature_obj.signature_id,
-        )? < super::chain::parse_rfc3339_instant(
-            &voucher.creation_date,
-            "Signature",
-            &signature_obj.signature_id,
-        )? {
-            return Err(ValidationError::InvalidTimeOrder {
-                entity: "Signature".to_string(),
-                id: signature_obj.signature_id.clone(),
-                time1: voucher.creation_date.clone(),
-                time2: signature_obj.signature_time.clone(),
-            }
-            .into());
-        }
-
-        let bound_hash = if signature_obj.role == "creator" {
-            &init_tx_hash
-        } else {
-            init_t_id
-        };
-
-        if let Some(ref details) = signature_obj.details {
-            details.validate_geo()?;
-        }
-        crate::models::signature::validate_attached_signature_statement(
-            signature_obj.statement.as_deref(),
+        let _ = validate_attached_signature_entry(
+            signature_obj,
+            voucher,
+            init_t_id,
+            &init_tx_hash,
+            &mut seen_signers,
         )?;
-
-        is_signature_valid(signature_obj, &pk, &voucher.voucher_id, bound_hash)?;
 
         if signature_obj.role != "creator" {
             *role_counts.entry(signature_obj.role.as_str()).or_insert(0) += 1;

@@ -229,11 +229,28 @@ pub fn verify_transactions(
     let mut last_tx_hash = get_hash(to_canonical_json(init_tx)?);
     let mut last_tx_time = init_tx.t_time.clone();
 
+    let valid_until_dt = chrono::DateTime::parse_from_rfc3339(&voucher.valid_until)
+        .map_err(|_| ValidationError::InvalidDateLogic {
+            creation: voucher.creation_date.clone(),
+            valid_until: voucher.valid_until.clone(),
+        })?
+        .with_timezone(&chrono::Utc);
+
     let mut valid_previous_outputs = vec![Decimal::from_str(&init_tx.amount)?];
     let mut redeem_depth: Option<usize> = None;
 
     for (i, tx) in voucher.transactions.iter().enumerate().skip(1) {
         let prev_tx = &voucher.transactions[i - 1];
+
+        let tx_time_dt = parse_rfc3339_instant(&tx.t_time, "Transaction", &tx.t_id)?
+            .with_timezone(&chrono::Utc);
+        if tx.t_type != "redeem" && tx_time_dt >= valid_until_dt {
+            return Err(ValidationError::VoucherExpired {
+                valid_until: voucher.valid_until.clone(),
+                tx_time: tx.t_time.clone(),
+            }
+            .into());
+        }
 
         if let Some(r_depth) = redeem_depth {
             return Err(ValidationError::TransactionAfterRedeemForbidden {
@@ -970,7 +987,9 @@ pub fn verify_transaction_basics(
     Ok(())
 }
 
-fn verify_transaction_output_anchors(transaction: &Transaction) -> Result<(), VoucherCoreError> {
+pub(super) fn verify_transaction_output_anchors(
+    transaction: &Transaction,
+) -> Result<(), VoucherCoreError> {
     #[cfg(feature = "test-utils")]
     if crate::is_signature_bypass_active() {
         return Ok(());

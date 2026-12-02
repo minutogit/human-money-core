@@ -236,16 +236,36 @@ impl Wallet {
                     ),
                 ));
             }
-            let existing_manifest = self.profile.l2_anchor_manifests.get(&anchor_hex);
-            let keep_new = existing_manifest
-                .map(|existing| manifest.revision > existing.revision)
-                .unwrap_or(true);
-            let effective_manifest = if keep_new {
-                manifests.insert(anchor_hex.clone(), manifest.clone());
-                manifest
-            } else {
-                existing_manifest.unwrap_or(manifest)
-            };
+            let effective_manifest =
+                if let Some(existing) = self.profile.l2_anchor_manifests.get(&anchor_hex) {
+                    if manifest.revision > existing.revision {
+                        manifests.insert(anchor_hex.clone(), manifest.clone());
+                        std::borrow::Cow::Borrowed(manifest)
+                    } else if manifest.revision == existing.revision {
+                        let mut merged = existing.clone();
+                        match merged.merge_same_revision_locators(manifest) {
+                            Ok(changed) => {
+                                if changed {
+                                    manifests.insert(anchor_hex.clone(), merged.clone());
+                                }
+                                std::borrow::Cow::Owned(merged)
+                            }
+                            Err(reason) => {
+                                return Err(VoucherCoreError::Validation(
+                                    crate::error::ValidationError::SecurityViolation(format!(
+                                        "conflicting AnchorManifest at revision {}: {reason}",
+                                        manifest.revision
+                                    )),
+                                ));
+                            }
+                        }
+                    } else {
+                        std::borrow::Cow::Borrowed(existing)
+                    }
+                } else {
+                    manifests.insert(anchor_hex.clone(), manifest.clone());
+                    std::borrow::Cow::Borrowed(manifest)
+                };
 
             let effective_committees = effective_manifest.verified_committees().ok();
             let valid_tickets: Vec<humoco_proto::GenesisTicket> = bundle

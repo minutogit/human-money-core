@@ -47,7 +47,7 @@ use human_money_core::wallet::coin_selection::SelectionReason;
 use human_money_core::wallet::instance::{VoucherInstance, VoucherStatus};
 use human_money_core::wallet::types::{MultiTransferRequest, SourceTransfer};
 use humoco_proto::{
-    AnchorAuthority, LockEntry, MigrationProposal, NominatedBy, ProposalInitiator, ServerEntry,
+    AnchorAuthority, LockEntry, MigrationProposal, NominatedBy, ProposalInitiator,
     derive_bucket, derive_slot, encode_quarter,
 };
 use rust_decimal_macros::dec;
@@ -94,27 +94,27 @@ fn make_test_committee_manifest(
         revision: 1,
         threshold: 2,
         servers: vec![
-            ServerEntry {
-                write_url: "https://s1.example/sync.php".into(),
-                read_url: "https://s1.example/locks".into(),
-                admin_pub: keys[0].verifying_key().to_bytes(),
-                lock_pub: keys[0].verifying_key().to_bytes(),
-                nominated_by: NominatedBy::Creator,
-            },
-            ServerEntry {
-                write_url: "https://s2.example/sync.php".into(),
-                read_url: "https://s2.example/locks".into(),
-                admin_pub: keys[1].verifying_key().to_bytes(),
-                lock_pub: keys[1].verifying_key().to_bytes(),
-                nominated_by: NominatedBy::Guarantor(0),
-            },
-            ServerEntry {
-                write_url: "https://s3.example/sync.php".into(),
-                read_url: "https://s3.example/locks".into(),
-                admin_pub: keys[2].verifying_key().to_bytes(),
-                lock_pub: keys[2].verifying_key().to_bytes(),
-                nominated_by: NominatedBy::Guarantor(0),
-            },
+            human_money_core::test_utils::signed_server_entry(
+                "https://s1.example/sync.php",
+                "https://s1.example/locks",
+                &keys[0],
+                keys[0].verifying_key().to_bytes(),
+                NominatedBy::Creator,
+            ),
+            human_money_core::test_utils::signed_server_entry(
+                "https://s2.example/sync.php",
+                "https://s2.example/locks",
+                &keys[1],
+                keys[1].verifying_key().to_bytes(),
+                NominatedBy::Guarantor(0),
+            ),
+            human_money_core::test_utils::signed_server_entry(
+                "https://s3.example/sync.php",
+                "https://s3.example/locks",
+                &keys[2],
+                keys[2].verifying_key().to_bytes(),
+                NominatedBy::Guarantor(0),
+            ),
         ],
         successors: vec![],
         authority: AnchorAuthority {
@@ -1090,12 +1090,14 @@ fn a2_4_guarantor_veto_rejects_threshold_reduction() {
     let cmig = SigningKey::from_bytes(&[85; 32]);
     let gmig = SigningKey::from_bytes(&[86; 32]);
     let retain_q = encode_quarter(2035, 4).unwrap();
-    let mk_srv = |idx: usize, nom: NominatedBy| ServerEntry {
-        write_url: format!("https://s{idx}.example/sync.php"),
-        read_url: format!("https://s{idx}.example/locks"),
-        admin_pub: keys[idx].verifying_key().to_bytes(),
-        lock_pub: keys[idx].verifying_key().to_bytes(),
-        nominated_by: nom,
+    let mk_srv = |idx: usize, nom: NominatedBy| {
+        human_money_core::test_utils::signed_server_entry(
+            format!("https://s{idx}.example/sync.php"),
+            format!("https://s{idx}.example/locks"),
+            &keys[idx],
+            keys[idx].verifying_key().to_bytes(),
+            nom,
+        )
     };
     let rev1 = AnchorManifest {
         revision: 1,

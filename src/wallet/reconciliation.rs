@@ -48,9 +48,10 @@ impl Wallet {
         let status_prio = |s: &VoucherStatus| -> u8 {
             match s {
                 VoucherStatus::Active => 0,
-                VoucherStatus::Incomplete { .. } => 1,
-                VoucherStatus::Endorsed { .. } => 2,
-                _ => 3,
+                VoucherStatus::PendingReconciliation { .. } => 1,
+                VoucherStatus::Incomplete { .. } => 2,
+                VoucherStatus::Endorsed { .. } => 3,
+                _ => 4,
             }
         };
         self.voucher_store
@@ -152,13 +153,21 @@ impl Wallet {
     fn verify_confirmed_empty_slot(
         &self,
         voucher: &crate::models::voucher::Voucher,
-        responded_404: usize,
-        total_servers: usize,
-        threshold: u16,
+        coverage: (usize, usize, u16),
         anchor_manifest: Option<&AnchorManifest>,
         allow_historical_committee: bool,
+        require_full_committee: bool,
     ) -> Result<(), String> {
-        ObservedSlotState::verify_quorum_404_coverage(responded_404, total_servers, threshold)?;
+        let (responded_404, total_servers, threshold) = coverage;
+        if require_full_committee {
+            ObservedSlotState::verify_full_committee_404_coverage(
+                responded_404,
+                total_servers,
+                threshold,
+            )?;
+        } else {
+            ObservedSlotState::verify_quorum_404_coverage(responded_404, total_servers, threshold)?;
+        }
 
         let Some(anchor_id) = voucher.layer2_anchor else {
             return Err("offline N=0 voucher cannot reconcile Sync Lock entry".to_string());
@@ -220,17 +229,30 @@ impl Wallet {
                 responded_404,
                 total_servers,
                 threshold,
-            } => match self.verify_confirmed_empty_slot(
-                &instance.voucher,
-                responded_404,
-                total_servers,
-                threshold,
-                anchor_manifest,
-                false,
-            ) {
-                Ok(()) => Ok(VoucherReconciliationResult::UnspentSafe),
-                Err(reason) => Ok(VoucherReconciliationResult::Inconclusive { reason }),
-            },
+            } => {
+                let require_full_committee =
+                    matches!(instance.status, VoucherStatus::PendingReconciliation { .. });
+                match self.verify_confirmed_empty_slot(
+                    &instance.voucher,
+                    (responded_404, total_servers, threshold),
+                    anchor_manifest,
+                    false,
+                    require_full_committee,
+                ) {
+                    Ok(()) => {
+                        if require_full_committee {
+                            let next_status = if instance.voucher.is_expired(None) {
+                                VoucherStatus::Expired
+                            } else {
+                                VoucherStatus::Active
+                            };
+                            self.update_voucher_status(&local_id, next_status);
+                        }
+                        Ok(VoucherReconciliationResult::UnspentSafe)
+                    }
+                    Err(reason) => Ok(VoucherReconciliationResult::Inconclusive { reason }),
+                }
+            }
             ObservedSlotState::Entry(entry) => {
                 let anchor_id = instance.voucher.layer2_anchor.ok_or_else(|| {
                     VoucherCoreError::Validation(crate::error::ValidationError::SecurityViolation(
@@ -359,11 +381,10 @@ impl Wallet {
             } => {
                 return match self.verify_confirmed_empty_slot(
                     &instance.voucher,
-                    responded_404,
-                    total_servers,
-                    threshold,
+                    (responded_404, total_servers, threshold),
                     anchor_manifest,
                     true,
+                    false,
                 ) {
                     Ok(()) => Ok(VoucherReconciliationResult::UnspentSafe),
                     Err(reason) => Ok(VoucherReconciliationResult::Inconclusive { reason }),

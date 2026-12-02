@@ -125,9 +125,9 @@ pub enum Error {
     #[error("Only the creator of the voucher can remove signatures.")]
     NotTheCreator,
 
-    /// Signatures cannot be removed because the voucher has already been spent or circulated.
+    /// Draft signatures cannot be added or removed because the voucher has already been spent or circulated.
     #[error(
-        "Cannot remove signatures from a voucher that is already in circulation (has more than one transaction)."
+        "Cannot add or remove draft signatures on a voucher that is already in circulation (has more than one transaction)."
     )]
     VoucherAlreadyInCirculation,
 

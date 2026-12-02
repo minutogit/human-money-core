@@ -1016,8 +1016,29 @@ fn audit_00_wildcard_37_tampered_envelope_signature_must_be_rejected() {
         mnemonic_language: None,
         has_bip39_passphrase: false,
     };
-    let mut signing_voucher = Voucher::default();
-    signing_voucher.creator_profile.id = Some(alice_identity.user_id.clone());
+    use human_money_core::models::profile::PublicProfile;
+    let (standard, standard_hash) =
+        &*human_money_core::test_utils::standards::REGULAR_TEST_STANDARD;
+    let draft_data = NewVoucherData {
+        validity_duration: Some("P4Y".to_string()),
+        non_redeemable_test_voucher: false,
+        nominal_value: ValueDefinition {
+            unit: "MIN".to_string(),
+            amount: "100.00".to_string(),
+            abbreviation: Some("M".to_string()),
+            description: None,
+        },
+        collateral: None,
+        layer2_anchor: None,
+        creator_profile: PublicProfile {
+            id: Some(alice_identity.user_id.clone()),
+            first_name: Some("Alice".to_string()),
+            ..Default::default()
+        },
+        required_signatures: std::collections::BTreeMap::new(),
+    };
+    let signing_voucher = Voucher::create(&alice_identity, standard, standard_hash, draft_data)
+        .expect("baseline signing draft must be valid");
     let bundle = human_money_core::SigningRequestBundle {
         voucher: signing_voucher,
         anchor_manifest: None,
@@ -1467,24 +1488,25 @@ fn audit_00_wildcard_43_l2_ephemeral_must_be_random() {
     use ed25519_dalek::SigningKey;
     use human_money_core::test_utils::ACTORS;
     use humoco_proto::{
-        AnchorAuthority, AnchorManifest, NominatedBy, ServerEntry, derive_slot, encode_quarter,
+        AnchorAuthority, AnchorManifest, NominatedBy, derive_slot, encode_quarter,
     };
 
     let alice = &ACTORS.alice.identity;
     let (standard, standard_hash) =
         &*human_money_core::test_utils::standards::REGULAR_TEST_STANDARD;
-    let s1 = SigningKey::from_bytes(&[11; 32]).verifying_key().to_bytes();
+    let s1_sk = SigningKey::from_bytes(&[11; 32]);
+    let s1 = s1_sk.verifying_key().to_bytes();
     let creator_mig_sk = SigningKey::from_bytes(&[22; 32]);
     let manifest = AnchorManifest {
         revision: 1,
         threshold: 1,
-        servers: vec![ServerEntry {
-            write_url: "https://s1.example/sync.php".into(),
-            read_url: "https://s1.example/locks".into(),
-            admin_pub: s1,
-            lock_pub: s1,
-            nominated_by: NominatedBy::Creator,
-        }],
+        servers: vec![human_money_core::test_utils::signed_server_entry(
+            "https://s1.example/sync.php",
+            "https://s1.example/locks",
+            &s1_sk,
+            s1,
+            NominatedBy::Creator,
+        )],
         successors: vec![],
         authority: AnchorAuthority {
             creator_mig_pub: creator_mig_sk.verifying_key().to_bytes(),

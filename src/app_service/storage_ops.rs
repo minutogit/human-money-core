@@ -488,6 +488,36 @@ impl AppService {
         })
     }
 
+    /// Confirms an unspent restored/rollback-recovered voucher manually (escape hatch for
+    /// offline `N=0` vouchers or unreachable L2 committees) and unlocks it (`Active`, or
+    /// `Expired` if its validity period already elapsed). Requires full unlock credentials.
+    pub fn confirm_restored_voucher_unspent(
+        &mut self,
+        local_instance_id: &str,
+        password: Option<&str>,
+    ) -> Result<crate::wallet::instance::VoucherStatus, Error> {
+        self.require_access_mode(AccessMode::Full, password)?;
+        let local_id = local_instance_id.to_string();
+        self.with_transactional_mut(password, |temp_wallet, _, _, _| {
+            let Some(inst) = temp_wallet.voucher_store.vouchers.get(&local_id).cloned() else {
+                return TransactionOutcome::Rollback(Error::VoucherNotFound(local_id));
+            };
+            if !matches!(
+                inst.status,
+                crate::wallet::instance::VoucherStatus::PendingReconciliation { .. }
+            ) {
+                return TransactionOutcome::Rollback(Error::VoucherNotActive(inst.status));
+            }
+            let next_status = if inst.voucher.is_expired(None) {
+                crate::wallet::instance::VoucherStatus::Expired
+            } else {
+                crate::wallet::instance::VoucherStatus::Active
+            };
+            temp_wallet.update_voucher_status(&local_id, next_status.clone());
+            TransactionOutcome::Commit(next_status)
+        })
+    }
+
     /// Explicitly triggers a transaction rollback for testing failure paths and state merge.
     #[cfg(any(test, feature = "test-utils"))]
     #[doc(hidden)]
@@ -499,17 +529,8 @@ impl AppService {
         })
     }
 
-    /// Reconciles local wallet state after an L2 rollback is detected.
-    ///
-    /// Scans vouchers, quarantines/archives already-spent vouchers on L2, retains unspent
-    /// vouchers, advances local nonce to match L2 reality, and consolidates the state hash.
-    pub fn reconcile_rollback(
-        &mut self,
-    ) -> Result<crate::models::seal::RollbackReconciliationReport, Error> {
-        self.reconcile_rollback_with_diagnostics(&[], None, None)
-    }
-
     /// Reconciles local wallet state with explicit diagnostics / spent voucher list and remote nonce.
+    /// Any remaining active vouchers are locked in `PendingReconciliation` until verified unspent.
     pub fn reconcile_rollback_with_diagnostics(
         &mut self,
         spent_voucher_ids: &[String],
@@ -541,6 +562,10 @@ impl AppService {
                         instance.status,
                         crate::wallet::instance::VoucherStatus::Active
                     ) {
+                        instance.status =
+                            crate::wallet::instance::VoucherStatus::PendingReconciliation {
+                                has_l2_anchor: instance.voucher.layer2_anchor.is_some(),
+                            };
                         retained.push(id.clone());
                     }
                 }

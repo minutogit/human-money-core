@@ -180,6 +180,27 @@ impl ObservedSlotState<'_> {
         }
         Ok(())
     }
+
+    /// Verifies strict N-of-N 404 coverage across the entire committee (`responded_404 == total_servers`).
+    /// Required when unlocking unverified restored/rollback vouchers so no single unreachable server
+    /// could hide an already-executed L2 LockEntry.
+    pub fn verify_full_committee_404_coverage(
+        responded_404: usize,
+        total_servers: usize,
+        threshold: u16,
+    ) -> Result<(), String> {
+        if total_servers == 0 || threshold == 0 || (threshold as usize) > total_servers {
+            return Err(format!(
+                "invalid committee geometry (total_servers={total_servers}, threshold={threshold})"
+            ));
+        }
+        if responded_404 != total_servers {
+            return Err(format!(
+                "incomplete 404 coverage for restore reconciliation: {responded_404}/{total_servers} responded (need all {total_servers})"
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Outcome of reconciling an individual voucher output against stored 701-byte Sync Lock entries.

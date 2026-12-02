@@ -46,7 +46,7 @@ use human_money_core::wallet::coin_selection::{rank_vouchers_with_context, score
 use human_money_core::wallet::instance::VoucherStatus;
 use human_money_core::wallet::types::{MultiTransferRequest, SourceTransfer};
 use humoco_proto::{
-    AnchorAuthority, NominatedBy, ServerEntry, derive_bucket, derive_slot, encode_quarter,
+    AnchorAuthority, NominatedBy, derive_bucket, derive_slot, encode_quarter,
 };
 use rust_decimal_macros::dec;
 use tempfile::tempdir;
@@ -186,27 +186,27 @@ fn build_test_committee(
         revision: 1,
         threshold: 2,
         servers: vec![
-            ServerEntry {
-                write_url: "https://s1.example/sync.php".into(),
-                read_url: "https://s1.example/locks".into(),
-                admin_pub: server_keys[0].verifying_key().to_bytes(),
-                lock_pub: server_keys[0].verifying_key().to_bytes(),
-                nominated_by: NominatedBy::Creator,
-            },
-            ServerEntry {
-                write_url: "https://s2.example/sync.php".into(),
-                read_url: "https://s2.example/locks".into(),
-                admin_pub: server_keys[1].verifying_key().to_bytes(),
-                lock_pub: server_keys[1].verifying_key().to_bytes(),
-                nominated_by: NominatedBy::Guarantor(0),
-            },
-            ServerEntry {
-                write_url: "https://s3.example/sync.php".into(),
-                read_url: "https://s3.example/locks".into(),
-                admin_pub: server_keys[2].verifying_key().to_bytes(),
-                lock_pub: server_keys[2].verifying_key().to_bytes(),
-                nominated_by: NominatedBy::Guarantor(0),
-            },
+            human_money_core::test_utils::signed_server_entry(
+                "https://s1.example/sync.php",
+                "https://s1.example/locks",
+                &server_keys[0],
+                server_keys[0].verifying_key().to_bytes(),
+                NominatedBy::Creator,
+            ),
+            human_money_core::test_utils::signed_server_entry(
+                "https://s2.example/sync.php",
+                "https://s2.example/locks",
+                &server_keys[1],
+                server_keys[1].verifying_key().to_bytes(),
+                NominatedBy::Guarantor(0),
+            ),
+            human_money_core::test_utils::signed_server_entry(
+                "https://s3.example/sync.php",
+                "https://s3.example/locks",
+                &server_keys[2],
+                server_keys[2].verifying_key().to_bytes(),
+                NominatedBy::Guarantor(0),
+            ),
         ],
         successors: vec![],
         authority: AnchorAuthority {

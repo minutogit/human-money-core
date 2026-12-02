@@ -52,7 +52,7 @@ use human_money_core::{
     Error, MnemonicLanguage, NewVoucherData, StorageError, UserIdentity, VoucherCoreError, Wallet,
 };
 use humoco_proto::{
-    AnchorAuthority, NominatedBy, ServerEntry, derive_bucket, derive_slot, encode_quarter,
+    AnchorAuthority, NominatedBy, derive_bucket, derive_slot, encode_quarter,
 };
 use std::collections::{BTreeMap, HashMap};
 use tempfile::tempdir;
@@ -333,27 +333,27 @@ fn setup_anchored_alice(
         revision: 1,
         threshold: 2,
         servers: vec![
-            ServerEntry {
-                write_url: "https://s1.example/sync.php".into(),
-                read_url: "https://s1.example/locks".into(),
-                admin_pub: server_keys[0].verifying_key().to_bytes(),
-                lock_pub: server_keys[0].verifying_key().to_bytes(),
-                nominated_by: NominatedBy::Creator,
-            },
-            ServerEntry {
-                write_url: "https://s2.example/sync.php".into(),
-                read_url: "https://s2.example/locks".into(),
-                admin_pub: server_keys[1].verifying_key().to_bytes(),
-                lock_pub: server_keys[1].verifying_key().to_bytes(),
-                nominated_by: NominatedBy::Guarantor(0),
-            },
-            ServerEntry {
-                write_url: "https://s3.example/sync.php".into(),
-                read_url: "https://s3.example/locks".into(),
-                admin_pub: server_keys[2].verifying_key().to_bytes(),
-                lock_pub: server_keys[2].verifying_key().to_bytes(),
-                nominated_by: NominatedBy::Guarantor(0),
-            },
+            human_money_core::test_utils::signed_server_entry(
+                "https://s1.example/sync.php",
+                "https://s1.example/locks",
+                &server_keys[0],
+                server_keys[0].verifying_key().to_bytes(),
+                NominatedBy::Creator,
+            ),
+            human_money_core::test_utils::signed_server_entry(
+                "https://s2.example/sync.php",
+                "https://s2.example/locks",
+                &server_keys[1],
+                server_keys[1].verifying_key().to_bytes(),
+                NominatedBy::Guarantor(0),
+            ),
+            human_money_core::test_utils::signed_server_entry(
+                "https://s3.example/sync.php",
+                "https://s3.example/locks",
+                &server_keys[2],
+                server_keys[2].verifying_key().to_bytes(),
+                NominatedBy::Guarantor(0),
+            ),
         ],
         successors: vec![],
         authority: AnchorAuthority {
@@ -724,8 +724,8 @@ fn s01_r2_genesis_competing_entry_builds_valid_fingerprint() {
         "identical genesis child_lock must fail with SecurityViolation, got {same_err:?}"
     );
 
-    // Genuine competing genesis LockEntry at the same root_slot builds a valid signed fingerprint.
-    let competing_child = [0xAB; 32];
+    // #7a invariant: depth == 0 LockEntry with child_lock != ds_tag MUST be rejected fail-closed!
+    let forged_child = [0xAB; 32];
     let del_str = voucher.transactions[0].deletable_at.as_deref().unwrap();
     let created_ms =
         human_money_core::services::utils::parse_timestamp_ms(&voucher.transactions[0].t_time)
@@ -737,7 +737,7 @@ fn s01_r2_genesis_competing_entry_builds_valid_fingerprint() {
         parent_slot: [0u8; 32],
         output_branch: 0,
         depth: 0,
-        child_lock: competing_child,
+        child_lock: forged_child,
         sender_pubkey: gen_pub,
         receiver_pubkey_hash: gen_entry.receiver_pubkey_hash,
         change_pubkey_hash: None,
@@ -748,8 +748,8 @@ fn s01_r2_genesis_competing_entry_builds_valid_fingerprint() {
         .to_bytes();
     let payload_hash = l2_gateway::calculate_l2_payload_hash_raw(
         "none",
-        &bs58::encode(competing_child).into_string(),
-        &competing_child,
+        &bs58::encode(forged_child).into_string(),
+        &forged_child,
         &gen_pub,
         "none",
         "none",
@@ -780,17 +780,17 @@ fn s01_r2_genesis_competing_entry_builds_valid_fingerprint() {
         &anchor_id,
         &gen_ds,
         &root_slot,
-        &competing_child,
+        &forged_child,
         &gen_pub,
         &pt,
     )
     .unwrap();
-    let competing_gen_entry = humoco_proto::LockEntry {
+    let forged_gen_entry = humoco_proto::LockEntry {
         slot: root_slot,
         parent_slot: [0u8; 32],
         output_branch: 0,
         depth: 0,
-        child_lock: competing_child,
+        child_lock: forged_child,
         sender_pubkey: gen_pub,
         receiver_pubkey_hash: gen_entry.receiver_pubkey_hash,
         change_pubkey_hash: None,
@@ -800,18 +800,62 @@ fn s01_r2_genesis_competing_entry_builds_valid_fingerprint() {
         pow_nonce: 0,
     };
 
-    let gen_fp = l2_gateway::verify_competing_entry_and_build_fingerprint(
+    let forged_res = l2_gateway::verify_competing_entry_and_build_fingerprint(
         &anchor_id,
         &gen_ds,
-        &competing_gen_entry,
+        &forged_gen_entry,
         &voucher,
         Some(&manifest.authority.creator_mig_pub),
         0,
-    )
-    .expect("competing genesis entry must build a valid fingerprint");
+    );
     assert!(
-        conflict_manager::verify_fingerprint_signature(&gen_fp),
-        "Genesis competing fingerprint must pass verify_fingerprint_signature"
+        matches!(
+            forged_res,
+            Err(VoucherCoreError::Validation(ValidationError::SecurityViolation(ref m)))
+                if m.contains("child_lock must match genesis init t_id")
+        ),
+        "forged depth == 0 entry with wrong child_lock must fail with SecurityViolation, got {forged_res:?}"
+    );
+}
+
+#[test]
+fn s01_r2_hop1_competing_entry_builds_valid_fingerprint() {
+    let dir = tempdir().unwrap();
+    let (_alice, voucher, _local_a, manifest, anchor_id, _sk) =
+        setup_anchored_alice(&dir.path().join("a"), "pw-r2-hop1");
+
+    let holder_key = derive_holder_key(&voucher, &ACTORS.alice.signing_key);
+    let (v_bob, _) = voucher
+        .create_transaction(
+            &REGULAR_TEST_STANDARD.0,
+            &ACTORS.alice.identity.user_id,
+            &ACTORS.alice.signing_key,
+            &holder_key,
+            &ACTORS.bob.identity.user_id,
+            "50.00",
+            None,
+        )
+        .unwrap();
+    let competing_hop1 = build_competing_hop1_entry(
+        &voucher,
+        &ACTORS.alice.identity.user_id,
+        &ACTORS.charlie.identity.user_id,
+    );
+    let hop1_ds = l2_gateway::derive_challenge_tag_bytes(&v_bob.transactions[1]).unwrap();
+    let fp = l2_gateway::verify_competing_entry_and_build_fingerprint(
+        &anchor_id,
+        &hop1_ds,
+        &competing_hop1,
+        &v_bob,
+        Some(&manifest.authority.creator_mig_pub),
+        0,
+    )
+    .expect("valid competing depth == 1 entry must build verified ConflictFingerprint");
+    assert_eq!(fp.ds_tag, bs58::encode(hop1_ds).into_string());
+    assert_eq!(fp.t_id, bs58::encode(competing_hop1.child_lock).into_string());
+    assert!(
+        human_money_core::services::conflict_manager::verify_fingerprint_signature(&fp),
+        "TransactionFingerprint built from competing entry must have valid signature"
     );
 }
 
@@ -1473,27 +1517,27 @@ fn build_committee_for_pass2(
         revision: 1,
         threshold: 2,
         servers: vec![
-            ServerEntry {
-                write_url: "https://s1.example/sync.php".into(),
-                read_url: "https://s1.example/locks".into(),
-                admin_pub: server_keys[0].verifying_key().to_bytes(),
-                lock_pub: server_keys[0].verifying_key().to_bytes(),
-                nominated_by: NominatedBy::Creator,
-            },
-            ServerEntry {
-                write_url: "https://s2.example/sync.php".into(),
-                read_url: "https://s2.example/locks".into(),
-                admin_pub: server_keys[1].verifying_key().to_bytes(),
-                lock_pub: server_keys[1].verifying_key().to_bytes(),
-                nominated_by: NominatedBy::Guarantor(0),
-            },
-            ServerEntry {
-                write_url: "https://s3.example/sync.php".into(),
-                read_url: "https://s3.example/locks".into(),
-                admin_pub: server_keys[2].verifying_key().to_bytes(),
-                lock_pub: server_keys[2].verifying_key().to_bytes(),
-                nominated_by: NominatedBy::Guarantor(0),
-            },
+            human_money_core::test_utils::signed_server_entry(
+                "https://s1.example/sync.php",
+                "https://s1.example/locks",
+                &server_keys[0],
+                server_keys[0].verifying_key().to_bytes(),
+                NominatedBy::Creator,
+            ),
+            human_money_core::test_utils::signed_server_entry(
+                "https://s2.example/sync.php",
+                "https://s2.example/locks",
+                &server_keys[1],
+                server_keys[1].verifying_key().to_bytes(),
+                NominatedBy::Guarantor(0),
+            ),
+            human_money_core::test_utils::signed_server_entry(
+                "https://s3.example/sync.php",
+                "https://s3.example/locks",
+                &server_keys[2],
+                server_keys[2].verifying_key().to_bytes(),
+                NominatedBy::Guarantor(0),
+            ),
         ],
         successors: vec![],
         authority: AnchorAuthority {
@@ -2621,7 +2665,7 @@ mod open_points_and_removals {
             &REGULAR_TEST_STANDARD.1,
             NewVoucherData {
                 creator_profile: PublicProfile {
-                    id: Some(bob_id.clone()),
+                    id: Some(ACTORS.bob.identity.user_id.clone()),
                     ..Default::default()
                 },
                 nominal_value: ValueDefinition {
@@ -2639,7 +2683,7 @@ mod open_points_and_removals {
                 "guarantor",
                 None,
                 None,
-                ContainerConfig::TargetDid(bob_id, PrivacyMode::TrialDecryption),
+                ContainerConfig::TargetDid(ACTORS.bob.identity.user_id.clone(), PrivacyMode::TrialDecryption),
                 Some(pw),
             )
             .expect("P1-OP-01: create_detached_signature_response_bundle must remain functional");

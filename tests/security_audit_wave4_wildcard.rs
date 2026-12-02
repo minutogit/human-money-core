@@ -142,6 +142,65 @@ fn endorse_via_signing_workflow(
     );
 }
 
+/// Verifies front-door `#2` rejection of a malformed/poisoned signing request, then seeds the
+/// poisoned `Endorsed` copy directly into the sealed wallet store so the downstream defense-in-depth
+/// containment tests (`Wallet::load`, `rebuild_derived_stores`, `process_and_attach_signature`)
+/// continue exercising the stored-poison invariant.
+fn seed_poisoned_endorsed_after_frontdoor_reject(
+    service_victim: &mut AppService,
+    victim_did: &str,
+    attacker: &UserIdentity,
+    voucher: &Voucher,
+) {
+    let bytes = wrap_voucher_for_signing(attacker, victim_did, voucher);
+    let open_err = service_victim
+        .open_voucher_signing_request(&bytes, None)
+        .expect_err("PLAN-01 #2: malformed/hostile signing request must be rejected at preview");
+    assert!(
+        matches!(
+            open_err,
+            VoucherCoreError::Validation(_) | VoucherCoreError::VoucherAlreadyInCirculation
+        ),
+        "unexpected front-door preview error: {open_err:?}"
+    );
+    let sign_err = service_victim
+        .create_detached_signature_response_bundle(
+            voucher,
+            "guarantor",
+            None,
+            None,
+            ContainerConfig::TargetDid(attacker.user_id.clone(), PrivacyMode::TrialDecryption),
+            Some(PASSWORD),
+        )
+        .expect_err("PLAN-01 #2: detached signature response must reject malformed/hostile voucher");
+    assert!(
+        matches!(
+            sign_err,
+            VoucherCoreError::Validation(_) | VoucherCoreError::VoucherAlreadyInCirculation
+        ),
+        "unexpected front-door response error: {sign_err:?}"
+    );
+
+    let local_id = human_money_core::services::crypto::get_hash_from_slices(&[
+        voucher.voucher_id.as_bytes(),
+        victim_did.as_bytes(),
+        b"guarantor",
+    ]);
+    {
+        let (wallet_mut, _) = service_victim.get_unlocked_mut_for_test();
+        wallet_mut.add_voucher_instance(
+            local_id,
+            voucher.clone(),
+            VoucherStatus::Endorsed {
+                role: "guarantor".to_string(),
+            },
+        );
+    }
+    service_victim
+        .update_seal_after_state_change(Some(PASSWORD))
+        .expect("persist poisoned Endorsed instance for defense-in-depth check");
+}
+
 /// Finds the wallet instance carrying the given global voucher id.
 fn find_instance_by_voucher_id<'a>(
     service: &'a AppService,
@@ -224,7 +283,12 @@ fn w4_wc_001_poisoned_endorsed_voucher_must_not_brick_login() {
     let mut hostile = attacker_minted_voucher(&ACTORS.alice.identity);
     hostile.valid_until = "not-a-date".to_string();
 
-    endorse_via_signing_workflow(&mut service, &victim_did, &ACTORS.alice.identity, &hostile);
+    seed_poisoned_endorsed_after_frontdoor_reject(
+        &mut service,
+        &victim_did,
+        &ACTORS.alice.identity,
+        &hostile,
+    );
 
     // Precondition: the poison is stored as Endorsed audit log.
     let inst = find_instance_by_voucher_id(&service, &hostile.voucher_id);
@@ -269,7 +333,12 @@ fn w4_wc_001_poisoned_endorsed_voucher_must_not_brick_mnemonic_recovery() {
     let mut hostile = attacker_minted_voucher(&ACTORS.bob.identity);
     hostile.valid_until = "not-a-date".to_string();
 
-    endorse_via_signing_workflow(&mut service, &victim_did, &ACTORS.bob.identity, &hostile);
+    seed_poisoned_endorsed_after_frontdoor_reject(
+        &mut service,
+        &victim_did,
+        &ACTORS.bob.identity,
+        &hostile,
+    );
 
     drop(service);
     let mut relaunched = AppService::new(dir.path()).expect("fresh AppService");
@@ -397,7 +466,7 @@ fn w4_wc_002_endorsed_voucher_must_not_pollute_own_fingerprints_at_load_rebuild(
     let signed_tx2 = resign_transaction_ext(tx2, &attacker.signing_key, "", Some(&eph_key));
     hostile.transactions.push(signed_tx2);
 
-    endorse_via_signing_workflow(&mut service, &victim_did, attacker, &hostile);
+    seed_poisoned_endorsed_after_frontdoor_reject(&mut service, &victim_did, attacker, &hostile);
 
     // CONTROL (receive-time scan): Endorsed vouchers are excluded pre-reload.
     {
@@ -524,7 +593,11 @@ fn stage1_store_phantom_as_endorsed(
             resign_transaction_ext(tx, &minter.signing_key, "", Some(&genesis_secret));
     }
 
-    endorse_via_signing_workflow(&mut service, &victim_did, minter, &phantom);
+    if t_time_override.is_some() {
+        seed_poisoned_endorsed_after_frontdoor_reject(&mut service, &victim_did, minter, &phantom);
+    } else {
+        endorse_via_signing_workflow(&mut service, &victim_did, minter, &phantom);
+    }
 
     (service, profile, dir, phantom, victim_did)
 }

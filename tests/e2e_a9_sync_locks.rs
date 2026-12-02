@@ -262,13 +262,13 @@ max_inodes = {max_inodes}
     }
 
     fn server_entry(&self, nominated_by: NominatedBy) -> ServerEntry {
-        ServerEntry {
-            write_url: self.write_url(),
-            read_url: self.read_url(),
-            admin_pub: self.admin_pub,
-            lock_pub: self.lock_pub,
+        human_money_core::test_utils::signed_server_entry(
+            self.write_url(),
+            self.read_url(),
+            &self.admin_sk,
+            self.lock_pub,
             nominated_by,
-        }
+        )
     }
 
     async fn fetch_pow_ticket(&self, anchor_id: [u8; 32], quarter: u16) -> reqwest::Response {
@@ -477,6 +477,17 @@ fn restore_wallet_from_diff(
         .unwrap();
     svc.login(&outcome.folder_name, new_pw, false, device_id.into())
         .unwrap();
+    for id in &outcome.voucher_ids_to_check {
+        assert_eq!(
+            svc.with_wallet(|w| w.get_voucher_instance(id).unwrap().status.clone())
+                .unwrap(),
+            human_money_core::wallet::instance::VoucherStatus::PendingReconciliation {
+                has_l2_anchor: true
+            }
+        );
+        svc.confirm_restored_voucher_unspent(id, Some(new_pw))
+            .unwrap();
+    }
     (svc, outcome)
 }
 
@@ -514,8 +525,9 @@ struct EquivocatingServer {
     port: u16,
     url: String,
     sk: SigningKey,
+    admin_sk: SigningKey,
     lock_pub: [u8; 32],
-    admin_pub: [u8; 32],
+    _admin_pub: [u8; 32],
     stop: Arc<AtomicBool>,
     handle: std::thread::JoinHandle<()>,
 }
@@ -524,9 +536,8 @@ impl EquivocatingServer {
     fn spawn(lock_seed: u8, admin_seed: u8, retain_q: u16) -> Self {
         let sk = SigningKey::from_bytes(&[lock_seed; 32]);
         let lock_pub = sk.verifying_key().to_bytes();
-        let admin_pub = SigningKey::from_bytes(&[admin_seed; 32])
-            .verifying_key()
-            .to_bytes();
+        let admin_sk = SigningKey::from_bytes(&[admin_seed; 32]);
+        let admin_pub = admin_sk.verifying_key().to_bytes();
         let stop = Arc::new(AtomicBool::new(false));
         let stop_clone = stop.clone();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -617,21 +628,22 @@ impl EquivocatingServer {
             port,
             url,
             sk,
+            admin_sk,
             lock_pub,
-            admin_pub,
+            _admin_pub: admin_pub,
             stop,
             handle,
         }
     }
 
     fn server_entry(&self, nominated_by: NominatedBy) -> ServerEntry {
-        ServerEntry {
-            write_url: self.url.clone(),
-            read_url: self.url.clone(),
-            admin_pub: self.admin_pub,
-            lock_pub: self.lock_pub,
+        human_money_core::test_utils::signed_server_entry(
+            self.url.clone(),
+            self.url.clone(),
+            &self.admin_sk,
+            self.lock_pub,
             nominated_by,
-        }
+        )
     }
 
     fn genesis_ticket(&self, anchor_id: [u8; 32], retain_q: u16) -> GenesisTicket {
@@ -1824,7 +1836,7 @@ async fn a9_scenario_8_retention_short_manifest_gc_and_account_immunity() {
 #[tokio::test]
 async fn a9_server_url_relocation_preserves_anchor_id_and_receipt_verification() {
     use human_money_core::humoco_proto::{
-        AnchorAuthority, AnchorManifest, NominatedBy, ServerEntry, derive_bucket, derive_slot,
+        AnchorAuthority, AnchorManifest, NominatedBy, derive_bucket, derive_slot,
         encode_quarter,
     };
 
@@ -1836,13 +1848,13 @@ async fn a9_server_url_relocation_preserves_anchor_id_and_receipt_verification()
     let m_old = AnchorManifest {
         revision: 1,
         threshold: 1,
-        servers: vec![ServerEntry {
-            write_url: "https://old-host.example/sync.php".into(),
-            read_url: "https://old-host.example/d-0001".into(),
-            admin_pub: admin_sk.verifying_key().to_bytes(),
-            lock_pub: lock_sk.verifying_key().to_bytes(),
-            nominated_by: NominatedBy::Creator,
-        }],
+        servers: vec![human_money_core::test_utils::signed_server_entry(
+            "https://old-host.example/sync.php",
+            "https://old-host.example/d-0001",
+            &admin_sk,
+            lock_sk.verifying_key().to_bytes(),
+            NominatedBy::Creator,
+        )],
         successors: Vec::new(),
         authority: AnchorAuthority {
             creator_mig_pub: creator_mig_sk.verifying_key().to_bytes(),
@@ -1854,8 +1866,13 @@ async fn a9_server_url_relocation_preserves_anchor_id_and_receipt_verification()
     };
 
     let mut m_relocated = m_old.clone();
-    m_relocated.servers[0].write_url = "https://new-host.example/sync.php".into();
-    m_relocated.servers[0].read_url = "https://new-host.example/d-0001".into();
+    m_relocated.servers = vec![human_money_core::test_utils::signed_server_entry(
+        "https://new-host.example/sync.php",
+        "https://new-host.example/d-0001",
+        &admin_sk,
+        lock_sk.verifying_key().to_bytes(),
+        NominatedBy::Creator,
+    )];
 
     let id_old = m_old.rev1_anchor_id().unwrap();
     let id_relocated = m_relocated.rev1_anchor_id().unwrap();

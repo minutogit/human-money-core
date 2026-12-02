@@ -227,6 +227,15 @@ pub fn create_and_encrypt_bundle_with_sync_locks(
     let signature = sign_ed25519(&identity.signing_key, bundle.bundle_id.as_bytes());
     bundle.sender_signature = bs58::encode(signature.to_bytes()).into_string();
     let signed_bundle_bytes = Zeroizing::new(serde_json::to_vec(&bundle)?);
+    if signed_bundle_bytes.len() > MAX_DECRYPTED_BUNDLE_BYTES {
+        return Err(VoucherCoreError::Validation(
+            ValidationError::InvalidTransaction(format!(
+                "Transaction bundle exceeds maximum decrypted size ({} > {} bytes)",
+                signed_bundle_bytes.len(),
+                MAX_DECRYPTED_BUNDLE_BYTES
+            )),
+        ));
+    }
 
     let mut secure_container = SecureContainer::seal(
         identity,
@@ -258,6 +267,15 @@ pub fn create_and_encrypt_bundle_with_sync_locks(
     }
 
     let container_bytes = serde_json::to_vec(&secure_container)?;
+    if container_bytes.len() > MAX_CONTAINER_BYTES {
+        return Err(VoucherCoreError::Validation(
+            ValidationError::InvalidTransaction(format!(
+                "Container exceeds maximum size ({} > {} bytes)",
+                container_bytes.len(),
+                MAX_CONTAINER_BYTES
+            )),
+        ));
+    }
 
     Ok((container_bytes, bundle))
 }
@@ -303,10 +321,13 @@ fn bundle_contains_anonymous_chain(bundle: &TransactionBundle) -> bool {
 ///
 /// # Returns
 /// The validated `TransactionBundle`.
-/// Maximum allowed SecureContainer size (1 MB) to prevent OOM on
-/// unauthenticated `from_slice` before integrity verification (AUDIT-00-WILDCARD-24).
-/// Comfortably supports up to MAX_VOUCHERS_PER_BUNDLE (32) with 320 fingerprints and 96 quarantine pairs.
-pub const MAX_CONTAINER_BYTES: usize = 1024 * 1024;
+/// Maximum allowed decrypted `TransactionBundle` JSON payload size (2 MiB).
+pub const MAX_DECRYPTED_BUNDLE_BYTES: usize = 2 * 1024 * 1024;
+
+/// Maximum allowed `SecureContainer` size (3 MiB) to prevent OOM on
+/// unauthenticated `from_slice` before integrity verification while accommodating
+/// Base64url expansion of `MAX_DECRYPTED_BUNDLE_BYTES`.
+pub const MAX_CONTAINER_BYTES: usize = 3 * 1024 * 1024;
 
 pub fn open_and_verify_bundle(
     identity: &UserIdentity,
@@ -346,7 +367,6 @@ pub fn open_and_verify_bundle(
     container.verify_integrity()?;
 
     let decrypted_bundle_bytes = Zeroizing::new(container.open(Some(identity), None)?);
-    const MAX_DECRYPTED_BUNDLE_BYTES: usize = 1024 * 1024;
     if decrypted_bundle_bytes.len() > MAX_DECRYPTED_BUNDLE_BYTES {
         return Err(VoucherCoreError::InvalidPayload(
             "Decrypted bundle exceeds maximum size".into(),

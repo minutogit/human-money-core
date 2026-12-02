@@ -789,9 +789,13 @@ impl Wallet {
                     let is_winner = tx.t_id == *winner_id;
 
                     // SECURITY (AUDIT-01-V051-03): Monotonic status transition:
-                    // Only Active vouchers can be quarantined by a lost race.
-                    // Proof import MUST NEVER resurrect a Quarantined or Archived voucher to Active.
-                    if matches!(prev_status, VoucherStatus::Active) && !is_winner {
+                    // Active and PendingReconciliation vouchers move to Quarantined on a lost race.
+                    // Proof import MUST NEVER resurrect a Quarantined, PendingReconciliation, or Archived voucher to Active.
+                    if matches!(
+                        prev_status,
+                        VoucherStatus::Active | VoucherStatus::PendingReconciliation { .. }
+                    ) && !is_winner
+                    {
                         instance.status = VoucherStatus::Quarantined {
                             reason: "Lost race in imported proof".to_string(),
                         };
@@ -1600,29 +1604,38 @@ pub(crate) fn resolve_conflict_offline(
 
                     if !winner_is_local
                         && !winner_has_cryptographic_proof
-                        && matches!(prev_status, VoucherStatus::Active)
+                        && matches!(
+                            prev_status,
+                            VoucherStatus::Active | VoucherStatus::PendingReconciliation { .. }
+                        )
                     {
                         log::warn!(
-                            "Possession priority: local active voucher '{}' retained; unconfirmed foreign gossip fingerprint '{}' cannot quarantine active voucher without verified double-spend proof.",
+                            "Possession priority: local active/pending voucher '{}' retained; unconfirmed foreign gossip fingerprint '{}' cannot quarantine without verified double-spend proof.",
                             instance.voucher.voucher_id,
                             winner_id
                         );
                         continue;
                     }
 
-                    let mutation_allowed = match &prev_status {
-                        VoucherStatus::Active => true,
-                        VoucherStatus::Quarantined { .. } => !is_winner,
-                        _ => false,
-                    };
-                    if mutation_allowed {
-                        instance.status = if is_winner {
+                    let next_status = match &prev_status {
+                        VoucherStatus::Active => Some(if is_winner {
                             VoucherStatus::Active
                         } else {
                             VoucherStatus::Quarantined {
                                 reason: "Lost offline race".to_string(),
                             }
-                        };
+                        }),
+                        VoucherStatus::PendingReconciliation { .. } | VoucherStatus::Quarantined { .. }
+                            if !is_winner =>
+                        {
+                            Some(VoucherStatus::Quarantined {
+                                reason: "Lost offline race".to_string(),
+                            })
+                        }
+                        _ => None,
+                    };
+                    if let Some(status) = next_status {
+                        instance.status = status;
                     }
                 }
             }

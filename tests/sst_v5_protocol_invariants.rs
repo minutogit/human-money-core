@@ -33,7 +33,7 @@ use human_money_core::test_utils::{
 };
 use human_money_core::wallet::types::{MultiTransferRequest, SourceTransfer};
 use humoco_proto::{
-    AnchorAuthority, NominatedBy, ServerEntry, derive_anchor_mig_seed, encode_quarter,
+    AnchorAuthority, NominatedBy, derive_anchor_mig_seed, encode_quarter,
 };
 use std::collections::HashMap;
 use tempfile::TempDir;
@@ -231,13 +231,13 @@ fn setup_l2_committee_for_alice(
     let manifest = AnchorManifest {
         revision: 1,
         threshold: 1,
-        servers: vec![ServerEntry {
-            write_url: "https://l2.invalid/sync.php".to_string(),
-            read_url: "https://l2.invalid/humoco_sync_data".to_string(),
-            admin_pub: admin_sk.verifying_key().to_bytes(),
-            lock_pub: lock_sk.verifying_key().to_bytes(),
-            nominated_by: NominatedBy::Creator,
-        }],
+        servers: vec![human_money_core::test_utils::signed_server_entry(
+            "https://l2.invalid/sync.php",
+            "https://l2.invalid/humoco_sync_data",
+            &admin_sk,
+            lock_sk.verifying_key().to_bytes(),
+            NominatedBy::Creator,
+        )],
         successors: vec![],
         authority: AnchorAuthority {
             creator_mig_pub,

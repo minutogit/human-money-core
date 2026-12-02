@@ -587,16 +587,19 @@ impl AppService {
             if stored.seal != payload.seal {
                 return Err(invalid("Restored seal mismatch"));
             }
-            let voucher_ids_to_check: Vec<String> = wallet
-                .voucher_store
-                .vouchers
-                .iter()
-                .filter(|(_, instance)| {
-                    instance.status == crate::wallet::instance::VoucherStatus::Active
-                        && instance.voucher.layer2_anchor.is_some()
-                })
-                .map(|(id, _)| id.clone())
-                .collect();
+            let mut voucher_ids_to_check = Vec::new();
+            for (id, instance) in &mut wallet.voucher_store.vouchers {
+                if instance.status == crate::wallet::instance::VoucherStatus::Active {
+                    let has_l2_anchor = instance.voucher.layer2_anchor.is_some();
+                    instance.status =
+                        crate::wallet::instance::VoucherStatus::PendingReconciliation {
+                            has_l2_anchor,
+                        };
+                    if has_l2_anchor {
+                        voucher_ids_to_check.push(id.clone());
+                    }
+                }
+            }
             wallet
                 .profile
                 .l2_checkout_purchases

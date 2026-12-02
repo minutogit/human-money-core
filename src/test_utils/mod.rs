@@ -8,6 +8,37 @@ pub use standards::*;
 pub use voucher_setup::*;
 pub use wallet_setup::*;
 
+pub fn signed_server_entry(
+    write_url: impl Into<String>,
+    read_url: impl Into<String>,
+    admin_sk: &ed25519_dalek::SigningKey,
+    lock_pub: [u8; 32],
+    nominated_by: humoco_proto::NominatedBy,
+) -> humoco_proto::ServerEntry {
+    use ed25519_dalek::Signer;
+    let write_url = write_url.into();
+    let read_url = read_url.into();
+    let admin_pub = admin_sk.verifying_key().to_bytes();
+    let locator_issued_at = 1_794_916_800u64;
+    let msg = humoco_proto::format_lock_delegate_message(
+        &admin_pub,
+        &lock_pub,
+        &write_url,
+        &read_url,
+        locator_issued_at,
+    );
+    let locator_sig = admin_sk.sign(msg.as_bytes()).to_bytes();
+    humoco_proto::ServerEntry {
+        write_url,
+        read_url,
+        admin_pub,
+        lock_pub,
+        locator_issued_at,
+        locator_sig,
+        nominated_by,
+    }
+}
+
 use lazy_static::lazy_static;
 
 lazy_static! {

@@ -441,6 +441,15 @@ pub enum ValidationError {
         "Double-spend extraction failed for {ds_tag}: conflicting fingerprints do not commit to the same C."
     )]
     CommitmentMismatchInConflict { ds_tag: String },
+
+    /// A non-redeem transaction occurred at or after the voucher's `valid_until` timestamp.
+    #[error(
+        "Voucher expired at '{valid_until}'; transaction timestamp '{tx_time}' is at or after expiry."
+    )]
+    VoucherExpired {
+        valid_until: String,
+        tx_time: String,
+    },
 }
 
 impl From<GetPubkeyError> for ValidationError {

@@ -1069,8 +1069,7 @@ impl Voucher {
             .ok()
             .is_some_and(|vu| vu.with_timezone(&chrono::Utc) <= t_time_dt);
 
-        let auto_redeem =
-            is_to_creator && (in_consolidation_zone || is_expired_issuance || is_post_expiry);
+        let auto_redeem = is_to_creator && (in_consolidation_zone || is_expired_issuance);
 
         let (t_type, sender_remaining_amount) = match explicit_t_type {
             Some("redeem") => {
@@ -1153,6 +1152,14 @@ impl Voucher {
                 }
             }
         };
+
+        if is_post_expiry && t_type != "redeem" {
+            return Err(crate::error::ValidationError::VoucherExpired {
+                valid_until: self.valid_until.clone(),
+                tx_time: t_time,
+            }
+            .into());
+        }
 
         if !standard
             .immutable
@@ -1694,11 +1701,13 @@ impl Voucher {
                 Err(_) => return true, // Fail-closed: unparseable current_time is treated as expired
             }
         } else {
-            chrono::Utc::now()
+            chrono::DateTime::parse_from_rfc3339(&crate::services::utils::get_current_timestamp())
+                .map(|dt| dt.with_timezone(&chrono::Utc))
+                .unwrap_or_else(|_| chrono::Utc::now())
         };
 
         if let Ok(valid_until_dt) = chrono::DateTime::parse_from_rfc3339(&self.valid_until) {
-            now_dt > valid_until_dt.with_timezone(&chrono::Utc)
+            now_dt >= valid_until_dt.with_timezone(&chrono::Utc)
         } else {
             // Fail-closed: unparseable valid_until => treat as expired
             true

@@ -25,7 +25,7 @@ use human_money_core::test_utils::{self, ACTORS, REGULAR_TEST_STANDARD};
 use human_money_core::wallet::instance::VoucherStatus;
 use human_money_core::wallet::types::{MultiTransferRequest, SourceTransfer};
 use humoco_proto::{
-    AnchorAuthority, NominatedBy, ServerEntry, derive_bucket, derive_slot, encode_quarter,
+    AnchorAuthority, NominatedBy, derive_bucket, derive_slot, encode_quarter,
     quarter_of_timestamp_ms,
 };
 use tempfile::TempDir;
@@ -40,27 +40,27 @@ fn build_test_committee(
         revision: 1,
         threshold: 2,
         servers: vec![
-            ServerEntry {
-                write_url: "https://s1.example/sync.php".into(),
-                read_url: "https://s1.example/locks".into(),
-                admin_pub: server_keys[0].verifying_key().to_bytes(),
-                lock_pub: server_keys[0].verifying_key().to_bytes(),
-                nominated_by: NominatedBy::Creator,
-            },
-            ServerEntry {
-                write_url: "https://s2.example/sync.php".into(),
-                read_url: "https://s2.example/locks".into(),
-                admin_pub: server_keys[1].verifying_key().to_bytes(),
-                lock_pub: server_keys[1].verifying_key().to_bytes(),
-                nominated_by: NominatedBy::Guarantor(0),
-            },
-            ServerEntry {
-                write_url: "https://s3.example/sync.php".into(),
-                read_url: "https://s3.example/locks".into(),
-                admin_pub: server_keys[2].verifying_key().to_bytes(),
-                lock_pub: server_keys[2].verifying_key().to_bytes(),
-                nominated_by: NominatedBy::Guarantor(0),
-            },
+            human_money_core::test_utils::signed_server_entry(
+                "https://s1.example/sync.php",
+                "https://s1.example/locks",
+                &server_keys[0],
+                server_keys[0].verifying_key().to_bytes(),
+                NominatedBy::Creator,
+            ),
+            human_money_core::test_utils::signed_server_entry(
+                "https://s2.example/sync.php",
+                "https://s2.example/locks",
+                &server_keys[1],
+                server_keys[1].verifying_key().to_bytes(),
+                NominatedBy::Guarantor(0),
+            ),
+            human_money_core::test_utils::signed_server_entry(
+                "https://s3.example/sync.php",
+                "https://s3.example/locks",
+                &server_keys[2],
+                server_keys[2].verifying_key().to_bytes(),
+                NominatedBy::Guarantor(0),
+            ),
         ],
         successors: vec![],
         authority: AnchorAuthority {
@@ -428,6 +428,9 @@ fn test_lucke04d_two_device_stale_backup_reconciliation_and_sst_v4_detection() {
     // offline spend to Bob -> ConflictSeen at Bob deterministically exposes Alice's DID via SST V4!
     let (mut dev_b2, _) =
         restore_stale_device(dir.path(), "dev_b2", &stale_backup, pw_b2, "device-b2-id");
+    dev_b2
+        .confirm_restored_voucher_unspent(&local_id_a, Some(pw_b2))
+        .unwrap();
     let bundle_bob = transfer_with_intents(
         &mut dev_b2,
         pw_b2,

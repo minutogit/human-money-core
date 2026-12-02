@@ -49,6 +49,9 @@ pub enum VoucherStatus {
     /// The validity period (`valid_until`) of the voucher has expired.
     /// It can no longer be used for transactions.
     Expired,
+    /// Restored from a backup or rollback recovery and blocked from spending until
+    /// confirmed unspent via full N-of-N L2 committee 404 verification (or explicit user confirmation).
+    PendingReconciliation { has_l2_anchor: bool },
 }
 
 /// Serves as a wrapper in the wallet combining raw `Voucher` data with its

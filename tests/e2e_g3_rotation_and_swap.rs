@@ -268,13 +268,13 @@ creator_inactivity_secs = {creator_inactivity_secs}
     }
 
     fn server_entry(&self, nominated_by: NominatedBy) -> ServerEntry {
-        ServerEntry {
-            write_url: self.write_url(),
-            read_url: self.read_url(),
-            admin_pub: self.admin_pub,
-            lock_pub: self.lock_pub,
+        human_money_core::test_utils::signed_server_entry(
+            self.write_url(),
+            self.read_url(),
+            &self.admin_sk,
+            self.lock_pub,
             nominated_by,
-        }
+        )
     }
 
     async fn acquire_ticket(&self, anchor_id: [u8; 32], quarter: u16) -> GenesisTicket {
@@ -499,6 +499,17 @@ fn restore_wallet_from_diff(
         .unwrap();
     svc.login(&outcome.folder_name, new_pw, false, device_id.into())
         .unwrap();
+    for id in &outcome.voucher_ids_to_check {
+        assert_eq!(
+            svc.with_wallet(|w| w.get_voucher_instance(id).unwrap().status.clone())
+                .unwrap(),
+            human_money_core::wallet::instance::VoucherStatus::PendingReconciliation {
+                has_l2_anchor: true
+            }
+        );
+        svc.confirm_restored_voucher_unspent(id, Some(new_pw))
+            .unwrap();
+    }
     (svc, outcome)
 }
 

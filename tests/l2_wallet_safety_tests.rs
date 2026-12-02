@@ -19,7 +19,7 @@ use human_money_core::services::l2_gateway::{
 use human_money_core::test_utils::{self, ACTORS, REGULAR_TEST_STANDARD};
 use human_money_core::wallet::instance::VoucherStatus;
 use humoco_proto::{
-    AnchorAuthority, AnchorManifest, LockReceipt, LockReceiptKind, NominatedBy, ServerEntry,
+    AnchorAuthority, AnchorManifest, LockReceipt, LockReceiptKind, NominatedBy,
     derive_bucket, derive_slot, encode_quarter,
 };
 
@@ -39,27 +39,27 @@ fn make_manifest() -> (
         revision: 1,
         threshold: 2,
         servers: vec![
-            ServerEntry {
-                write_url: "https://s1.example/sync.php".into(),
-                read_url: "https://s1.example/locks".into(),
-                admin_pub: s1.verifying_key().to_bytes(),
-                lock_pub: s1.verifying_key().to_bytes(),
-                nominated_by: NominatedBy::Guarantor(0),
-            },
-            ServerEntry {
-                write_url: "https://s2.example/sync.php".into(),
-                read_url: "https://s2.example/locks".into(),
-                admin_pub: s2.verifying_key().to_bytes(),
-                lock_pub: s2.verifying_key().to_bytes(),
-                nominated_by: NominatedBy::Guarantor(0),
-            },
-            ServerEntry {
-                write_url: "https://s3.example/sync.php".into(),
-                read_url: "https://s3.example/locks".into(),
-                admin_pub: s3.verifying_key().to_bytes(),
-                lock_pub: s3.verifying_key().to_bytes(),
-                nominated_by: NominatedBy::Creator,
-            },
+            human_money_core::test_utils::signed_server_entry(
+                "https://s1.example/sync.php",
+                "https://s1.example/locks",
+                &s1,
+                s1.verifying_key().to_bytes(),
+                NominatedBy::Guarantor(0),
+            ),
+            human_money_core::test_utils::signed_server_entry(
+                "https://s2.example/sync.php",
+                "https://s2.example/locks",
+                &s2,
+                s2.verifying_key().to_bytes(),
+                NominatedBy::Guarantor(0),
+            ),
+            human_money_core::test_utils::signed_server_entry(
+                "https://s3.example/sync.php",
+                "https://s3.example/locks",
+                &s3,
+                s3.verifying_key().to_bytes(),
+                NominatedBy::Creator,
+            ),
         ],
         successors: vec![],
         authority: AnchorAuthority {
@@ -395,7 +395,7 @@ fn test_wallet_prevents_accidental_double_spend_after_status_detects_successor()
 fn test_incoming_bundle_same_revision_does_not_overwrite_cached_manifest() {
     human_money_core::set_signature_bypass(false);
 
-    let (manifest, _s1, _s2, _s3, _creator_mig) = make_manifest();
+    let (manifest, s1, _s2, _s3, _creator_mig) = make_manifest();
     let anchor_id = manifest.rev1_anchor_id().unwrap();
     let anchor_hex = hex::encode(anchor_id);
     let (std_def, std_hash) = (*REGULAR_TEST_STANDARD).clone();
@@ -436,13 +436,34 @@ fn test_incoming_bundle_same_revision_does_not_overwrite_cached_manifest() {
             .unwrap();
     alice_wallet.add_voucher_instance(local_id.clone(), v0.clone(), VoucherStatus::Active);
 
-    let mut evil_manifest = manifest.clone();
-    evil_manifest.servers[0].read_url = "https://evil-404.example/locks".into();
-    assert_eq!(evil_manifest.rev1_anchor_id().unwrap(), anchor_id);
+    // 1) Unsigned URL tamper fails manifest validation cleanly (#7b)
+    let mut unsigned_tamper = manifest.clone();
+    unsigned_tamper.servers[0].read_url = "https://evil-404.example/locks".into();
+    assert_eq!(
+        unsigned_tamper.rev1_anchor_id(),
+        Err("invalid server locator_sig delegation signature")
+    );
+
+    // 2) Signed older relocation at same revision must NOT downgrade Bob's fresher cached manifest URLs
+    let mut stale_signed_manifest = manifest.clone();
+    let older_ia = manifest.servers[0].locator_issued_at - 10;
+    let s1_lp = s1.verifying_key().to_bytes();
+    let stale_msg = humoco_proto::format_lock_delegate_message(
+        &s1_lp,
+        &s1_lp,
+        &stale_signed_manifest.servers[0].write_url,
+        "https://stale-older.example/locks",
+        older_ia,
+    );
+    stale_signed_manifest.servers[0].read_url = "https://stale-older.example/locks".into();
+    stale_signed_manifest.servers[0].locator_issued_at = older_ia;
+    stale_signed_manifest.servers[0].locator_sig =
+        ed25519_dalek::Signer::sign(&s1, stale_msg.as_bytes()).to_bytes();
+    assert_eq!(stale_signed_manifest.rev1_anchor_id().unwrap(), anchor_id);
     alice_wallet
         .profile
         .l2_anchor_manifests
-        .insert(anchor_hex.clone(), evil_manifest);
+        .insert(anchor_hex.clone(), stale_signed_manifest);
 
     let spent = alice_wallet
         ._execute_single_transfer(

@@ -45,6 +45,9 @@ impl Wallet {
         ) {
             return Err(VoucherCoreError::VoucherNotActive(instance.status.clone()));
         }
+        crate::services::voucher_validation::verify_signing_request_voucher_integrity(
+            &instance.voucher,
+        )?;
 
         let delegations =
             crate::models::signature::normalize_anchor_delegations_json(anchor_delegations_json)?;
@@ -85,6 +88,15 @@ impl Wallet {
         bundle.validate_and_normalize()?;
 
         let payload = to_canonical_json(&bundle)?;
+        if payload.len() > crate::services::bundle_processor::MAX_DECRYPTED_BUNDLE_BYTES {
+            return Err(VoucherCoreError::Validation(
+                ValidationError::InvalidTransaction(format!(
+                    "Signing request payload exceeds maximum size ({} > {} bytes)",
+                    payload.len(),
+                    crate::services::bundle_processor::MAX_DECRYPTED_BUNDLE_BYTES
+                )),
+            ));
+        }
 
         let container = SecureContainer::seal(
             identity,
@@ -92,8 +104,18 @@ impl Wallet {
             payload.as_bytes(),
             PayloadType::VoucherForSigning,
         )?;
+        let container_bytes = serde_json::to_vec(&container)?;
+        if container_bytes.len() > crate::services::bundle_processor::MAX_CONTAINER_BYTES {
+            return Err(VoucherCoreError::Validation(
+                ValidationError::InvalidTransaction(format!(
+                    "Signing request container exceeds maximum size ({} > {} bytes)",
+                    container_bytes.len(),
+                    crate::services::bundle_processor::MAX_CONTAINER_BYTES
+                )),
+            ));
+        }
 
-        Ok(serde_json::to_vec(&container)?)
+        Ok(container_bytes)
     }
 
     /// Creates a `DetachedSignature` for a voucher and packages it in a
@@ -138,6 +160,15 @@ impl Wallet {
         if let Some(creator_id) = voucher_to_sign.creator_profile.id.as_deref() {
             self.assert_not_known_offender(creator_id)?;
         }
+        crate::services::voucher_validation::verify_signing_request_voucher_integrity(
+            voucher_to_sign,
+        )?;
+        if voucher_to_sign.is_to_creator(&identity.user_id) {
+            return Err(ValidationError::DuplicateIdentityDetected {
+                signer_id: identity.user_id.clone(),
+            }
+            .into());
+        }
 
         // Normalize caller-selected profile details (clears redundant id, drops empty payloads).
         let details =
@@ -160,6 +191,15 @@ impl Wallet {
         )?;
 
         let payload = to_canonical_json(&signed_signature)?;
+        if payload.len() > crate::services::bundle_processor::MAX_DECRYPTED_BUNDLE_BYTES {
+            return Err(VoucherCoreError::Validation(
+                ValidationError::InvalidTransaction(format!(
+                    "Detached signature payload exceeds maximum size ({} > {} bytes)",
+                    payload.len(),
+                    crate::services::bundle_processor::MAX_DECRYPTED_BUNDLE_BYTES
+                )),
+            ));
+        }
 
         let container = SecureContainer::seal(
             identity,
@@ -167,11 +207,18 @@ impl Wallet {
             payload.as_bytes(),
             PayloadType::DetachedSignature,
         )?;
+        let container_bytes = serde_json::to_vec(&container)?;
+        if container_bytes.len() > crate::services::bundle_processor::MAX_CONTAINER_BYTES {
+            return Err(VoucherCoreError::Validation(
+                ValidationError::InvalidTransaction(format!(
+                    "Detached signature container exceeds maximum size ({} > {} bytes)",
+                    container_bytes.len(),
+                    crate::services::bundle_processor::MAX_CONTAINER_BYTES
+                )),
+            ));
+        }
 
-        Ok((
-            serde_json::to_vec(&container)?,
-            signed_signature.into_inner(),
-        ))
+        Ok((container_bytes, signed_signature.into_inner()))
     }
 
     /// Processes a `SecureContainer` containing a `DetachedSignature`

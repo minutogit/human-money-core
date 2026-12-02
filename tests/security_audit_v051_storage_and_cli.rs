@@ -116,7 +116,12 @@ fn test_audit_07_05b_reconcile_rollback_preserves_quarantined_vouchers() {
         inst1.status
     );
     let inst2 = wallet.voucher_store.vouchers.get(&v_id2).unwrap();
-    assert_eq!(inst2.status, VoucherStatus::Active);
+    assert_eq!(
+        inst2.status,
+        VoucherStatus::PendingReconciliation {
+            has_l2_anchor: false
+        }
+    );
 }
 
 // ---------------------------------------------------------------------------

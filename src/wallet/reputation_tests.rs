@@ -1354,7 +1354,7 @@ mod tests {
         };
         use crate::test_utils::{ACTORS, REGULAR_TEST_STANDARD};
         use ed25519_dalek::{Signer, SigningKey};
-        use humoco_proto::{AnchorAuthority, NominatedBy, ServerEntry, encode_quarter};
+        use humoco_proto::{AnchorAuthority, NominatedBy, encode_quarter};
         use std::collections::BTreeMap;
 
         let alice = &ACTORS.alice.identity;
@@ -1374,16 +1374,18 @@ mod tests {
             servers: srv_keys
                 .iter()
                 .enumerate()
-                .map(|(i, sk)| ServerEntry {
-                    write_url: format!("https://s{i}.example/sync.php"),
-                    read_url: format!("https://s{i}.example/locks"),
-                    admin_pub: sk.verifying_key().to_bytes(),
-                    lock_pub: sk.verifying_key().to_bytes(),
-                    nominated_by: if i == 0 {
-                        NominatedBy::Creator
-                    } else {
-                        NominatedBy::Guarantor(0)
-                    },
+                .map(|(i, sk)| {
+                    crate::test_utils::signed_server_entry(
+                        format!("https://s{i}.example/sync.php"),
+                        format!("https://s{i}.example/locks"),
+                        sk,
+                        sk.verifying_key().to_bytes(),
+                        if i == 0 {
+                            NominatedBy::Creator
+                        } else {
+                            NominatedBy::Guarantor(0)
+                        },
+                    )
                 })
                 .collect(),
             successors: vec![],

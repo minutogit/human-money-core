@@ -858,6 +858,11 @@ pub fn verify_lock_entry_proof(
     }
 
     if lock_entry.depth == 0 {
+        if lock_entry.child_lock != *ds_tag {
+            return Err(invalid_l2(
+                "depth == 0 LockEntry child_lock must match genesis init t_id",
+            ));
+        }
         let rms = lock_entry
             .root_mig_sig
             .ok_or_else(|| invalid_l2("depth == 0 LockEntry missing root_mig_sig"))?;
@@ -1292,11 +1297,34 @@ pub fn evaluate_bundle_checkout(
         };
     }
 
-    let slot_committee_receipts: Vec<LockReceipt> = receipts
+    let mut hop_expected_child: std::collections::HashMap<[u8; 32], [u8; 32]> =
+        std::collections::HashMap::with_capacity(voucher.transactions.len());
+    for tx in &voucher.transactions {
+        let Ok(ds_tag) = derive_challenge_tag_bytes(tx) else {
+            return L2ProcessingOutcome::Quarantined {
+                reason: "failed to derive challenge ds_tag for voucher hop".to_string(),
+            };
+        };
+        let Ok(child_lock) = crypto::decode_bs58_fixed::<32>(&tx.t_id, "tx.t_id") else {
+            return L2ProcessingOutcome::Quarantined {
+                reason: "invalid tx.t_id in voucher chain".to_string(),
+            };
+        };
+        hop_expected_child.insert(derive_slot(&anchor_id, &ds_tag), child_lock);
+    }
+    if let Some(existing_child) = hop_expected_child.insert(*target_slot, *target_child_lock)
+        && existing_child != *target_child_lock
+    {
+        return L2ProcessingOutcome::Quarantined {
+            reason: "target_child_lock mismatches voucher transaction t_id".to_string(),
+        };
+    }
+
+    let voucher_committee_receipts: Vec<LockReceipt> = receipts
         .iter()
         .filter(|r| {
             committee.contains(&r.lock_pub)
-                && r.slot == *target_slot
+                && hop_expected_child.contains_key(&r.slot)
                 && r.bucket == derive_bucket(&anchor_id, &r.lock_pub)
                 && r.write_seq > 0
                 && r.verify_signature()
@@ -1304,15 +1332,15 @@ pub fn evaluate_bundle_checkout(
         .cloned()
         .collect();
 
-    if detect_equivocation(&slot_committee_receipts).is_some() {
+    if detect_equivocation(&voucher_committee_receipts).is_some() {
         return L2ProcessingOutcome::Quarantined {
             reason: "server equivocation detected during checkout".to_string(),
         };
     }
 
-    for r in &slot_committee_receipts {
+    for r in &voucher_committee_receipts {
         if r.kind == LockReceiptKind::ConflictSeen
-            || r.child_lock != *target_child_lock
+            || hop_expected_child.get(&r.slot) != Some(&r.child_lock)
             || r.retain_until_quarter != manifest.retain_until_quarter
             || !retention_covers(init_del_ms, r.retain_until_quarter)
         {
@@ -1323,9 +1351,9 @@ pub fn evaluate_bundle_checkout(
         }
     }
 
-    let bound_receipts: Vec<LockReceipt> = slot_committee_receipts
+    let bound_receipts: Vec<LockReceipt> = voucher_committee_receipts
         .into_iter()
-        .filter(|r| r.recipient_nonce == *expected_recipient_nonce)
+        .filter(|r| r.slot == *target_slot && r.recipient_nonce == *expected_recipient_nonce)
         .collect();
 
     let trusted = effective_trusted_servers_for_voucher(
@@ -1415,12 +1443,14 @@ mod tests {
             servers: server_sks
                 .iter()
                 .enumerate()
-                .map(|(i, (sk, role))| ServerEntry {
-                    write_url: format!("https://s{i}.example/sync.php"),
-                    read_url: format!("https://s{i}.example/locks"),
-                    admin_pub: sk.verifying_key().to_bytes(),
-                    lock_pub: sk.verifying_key().to_bytes(),
-                    nominated_by: *role,
+                .map(|(i, (sk, role))| {
+                    crate::test_utils::signed_server_entry(
+                        format!("https://s{i}.example/sync.php"),
+                        format!("https://s{i}.example/locks"),
+                        sk,
+                        sk.verifying_key().to_bytes(),
+                        *role,
+                    )
                 })
                 .collect(),
             successors: vec![],

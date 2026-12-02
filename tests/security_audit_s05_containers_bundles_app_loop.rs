@@ -29,7 +29,7 @@ use human_money_core::storage::{AccessMode, SecondaryScope};
 use human_money_core::test_utils::{ACTORS, REGULAR_TEST_STANDARD, setup_service_with_profile};
 use human_money_core::wallet::types::{MultiTransferRequest, SourceTransfer};
 use human_money_core::{Error, MnemonicLanguage};
-use humoco_proto::{AnchorAuthority, NominatedBy, ServerEntry, derive_bucket, encode_quarter};
+use humoco_proto::{AnchorAuthority, NominatedBy, derive_bucket, encode_quarter};
 use sha2::Sha256;
 use tempfile::TempDir;
 
@@ -638,16 +638,18 @@ fn make_test_manifest_and_tickets(
     let servers = server_keys
         .iter()
         .enumerate()
-        .map(|(i, sk)| ServerEntry {
-            write_url: format!("https://s{i}.{host_suffix}/sync.php"),
-            read_url: format!("https://s{i}.{host_suffix}/locks"),
-            admin_pub: sk.verifying_key().to_bytes(),
-            lock_pub: sk.verifying_key().to_bytes(),
-            nominated_by: if i == 0 {
-                NominatedBy::Creator
-            } else {
-                NominatedBy::Guarantor(0)
-            },
+        .map(|(i, sk)| {
+            human_money_core::test_utils::signed_server_entry(
+                format!("https://s{i}.{host_suffix}/sync.php"),
+                format!("https://s{i}.{host_suffix}/locks"),
+                sk,
+                sk.verifying_key().to_bytes(),
+                if i == 0 {
+                    NominatedBy::Creator
+                } else {
+                    NominatedBy::Guarantor(0)
+                },
+            )
         })
         .collect();
     let manifest = AnchorManifest {
@@ -690,7 +692,13 @@ fn build_signed_rev2_manifest(
     ts_secs: u64,
 ) -> AnchorManifest {
     let mut servers_b = prev.servers.clone();
-    servers_b[0].write_url = format!("https://s0.rot{ts_secs}/sync.php");
+    servers_b[0] = human_money_core::test_utils::signed_server_entry(
+        format!("https://s0.rot{ts_secs}/sync.php"),
+        servers_b[0].read_url.clone(),
+        &server_keys[0],
+        servers_b[0].lock_pub,
+        servers_b[0].nominated_by,
+    );
     let proposal = human_money_core::services::l2_rotation::build_creator_rotation_proposal(
         anchor_id,
         prev,
@@ -870,16 +878,18 @@ fn s05_q1_access_mode_gates_and_root_mig_sig_verification() {
     let servers = srv_keys
         .iter()
         .enumerate()
-        .map(|(i, sk)| ServerEntry {
-            write_url: format!("https://s{i}.example/sync.php"),
-            read_url: format!("https://s{i}.example/locks"),
-            admin_pub: sk.verifying_key().to_bytes(),
-            lock_pub: sk.verifying_key().to_bytes(),
-            nominated_by: if i == 0 {
-                NominatedBy::Creator
-            } else {
-                NominatedBy::Guarantor(0)
-            },
+        .map(|(i, sk)| {
+            human_money_core::test_utils::signed_server_entry(
+                format!("https://s{i}.example/sync.php"),
+                format!("https://s{i}.example/locks"),
+                sk,
+                sk.verifying_key().to_bytes(),
+                if i == 0 {
+                    NominatedBy::Creator
+                } else {
+                    NominatedBy::Guarantor(0)
+                },
+            )
         })
         .collect();
     let manifest = AnchorManifest {

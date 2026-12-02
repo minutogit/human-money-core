@@ -443,6 +443,16 @@ impl ValidationPipeline {
                 .into());
             }
 
+            if voucher.is_expired(None)
+                && !(last_tx.t_type == "redeem" && voucher.is_to_creator(own_user_id))
+            {
+                return Err(ValidationError::VoucherExpired {
+                    valid_until: voucher.valid_until.clone(),
+                    tx_time: last_tx.t_time.clone(),
+                }
+                .into());
+            }
+
             let last_tx_idx = voucher.transactions.len() - 1;
             if last_tx.t_type == "transfer" && voucher.is_to_creator(own_user_id) {
                 if last_tx_idx >= crate::models::voucher::CONSOLIDATION_ZONE_THRESHOLD {

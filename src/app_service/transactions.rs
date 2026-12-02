@@ -442,45 +442,54 @@ impl AppService {
             .map_err(|e| Error::Validation(ValidationError::SecurityViolation(e.into())))?;
 
         self.with_transactional_mut(password, move |wallet, _, _, _| {
-            if let Some(existing) = wallet.profile.l2_anchor_manifests.get(&anchor_hex) {
-                if manifest.revision < existing.revision {
-                    return TransactionOutcome::Rollback(Error::Validation(
-                        ValidationError::SecurityViolation(format!(
-                            "Cannot downgrade AnchorManifest from revision {} to {}",
-                            existing.revision, manifest.revision
-                        )),
-                    ));
-                }
-                if manifest.revision == existing.revision {
-                    if *existing == manifest {
-                        return TransactionOutcome::Abort(anchor_id);
+            let manifest_to_store =
+                if let Some(existing) = wallet.profile.l2_anchor_manifests.get(&anchor_hex) {
+                    if manifest.revision < existing.revision {
+                        return TransactionOutcome::Rollback(Error::Validation(
+                            ValidationError::SecurityViolation(format!(
+                                "Cannot downgrade AnchorManifest from revision {} to {}",
+                                existing.revision, manifest.revision
+                            )),
+                        ));
                     }
-                    return TransactionOutcome::Rollback(Error::Validation(
-                        ValidationError::SecurityViolation(format!(
-                            "Conflicting AnchorManifest at identical revision {}",
-                            manifest.revision
-                        )),
-                    ));
-                }
-            }
+                    if manifest.revision == existing.revision {
+                        let mut merged = existing.clone();
+                        match merged.merge_same_revision_locators(&manifest) {
+                            Ok(false) => return TransactionOutcome::Abort(anchor_id),
+                            Ok(true) => merged,
+                            Err(reason) => {
+                                return TransactionOutcome::Rollback(Error::Validation(
+                                    ValidationError::SecurityViolation(format!(
+                                        "Conflicting AnchorManifest at identical revision {}: {reason}",
+                                        manifest.revision
+                                    )),
+                                ));
+                            }
+                        }
+                    } else {
+                        manifest.clone()
+                    }
+                } else {
+                    manifest.clone()
+                };
             wallet
                 .profile
                 .l2_anchor_manifests
-                .insert(anchor_hex.clone(), manifest.clone());
+                .insert(anchor_hex.clone(), manifest_to_store.clone());
             for purchase in wallet.profile.l2_checkout_purchases.values_mut() {
                 if !purchase.completed
                     && purchase.context.anchor_id == anchor_id
-                    && manifest.revision > purchase.context.manifest.revision
+                    && manifest_to_store.revision >= purchase.context.manifest.revision
                 {
-                    purchase.context.manifest = manifest.clone();
+                    purchase.context.manifest = manifest_to_store.clone();
                 }
             }
             for intent in wallet.profile.l2_send_intents.values_mut() {
                 if intent.terminal_resolution.is_none()
                     && intent.anchor_id == anchor_id
-                    && manifest.revision > intent.manifest.revision
+                    && manifest_to_store.revision >= intent.manifest.revision
                 {
-                    intent.manifest = manifest.clone();
+                    intent.manifest = manifest_to_store.clone();
                     intent
                         .collected_receipts
                         .retain(|r| new_committee.contains(&r.lock_pub));
@@ -886,12 +895,12 @@ impl AppService {
             container.verify_integrity()?;
 
             let payload = container.open(Some(identity), password)?;
-            if payload.len() > crate::services::bundle_processor::MAX_CONTAINER_BYTES {
+            if payload.len() > crate::services::bundle_processor::MAX_DECRYPTED_BUNDLE_BYTES {
                 return Err(Error::Validation(
                     crate::error::ValidationError::InvalidTransaction(format!(
                         "Decrypted signing request payload exceeds maximum size ({} > {} bytes)",
                         payload.len(),
-                        crate::services::bundle_processor::MAX_CONTAINER_BYTES
+                        crate::services::bundle_processor::MAX_DECRYPTED_BUNDLE_BYTES
                     )),
                 ));
             }
@@ -922,6 +931,11 @@ impl AppService {
 
             // Fail-closed anchor manifest and delegation bounds validation.
             bundle.validate_and_normalize()?;
+
+            // Verify cryptographic voucher draft integrity (`voucher_id`, `init`, date logic, creator & co-signer signatures).
+            crate::services::voucher_validation::verify_signing_request_voucher_integrity(
+                &bundle.voucher,
+            )?;
 
             Ok(bundle)
         })
@@ -1117,6 +1131,8 @@ impl AppService {
         signer_details: Option<PublicProfile>,
     ) -> Result<voucher_validation::SignatureImpact, Error> {
         let (verified_standard, _) = VoucherStandardDefinition::from_toml(standard_toml_content)?;
+        voucher_validation::verify_signing_request_voucher_integrity(voucher)?;
+        voucher_validation::verify_standard_identity(voucher, &verified_standard)?;
 
         let user_id = self.with_wallet(|w| w.profile.user_id.clone())?;
         let normalized_details = signer_details.and_then(PublicProfile::normalize_for_signature);

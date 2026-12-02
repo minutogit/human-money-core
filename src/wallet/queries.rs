@@ -1339,11 +1339,12 @@ fn pick_representative_instance<'a>(
     let status_prio = |s: &VoucherStatus| -> u8 {
         match s {
             VoucherStatus::Active => 0,
-            VoucherStatus::Incomplete { .. } => 1,
-            VoucherStatus::Endorsed { .. } => 2,
-            VoucherStatus::Archived => 3,
-            VoucherStatus::Expired => 4,
-            VoucherStatus::Quarantined { .. } => 5,
+            VoucherStatus::PendingReconciliation { .. } => 1,
+            VoucherStatus::Incomplete { .. } => 2,
+            VoucherStatus::Endorsed { .. } => 3,
+            VoucherStatus::Archived => 4,
+            VoucherStatus::Expired => 5,
+            VoucherStatus::Quarantined { .. } => 6,
         }
     };
     instances.iter().copied().min_by(|a, b| {
