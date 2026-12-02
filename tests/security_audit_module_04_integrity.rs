@@ -1078,43 +1078,10 @@ fn sa04_06_forged_bundle_and_foreign_container_signatures_must_fail_end_to_end()
 // =============================================================================
 #[test]
 fn sa04_07_storage_formatting_is_exact_within_validated_precision_domain() {
-    use human_money_core::models::voucher::ValueDefinition;
     use rust_decimal::Decimal;
     use std::str::FromStr;
 
-    // --- INVARIANT 1: exactness inside the production domain ---
-    // For every (value, places) pair reachable through validated inputs
-    // (value.scale() <= places) the canonical storage string must parse back
-    // to the identical Decimal - no rounding, no truncation.
-    let exact_cases = [
-        ("100", 0u32),
-        ("7", 0),
-        ("33", 2),
-        ("0.01", 2),
-        ("66.67", 2),
-        ("1234.5678", 4),
-    ];
-    for (value_str, places) in exact_cases {
-        let value = Decimal::from_str(value_str).expect("parse test decimal");
-        let val_def = ValueDefinition {
-            unit: "MIN".to_string(),
-            amount: format!("{:.1$}", Decimal::ZERO, places as usize),
-            ..Default::default()
-        };
-        let stored = val_def.format_amount(&value);
-        assert_eq!(
-            Decimal::from_str(&stored).expect("storage string must re-parse"),
-            value,
-            "HMSEC-SA04-07 VIOLATION: format_amount silently altered the \
-             value {} at places={} into '{}' - canonical storage formatting \
-             must be exact within the validated precision domain.",
-            value_str,
-            places,
-            stored
-        );
-    }
-
-    // --- INVARIANT 2: end-to-end split conservation tripwire ---
+    // --- End-to-end split conservation tripwire ---
     // FreeTaler uses amount_decimal_places = 2. A partial transfer of 33.33
     // from a 100.00 voucher must store machine-readable strings that sum up
     // EXACTLY to the source balance. If the upstream validate_precision gate

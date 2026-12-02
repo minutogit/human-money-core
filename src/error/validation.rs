@@ -442,6 +442,10 @@ pub enum ValidationError {
     )]
     CommitmentMismatchInConflict { ds_tag: String },
 
+    /// A voucher signature uses a role not permitted by the standard's `allowed_signature_roles`.
+    #[error("Signature role '{role}' is not permitted by the voucher standard.")]
+    DisallowedSignatureRole { role: String },
+
     /// A non-redeem transaction occurred at or after the voucher's `valid_until` timestamp.
     #[error(
         "Voucher expired at '{valid_until}'; transaction timestamp '{tx_time}' is at or after expiry."

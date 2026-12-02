@@ -226,7 +226,7 @@ pub fn parse_and_diagnose_standard(raw_input: &str) -> Result<String, JsError> {
     }
 
     let mut errors = Vec::new();
-    let mut warnings = Vec::new();
+    let warnings = Vec::new();
 
     // 1. Parse into VoucherStandardDefinition
     let standard_opt: Option<VoucherStandardDefinition> = if let Err(future_err) =
@@ -319,7 +319,7 @@ pub fn parse_and_diagnose_standard(raw_input: &str) -> Result<String, JsError> {
         };
 
         if is_signed && signature_valid == Some(false) {
-            warnings.push("Signaturblock ist vorhanden, aber die Signatur ist ungültig oder passt nicht zum Inhalt.".to_string());
+            errors.push("Signaturblock ist vorhanden, aber die Signatur ist ungültig oder passt nicht zum Inhalt.".to_string());
         }
 
         // 5. Extract sorted language keys
@@ -529,6 +529,12 @@ mod tests {
             err_empty.contains("CEL expression cannot be empty"),
             "unexpected empty CEL error message: {err_empty}"
         );
+        let err_empty_parens =
+            safe_validate_cel("().all(x, x)").expect_err("().all(x, x) must fail without panic");
+        assert!(
+            err_empty_parens.contains("Empty parenthesized expression"),
+            "().all(x, x) must fail in pre-parse budget scan, got: {err_empty_parens}"
+        );
     }
 
     #[test]
@@ -669,6 +675,28 @@ name = "Future Standard"
                 .any(|e| e.contains("VoucherStandardDefinition") && e.contains("format version 2")),
             "expected future format diagnostic, got errors: {:?}",
             diag.errors
+        );
+    }
+
+    #[test]
+    fn fix_19a_4_tampered_signed_standard_sets_valid_false_and_error() {
+        let signed_toml = include_str!("../../../voucher_standards/freetaler_v1/standard.toml");
+        assert!(signed_toml.contains("unit = \"Taler\""));
+        let tampered_toml =
+            signed_toml.replacen("unit = \"Taler\"", "unit = \"TamperedTaler\"", 1);
+
+        let diag_json = parse_and_diagnose_standard(&tampered_toml).unwrap();
+        let diag: StandardDiagnosticResult = serde_json::from_str(&diag_json).unwrap();
+        assert!(diag.is_signed);
+        assert_eq!(diag.signature_valid, Some(false));
+        assert!(
+            !diag.valid,
+            "signed standard with invalid signature must set valid == false"
+        );
+        assert!(
+            !diag.errors.is_empty(),
+            "signed standard with invalid signature must populate errors, got warnings: {:?}",
+            diag.warnings
         );
     }
 }

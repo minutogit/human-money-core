@@ -104,4 +104,8 @@ pub enum WalletError {
     /// Proof import failed with typed reason.
     #[error("Proof import error: {reason}")]
     ProofImportFailed { reason: String },
+
+    /// Sending a voucher transfer to the exact same sender `user_id` is forbidden.
+    #[error("Self-transfers to your exact own user ID are not permitted.")]
+    SelfTransferNotAllowed,
 }

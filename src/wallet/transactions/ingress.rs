@@ -85,6 +85,7 @@ impl Wallet {
     ) -> Result<VoucherStatus, VoucherCoreError> {
         let new_status = match validation_result {
             Ok(_) => VoucherStatus::Active,
+            Err(err) if matches!(previous_status, VoucherStatus::Active) => return Err(err),
             Err(
                 err @ VoucherCoreError::Validation(ValidationError::StandardUuidMismatch { .. }),
             )
@@ -529,10 +530,12 @@ impl Wallet {
             let local_id = Self::calculate_local_instance_id(&voucher, &identity.user_id)?;
 
             // Guard against same-t_id equivocations overwriting an existing instance
-            // (preserving existing status/evidence before conflict detection runs).
-            if !self.voucher_store.vouchers.contains_key(&local_id) {
-                self.add_voucher_instance(local_id.clone(), voucher.clone(), VoucherStatus::Active);
+            // and never double-credit transfer_summary / TransferReceived on duplicate `local_id`.
+            if self.voucher_store.vouchers.contains_key(&local_id) {
+                involved_vouchers.push(local_id);
+                continue;
             }
+            self.add_voucher_instance(local_id.clone(), voucher.clone(), VoucherStatus::Active);
 
             // --- TransferSummary logic ---
             involved_vouchers.push(local_id.clone());

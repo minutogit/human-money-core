@@ -907,15 +907,10 @@ impl Wallet {
         let mut own_incomplete_drafts_count: u32 = 0;
 
         for instances in buckets.into_values() {
-            if instances
-                .iter()
-                .all(|i| matches!(i.status, VoucherStatus::Quarantined { .. }))
-            {
-                continue;
-            }
             let Some(rep) = pick_representative_instance(&instances) else {
                 continue;
             };
+            let is_quarantined = matches!(rep.status, VoucherStatus::Quarantined { .. });
             let voucher = &rep.voucher;
             let nominal = Decimal::from_str(&voucher.nominal_value.amount).unwrap_or(Decimal::ZERO);
             let is_expired = chrono::DateTime::parse_from_rfc3339(&voucher.valid_until)
@@ -954,13 +949,12 @@ impl Wallet {
             let mut pending_entries: Vec<(String, String, EndorsementVoucherEntry)> = Vec::new();
 
             if is_own_voucher {
-                let has_circulated_or_active = instances
-                    .iter()
-                    .filter(|inst| !matches!(inst.status, VoucherStatus::Quarantined { .. }))
-                    .any(|inst| {
-                        !matches!(inst.status, VoucherStatus::Incomplete { .. })
-                            || inst.voucher.transactions.len() > 1
-                    });
+                let has_circulated_or_active = instances.iter().any(|inst| {
+                    !matches!(
+                        inst.status,
+                        VoucherStatus::Incomplete { .. } | VoucherStatus::Quarantined { .. }
+                    ) || inst.voucher.transactions.len() > 1
+                });
                 if matches!(rep.status, VoucherStatus::Incomplete { .. })
                     && !has_circulated_or_active
                     && !is_expired
@@ -970,7 +964,7 @@ impl Wallet {
 
                 let entry_status = if is_expired || is_fully_redeemed {
                     EndorsementStatus::ExpiredOrSettled
-                } else if !has_circulated_or_active {
+                } else if !has_circulated_or_active && !is_quarantined {
                     EndorsementStatus::Draft
                 } else {
                     EndorsementStatus::Active
@@ -1015,6 +1009,7 @@ impl Wallet {
                                 counterparty_did: sig.signer_id.clone(),
                                 counterparty_name,
                                 is_fully_redeemed,
+                                is_quarantined,
                             },
                         ));
                     }
@@ -1083,6 +1078,7 @@ impl Wallet {
                             counterparty_did: counterparty_did.clone(),
                             counterparty_name: counterparty_name.clone(),
                             is_fully_redeemed,
+                            is_quarantined,
                         },
                     ));
                 }

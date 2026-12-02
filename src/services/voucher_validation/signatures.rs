@@ -221,10 +221,12 @@ pub(crate) fn verify_signing_request_voucher_integrity(
     Ok(())
 }
 
-pub fn verify_signatures(
-    voucher: &Voucher,
+/// Validates signature policy, per-signature roles/syntax/crypto/deduplication, creator
+/// signature presence, and upper signature bounds, without yet enforcing minimum counts.
+pub fn verify_attached_signatures_and_bounds<'a>(
+    voucher: &'a Voucher,
     standard: &VoucherStandardDefinition,
-) -> Result<(), VoucherCoreError> {
+) -> Result<(u32, HashMap<&'a str, usize>), VoucherCoreError> {
     validate_required_signatures_policy(&voucher.required_signatures, standard)?;
 
     let mut seen_signers: HashSet<[u8; 32]> = HashSet::new();
@@ -265,10 +267,9 @@ pub fn verify_signatures(
             creator_sig_count += 1;
         } else {
             if !allowed_roles.contains(&signature_obj.role) {
-                return Err(ValidationError::BusinessRuleViolated(format!(
-                    "Role '{}' is not an allowed signature role.",
-                    signature_obj.role
-                ))
+                return Err(ValidationError::DisallowedSignatureRole {
+                    role: signature_obj.role.clone(),
+                }
                 .into());
             }
             additional_sig_count += 1;
@@ -305,6 +306,31 @@ pub fn verify_signatures(
         .into());
     }
 
+    Ok((additional_sig_count, role_counts))
+}
+
+/// Enforces minimum per-role (`voucher.required_signatures`) and total additional signature bounds.
+pub fn verify_minimum_signature_counts(
+    voucher: &Voucher,
+    standard: &VoucherStandardDefinition,
+    additional_sig_count: u32,
+    role_counts: &HashMap<&str, usize>,
+) -> Result<(), VoucherCoreError> {
+    let min_sigs = standard
+        .immutable
+        .issuance
+        .additional_signatures_range
+        .first()
+        .copied()
+        .unwrap_or(0);
+    let max_sigs = standard
+        .immutable
+        .issuance
+        .additional_signatures_range
+        .get(1)
+        .copied()
+        .unwrap_or(0);
+
     for (role, &req_min) in &voucher.required_signatures {
         let found_for_role = role_counts.get(role.as_str()).copied().unwrap_or(0);
         if found_for_role < (req_min as usize) {
@@ -329,6 +355,15 @@ pub fn verify_signatures(
     }
 
     Ok(())
+}
+
+pub fn verify_signatures(
+    voucher: &Voucher,
+    standard: &VoucherStandardDefinition,
+) -> Result<(), VoucherCoreError> {
+    let (additional_sig_count, role_counts) =
+        verify_attached_signatures_and_bounds(voucher, standard)?;
+    verify_minimum_signature_counts(voucher, standard, additional_sig_count, &role_counts)
 }
 
 fn is_signature_valid(

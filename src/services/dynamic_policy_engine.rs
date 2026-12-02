@@ -336,8 +336,15 @@ impl DynamicPolicyEngine {
         let mut depth = 0usize;
         let mut ternary_count = 0usize;
         let mut op_count = 0usize;
+        let mut prev_token_was_ident = false;
 
         while i < bytes.len() {
+            // Skip ASCII whitespace without changing `prev_token_was_ident` (allows `func ()`).
+            if bytes[i].is_ascii_whitespace() {
+                i += 1;
+                continue;
+            }
+
             // Skip CEL line comments (`// ... \n`) without altering quote state.
             if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
                 i += 2;
@@ -377,6 +384,7 @@ impl DynamicPolicyEngine {
                         "Unterminated backtick identifier".into(),
                     ));
                 }
+                prev_token_was_ident = true;
                 continue;
             }
 
@@ -423,6 +431,7 @@ impl DynamicPolicyEngine {
                         i += 1;
                     }
                 }
+                prev_token_was_ident = false;
                 continue;
             }
 
@@ -442,12 +451,16 @@ impl DynamicPolicyEngine {
                         [b'r' | b'R'] | [b'b' | b'B', b'r' | b'R'] | [b'r' | b'R', b'b' | b'B']
                     );
                     Self::scan_cel_string(expression, bytes, &mut i, is_raw)?;
+                    prev_token_was_ident = false;
+                } else {
+                    prev_token_was_ident = true;
                 }
                 continue;
             }
 
             if bytes[i] == b'\'' || bytes[i] == b'"' {
                 Self::scan_cel_string(expression, bytes, &mut i, false)?;
+                prev_token_was_ident = false;
                 continue;
             }
 
@@ -461,12 +474,33 @@ impl DynamicPolicyEngine {
                         "Rule expression exceeds maximum operator count of {MAX_RULE_OPERATOR_TOKENS}"
                     )));
                 }
+                prev_token_was_ident = false;
                 i += 2;
                 continue;
             }
 
             match bytes[i] {
                 b'(' | b'[' | b'{' => {
+                    if bytes[i] == b'(' && !prev_token_was_ident {
+                        let mut k = i + 1;
+                        while k < bytes.len() {
+                            if bytes[k].is_ascii_whitespace() {
+                                k += 1;
+                            } else if bytes[k] == b'/' && bytes.get(k + 1) == Some(&b'/') {
+                                k += 2;
+                                while k < bytes.len() && bytes[k] != b'\n' {
+                                    k += 1;
+                                }
+                            } else {
+                                break;
+                            }
+                        }
+                        if bytes.get(k) == Some(&b')') {
+                            return Err(PolicyEngineError::CompilationError(
+                                "Empty parenthesized expression '()' is not allowed".into(),
+                            ));
+                        }
+                    }
                     depth += 1;
                     if depth + ternary_count > MAX_RULE_NESTING_DEPTH {
                         return Err(PolicyEngineError::CompilationError(format!(
@@ -503,6 +537,7 @@ impl DynamicPolicyEngine {
                 }
                 _ => {}
             }
+            prev_token_was_ident = false;
             i += 1;
         }
 

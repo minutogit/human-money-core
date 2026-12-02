@@ -381,15 +381,17 @@ fn endorsement_overview_separates_roles_and_test_vouchers() {
         setup_service_with_profile(&dir.path().join("a"), &ACTORS.alice, "Alice", pw);
     let (mut charlie, _) =
         setup_service_with_profile(&dir.path().join("c"), &ACTORS.charlie, "Charlie", pw);
-    let std_map = HashMap::from([(
-        REGULAR_TEST_STANDARD.0.immutable.identity.uuid.clone(),
-        REGULAR_TEST_STANDARD_TOML.clone(),
-    )]);
+    let (notary_std, _) = create_custom_standard(&REGULAR_TEST_STANDARD.0, |s| {
+        s.immutable.issuance.allowed_signature_roles =
+            vec!["guarantor".to_string(), "notary".to_string()];
+    });
+    let notary_std_toml = toml::to_string(&notary_std).unwrap();
+    let std_map = HashMap::from([(notary_std.immutable.identity.uuid.clone(), notary_std_toml.clone())]);
 
     // Charlie creates a TEST guarantor voucher for Alice
     let v_c_test = make_voucher_for_actor(
         &mut charlie,
-        &REGULAR_TEST_STANDARD_TOML,
+        &notary_std_toml,
         "500.00",
         "P2Y",
         true,
@@ -409,7 +411,7 @@ fn endorsement_overview_separates_roles_and_test_vouchers() {
     // Charlie creates a real notary voucher for Alice (non-liability role)
     let v_c_notary = make_voucher_for_actor(
         &mut charlie,
-        &REGULAR_TEST_STANDARD_TOML,
+        &notary_std_toml,
         "120.00",
         "P2Y",
         false,

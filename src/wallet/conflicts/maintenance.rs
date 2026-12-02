@@ -57,22 +57,19 @@ impl Wallet {
                 .is_ok_and(|valid_until| valid_until.with_timezone(&Utc) < now)
         };
 
-        let has_expired_known = self
-            .known_fingerprints
-            .local_history
-            .values()
-            .flatten()
-            .chain(
-                self.known_fingerprints
-                    .foreign_fingerprints
-                    .values()
-                    .flatten(),
-            )
-            .any(|fp| is_expired(&fp.deletable_at));
-        if has_expired_known {
-            report.expired_fingerprints_removed =
-                self.retain_known_fingerprints(|fp| !is_expired(&fp.deletable_at));
-        }
+        // Phase 1 prunes ONLY volatile `foreign_fingerprints` (plus `active_gossip` queues).
+        // `known_fingerprints.local_history` stays protected alongside `own_fingerprints.history`
+        // until Phase 3 (`cleanup_expired_histories`) enforces `archive_grace_period_years`.
+        let mut foreign_expired_removed = 0usize;
+        self.known_fingerprints
+            .foreign_fingerprints
+            .retain(|_, fps| {
+                let before = fps.len();
+                fps.retain(|fp| !is_expired(&fp.deletable_at));
+                foreign_expired_removed += before - fps.len();
+                !fps.is_empty()
+            });
+        report.expired_fingerprints_removed = foreign_expired_removed;
 
         self.active_gossip
             .direct_queue
@@ -311,27 +308,5 @@ impl Wallet {
                     .into_iter()
                     .flatten(),
             )
-    }
-
-    /// Retains only entries satisfying `keep` across the volatile/known
-    /// fingerprint maps (`known.local_history`, `known.foreign_fingerprints`),
-    /// returning the count of removed entries and pruning empty buckets.
-    pub(crate) fn retain_known_fingerprints<F>(&mut self, mut keep: F) -> usize
-    where
-        F: FnMut(&TransactionFingerprint) -> bool,
-    {
-        let mut removed = 0;
-        for map in [
-            &mut self.known_fingerprints.local_history,
-            &mut self.known_fingerprints.foreign_fingerprints,
-        ] {
-            map.retain(|_, fps| {
-                let before = fps.len();
-                fps.retain(|fp| keep(fp));
-                removed += before - fps.len();
-                !fps.is_empty()
-            });
-        }
-        removed
     }
 }

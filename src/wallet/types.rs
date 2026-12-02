@@ -390,6 +390,7 @@ pub struct EndorsementVoucherEntry {
     pub counterparty_did: String,
     pub counterparty_name: Option<String>,
     pub is_fully_redeemed: bool,
+    pub is_quarantined: bool,
 }
 
 /// Per-counterparty reciprocity summary within one `(standard_uuid, is_test_voucher, role)` group.

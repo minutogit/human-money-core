@@ -79,6 +79,56 @@ impl AppService {
             f()
         }
     }
+    fn is_storage_integrity_valid(
+        storage: &FileStorage,
+        auth: &AuthMethod<'_>,
+        user_id: &str,
+    ) -> bool {
+        match (
+            storage.load_integrity(),
+            storage.load_seal(auth),
+            storage.get_all_item_hashes(),
+        ) {
+            (Ok(Some(ir)), Ok(Some(ref s)), Ok(hashes)) => matches!(
+                ir.verify(&s.seal, hashes, user_id),
+                Ok(crate::models::storage_integrity::IntegrityReport::Valid)
+            ),
+            _ => false,
+        }
+    }
+
+    fn flush_pending_events_and_cleanup_if_intact(
+        storage: &mut FileStorage,
+        wallet: &mut Wallet,
+        identity: &crate::models::profile::UserIdentity,
+        auth: &AuthMethod<'_>,
+        cleanup_on_login: bool,
+    ) -> Result<(), Error> {
+        if !Self::is_storage_integrity_valid(storage, auth, &identity.user_id) {
+            log::warn!(
+                "Skipping login event flush and storage cleanup because storage integrity is compromised."
+            );
+            return Ok(());
+        }
+
+        if !wallet.pending_events.is_empty() {
+            Self::persist_lifecycle_wallet_and_seal(storage, wallet, identity, auth)?;
+        }
+
+        if cleanup_on_login {
+            let report =
+                wallet.run_storage_cleanup(None, super::DEFAULT_ARCHIVE_GRACE_PERIOD_YEARS)?;
+
+            if report.expired_fingerprints_removed > 0
+                || report.limit_based_fingerprints_removed > 0
+                || report.archived_items_removed > 0
+            {
+                Self::persist_lifecycle_wallet_and_seal(storage, wallet, identity, auth)?;
+            }
+        }
+        Ok(())
+    }
+
     fn persist_lifecycle_wallet_and_seal(
         storage: &mut FileStorage,
         wallet: &mut Wallet,
@@ -417,46 +467,13 @@ impl AppService {
         Self::verify_seal_on_login_with_auth(&storage, &auth, &local_instance_id)?;
         // --- WALLET SEAL: Pre-Check END ---
 
-        // --- EVENT FLUSH ---
-        if !wallet.pending_events.is_empty() {
-            Self::persist_lifecycle_wallet_and_seal(&mut storage, &mut wallet, &identity, &auth)?;
-        }
-
-        if cleanup_on_login {
-            // Before cleaning up, verify integrity fail-closed.
-            let is_valid = match (
-                storage.load_integrity(),
-                storage.load_seal(&auth),
-                storage.get_all_item_hashes(),
-            ) {
-                (Ok(Some(ir)), Ok(Some(ref s)), Ok(hashes)) => matches!(
-                    ir.verify(&s.seal, hashes, &identity.user_id),
-                    Ok(crate::models::storage_integrity::IntegrityReport::Valid)
-                ),
-                _ => false,
-            };
-
-            if is_valid {
-                let report =
-                    wallet.run_storage_cleanup(None, super::DEFAULT_ARCHIVE_GRACE_PERIOD_YEARS)?;
-
-                if report.expired_fingerprints_removed > 0
-                    || report.limit_based_fingerprints_removed > 0
-                    || report.archived_items_removed > 0
-                {
-                    Self::persist_lifecycle_wallet_and_seal(
-                        &mut storage,
-                        &mut wallet,
-                        &identity,
-                        &auth,
-                    )?;
-                }
-            } else {
-                eprintln!(
-                    "Skipping storage cleanup during login because integrity is compromised."
-                );
-            }
-        }
+        Self::flush_pending_events_and_cleanup_if_intact(
+            &mut storage,
+            &mut wallet,
+            &identity,
+            &auth,
+            cleanup_on_login,
+        )?;
 
         // Acquire lock
         storage.lock()?;
@@ -934,44 +951,13 @@ impl AppService {
         let scope = storage.load_secondary_scope(&auth, &identity.user_id)?;
         let granted_mode = AccessMode::from(scope);
 
-        if !wallet.pending_events.is_empty() {
-            Self::persist_lifecycle_wallet_and_seal(&mut storage, &mut wallet, &identity, &auth)?;
-        }
-
-        if cleanup_on_login {
-            let is_valid = match (
-                storage.load_integrity(),
-                storage.load_seal(&auth),
-                storage.get_all_item_hashes(),
-            ) {
-                (Ok(Some(ir)), Ok(Some(ref s)), Ok(hashes)) => matches!(
-                    ir.verify(&s.seal, hashes, &identity.user_id),
-                    Ok(crate::models::storage_integrity::IntegrityReport::Valid)
-                ),
-                _ => false,
-            };
-
-            if is_valid {
-                let report =
-                    wallet.run_storage_cleanup(None, super::DEFAULT_ARCHIVE_GRACE_PERIOD_YEARS)?;
-
-                if report.expired_fingerprints_removed > 0
-                    || report.limit_based_fingerprints_removed > 0
-                    || report.archived_items_removed > 0
-                {
-                    Self::persist_lifecycle_wallet_and_seal(
-                        &mut storage,
-                        &mut wallet,
-                        &identity,
-                        &auth,
-                    )?;
-                }
-            } else {
-                eprintln!(
-                    "Skipping storage cleanup during secondary login because integrity is compromised."
-                );
-            }
-        }
+        Self::flush_pending_events_and_cleanup_if_intact(
+            &mut storage,
+            &mut wallet,
+            &identity,
+            &auth,
+            cleanup_on_login,
+        )?;
 
         storage.lock()?;
         login_guard.keep_session_lock();

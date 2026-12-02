@@ -8,7 +8,6 @@
 mod tests {
     use chrono::{Duration, Utc};
     use human_money_core::NewVoucherData;
-    use human_money_core::models::conflict::TransactionFingerprint;
     use human_money_core::test_utils::{self, ACTORS, REGULAR_TEST_STANDARD};
     use tempfile::tempdir;
 
@@ -16,8 +15,8 @@ mod tests {
 
     #[test]
     fn test_cleanup_synchronizes_stores() {
-        // Invariant: run_storage_cleanup must evict expired fingerprints from
-        // known_fingerprints.local_history while preserving unexpired entries.
+        // Invariant: Phase 1 run_storage_cleanup must evict expired fingerprints from
+        // known_fingerprints.foreign_fingerprints while preserving unexpired entries and local_history.
         let dir = tempdir().unwrap();
         let (mut service, profile) = test_utils::setup_service_with_profile(
             dir.path(),
@@ -33,64 +32,67 @@ mod tests {
         let fresh_date = (Utc::now() + Duration::days(30)).to_rfc3339();
         let expired_key = "expired_key".to_string();
         let fresh_key = "fresh_key".to_string();
+        let expired_local_key = "expired_local_key".to_string();
 
-        let make_fp = |key: &str, deletable_at: String| TransactionFingerprint {
-            ds_tag: key.to_string(),
-            commitment_c: String::new(),
-            trap_p: String::new(),
-            sigma_c: String::new(),
-            sigma_z_x: String::new(),
-            sigma_z_h: String::new(),
-            deletable_at,
-            t_id: String::new(),
-            encrypted_timestamp: 0,
-            created_at_ms: 0,
-            layer2_signature: String::new(),
-            sender_ephemeral_pub: String::new(),
-            layer2_voucher_id: String::new(),
-            privacy_guard_hash: String::new(),
+        let make_foreign_fp = |key: &str, deletable_at: String| {
+            let mut fp = test_utils::make_signed_fingerprint(key, "", 0);
+            fp.deletable_at = deletable_at;
+            fp
         };
 
-        wallet.known_fingerprints.local_history.insert(
+        wallet.known_fingerprints.foreign_fingerprints.insert(
             expired_key.clone(),
-            vec![make_fp(&expired_key, expired_date)],
+            vec![make_foreign_fp(&expired_key, expired_date.clone())],
         );
         wallet
             .known_fingerprints
-            .local_history
-            .insert(fresh_key.clone(), vec![make_fp(&fresh_key, fresh_date)]);
+            .foreign_fingerprints
+            .insert(fresh_key.clone(), vec![make_foreign_fp(&fresh_key, fresh_date)]);
+        let mut expired_local_fp = test_utils::make_signed_fingerprint(&expired_local_key, "", 0);
+        expired_local_fp.deletable_at = expired_date;
+        wallet.known_fingerprints.local_history.insert(
+            expired_local_key.clone(),
+            vec![expired_local_fp],
+        );
 
         assert!(
             wallet
                 .known_fingerprints
-                .local_history
+                .foreign_fingerprints
                 .contains_key(&expired_key)
                 && wallet
                     .known_fingerprints
-                    .local_history
+                    .foreign_fingerprints
                     .contains_key(&fresh_key),
-            "Pre-condition: both expired and fresh fingerprints must be in history"
+            "Pre-condition: both expired and fresh fingerprints must be in foreign_fingerprints"
         );
 
         // WHEN: Storage cleanup is executed.
         let report = service.run_storage_cleanup(Some(PASSWORD)).unwrap();
 
-        // THEN: Only the expired fingerprint is removed; the unexpired baseline remains.
+        // THEN: Only the expired foreign fingerprint is removed; fresh foreign and Phase-1 local_history remain.
         assert_eq!(report.expired_fingerprints_removed, 1);
         let final_wallet = service.get_unlocked_mut_for_test().0;
         assert!(
             !final_wallet
                 .known_fingerprints
-                .local_history
+                .foreign_fingerprints
                 .contains_key(&expired_key),
-            "Expired fingerprint should be removed from history"
+            "Expired foreign fingerprint should be removed by Phase 1 cleanup"
+        );
+        assert!(
+            final_wallet
+                .known_fingerprints
+                .foreign_fingerprints
+                .contains_key(&fresh_key),
+            "Unexpired foreign fingerprint must be preserved by cleanup"
         );
         assert!(
             final_wallet
                 .known_fingerprints
                 .local_history
-                .contains_key(&fresh_key),
-            "Unexpired fingerprint must be preserved by cleanup"
+                .contains_key(&expired_local_key),
+            "Phase 1 cleanup must preserve local_history for replay/dedup defense"
         );
 
         service.logout();

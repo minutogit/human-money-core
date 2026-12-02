@@ -1167,20 +1167,47 @@ impl AppService {
         &mut self,
         local_instance_id: &str,
         signature_id: &str,
+        standard_definitions_toml: &HashMap<String, String>,
         wallet_password: Option<&str>,
     ) -> Result<(), Error> {
         self.require_access_mode(AccessMode::DailyPay, wallet_password)?;
-        self.with_transactional_mut(
-            wallet_password,
-            |temp_wallet, identity, _, _| match temp_wallet.remove_signature(
-                identity,
-                local_instance_id,
-                signature_id,
+        let registry = StandardRegistry::from_toml_map(standard_definitions_toml)?;
+        let local_id = local_instance_id.to_string();
+        self.with_transactional_mut(wallet_password, |temp_wallet, identity, _, _| {
+            if let Err(e) = temp_wallet.remove_signature(identity, &local_id, signature_id) {
+                return TransactionOutcome::Rollback(e);
+            }
+            let Some(instance) = temp_wallet.voucher_store.vouchers.get(&local_id) else {
+                return TransactionOutcome::Rollback(Error::VoucherNotFound(local_id.clone()));
+            };
+            let previous_status = instance.status.clone();
+            let std_uuid = &instance.voucher.voucher_standard.uuid;
+            let Some(standard) = registry.get(std_uuid) else {
+                return TransactionOutcome::Rollback(Error::Wallet(
+                    crate::error::WalletError::StandardNotFound {
+                        uuid: std_uuid.clone(),
+                    },
+                ));
+            };
+            let validation_result =
+                voucher_validation::validate_voucher_against_standard(&instance.voucher, standard);
+            let final_status = match crate::wallet::Wallet::classify_detached_signature_status(
+                &previous_status,
+                validation_result,
             ) {
-                Ok(()) => TransactionOutcome::Commit(()),
-                Err(e) => TransactionOutcome::Rollback(e),
-            },
-        )
+                Ok(status) => status,
+                Err(fatal_error) => return TransactionOutcome::Rollback(fatal_error),
+            };
+            let became_active = matches!(
+                final_status,
+                crate::wallet::instance::VoucherStatus::Active
+            );
+            temp_wallet.update_voucher_status(&local_id, final_status);
+            if became_active && let Err(e) = temp_wallet.scan_and_rebuild_fingerprints() {
+                return TransactionOutcome::Rollback(e);
+            }
+            TransactionOutcome::Commit(())
+        })
     }
 
     /// Deletes an incomplete voucher created by the user before it entered circulation.

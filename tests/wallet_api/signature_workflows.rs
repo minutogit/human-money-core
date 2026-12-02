@@ -375,7 +375,11 @@ fn api_wallet_signature_fail_wrong_payload_type() {
 /// 6.  Voucher details display the new signature.
 #[test]
 fn api_app_service_full_signature_workflow() {
-    let freetaler_standard_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
+    let (notary_std, _) = test_utils::create_custom_standard(&REGULAR_TEST_STANDARD.0, |s| {
+        s.immutable.issuance.allowed_signature_roles =
+            vec!["guarantor".to_string(), "notary".to_string()];
+    });
+    let freetaler_standard_toml = toml::to_string(&notary_std).unwrap();
     let dir_creator = tempdir().unwrap();
     let dir_guarantor = tempdir().unwrap();
     let password = "sig-password";
@@ -464,7 +468,7 @@ fn api_app_service_full_signature_workflow() {
         .unwrap();
 
     let freetaler_map = std::collections::HashMap::from([(
-        REGULAR_TEST_STANDARD.0.immutable.identity.uuid.clone(),
+        notary_std.immutable.identity.uuid.clone(),
         freetaler_standard_toml.clone(),
     )]);
     service_creator
@@ -883,7 +887,11 @@ fn api_wallet_signature_roundtrip_silver_optional() {
 /// Tests signature request and response via symmetric encryption (password).
 #[test]
 fn api_app_service_symmetric_signature_workflow() {
-    let freetaler_standard_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
+    let (notary_std, _) = test_utils::create_custom_standard(&REGULAR_TEST_STANDARD.0, |s| {
+        s.immutable.issuance.allowed_signature_roles =
+            vec!["guarantor".to_string(), "notary".to_string()];
+    });
+    let freetaler_standard_toml = toml::to_string(&notary_std).unwrap();
     let dir_creator = tempdir().unwrap();
     let dir_guarantor = tempdir().unwrap();
     let wallet_password = "wallet-password";
@@ -980,7 +988,7 @@ fn api_app_service_symmetric_signature_workflow() {
 
     // 5. Creator attaches response using PASSWORD for decryption
     let freetaler_map = std::collections::HashMap::from([(
-        REGULAR_TEST_STANDARD.0.immutable.identity.uuid.clone(),
+        notary_std.immutable.identity.uuid.clone(),
         freetaler_standard_toml.clone(),
     )]);
     service_creator
@@ -1779,7 +1787,7 @@ fn test_per_voucher_required_signatures_incomplete_to_active_lifecycle() {
         .signature_id
         .clone();
     svc_creator
-        .remove_voucher_signature(&local_id, &g2_sig_id, Some(password))
+        .remove_voucher_signature(&local_id, &g2_sig_id, &std_map, Some(password))
         .expect("remove_signature must succeed while Incomplete");
     attach(&mut svc_creator, &mut svc_g2, &g2_id);
 

@@ -165,10 +165,10 @@ mod required_signatures_validation {
 
         let err = result.unwrap_err();
         match err {
-            VoucherCoreError::Validation(ValidationError::BusinessRuleViolated(msg))
-                if msg == "Official Approver" => {} // Success
+            VoucherCoreError::Validation(ValidationError::DisallowedSignatureRole { role })
+                if role == "Some other description" => {} // Success
             _ => panic!(
-                "Expected BusinessRuleViolated('Official Approver'), but got {:?}",
+                "Expected DisallowedSignatureRole('Some other description'), but got {:?}",
                 err
             ),
         }

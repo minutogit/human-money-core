@@ -69,6 +69,13 @@ impl Wallet {
             return Err(VoucherCoreError::VoucherNotActive(VoucherStatus::Expired));
         }
 
+        // Reject self-transfers to exact own `user_id` while permitting distinct SAI subaccounts.
+        if validated_recipient.as_str() == identity.user_id {
+            return Err(crate::Error::Wallet(
+                crate::error::WalletError::SelfTransferNotAllowed,
+            ));
+        }
+
         let voucher_to_spend = instance.voucher.clone();
 
         let last_tx = voucher_to_spend
@@ -317,11 +324,20 @@ impl Wallet {
         //    initially performed on this copy.
         let mut temp_wallet = self.clone();
         let canonical_recipient = if request.sources.is_empty() {
-            crate::services::crypto::ValidatedUserId::parse(&request.recipient_id)?
-                .as_str()
-                .to_string()
+            let parsed = crate::services::crypto::ValidatedUserId::parse(&request.recipient_id)?;
+            if parsed.as_str() == identity.user_id {
+                return Err(crate::Error::Wallet(
+                    crate::error::WalletError::SelfTransferNotAllowed,
+                ));
+            }
+            parsed.as_str().to_string()
         } else if let Ok(v) = crate::services::crypto::ValidatedUserId::parse(&request.recipient_id)
         {
+            if v.as_str() == identity.user_id {
+                return Err(crate::Error::Wallet(
+                    crate::error::WalletError::SelfTransferNotAllowed,
+                ));
+            }
             v.as_str().to_string()
         } else {
             // Non-empty sources validate voucher status/expiry inside `_execute_single_transfer`

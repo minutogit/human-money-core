@@ -730,10 +730,11 @@ mod specific_parameter_constraints {
         assert!(
             matches!(
                 result,
-                Err(VoucherCoreError::Validation(ValidationError::BusinessRuleViolated(ref msg)))
-                    if msg.contains("is not an allowed signature role")
+                Err(VoucherCoreError::Validation(
+                    ValidationError::DisallowedSignatureRole { ref role }
+                )) if role == "Hacker"
             ),
-            "Signature with role 'Hacker' should be rejected with BusinessRuleViolated, got: {result:?}"
+            "Signature with role 'Hacker' should be rejected with DisallowedSignatureRole, got: {result:?}"
         );
     }
 

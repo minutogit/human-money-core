@@ -980,7 +980,8 @@ pub fn handle_sign(ctx: &CliContext, cmd: SignCommand) -> Result<()> {
                 })?
                 .ok_or_else(|| anyhow!("Voucher '{}' not found in wallet", voucher))?;
 
-            app.remove_voucher_signature(&local_instance_id, &signature_id, Some(&pwd))
+            let standards = ctx.load_standards_toml_map(&[])?;
+            app.remove_voucher_signature(&local_instance_id, &signature_id, &standards, Some(&pwd))
                 .with_context(|| {
                     format!(
                         "Failed to remove signature '{}' from voucher '{}'",

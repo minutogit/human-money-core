@@ -415,29 +415,6 @@ impl Default for Voucher {
     }
 }
 
-impl ValueDefinition {
-    /// Validates that the scale/precision of `amount` does not exceed the allowed decimal places of this value.
-    pub fn validate_precision(&self, amount: &Decimal) -> Result<(), VoucherCoreError> {
-        let allowed = Decimal::from_str(&self.amount)?.scale();
-        if amount.scale() > allowed {
-            Err(VoucherCoreError::AmountPrecisionExceeded {
-                allowed,
-                found: amount.scale(),
-            })
-        } else {
-            Ok(())
-        }
-    }
-
-    /// Formats the given `amount` with the canonical decimal places of this value definition.
-    pub fn format_amount(&self, amount: &Decimal) -> String {
-        let allowed = Decimal::from_str(&self.amount)
-            .map(|d| d.scale())
-            .unwrap_or(0);
-        format!("{:.1$}", amount, allowed as usize)
-    }
-}
-
 impl Voucher {
     pub fn hop_depth(&self) -> usize {
         self.transactions.len().saturating_sub(1)
@@ -1809,53 +1786,6 @@ mod tests {
     use crate::models::profile::PublicProfile;
     use crate::test_utils::ACTORS;
     use rust_decimal_macros::dec;
-
-    #[test]
-    fn test_value_definition_precision_and_formatting() {
-        let val_def = ValueDefinition {
-            unit: "MIN".to_string(),
-            amount: "100.00".to_string(),
-            abbreviation: Some("M".to_string()),
-            description: None,
-        };
-
-        // Precision checks
-        assert!(val_def.validate_precision(&dec!(50.00)).is_ok());
-        assert!(val_def.validate_precision(&dec!(50.5)).is_ok());
-        assert!(val_def.validate_precision(&dec!(50)).is_ok());
-        let err_precision = val_def
-            .validate_precision(&dec!(50.001))
-            .expect_err("3 decimal places must fail against 2-decimal ValueDefinition");
-        assert!(
-            matches!(
-                err_precision,
-                VoucherCoreError::AmountPrecisionExceeded {
-                    allowed: 2,
-                    found: 3
-                }
-            ),
-            "Expected AmountPrecisionExceeded(2, 3), got {err_precision:?}"
-        );
-
-        // Malformed definition amount fails closed (H-02-01)
-        let malformed_val_def = ValueDefinition {
-            unit: "MIN".to_string(),
-            amount: "invalid-num".to_string(),
-            abbreviation: None,
-            description: None,
-        };
-        let err_malformed = malformed_val_def
-            .validate_precision(&dec!(50.00))
-            .expect_err("malformed ValueDefinition amount must fail closed");
-        assert!(
-            matches!(err_malformed, VoucherCoreError::AmountConversion(ref msg) if !msg.is_empty()),
-            "Expected AmountConversion error, got {err_malformed:?}"
-        );
-
-        // Formatting checks
-        assert_eq!(val_def.format_amount(&dec!(50)), "50.00");
-        assert_eq!(val_def.format_amount(&dec!(50.5)), "50.50");
-    }
 
     #[test]
     fn test_voucher_expiration() {

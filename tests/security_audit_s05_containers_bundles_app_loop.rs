@@ -457,7 +457,6 @@ fn s05_f5_receive_bundle_access_mode_detached_sig_gating_and_fail_closed_seal() 
     // Alice creates an unsigned voucher and sends a signing request -> Bob signs (creates DetachedSignature)
     let toml_str = standards.values().next().unwrap().clone();
     let voucher = create_ft_voucher(&mut alice, &toml_str, alice_pw);
-    let alice_did = alice.with_wallet(|w| w.get_user_id().to_string()).unwrap();
     let alice_local = alice
         .with_wallet(|w| w.voucher_store.vouchers.keys().next().unwrap().clone())
         .unwrap();
@@ -549,7 +548,7 @@ fn s05_f5_receive_bundle_access_mode_detached_sig_gating_and_fail_closed_seal() 
     let transfer_bytes = alice
         .create_transfer_bundle(
             MultiTransferRequest {
-                recipient_id: alice_did,
+                recipient_id: bob_did.clone(),
                 sources: vec![SourceTransfer {
                     local_instance_id: alice_local,
                     amount_to_send: "10.00".into(),

@@ -58,15 +58,23 @@ pub fn validate_voucher_structure(
     identity::verify_validity_duration(voucher, standard)?;
     rules::validate_transaction_types(voucher, standard)?;
 
+    let privacy_mode = &standard.immutable.features.privacy_mode;
+    chain::validate_privacy_mode(voucher, privacy_mode)?;
+    chain::verify_transactions(voucher, standard)?;
+    let (additional_sig_count, role_counts) =
+        signatures::verify_attached_signatures_and_bounds(voucher, standard)?;
+
     let failing_rules = rules::get_failing_custom_rules(voucher, standard)?;
     if !failing_rules.is_empty() {
         return Err(ValidationError::BusinessRuleViolated(failing_rules[0].clone()).into());
     }
 
-    let privacy_mode = &standard.immutable.features.privacy_mode;
-    chain::validate_privacy_mode(voucher, privacy_mode)?;
-    chain::verify_transactions(voucher, standard)?;
-    signatures::verify_signatures(voucher, standard)?;
+    signatures::verify_minimum_signature_counts(
+        voucher,
+        standard,
+        additional_sig_count,
+        &role_counts,
+    )?;
     Ok(())
 }
 

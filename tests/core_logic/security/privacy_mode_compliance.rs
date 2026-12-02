@@ -87,7 +87,7 @@ mod tests {
 
         // 4. Try to use privacy mode (Must Fail)
         let request_private = MultiTransferRequest {
-            recipient_id: bob.identity.user_id.clone(),
+            recipient_id: alice.identity.user_id.clone(),
             sources: vec![SourceTransfer {
                 local_instance_id: bob_local_id.clone(),
                 amount_to_send: "100".to_string(),
