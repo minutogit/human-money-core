@@ -968,12 +968,24 @@ fn test_h12_complete_checkout_with_companions_honors_force_accept_tolerance_bund
         &standards,
         now_ms + 50,
         false,
+        &[],
         Some(PW),
         |_, _| Ok(Vec::new()),
     );
     assert!(matches!(err, Err(Error::BundleInRecoveryToleranceZone)));
 
-    // 2. With force_accept_tolerance_bundle = true -> MUST commit with Green verdict + companion blob!
+    // 2. With force_accept_tolerance_bundle = true + N/N outgoing 404 observation -> MUST commit with Green verdict + companion blob!
+    let outgoing_target = restored
+        .inspect_incoming_bundle_outgoing_targets(&bundle_bytes)
+        .unwrap();
+    let outgoing_obs = [(
+        outgoing_target[0].0.clone(),
+        human_money_core::ObservedSlotState::ConfirmedEmpty {
+            responded_404: 3,
+            total_servers: 3,
+            threshold: 2,
+        },
+    )];
     let completion = restored
         .complete_checkout_purchase_with_companions(
             "p-tol-1",
@@ -984,6 +996,7 @@ fn test_h12_complete_checkout_with_companions_honors_force_accept_tolerance_bund
             &standards,
             now_ms + 60,
             true,
+            &outgoing_obs,
             Some(PW),
             |_, _| Ok(vec![("tx_history".to_string(), b"hist-ok".to_vec())]),
         )

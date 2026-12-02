@@ -15,12 +15,17 @@ use std::collections::{HashMap, HashSet};
 
 use human_money_core::app_service::AppService;
 use human_money_core::error::VoucherCoreError;
-use human_money_core::models::conflict::{ConflictRole, ProofOfDoubleSpend, TransactionFingerprint};
+use human_money_core::models::conflict::{
+    ConflictRole, ProofOfDoubleSpend, TransactionFingerprint,
+};
 use human_money_core::models::profile::PublicProfile;
-use human_money_core::models::voucher::{NewVoucherData, Transaction, TrapData, ValueDefinition, Voucher};
+use human_money_core::models::voucher::{
+    NewVoucherData, Transaction, TrapData, ValueDefinition, Voucher,
+};
 use human_money_core::services::conflict_manager::{
     MAX_CONFLICT_BRANCHES, create_fingerprint_for_transaction, create_proof_of_double_spend,
-    derive_proof_id, merge_proof_of_double_spend, verify_proof_structure, verify_reporter_signature,
+    derive_proof_id, merge_proof_of_double_spend, verify_proof_structure,
+    verify_reporter_signature,
 };
 use human_money_core::services::crypto;
 use human_money_core::services::trap_manager::extract_sst_v5_identity;
@@ -61,7 +66,12 @@ fn standards_map() -> HashMap<String, String> {
     )])
 }
 
-fn setup_actor(dir: &std::path::Path, actor: &TestUser, name: &str, pw: &str) -> (AppService, String) {
+fn setup_actor(
+    dir: &std::path::Path,
+    actor: &TestUser,
+    name: &str,
+    pw: &str,
+) -> (AppService, String) {
     let (svc, _) = test_utils::setup_service_with_profile(dir, actor, name, pw);
     let id = svc.with_wallet(|w| w.get_user_id().to_string()).unwrap();
     (svc, id)
@@ -84,9 +94,12 @@ fn setup_forked_holders_with_real_branches(root: &std::path::Path, pw: &str) -> 
     let (mut h2, _) = setup_actor(&root.join("holder2"), &ACTORS.charlie, "Charlie", pw);
     let (mut h3, _) = setup_actor(&root.join("holder3"), &ACTORS.charlie, "Charlie", pw);
 
-    let (mut relay_a, relay_a_id) = setup_actor(&root.join("relay_a"), &ACTORS.victim, "RelayA", pw);
-    let (mut relay_b, relay_b_id) = setup_actor(&root.join("relay_b"), &ACTORS.reporter, "RelayB", pw);
-    let (mut relay_c, relay_c_id) = setup_actor(&root.join("relay_c"), &ACTORS.guarantor1, "RelayC", pw);
+    let (mut relay_a, relay_a_id) =
+        setup_actor(&root.join("relay_a"), &ACTORS.victim, "RelayA", pw);
+    let (mut relay_b, relay_b_id) =
+        setup_actor(&root.join("relay_b"), &ACTORS.reporter, "RelayB", pw);
+    let (mut relay_c, relay_c_id) =
+        setup_actor(&root.join("relay_c"), &ACTORS.guarantor1, "RelayC", pw);
 
     let (_, bob_id) = setup_actor(&root.join("bob_id"), &ACTORS.bob, "Bob", pw);
     let (_, dave_id) = setup_actor(&root.join("dave_id"), &ACTORS.david, "Dave", pw);
@@ -230,7 +243,11 @@ fn setup_forked_holders_with_real_branches(root: &std::path::Path, pw: &str) -> 
     }
 }
 
-fn to_placeholder_tx(tx: &Transaction, fp: &TransactionFingerprint, fork_point: &str) -> Transaction {
+fn to_placeholder_tx(
+    tx: &Transaction,
+    fp: &TransactionFingerprint,
+    fork_point: &str,
+) -> Transaction {
     Transaction {
         t_id: tx.t_id.clone(),
         t_type: "gossip_soft_placeholder".into(),
@@ -435,23 +452,17 @@ fn three_way_and_n_way_fork_merges_branches_without_losing_victim_or_exceeding_c
 
         // 2. 20-way fork stress test via merge_proof_of_double_spend: capped at MAX_CONFLICT_BRANCHES = 16,
         // and local branch (fx.tx_b.t_id) always survives!
-        let offender_sk = &ACTORS.charlie.identity.signing_key;
-        let eph_b58 = fx.tx_a.sender_ephemeral_pub.as_deref().unwrap();
-        let mut eph_pub_32 = [0u8; 32];
-        eph_pub_32.copy_from_slice(&bs58::decode(eph_b58).into_vec().unwrap());
-        let seed_scalar = crypto::derive_owned_ephemeral_key(offender_sk, &[0x55; 32]).unwrap();
-        let e_pt = seed_scalar.public_point().unwrap();
-        let c_pt = seed_scalar.commitment_point().unwrap();
-        let blind = seed_scalar.blinding_scalar().unwrap();
-        let _ = (&e_pt, &c_pt, &blind);
-
         // Reuse fx.tx_b.t_id as Victim local branch + synthesize 19 extra canonical sibling t_ids sharing ds_tag
         let mut nway_merged = proof_ab.clone();
         let local_t_ids = HashSet::from([fx.tx_b.t_id.clone()]);
         for i in 0..19u8 {
             let mut inc = proof_ab.clone();
             let extra_tid = crypto::get_hash(format!("nway-branch-{i:02}"));
-            let mut extra_tx = to_placeholder_tx(&fx.tx_a, &proof_ab.fingerprints[0], &proof_ab.fork_point_prev_hash);
+            let mut extra_tx = to_placeholder_tx(
+                &fx.tx_a,
+                &proof_ab.fingerprints[0],
+                &proof_ab.fork_point_prev_hash,
+            );
             extra_tx.t_id = extra_tid.clone();
             let mut extra_fp = proof_ab.fingerprints[0].clone();
             extra_fp.t_id = extra_tid;
@@ -507,7 +518,8 @@ fn placeholder_to_full_tx_upgrade_keeps_valid_proof_structure() {
         w1.with_wallet(|w| {
             let stored = &w.proof_store.proofs[&ph_ab.proof_id].proof;
             assert_eq!(stored.fork_point_prev_hash, full_ab.fork_point_prev_hash);
-            verify_proof_structure(stored).expect("#10a-4: upgraded proof must pass verify_proof_structure");
+            verify_proof_structure(stored)
+                .expect("#10a-4: upgraded proof must pass verify_proof_structure");
         })
         .unwrap();
 
@@ -523,8 +535,9 @@ fn placeholder_to_full_tx_upgrade_keeps_valid_proof_structure() {
                 "#10a-4: real fork_point_prev_hash must never downgrade to placeholder ds_tag"
             );
             assert_eq!(stored.conflicting_transactions.len(), 3);
-            verify_proof_structure(stored)
-                .expect("#10a-4: mixed full+placeholder 3-way proof must pass verify_proof_structure");
+            verify_proof_structure(stored).expect(
+                "#10a-4: mixed full+placeholder 3-way proof must pass verify_proof_structure",
+            );
         })
         .unwrap();
     });
@@ -566,5 +579,158 @@ fn fingerprint_only_proof_quarantines_local_third_branch_by_ds_tag() {
             );
         })
         .unwrap();
+    });
+}
+
+#[test]
+fn merged_ephemeral_proof_without_fingerprints_reimports_and_synthesizes_rfc3339_ts() {
+    SignatureBypassGuard::run(|| {
+        let dir = tempdir().unwrap();
+        let pw = "pw-p05-6";
+        let owner_sk = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
+        let stealth =
+            crypto::derive_owned_ephemeral_key(&owner_sk, &[0x77u8; 32]).expect("stealth key");
+        let eph_pub_32 = stealth.verifying_key().to_bytes();
+        let eph_pub = bs58::encode(eph_pub_32).into_string();
+        let eph_id = format!("ephemeral:{eph_pub}");
+        let fork_point = bs58::encode([0x44u8; 32]).into_string();
+        let ds_tag = crypto::get_ds_tag(&fork_point, &eph_pub).unwrap();
+        let reporter = &ACTORS.alice.identity;
+
+        let mk_ephem_tx = |idx: u8| {
+            let t_id_32 = [0x80u8 + idx; 32];
+            let t_id = bs58::encode(t_id_32).into_string();
+            let trap = human_money_core::services::trap_manager::generate_sst_v5_proof(
+                &owner_sk,
+                &stealth.blinding_scalar().unwrap(),
+                &stealth.public_point().unwrap(),
+                &stealth.commitment_point().unwrap(),
+                &ds_tag,
+                &t_id,
+                "",
+            )
+            .unwrap();
+            let mut tx = Transaction {
+                t_id,
+                t_type: "transfer".to_string(),
+                prev_hash: fork_point.clone(),
+                sender_ephemeral_pub: Some(eph_pub.clone()),
+                t_time: "2026-08-24T12:00:00Z".to_string(),
+                amount: "5.00".to_string(),
+                recipient_id: "did:key:zSomeRecipient".to_string(),
+                trap_data: Some(trap.clone()),
+                ..Default::default()
+            };
+            let enc_ts =
+                human_money_core::services::conflict_manager::encrypt_transaction_timestamp(&tx)
+                    .unwrap();
+            let created_ms =
+                human_money_core::services::utils::parse_timestamp_ms(&tx.t_time).unwrap();
+            let payload_hash =
+                human_money_core::services::l2_gateway::calculate_l2_payload_hash_raw(
+                    human_money_core::services::l2_gateway::TRAP_NONE_PLACEHOLDER,
+                    &ds_tag,
+                    &t_id_32,
+                    &eph_pub_32,
+                    &trap.commitment_c,
+                    &trap.trap_p,
+                    &trap.sigma_c,
+                    &trap.sigma_z_x,
+                    &trap.sigma_z_h,
+                    enc_ts,
+                    created_ms,
+                    None,
+                    "",
+                );
+            tx.layer2_signature = Some(
+                bs58::encode(ed25519_dalek::Signer::sign(&stealth, &payload_hash).to_bytes())
+                    .into_string(),
+            );
+            let fp = TransactionFingerprint {
+                ds_tag: ds_tag.clone(),
+                t_id: tx.t_id.clone(),
+                commitment_c: trap.commitment_c,
+                trap_p: trap.trap_p,
+                sigma_c: trap.sigma_c,
+                sigma_z_x: trap.sigma_z_x,
+                sigma_z_h: trap.sigma_z_h,
+                sender_ephemeral_pub: eph_pub.clone(),
+                layer2_signature: tx.layer2_signature.clone().unwrap(),
+                privacy_guard_hash: String::new(),
+                layer2_voucher_id: human_money_core::services::l2_gateway::TRAP_NONE_PLACEHOLDER
+                    .to_string(),
+                encrypted_timestamp: enc_ts,
+                created_at_ms: created_ms,
+                deletable_at: "2099-01-01T00:00:00Z".to_string(),
+            };
+            (tx, fp)
+        };
+
+        let (tx_0, fp_0) = mk_ephem_tx(0);
+        let (tx_1, fp_1) = mk_ephem_tx(1);
+        let (tx_2, fp_2) = mk_ephem_tx(2);
+
+        let mut eph_01 = create_proof_of_double_spend(
+            eph_id.clone(),
+            fork_point.clone(),
+            ds_tag.clone(),
+            vec![tx_0.clone(), tx_1.clone()],
+            "2099-01-01T00:00:00Z".to_string(),
+            reporter,
+            false,
+        )
+        .unwrap();
+        eph_01.fingerprints = vec![fp_0, fp_1];
+
+        let eph_02_no_fps = create_proof_of_double_spend(
+            eph_id,
+            fork_point,
+            ds_tag.clone(),
+            vec![tx_0, tx_2.clone()],
+            "2099-01-01T00:00:00Z".to_string(),
+            reporter,
+            false,
+        )
+        .unwrap();
+        assert!(eph_02_no_fps.fingerprints.is_empty());
+
+        // 1. Merge with-fingerprints proof with no-fingerprints ephemeral proof -> partial fp count (2 of 3) must re-import cleanly
+        let (mut bob, _) = setup_actor(&dir.path().join("bob"), &ACTORS.bob, "Bob", pw);
+        bob.import_proof(eph_01.clone(), Some(pw)).unwrap();
+        bob.import_proof(eph_02_no_fps.clone(), Some(pw)).unwrap();
+        let merged = bob
+            .with_wallet(|w| w.proof_store.proofs[&eph_01.proof_id].proof.clone())
+            .unwrap();
+        assert_eq!(merged.conflicting_transactions.len(), 3);
+        assert_eq!(merged.fingerprints.len(), 2);
+
+        let (mut dave, _) = setup_actor(&dir.path().join("dave"), &ACTORS.david, "Dave", pw);
+        dave.import_proof(merged, Some(pw))
+            .expect("merged ephemeral proof with partial fingerprints must remain re-importable");
+
+        // 2. Empty-fingerprints ProofStore entry over real RFC3339 txs synthesizes non-zero encrypted_timestamp
+        // and triggers check_for_double_spend against an own colliding branch tx_2!
+        let mut own = human_money_core::models::conflict::OwnFingerprints::default();
+        own.history.entry(ds_tag.clone()).or_default().push(fp_2);
+        let mut store = human_money_core::models::conflict::ProofStore::default();
+        store.proofs.insert(
+            eph_02_no_fps.proof_id.clone(),
+            human_money_core::models::conflict::ProofStoreEntry {
+                proof: eph_02_no_fps,
+                local_override: false,
+                local_note: None,
+                conflict_role: ConflictRole::Witness,
+            },
+        );
+        let ds_res = human_money_core::services::conflict_manager::check_for_double_spend(
+            &own,
+            &human_money_core::models::conflict::KnownFingerprints::default(),
+            &store,
+        );
+        let colliding = ds_res
+            .verifiable_conflicts
+            .get(&ds_tag)
+            .expect("empty-fp RFC3339 ProofStore entry must synthesize valid timestamps and expose conflict");
+        assert!(colliding.iter().all(|f| f.encrypted_timestamp != 0));
     });
 }

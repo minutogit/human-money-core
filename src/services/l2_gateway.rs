@@ -680,7 +680,8 @@ pub fn merge_quorum_certificates(
     manifest.verify_anchor_id(anchor_id).map_err(invalid_l2)?;
     let mut changed = false;
 
-    let mut grouped: BTreeMap<([u8; 32], [u8; 32], u64), Vec<LockReceipt>> = BTreeMap::new();
+    type QcMergeGroupKey = ([u8; 32], [u8; 32], u64, [u8; 32]);
+    let mut grouped: BTreeMap<QcMergeGroupKey, Vec<LockReceipt>> = BTreeMap::new();
     for r in incoming_receipts {
         if r.kind != LockReceiptKind::FirstWrite
             || r.write_seq == 0
@@ -697,19 +698,17 @@ pub fn merge_quorum_certificates(
             continue;
         }
         grouped
-            .entry((r.slot, r.child_lock, r.manifest_revision))
+            .entry((r.slot, r.child_lock, r.manifest_revision, r.entry_hash))
             .or_default()
             .push(r.clone());
     }
 
-    for ((slot, child_lock, rev), rs) in grouped {
+    for ((slot, child_lock, rev, entry_hash), rs) in grouped {
         let Ok(committee) = manifest.committee_for_revision(rev) else {
             continue;
         };
         let mut valid_rs: Vec<LockReceipt> = Vec::new();
         let mut seen_pubs = std::collections::HashSet::new();
-        let mut expected_eh: Option<[u8; 32]> = None;
-        let mut eh_ok = true;
         for r in rs {
             if !committee.contains(&r.lock_pub) || !r.verify_signature() {
                 continue;
@@ -717,17 +716,9 @@ pub fn merge_quorum_certificates(
             if !seen_pubs.insert(r.lock_pub) {
                 continue;
             }
-            match expected_eh {
-                None => expected_eh = Some(r.entry_hash),
-                Some(eh) if eh != r.entry_hash => {
-                    eh_ok = false;
-                    break;
-                }
-                _ => {}
-            }
             valid_rs.push(r);
         }
-        if !eh_ok || valid_rs.is_empty() {
+        if valid_rs.is_empty() {
             continue;
         }
 
@@ -737,11 +728,8 @@ pub fn merge_quorum_certificates(
         {
             let existing_rev = target[existing_idx].manifest_revision().unwrap_or(0);
             if rev == existing_rev {
-                let existing_eh = target[existing_idx]
-                    .receipts
-                    .first()
-                    .map(|r| r.entry_hash);
-                if existing_eh == expected_eh {
+                let existing_eh = target[existing_idx].receipts.first().map(|r| r.entry_hash);
+                if existing_eh == Some(entry_hash) {
                     let mut existing_pubs: std::collections::HashSet<LockPubKey> = target
                         [existing_idx]
                         .receipts

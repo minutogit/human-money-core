@@ -212,8 +212,7 @@ impl AppService {
                         }
                     });
 
-                    if now_ms < purchase.expires_at_ms && now_ms < purchase.context.l2_deadline_ms
-                    {
+                    if now_ms < purchase.expires_at_ms && now_ms < purchase.context.l2_deadline_ms {
                         if let Some(newer) = upgraded_manifest {
                             let stored = wallet
                                 .profile
@@ -534,6 +533,7 @@ impl AppService {
             standards,
             now_ms,
             false,
+            &[],
             password,
             |_, _| Ok(Vec::new()),
         )
@@ -553,6 +553,7 @@ impl AppService {
         standards: &HashMap<String, String>,
         now_ms: u64,
         force_accept_tolerance_bundle: bool,
+        outgoing_slot_states: &[(String, crate::models::layer2_api::ObservedSlotState<'_>)],
         password: Option<&str>,
         build_companions: F,
     ) -> Result<CheckoutCompletion, Error>
@@ -687,6 +688,16 @@ impl AppService {
                         "imported purchase bundle has conflicts or warnings",
                     ));
                 }
+                if let Err(e) = super::transactions::apply_pre_epoch_outgoing_slot_guard(
+                    wallet,
+                    identity,
+                    &outcome.involved_vouchers,
+                    epoch,
+                    epoch_start_time.as_deref(),
+                    outgoing_slot_states,
+                ) {
+                    return TransactionOutcome::Rollback(e);
+                }
                 let imported_id = &outcome.involved_vouchers[0];
                 let Some(voucher_instance) = wallet.voucher_store.vouchers.get(imported_id) else {
                     return TransactionOutcome::Rollback(invalid(
@@ -722,6 +733,18 @@ impl AppService {
                         crate::services::bundle_processor::MAX_QUORUM_CERTIFICATES_PER_VOUCHER,
                     ) {
                         return TransactionOutcome::Rollback(err);
+                    }
+                    for qc in &new_qcs {
+                        if !entry
+                            .iter()
+                            .any(|existing| existing.slot == qc.slot && existing.child_lock == qc.child_lock)
+                            && entry.len()
+                                >= crate::services::bundle_processor::MAX_QUORUM_CERTIFICATES_PER_VOUCHER
+                        {
+                            return TransactionOutcome::Rollback(Error::Validation(
+                                crate::error::ValidationError::InvalidL2Proof,
+                            ));
+                        }
                     }
                 }
 

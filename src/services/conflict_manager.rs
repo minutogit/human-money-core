@@ -429,6 +429,47 @@ pub(crate) fn sort_and_dedup_fingerprints(fingerprints: &mut Vec<TransactionFing
     fingerprints.dedup_by(|a, b| same_spend_evidence(a, b));
 }
 
+/// Synthesizes a `TransactionFingerprint` from a full conflicting `Transaction`, preserving
+/// encrypted timestamp formatting (`u128` literal or RFC3339 encryption) rather than falling back to `0`.
+pub(crate) fn synthesize_fingerprint_from_tx(
+    tx: &Transaction,
+    layer2_voucher_id: String,
+    deletable_at: String,
+) -> Option<TransactionFingerprint> {
+    let (Some(eph), Some(sig), Some(trap)) = (
+        &tx.sender_ephemeral_pub,
+        &tx.layer2_signature,
+        &tx.trap_data,
+    ) else {
+        return None;
+    };
+    let encrypted_timestamp = tx
+        .t_time
+        .parse::<u128>()
+        .ok()
+        .or_else(|| encrypt_transaction_timestamp(tx).ok())
+        .unwrap_or(0);
+    let created_at_ms = crate::services::utils::parse_timestamp_ms(&tx.t_time).unwrap_or(0);
+    Some(TransactionFingerprint {
+        ds_tag: trap.ds_tag.clone(),
+        t_id: tx.t_id.clone(),
+        commitment_c: trap.commitment_c.clone(),
+        trap_p: trap.trap_p.clone(),
+        sigma_c: trap.sigma_c.clone(),
+        sigma_z_x: trap.sigma_z_x.clone(),
+        sigma_z_h: trap.sigma_z_h.clone(),
+        sender_ephemeral_pub: eph.clone(),
+        layer2_signature: sig.clone(),
+        privacy_guard_hash: crate::services::l2_gateway::privacy_guard_commitment(
+            tx.privacy_guard.as_deref(),
+        ),
+        layer2_voucher_id,
+        encrypted_timestamp,
+        created_at_ms,
+        deletable_at,
+    })
+}
+
 /// Performs a complete double-spend check by combining own, foreign, and persisted `ProofStore`
 /// evidence and checking for collisions.
 pub fn check_for_double_spend(
@@ -476,30 +517,21 @@ pub fn check_for_double_spend(
         }
         if entry.proof.fingerprints.is_empty() {
             for tx in &entry.proof.conflicting_transactions {
-                if let (Some(eph), Some(sig), Some(trap)) = (
-                    &tx.sender_ephemeral_pub,
-                    &tx.layer2_signature,
-                    &tx.trap_data,
+                let Some(trap) = &tx.trap_data else {
+                    continue;
+                };
+                let inferred_vid = all_fingerprints_map
+                    .get(&trap.ds_tag)
+                    .and_then(|s| s.iter().next())
+                    .map(|f| f.layer2_voucher_id.clone())
+                    .unwrap_or_else(|| {
+                        crate::services::l2_gateway::TRAP_NONE_PLACEHOLDER.to_string()
+                    });
+                if let Some(fp) = synthesize_fingerprint_from_tx(
+                    tx,
+                    inferred_vid,
+                    entry.proof.deletable_at.clone(),
                 ) {
-                    let fp = TransactionFingerprint {
-                        ds_tag: trap.ds_tag.clone(),
-                        t_id: tx.t_id.clone(),
-                        commitment_c: trap.commitment_c.clone(),
-                        trap_p: trap.trap_p.clone(),
-                        sigma_c: trap.sigma_c.clone(),
-                        sigma_z_x: trap.sigma_z_x.clone(),
-                        sigma_z_h: trap.sigma_z_h.clone(),
-                        sender_ephemeral_pub: eph.clone(),
-                        layer2_signature: sig.clone(),
-                        privacy_guard_hash: crate::services::l2_gateway::privacy_guard_commitment(
-                            tx.privacy_guard.as_deref(),
-                        ),
-                        layer2_voucher_id: String::new(),
-                        encrypted_timestamp: tx.t_time.parse::<u128>().unwrap_or(0),
-                        created_at_ms: crate::services::utils::parse_timestamp_ms(&tx.t_time)
-                            .unwrap_or(0),
-                        deletable_at: entry.proof.deletable_at.clone(),
-                    };
                     all_fingerprints_map
                         .entry(fp.ds_tag.clone())
                         .or_default()
@@ -577,10 +609,7 @@ pub fn check_for_double_spend(
 /// Otherwise render variants of the same logical identity derive different
 /// proof_ids and the import immunity/dedup rule (keyed on proof_id) can be
 /// bypassed. Canonical inputs are unaffected (byte-for-byte compatible).
-pub fn derive_proof_id(
-    offender_id: &str,
-    ds_tag: &str,
-) -> Result<String, VoucherCoreError> {
+pub fn derive_proof_id(offender_id: &str, ds_tag: &str) -> Result<String, VoucherCoreError> {
     if offender_id.len() > 256 {
         return Err(VoucherCoreError::ProofImport(
             "Invalid offender_id length".to_string(),
@@ -618,10 +647,7 @@ pub fn derive_proof_id(
     let ds_tag_bytes = crate::services::crypto::decode_bs58_fixed::<32>(ds_tag, "ds_tag")
         .map_err(|_| VoucherCoreError::ProofImport("Invalid ds_tag format".to_string()))?;
 
-    Ok(get_hash_from_slices(&[
-        &offender_pk_bytes,
-        &ds_tag_bytes,
-    ]))
+    Ok(get_hash_from_slices(&[&offender_pk_bytes, &ds_tag_bytes]))
 }
 
 /// SECURITY GATE: Verifies the reporter signature of an imported proof.
@@ -804,9 +830,8 @@ pub fn verify_proof_structure(proof: &ProofOfDoubleSpend) -> Result<(), VoucherC
     if proof.proof_id != expected_proof_id {
         return Err(crate::Error::Wallet(
             crate::error::WalletError::InvariantViolation {
-                message:
-                    "Cannot import proof: proof_id is inconsistent with offender/ds_tag data."
-                        .to_string(),
+                message: "Cannot import proof: proof_id is inconsistent with offender/ds_tag data."
+                    .to_string(),
             },
         ));
     }
@@ -1011,9 +1036,9 @@ pub fn merge_proof_of_double_spend(
             if existing_res.len() >= MAX_RESOLUTION_ENDORSEMENTS {
                 break;
             }
-            let already_has = existing_res.iter().any(|e| {
-                e.endorsement_id == r.endorsement_id || e.endorser_id == r.endorser_id
-            });
+            let already_has = existing_res
+                .iter()
+                .any(|e| e.endorsement_id == r.endorsement_id || e.endorser_id == r.endorser_id);
             if !already_has {
                 existing_res.push(r);
                 changed = true;

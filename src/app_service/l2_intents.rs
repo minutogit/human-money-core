@@ -118,10 +118,15 @@ impl AppService {
             .last()
             .ok_or_else(|| invalid("intent has no LockEntry"))?
             .slot;
+        let active_revision = intent.manifest.revision;
         let done_pubs: HashSet<LockPubKey> = intent
             .collected_receipts
             .iter()
-            .filter(|r| r.kind == LockReceiptKind::FirstWrite && r.slot == target_slot)
+            .filter(|r| {
+                r.kind == LockReceiptKind::FirstWrite
+                    && r.slot == target_slot
+                    && r.manifest_revision == active_revision
+            })
             .map(|r| r.lock_pub)
             .collect();
 
@@ -175,7 +180,11 @@ impl AppService {
             let confirmed_slots: HashSet<[u8; 32]> = intent
                 .collected_receipts
                 .iter()
-                .filter(|r| r.kind == LockReceiptKind::FirstWrite && r.lock_pub == srv.lock_pub)
+                .filter(|r| {
+                    r.kind == LockReceiptKind::FirstWrite
+                        && r.lock_pub == srv.lock_pub
+                        && r.manifest_revision == active_revision
+                })
                 .map(|r| r.slot)
                 .collect();
             let start = intent
@@ -187,7 +196,11 @@ impl AppService {
             let best_collected_head = intent
                 .collected_receipts
                 .iter()
-                .filter(|r| r.kind == LockReceiptKind::FirstWrite && r.lock_pub == srv.lock_pub)
+                .filter(|r| {
+                    r.kind == LockReceiptKind::FirstWrite
+                        && r.lock_pub == srv.lock_pub
+                        && r.manifest_revision == active_revision
+                })
                 .max_by_key(|r| r.write_seq)
                 .cloned();
             let best_head = match (known_head_receipts.get(&srv.lock_pub), best_collected_head) {
@@ -493,7 +506,8 @@ impl AppService {
                 return TransactionOutcome::Commit((Some(res), None));
             }
 
-            // Dedup receipts per (lock_pub, slot) across all intent slots, tracking target-slot quorum.
+            // Dedup receipts per (lock_pub, slot) for the active manifest revision only, tracking target-slot quorum.
+            let active_revision = intent_snapshot.manifest.revision;
             let intent_slots: HashSet<[u8; 32]> =
                 intent_snapshot.entries.iter().map(|e| e.slot).collect();
             let mut deduped: Vec<LockReceipt> = Vec::new();
@@ -501,6 +515,7 @@ impl AppService {
             let mut target_seen_pubs = HashSet::new();
             for r in combined {
                 if r.kind == LockReceiptKind::FirstWrite
+                    && r.manifest_revision == active_revision
                     && intent_slots.contains(&r.slot)
                     && seen_pub_slots.insert((r.lock_pub, r.slot))
                 {

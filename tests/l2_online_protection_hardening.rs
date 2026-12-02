@@ -183,7 +183,9 @@ fn mint_anchored_voucher(
         )
         .unwrap();
     let std_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
-    let creator_id = creator.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let creator_id = creator
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
     let voucher = creator
         .create_new_voucher(
             &std_toml,
@@ -208,8 +210,7 @@ fn mint_anchored_voucher(
     let ds_tag = decode_bs58_fixed::<32>(&init.t_id, "init.t_id").unwrap();
     let root_slot = derive_slot(&anchor_id, &ds_tag);
     let gen_pub =
-        decode_bs58_fixed::<32>(init.sender_ephemeral_pub.as_deref().unwrap(), "gen_pub")
-            .unwrap();
+        decode_bs58_fixed::<32>(init.sender_ephemeral_pub.as_deref().unwrap(), "gen_pub").unwrap();
     let root_mig_sig = sign_root_mig_auth(mig_sk, &anchor_id, &root_slot, &gen_pub);
     creator
         .register_l2_root_mig_sig(&init.t_id, root_mig_sig, Some(pw))
@@ -301,10 +302,46 @@ fn merge_quorum_certificates_combines_late_server_receipts_and_multi_hop_eval() 
     // 1. S1 + S2 receipts arrive first -> merges 2-receipt QCs for both hops into profile
     let nonce1 = [0xAA; 32];
     let batch1 = vec![
-        sign_receipt(&keys[0], &anchor_id, e0.slot, e0.child_lock, eh0, retain_q, 1, nonce1),
-        sign_receipt(&keys[0], &anchor_id, e1.slot, e1.child_lock, eh1, retain_q, 1, nonce1),
-        sign_receipt(&keys[1], &anchor_id, e0.slot, e0.child_lock, eh0, retain_q, 1, nonce1),
-        sign_receipt(&keys[1], &anchor_id, e1.slot, e1.child_lock, eh1, retain_q, 1, nonce1),
+        sign_receipt(
+            &keys[0],
+            &anchor_id,
+            e0.slot,
+            e0.child_lock,
+            eh0,
+            retain_q,
+            1,
+            nonce1,
+        ),
+        sign_receipt(
+            &keys[0],
+            &anchor_id,
+            e1.slot,
+            e1.child_lock,
+            eh1,
+            retain_q,
+            1,
+            nonce1,
+        ),
+        sign_receipt(
+            &keys[1],
+            &anchor_id,
+            e0.slot,
+            e0.child_lock,
+            eh0,
+            retain_q,
+            1,
+            nonce1,
+        ),
+        sign_receipt(
+            &keys[1],
+            &anchor_id,
+            e1.slot,
+            e1.child_lock,
+            eh1,
+            retain_q,
+            1,
+            nonce1,
+        ),
     ];
     let (term1, _) = creator
         .record_intent_server_receipts(&local_id, &nonce1, &batch1, None, 0, now_ms, Some(pw))
@@ -322,21 +359,37 @@ fn merge_quorum_certificates_combines_late_server_receipts_and_multi_hop_eval() 
     // 2. Late S3 receipt arrives later -> must merge into existing QCs (3 receipts each, NOT skipped!)
     let nonce2 = [0xBB; 32];
     let batch2 = vec![
-        sign_receipt(&keys[2], &anchor_id, e0.slot, e0.child_lock, eh0, retain_q, 1, nonce2),
-        sign_receipt(&keys[2], &anchor_id, e1.slot, e1.child_lock, eh1, retain_q, 1, nonce2),
+        sign_receipt(
+            &keys[2],
+            &anchor_id,
+            e0.slot,
+            e0.child_lock,
+            eh0,
+            retain_q,
+            1,
+            nonce2,
+        ),
+        sign_receipt(
+            &keys[2],
+            &anchor_id,
+            e1.slot,
+            e1.child_lock,
+            eh1,
+            retain_q,
+            1,
+            nonce2,
+        ),
     ];
     let (term2, _) = creator
-        .record_intent_server_receipts(
-            &local_id,
-            &nonce2,
-            &batch2,
-            None,
-            0,
-            now_ms + 100,
-            Some(pw),
-        )
+        .record_intent_server_receipts(&local_id, &nonce2, &batch2, None, 0, now_ms + 100, Some(pw))
         .unwrap();
-    assert!(term2.is_some());
+    assert!(
+        matches!(
+            term2,
+            Some(human_money_core::models::l2_intent::IntentTerminalResolution::Confirmed { .. })
+        ),
+        "3/3 active-revision receipts must confirm intent, got {term2:?}"
+    );
 
     let qcs_after_3 = creator
         .with_wallet(|w| w.profile.l2_quorum_certificates.get(&init_t_id).cloned())
@@ -423,7 +476,9 @@ fn phase_a_creator_redeem_checkout_succeeds_public_and_stealth_while_non_creator
     let retain_q = encode_quarter(2035, 4).unwrap();
     let anchor_nonce = b"plan04-phase-a-anchor";
     let cosigner_sk = SigningKey::from_bytes(&[92; 32]);
-    let creator_id = creator.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let creator_id = creator
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
     let bob_id = bob.with_wallet(|w| w.get_user_id().to_string()).unwrap();
     let carol_id = carol.with_wallet(|w| w.get_user_id().to_string()).unwrap();
     let trusted: Vec<LockPubKey> = keys.iter().map(|k| k.verifying_key().to_bytes()).collect();
@@ -536,51 +591,49 @@ fn phase_a_creator_redeem_checkout_succeeds_public_and_stealth_while_non_creator
     let (bob_carol_local, vu_ms_3, _, _) = mint_to_bob(3);
 
     // Helper: Bob creates a creator-addressed `redeem` bundle (Public or Stealth/"anonymous").
-    let build_redeem_bundle = |bob_srv: &AppService,
-                               local_key: &str,
-                               prior_causal: BTreeMap<
-        String,
-        humoco_proto::causal::CausalOutputProof,
-    >,
-                               privacy_mode: bool|
-     -> (Vec<u8>, human_money_core::models::voucher::Voucher) {
-        let (redeemed_v, causal, bob_id_owned) = bob_srv
-            .with_wallet_and_identity(|w, bob_id_ref| {
-                let v_in = &w.voucher_store.vouchers[local_key].voucher;
-                let bob_eph = w.rederive_secret_seed(v_in, bob_id_ref).unwrap();
-                let (redeemed_v, _) = v_in
-                    .create_redeem_transaction(
-                        &REGULAR_TEST_STANDARD.0,
-                        &bob_id_ref.user_id,
-                        &bob_id_ref.signing_key,
-                        &bob_eph,
-                        &creator_id,
-                        "60",
-                        Some(privacy_mode),
-                    )
-                    .unwrap();
-                let redeem_tx = redeemed_v.transactions.last().unwrap();
-                let mut causal = prior_causal;
-                causal.insert(
-                    redeem_tx.t_id.clone(),
-                    l2_causality::create_output_proof(&redeemed_v, &bob_eph).unwrap(),
-                );
-                (redeemed_v, causal, bob_id_ref.clone())
-            })
+    let build_redeem_bundle =
+        |bob_srv: &AppService,
+         local_key: &str,
+         prior_causal: BTreeMap<String, humoco_proto::causal::CausalOutputProof>,
+         privacy_mode: bool|
+         -> (Vec<u8>, human_money_core::models::voucher::Voucher) {
+            let (redeemed_v, causal, bob_id_owned) = bob_srv
+                .with_wallet_and_identity(|w, bob_id_ref| {
+                    let v_in = &w.voucher_store.vouchers[local_key].voucher;
+                    let bob_eph = w.rederive_secret_seed(v_in, bob_id_ref).unwrap();
+                    let (redeemed_v, _) = v_in
+                        .create_redeem_transaction(
+                            &REGULAR_TEST_STANDARD.0,
+                            &bob_id_ref.user_id,
+                            &bob_id_ref.signing_key,
+                            &bob_eph,
+                            &creator_id,
+                            "60",
+                            Some(privacy_mode),
+                        )
+                        .unwrap();
+                    let redeem_tx = redeemed_v.transactions.last().unwrap();
+                    let mut causal = prior_causal;
+                    causal.insert(
+                        redeem_tx.t_id.clone(),
+                        l2_causality::create_output_proof(&redeemed_v, &bob_eph).unwrap(),
+                    );
+                    (redeemed_v, causal, bob_id_ref.clone())
+                })
+                .unwrap();
+            let (bytes, _) = create_and_encrypt_bundle_with_causal_outputs(
+                &bob_id_owned,
+                vec![redeemed_v.clone()],
+                &creator_id,
+                None,
+                vec![],
+                vec![],
+                None,
+                causal,
+            )
             .unwrap();
-        let (bytes, _) = create_and_encrypt_bundle_with_causal_outputs(
-            &bob_id_owned,
-            vec![redeemed_v.clone()],
-            &creator_id,
-            None,
-            vec![],
-            vec![],
-            None,
-            causal,
-        )
-        .unwrap();
-        (bytes, redeemed_v)
-    };
+            (bytes, redeemed_v)
+        };
 
     // A: Public redeem back to creator
     let (redeem_pub_bytes, v_pub) = build_redeem_bundle(&bob, &bob_pub_local, bob_causal_1, false);
@@ -614,7 +667,10 @@ fn phase_a_creator_redeem_checkout_succeeds_public_and_stealth_while_non_creator
     // Positive + stealth recognition check via helper:
     assert_eq!(v_pub.transactions.last().unwrap().t_type, "redeem");
     assert_eq!(v_stealth.transactions.last().unwrap().t_type, "redeem");
-    assert_eq!(v_stealth.transactions.last().unwrap().recipient_id, "anonymous");
+    assert_eq!(
+        v_stealth.transactions.last().unwrap().recipient_id,
+        "anonymous"
+    );
     assert!(is_creator_redeem_for_recipient(&v_pub, &creator_id));
     assert!(is_creator_redeem_for_recipient(&v_stealth, &creator_id));
     assert!(!is_creator_redeem_for_recipient(&v_pub, &bob_id));
@@ -622,7 +678,12 @@ fn phase_a_creator_redeem_checkout_succeeds_public_and_stealth_while_non_creator
     // 1) At now_ms = valid_until_ms + 60_000 (past voucher expiry, before retain_q 2035-Q4+30d):
     //    Non-creator Carol MUST be rejected with "purchase root expired"
     let err_carol = carol
-        .begin_checkout_purchase("p-carol", &to_carol.bundle_bytes, vu_ms_3 + 60_000, Some(pw))
+        .begin_checkout_purchase(
+            "p-carol",
+            &to_carol.bundle_bytes,
+            vu_ms_3 + 60_000,
+            Some(pw),
+        )
         .unwrap_err();
     match err_carol {
         VoucherCoreError::Validation(ValidationError::SecurityViolation(msg)) => assert!(
@@ -634,7 +695,12 @@ fn phase_a_creator_redeem_checkout_succeeds_public_and_stealth_while_non_creator
 
     // 2) Creator Public AND Stealth redeem MUST succeed up to L2 retention deadline!
     for (label, pid, bundle_bytes, t_after_exp) in [
-        ("public", "p-creator-pub", &redeem_pub_bytes, vu_ms_1 + 60_000),
+        (
+            "public",
+            "p-creator-pub",
+            &redeem_pub_bytes,
+            vu_ms_1 + 60_000,
+        ),
         (
             "stealth",
             "p-creator-stealth",
@@ -825,14 +891,7 @@ fn batch_start_clamp_when_all_hops_confirmed_keeps_target_slot_in_stage_and_conf
     let mut head_receipts = HashMap::new();
     for (idx, sk) in keys.iter().enumerate() {
         let mut r = sign_receipt(
-            sk,
-            &anchor_id,
-            [1; 32],
-            [2; 32],
-            [3; 32],
-            retain_q,
-            1,
-            [9; 32],
+            sk, &anchor_id, [1; 32], [2; 32], [3; 32], retain_q, 1, [9; 32],
         );
         r.write_seq = (idx + 1) as u64;
         head_receipts.insert(sk.verifying_key().to_bytes(), r);
@@ -970,8 +1029,7 @@ fn pure_growth_manifest_revision_downgrade_rejected_in_record_qc_and_evaluate_ch
             ack
         })
         .collect();
-    let commit_digest =
-        MigrationCert::commit_digest(&anchor_id, &pd12, 2, &imported_state_hash);
+    let commit_digest = MigrationCert::commit_digest(&anchor_id, &pd12, 2, &imported_state_hash);
     let commit_sigs = vec![CommitteeSignature {
         lock_pub: sk1.verifying_key().to_bytes(),
         committed_at: 1_760_050_100,
@@ -1052,7 +1110,7 @@ fn pure_growth_manifest_revision_downgrade_rejected_in_record_qc_and_evaluate_ch
         VoucherCoreError::Validation(ValidationError::InvalidL2Proof)
     );
 
-    // 2. Historical rev-1 1/1 receipt from S1 MUST NOT confirm checkout under active rev-2 (2/3) manifest
+    // 2. Quorum-sized rev-1 receipts (2 of 2 threshold from S1 & S2) MUST NOT confirm checkout under active rev-2 (2/3) manifest
     let bob_identity = real_identity(&ACTORS.bob);
     let v_spent = open_and_verify_bundle(&bob_identity, &tx_res.bundle_bytes)
         .unwrap()
@@ -1065,8 +1123,18 @@ fn pure_growth_manifest_revision_downgrade_rejected_in_record_qc_and_evaluate_ch
         sk2.verifying_key().to_bytes(),
         sk3.verifying_key().to_bytes(),
     ];
-    let old_rev1_receipt = sign_receipt(
+    let old_rev1_s1 = sign_receipt(
         &sk1,
+        &anchor_id,
+        target.slot,
+        target.child_lock,
+        target_eh,
+        retain_q,
+        1,
+        nonce,
+    );
+    let old_rev1_s2 = sign_receipt(
+        &sk2,
         &anchor_id,
         target.slot,
         target.child_lock,
@@ -1081,23 +1149,59 @@ fn pure_growth_manifest_revision_downgrade_rejected_in_record_qc_and_evaluate_ch
         &target.slot,
         &target.child_lock,
         &nonce,
-        &[old_rev1_receipt],
+        &[old_rev1_s1, old_rev1_s2],
         &bob_id,
         &trusted_all,
         &trusted_all,
     );
     assert!(
-        !matches!(downgraded_eval, L2ProcessingOutcome::Confirmed { .. }),
-        "rev-1 1/1 receipt must NOT confirm checkout under rev-2 2/3 manifest"
+        matches!(downgraded_eval, L2ProcessingOutcome::Yellow { .. }),
+        "quorum-sized rev-1 receipts must stay Yellow (not Confirmed) under rev-2 2/3 manifest, got {downgraded_eval:?}"
     );
 
     // 3. Genuine rev-2 (2/3) receipts DO confirm checkout under rev-2!
     let e0 = &entries[0];
     let rev2_receipts = vec![
-        sign_receipt(&sk1, &anchor_id, e0.slot, e0.child_lock, e0.entry_hash().unwrap(), retain_q, 2, nonce),
-        sign_receipt(&sk2, &anchor_id, e0.slot, e0.child_lock, e0.entry_hash().unwrap(), retain_q, 2, nonce),
-        sign_receipt(&sk1, &anchor_id, target.slot, target.child_lock, target_eh, retain_q, 2, nonce),
-        sign_receipt(&sk2, &anchor_id, target.slot, target.child_lock, target_eh, retain_q, 2, nonce),
+        sign_receipt(
+            &sk1,
+            &anchor_id,
+            e0.slot,
+            e0.child_lock,
+            e0.entry_hash().unwrap(),
+            retain_q,
+            2,
+            nonce,
+        ),
+        sign_receipt(
+            &sk2,
+            &anchor_id,
+            e0.slot,
+            e0.child_lock,
+            e0.entry_hash().unwrap(),
+            retain_q,
+            2,
+            nonce,
+        ),
+        sign_receipt(
+            &sk1,
+            &anchor_id,
+            target.slot,
+            target.child_lock,
+            target_eh,
+            retain_q,
+            2,
+            nonce,
+        ),
+        sign_receipt(
+            &sk2,
+            &anchor_id,
+            target.slot,
+            target.child_lock,
+            target_eh,
+            retain_q,
+            2,
+            nonce,
+        ),
     ];
     let ok_eval = evaluate_bundle_checkout(
         &v_spent,
@@ -1111,4 +1215,208 @@ fn pure_growth_manifest_revision_downgrade_rejected_in_record_qc_and_evaluate_ch
         &trusted_all,
     );
     assert!(matches!(ok_eval, L2ProcessingOutcome::Confirmed { .. }));
+}
+
+#[test]
+fn update_manifest_purges_stale_revision_receipts_and_qc_merger_isolates_bad_entry_hash() {
+    let _guard = SigBypassGuard::strict();
+    let dir = TempDir::new().unwrap();
+    let pw = "pw-rev-purge";
+    let (mut creator, _) =
+        test_utils::setup_service_with_profile(&dir.path().join("creator"), &ACTORS.alice, "C", pw);
+    let (bob, _) =
+        test_utils::setup_service_with_profile(&dir.path().join("bob"), &ACTORS.bob, "B", pw);
+    let sk1 = SigningKey::from_bytes(&[81; 32]);
+    let sk2 = SigningKey::from_bytes(&[82; 32]);
+    let sk3 = SigningKey::from_bytes(&[83; 32]);
+    let retain_q = encode_quarter(2035, 4).unwrap();
+    let nonce_bytes = b"plan04-rev-purge-anchor";
+    let mig_sk = alice_mig_signing_key(nonce_bytes);
+    let (rev1, tickets1, anchor_id) = build_committee(
+        mig_sk.verifying_key().to_bytes(),
+        None,
+        std::slice::from_ref(&sk1),
+        1,
+        retain_q,
+    );
+    let (voucher, local_id) = mint_anchored_voucher(
+        &mut creator,
+        pw,
+        &mig_sk,
+        Some(nonce_bytes),
+        &rev1,
+        &tickets1,
+        anchor_id,
+        "20",
+    );
+    let bob_id = bob.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    creator
+        .create_transfer_bundle_with_l2_intents(
+            MultiTransferRequest {
+                recipient_id: bob_id,
+                sources: vec![SourceTransfer {
+                    local_instance_id: local_id.clone(),
+                    amount_to_send: "20".into(),
+                }],
+                use_privacy_mode: Some(false),
+                ..Default::default()
+            },
+            &freetaler_map(),
+            None,
+            Some(pw),
+            0,
+        )
+        .unwrap();
+
+    // Record rev-1 FirstWrite receipt on S1 for hop 0 (does not confirm target hop 1 alone)
+    let intent = creator.pending_l2_send_intent(&local_id).unwrap();
+    let e0 = &intent.entries[0];
+    let e1 = &intent.entries[1];
+    let r_nonce = [0x51; 32];
+    let r_rev1 = sign_receipt(
+        &sk1,
+        &anchor_id,
+        e0.slot,
+        e0.child_lock,
+        e0.entry_hash().unwrap(),
+        retain_q,
+        1,
+        r_nonce,
+    );
+    creator
+        .record_intent_server_receipts(
+            &local_id,
+            &r_nonce,
+            &[r_rev1],
+            None,
+            0,
+            current_unix_timestamp_ms(),
+            Some(pw),
+        )
+        .unwrap();
+
+    // Pure growth rev1 (1/1) -> rev2 (2/3, S1 retained as member): rev-1 receipts must be purged!
+    let s1 = rev1.servers[0].clone();
+    let s2 = test_utils::signed_server_entry(
+        "https://s2.example/sync.php",
+        "https://s2.example/locks",
+        &sk2,
+        sk2.verifying_key().to_bytes(),
+        NominatedBy::Creator,
+    );
+    let s3 = test_utils::signed_server_entry(
+        "https://s3.example/sync.php",
+        "https://s3.example/locks",
+        &sk3,
+        sk3.verifying_key().to_bytes(),
+        NominatedBy::Creator,
+    );
+    let mut prop_1_to_2 = MigrationProposal {
+        anchor_id,
+        from_rev: 1,
+        to_rev: 2,
+        new_threshold: 2,
+        new_servers: vec![s1, s2, s3],
+        new_successors: Vec::new(),
+        retain_until_quarter: retain_q,
+        proposed_at: 1_760_050_000,
+        initiator: ProposalInitiator::Creator,
+        proposer_sig: None,
+        cosigner_cosigs: Vec::new(),
+    };
+    let pd12 = prop_1_to_2.core_digest().unwrap();
+    prop_1_to_2.proposer_sig = Some(mig_sk.sign(&pd12).to_bytes());
+    let imported_state_hash =
+        compute_import_union_state_hash(&anchor_id, 2, None, &BTreeMap::new()).unwrap();
+    let import_acks: Vec<ImportAck> = [&sk1, &sk2, &sk3]
+        .iter()
+        .map(|sk| {
+            let mut ack = ImportAck {
+                anchor_id,
+                proposal_hash: pd12,
+                to_rev: 2,
+                imported_state_hash,
+                retain_until_quarter: retain_q,
+                acked_at: 1_760_050_050,
+                lock_pub: sk.verifying_key().to_bytes(),
+                sig: [0; 64],
+            };
+            ack.sig = sk.sign(&ack.digest()).to_bytes();
+            ack
+        })
+        .collect();
+    let commit_digest = MigrationCert::commit_digest(&anchor_id, &pd12, 2, &imported_state_hash);
+    let cert_1_to_2 = MigrationCert {
+        anchor_id,
+        proposal: prop_1_to_2,
+        genesis_manifest: Some(Box::new(rev1.clone())),
+        imported_state_hash,
+        import_acks,
+        commit_sigs: vec![CommitteeSignature {
+            lock_pub: sk1.verifying_key().to_bytes(),
+            committed_at: 1_760_050_100,
+            sig: sk1.sign(&commit_digest).to_bytes(),
+        }],
+    };
+    let (rev2, _) = cert_1_to_2.verify_step(&anchor_id, &rev1).unwrap();
+
+    creator
+        .update_l2_anchor_manifest(rev2.clone(), Some(pw))
+        .unwrap();
+    let upgraded_intent = creator.pending_l2_send_intent(&local_id).unwrap();
+    assert!(
+        upgraded_intent.collected_receipts.is_empty(),
+        "stale rev-1 receipts must be purged on upgrade to rev-2"
+    );
+    assert!(!upgraded_intent.has_target_slot_quorum());
+
+    // Byzantine entry_hash isolation in merge_quorum_certificates:
+    // 2 honest S1+S2 rev-2 receipts + 1 forged entry_hash receipt from S3 must still form a QC.
+    let eh_real = e1.entry_hash().unwrap();
+    let r_s1 = sign_receipt(
+        &sk1,
+        &anchor_id,
+        e1.slot,
+        e1.child_lock,
+        eh_real,
+        retain_q,
+        2,
+        r_nonce,
+    );
+    let r_s2 = sign_receipt(
+        &sk2,
+        &anchor_id,
+        e1.slot,
+        e1.child_lock,
+        eh_real,
+        retain_q,
+        2,
+        r_nonce,
+    );
+    let mut r_s3_forged = sign_receipt(
+        &sk3,
+        &anchor_id,
+        e1.slot,
+        e1.child_lock,
+        [0xFE; 32],
+        retain_q,
+        2,
+        r_nonce,
+    );
+    r_s3_forged.sig = sk3.sign(&r_s3_forged.digest()).to_bytes();
+
+    let mut qcs = Vec::new();
+    let merged = merge_quorum_certificates(
+        &mut qcs,
+        &[r_s1, r_s3_forged, r_s2],
+        &rev2,
+        &anchor_id,
+        None,
+        64,
+    )
+    .unwrap();
+    assert!(merged);
+    assert_eq!(qcs.len(), 1);
+    assert_eq!(qcs[0].receipts.len(), 2);
+    let _ = voucher;
 }

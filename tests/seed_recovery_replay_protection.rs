@@ -203,11 +203,17 @@ fn mint_anchored_voucher_at(
     amount: &str,
     dt: chrono::DateTime<Utc>,
 ) -> (Voucher, String, AnchorManifest, [u8; 32]) {
-    let mig_seed = derive_anchor_mig_seed(&ACTORS.alice.identity.signing_key.to_bytes(), anchor_nonce).unwrap();
+    let mig_seed =
+        derive_anchor_mig_seed(&ACTORS.alice.identity.signing_key.to_bytes(), anchor_nonce)
+            .unwrap();
     let mig_sk = SigningKey::from_bytes(&mig_seed);
     let retain_q = encode_quarter(2035, 4).unwrap();
-    let (manifest, tickets, anchor_id) =
-        build_committee(mig_sk.verifying_key().to_bytes(), server_keys, threshold, retain_q);
+    let (manifest, tickets, anchor_id) = build_committee(
+        mig_sk.verifying_key().to_bytes(),
+        server_keys,
+        threshold,
+        retain_q,
+    );
 
     MockTimeGuard::at(dt, || {
         creator
@@ -218,7 +224,9 @@ fn mint_anchored_voucher_at(
                 Some(pw),
             )
             .unwrap();
-        let creator_id = creator.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+        let creator_id = creator
+            .with_wallet(|w| w.get_user_id().to_string())
+            .unwrap();
         let voucher = creator
             .create_new_voucher(
                 &REGULAR_TEST_STANDARD_TOML,
@@ -241,11 +249,9 @@ fn mint_anchored_voucher_at(
         let init = &voucher.transactions[0];
         let ds_tag = decode_bs58_fixed::<32>(&init.t_id, "init.t_id").unwrap();
         let root_slot = derive_slot(&anchor_id, &ds_tag);
-        let gen_pub = decode_bs58_fixed::<32>(
-            init.sender_ephemeral_pub.as_deref().unwrap(),
-            "gen_pub",
-        )
-        .unwrap();
+        let gen_pub =
+            decode_bs58_fixed::<32>(init.sender_ephemeral_pub.as_deref().unwrap(), "gen_pub")
+                .unwrap();
         let root_mig_sig = sign_root_mig_auth(&mig_sk, &anchor_id, &root_slot, &gen_pub);
         creator
             .register_l2_root_mig_sig(&init.t_id, root_mig_sig, Some(pw))
@@ -356,7 +362,7 @@ fn build_outgoing_entry_via_old_device(
     pw: &str,
     dt_receive: chrono::DateTime<Utc>,
     use_privacy_mode: bool,
-) -> (String, LockEntry) {
+) -> (String, String, LockEntry) {
     let res = MockTimeGuard::at(dt_receive, || {
         bob_old
             .receive_bundle_with_companions(
@@ -370,7 +376,7 @@ fn build_outgoing_entry_via_old_device(
             )
             .unwrap()
     });
-    let lid = &res.involved_vouchers[0];
+    let lid = res.involved_vouchers[0].clone();
     let voucher_id = res.involved_vouchers_details[0].voucher_id.clone();
     MockTimeGuard::at(dt_receive + Duration::seconds(10), || {
         bob_old
@@ -391,9 +397,9 @@ fn build_outgoing_entry_via_old_device(
             )
             .unwrap();
     });
-    let intent = bob_old.pending_l2_send_intent(lid).unwrap();
+    let intent = bob_old.pending_l2_send_intent(&lid).unwrap();
     let entry = intent.entries.last().unwrap().clone();
-    (voucher_id, entry)
+    (lid, voucher_id, entry)
 }
 
 #[test]
@@ -404,7 +410,8 @@ fn seed_only_recovery_initializes_epoch_one_and_removes_silent_zone_zero() {
         let standards = standards_map();
         let t_now = Utc::now();
 
-        let (mut alice, alice_id) = setup_actor(&dir.path().join("alice"), &ACTORS.alice, "Alice", pw);
+        let (mut alice, alice_id) =
+            setup_actor(&dir.path().join("alice"), &ACTORS.alice, "Alice", pw);
 
         let bob_fresh = MockTimeGuard::at(t_now, || {
             seed_recovery_profile(
@@ -440,7 +447,9 @@ fn seed_only_recovery_initializes_epoch_one_and_removes_silent_zone_zero() {
             t_now.to_rfc3339_opts(SecondsFormat::Micros, true),
             "SeedOnlyRecovery seal epoch_start_time must equal recovery creation time"
         );
-        let bob_id = bob_rec.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+        let bob_id = bob_rec
+            .with_wallet(|w| w.get_user_id().to_string())
+            .unwrap();
 
         let bundle_5min = create_offline_voucher_and_transfer(
             &mut alice,
@@ -476,7 +485,8 @@ fn epoch_pipeline_aggregates_worst_zone_across_all_bundle_vouchers() {
         let standards = standards_map();
         let t_now = Utc::now();
 
-        let (mut alice, alice_id) = setup_actor(&dir.path().join("alice"), &ACTORS.alice, "Alice", pw);
+        let (mut alice, alice_id) =
+            setup_actor(&dir.path().join("alice"), &ACTORS.alice, "Alice", pw);
         let mut bob = MockTimeGuard::at(t_now, || {
             seed_recovery_profile(
                 &dir.path().join("bob"),
@@ -587,7 +597,10 @@ fn epoch_pipeline_aggregates_worst_zone_across_all_bundle_vouchers() {
             |_, _| Ok(Vec::new()),
         );
         assert!(
-            matches!(err_40d_forced, Err(VoucherCoreError::BundlePredatesCurrentEpoch)),
+            matches!(
+                err_40d_forced,
+                Err(VoucherCoreError::BundlePredatesCurrentEpoch)
+            ),
             "ARCH-A4-K2: >28d worst voucher must hard-reject even with force_accept=true, got {err_40d_forced:?}"
         );
 
@@ -601,7 +614,10 @@ fn epoch_pipeline_aggregates_worst_zone_across_all_bundle_vouchers() {
             |_, _| Ok(Vec::new()),
         );
         assert!(
-            matches!(err_10d, Err(VoucherCoreError::BundleInExtendedRecoveryToleranceZone)),
+            matches!(
+                err_10d,
+                Err(VoucherCoreError::BundleInExtendedRecoveryToleranceZone)
+            ),
             "ARCH-A4-K2: [2h, 10d] bundle must aggregate worst zone (BundleInExtendedRecoveryToleranceZone), got {err_10d:?}"
         );
     });
@@ -615,7 +631,8 @@ fn force_accept_tolerance_bundle_requires_full_access_mode() {
         let standards = standards_map();
         let t_now = Utc::now();
 
-        let (mut alice, alice_id) = setup_actor(&dir.path().join("alice"), &ACTORS.alice, "Alice", pw);
+        let (mut alice, alice_id) =
+            setup_actor(&dir.path().join("alice"), &ACTORS.alice, "Alice", pw);
         let mut bob = MockTimeGuard::at(t_now, || {
             seed_recovery_profile(
                 &dir.path().join("bob"),
@@ -662,7 +679,12 @@ fn force_accept_tolerance_bundle_requires_full_access_mode() {
             t_now - Duration::hours(2),
         );
         let ctx = bob
-            .begin_checkout_purchase("p-plan06-access", &checkout_bundle, 1_760_000_000_000, Some(pw))
+            .begin_checkout_purchase(
+                "p-plan06-access",
+                &checkout_bundle,
+                1_760_000_000_000,
+                Some(pw),
+            )
             .unwrap();
         let trusted: Vec<[u8; 32]> = keys.iter().map(|k| k.verifying_key().to_bytes()).collect();
         let receipts: Vec<LockReceipt> = keys[0..2]
@@ -716,6 +738,7 @@ fn force_accept_tolerance_bundle_requires_full_access_mode() {
                 &standards,
                 1_760_000_000_050,
                 true,
+                &[],
                 Some(pin),
                 |_, _| Ok(Vec::new()),
             );
@@ -741,6 +764,19 @@ fn force_accept_tolerance_bundle_requires_full_access_mode() {
             .unwrap();
         assert_eq!(recv_ok.involved_vouchers.len(), 1);
 
+        let chk_lid = bob
+            .inspect_incoming_bundle_outgoing_targets(&checkout_bundle)
+            .unwrap()[0]
+            .0
+            .clone();
+        let chk_outgoing = [(
+            chk_lid,
+            ObservedSlotState::ConfirmedEmpty {
+                responded_404: 3,
+                total_servers: 3,
+                threshold: 2,
+            },
+        )];
         let chk_ok = bob
             .complete_checkout_purchase_with_companions(
                 "p-plan06-access",
@@ -751,6 +787,7 @@ fn force_accept_tolerance_bundle_requires_full_access_mode() {
                 &standards,
                 1_760_000_000_050,
                 true,
+                &chk_outgoing,
                 Some(pw),
                 |_, _| Ok(Vec::new()),
             )
@@ -786,7 +823,9 @@ fn outgoing_slot_spent_entry_hard_rejects_public_and_stealth_replay() {
                 ProfileCreationOrigin::Fresh,
             )
         });
-        let bob_id = bob_old.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+        let bob_id = bob_old
+            .with_wallet(|w| w.get_user_id().to_string())
+            .unwrap();
 
         let (_, lid_pub, _, _) = mint_anchored_voucher_at(
             &mut alice,
@@ -798,16 +837,9 @@ fn outgoing_slot_spent_entry_hard_rejects_public_and_stealth_replay() {
             t_send - Duration::minutes(5),
         );
         let pub_bundle = send_anchored_voucher_at(
-            &mut alice,
-            &lid_pub,
-            &bob_id,
-            &standards,
-            pw,
-            "30.00",
-            false,
-            t_send,
+            &mut alice, &lid_pub, &bob_id, &standards, pw, "30.00", false, t_send,
         );
-        let (pub_vid, pub_outgoing_entry) = build_outgoing_entry_via_old_device(
+        let (pub_lid, pub_vid, pub_outgoing_entry) = build_outgoing_entry_via_old_device(
             &mut bob_old,
             &charlie_id,
             &pub_bundle,
@@ -827,16 +859,9 @@ fn outgoing_slot_spent_entry_hard_rejects_public_and_stealth_replay() {
             t_send - Duration::minutes(5),
         );
         let stl_bundle = send_anchored_voucher_at(
-            &mut alice,
-            &lid_stl,
-            &bob_id,
-            &standards,
-            pw,
-            "40.00",
-            true,
-            t_send,
+            &mut alice, &lid_stl, &bob_id, &standards, pw, "40.00", true, t_send,
         );
-        let (stl_vid, stl_outgoing_entry) = build_outgoing_entry_via_old_device(
+        let (stl_lid, stl_vid, stl_outgoing_entry) = build_outgoing_entry_via_old_device(
             &mut bob_old,
             &charlie_id,
             &stl_bundle,
@@ -856,15 +881,19 @@ fn outgoing_slot_spent_entry_hard_rejects_public_and_stealth_replay() {
             )
         });
 
-        for (mode, bundle_bytes, expected_vid, outgoing_entry) in [
-            ("Public", &pub_bundle, pub_vid, pub_outgoing_entry),
-            ("Stealth", &stl_bundle, stl_vid, stl_outgoing_entry),
+        for (mode, bundle_bytes, expected_lid, expected_vid, outgoing_entry) in [
+            ("Public", &pub_bundle, pub_lid, pub_vid, pub_outgoing_entry),
+            ("Stealth", &stl_bundle, stl_lid, stl_vid, stl_outgoing_entry),
         ] {
             let targets = bob_new
                 .inspect_incoming_bundle_outgoing_targets(bundle_bytes)
                 .unwrap();
-            assert_eq!(targets.len(), 1, "{mode}: must derive 1 outgoing read target");
-            assert_eq!(targets[0].0, expected_vid);
+            assert_eq!(
+                targets.len(),
+                1,
+                "{mode}: must derive 1 outgoing read target"
+            );
+            assert_eq!(targets[0].0, expected_lid);
             assert_eq!(
                 targets[0].1.slot, outgoing_entry.slot,
                 "{mode}: inspect_incoming_bundle_outgoing_targets slot must match outgoing slot k+1"
@@ -873,12 +902,15 @@ fn outgoing_slot_spent_entry_hard_rejects_public_and_stealth_replay() {
             assert_eq!(targets[0].1.server_paths.len(), 3);
 
             let verified_child = bob_new
-                .verify_incoming_bundle_outgoing_entry(bundle_bytes, &expected_vid, &outgoing_entry)
+                .verify_incoming_bundle_outgoing_entry(bundle_bytes, &expected_lid, &outgoing_entry)
                 .unwrap();
             let expected_successor = bs58::encode(outgoing_entry.child_lock).into_string();
             assert_eq!(verified_child, expected_successor);
 
-            let outgoing = [(expected_vid.clone(), ObservedSlotState::Entry(&outgoing_entry))];
+            let outgoing = [(
+                expected_lid.clone(),
+                ObservedSlotState::Entry(&outgoing_entry),
+            )];
             let ev = ReceiveL2Evidence {
                 quorum_certificates: &[],
                 competing_entries: &[],
@@ -940,12 +972,28 @@ fn l2_partial_or_missing_404_enters_pending_reconciliation_only_full_is_active()
         });
         let bob_id = bob.with_wallet(|w| w.get_user_id().to_string()).unwrap();
 
-        let receive_l2 = |bob: &mut AppService, alice: &mut AppService, nonce: &[u8], obs: Option<(usize, usize, u16)>| {
-            let (_, lid, _, _) =
-                mint_anchored_voucher_at(alice, pw, nonce, &keys, 2, "11.00", t_send - Duration::minutes(5));
-            let bundle = send_anchored_voucher_at(alice, &lid, &bob_id, &standards, pw, "11.00", false, t_send);
+        let receive_l2 = |bob: &mut AppService,
+                          alice: &mut AppService,
+                          nonce: &[u8],
+                          obs: Option<(usize, usize, u16)>| {
+            let (_, lid, _, _) = mint_anchored_voucher_at(
+                alice,
+                pw,
+                nonce,
+                &keys,
+                2,
+                "11.00",
+                t_send - Duration::minutes(5),
+            );
+            let bundle = send_anchored_voucher_at(
+                alice, &lid, &bob_id, &standards, pw, "11.00", false, t_send,
+            );
             let res = if let Some((responded_404, total_servers, threshold)) = obs {
-                let vid = bob.inspect_incoming_bundle_outgoing_targets(&bundle).unwrap()[0].0.clone();
+                let vid = bob
+                    .inspect_incoming_bundle_outgoing_targets(&bundle)
+                    .unwrap()[0]
+                    .0
+                    .clone();
                 let states = [(
                     vid,
                     ObservedSlotState::ConfirmedEmpty {
@@ -958,18 +1006,34 @@ fn l2_partial_or_missing_404_enters_pending_reconciliation_only_full_is_active()
                     outgoing_slot_states: &states,
                     ..Default::default()
                 };
-                bob.receive_bundle_with_companions(&bundle, &standards, None, Some(pw), true, Some(&ev), |_, _| {
-                    Ok(Vec::new())
-                })
+                bob.receive_bundle_with_companions(
+                    &bundle,
+                    &standards,
+                    None,
+                    Some(pw),
+                    true,
+                    Some(&ev),
+                    |_, _| Ok(Vec::new()),
+                )
                 .unwrap()
             } else {
-                bob.receive_bundle_with_companions(&bundle, &standards, None, Some(pw), true, None, |_, _| {
-                    Ok(Vec::new())
-                })
+                bob.receive_bundle_with_companions(
+                    &bundle,
+                    &standards,
+                    None,
+                    Some(pw),
+                    true,
+                    None,
+                    |_, _| Ok(Vec::new()),
+                )
                 .unwrap()
             };
-            bob.with_wallet(|w| w.voucher_store.vouchers[&res.involved_vouchers[0]].status.clone())
-                .unwrap()
+            bob.with_wallet(|w| {
+                w.voucher_store.vouchers[&res.involved_vouchers[0]]
+                    .status
+                    .clone()
+            })
+            .unwrap()
         };
 
         assert_eq!(
@@ -978,11 +1042,15 @@ fn l2_partial_or_missing_404_enters_pending_reconciliation_only_full_is_active()
         );
         assert_eq!(
             receive_l2(&mut bob, &mut alice, b"plan06-partial-404", Some((2, 3, 2))),
-            VoucherStatus::PendingReconciliation { has_l2_anchor: true }
+            VoucherStatus::PendingReconciliation {
+                has_l2_anchor: true
+            }
         );
         assert_eq!(
             receive_l2(&mut bob, &mut alice, b"plan06-missing-obs", None),
-            VoucherStatus::PendingReconciliation { has_l2_anchor: true }
+            VoucherStatus::PendingReconciliation {
+                has_l2_anchor: true
+            }
         );
     });
 }
@@ -996,7 +1064,8 @@ fn offline_tolerance_bundle_enters_pending_reconciliation_until_confirmed() {
         let t_now = Utc::now();
         let t_send = t_now - Duration::hours(2);
 
-        let (mut alice, alice_id) = setup_actor(&dir.path().join("alice"), &ACTORS.alice, "Alice", pw);
+        let (mut alice, alice_id) =
+            setup_actor(&dir.path().join("alice"), &ACTORS.alice, "Alice", pw);
         let mut bob = MockTimeGuard::at(t_now, || {
             seed_recovery_profile(
                 &dir.path().join("bob"),
@@ -1009,13 +1078,7 @@ fn offline_tolerance_bundle_enters_pending_reconciliation_until_confirmed() {
         let bob_id = bob.with_wallet(|w| w.get_user_id().to_string()).unwrap();
 
         let b_d = create_offline_voucher_and_transfer(
-            &mut alice,
-            &alice_id,
-            &bob_id,
-            &standards,
-            pw,
-            "14.00",
-            t_send,
+            &mut alice, &alice_id, &bob_id, &standards, pw, "14.00", t_send,
         );
         let res_d = bob
             .receive_bundle_with_companions(&b_d, &standards, None, Some(pw), true, None, |_, _| {
@@ -1076,5 +1139,421 @@ fn offline_tolerance_bundle_enters_pending_reconciliation_until_confirmed() {
             Some(pw),
         )
         .unwrap();
+    });
+}
+
+#[test]
+fn multi_split_bundle_with_same_voucher_id_detects_second_spent_split() {
+    SignatureBypassGuard::run(|| {
+        let dir = tempdir().unwrap();
+        let pw = "pw-plan06-6";
+        let standards = standards_map();
+        let t_now = Utc::now();
+        let t_send = t_now - Duration::hours(2);
+
+        let (mut alice, _) = setup_actor(&dir.path().join("alice"), &ACTORS.alice, "Alice", pw);
+        let (_, charlie_id) =
+            setup_actor(&dir.path().join("charlie"), &ACTORS.charlie, "Charlie", pw);
+        let keys = [
+            SigningKey::from_bytes(&[61; 32]),
+            SigningKey::from_bytes(&[62; 32]),
+            SigningKey::from_bytes(&[63; 32]),
+        ];
+
+        let mut bob_old = MockTimeGuard::at(t_send - Duration::minutes(10), || {
+            seed_recovery_profile(
+                &dir.path().join("bob_old"),
+                &ACTORS.bob,
+                "BobOld",
+                pw,
+                ProfileCreationOrigin::Fresh,
+            )
+        });
+        let bob_id = bob_old
+            .with_wallet(|w| w.get_user_id().to_string())
+            .unwrap();
+
+        // Alice mints one 50.00 voucher and splits 20.00 -> Self/Dave? Wait: sends 20.00 to Alice's sub/Bob,
+        // creating two distinct partial splits from the SAME voucher_id!
+        let (parent_v, lid_parent, manifest, anchor_id) = mint_anchored_voucher_at(
+            &mut alice,
+            pw,
+            b"plan06-multi-split",
+            &keys,
+            2,
+            "50.00",
+            t_send - Duration::minutes(5),
+        );
+        let split1_bytes = send_anchored_voucher_at(
+            &mut alice,
+            &lid_parent,
+            &bob_id,
+            &standards,
+            pw,
+            "20.00",
+            false,
+            t_send,
+        );
+        // Confirm split #1's L2 intent receipts (matching real entry_hash) so Alice's change split becomes spendable
+        let intent1 = alice.pending_l2_send_intent(&lid_parent).unwrap();
+        let change_lid = intent1.created_change_local_id.clone().unwrap();
+        let nonce1 = [0x91; 32];
+        let mut batch1 = Vec::new();
+        for e in &intent1.entries {
+            let eh = e.entry_hash().unwrap();
+            for sk in &keys[0..2] {
+                let lp = sk.verifying_key().to_bytes();
+                let mut r = LockReceipt {
+                    kind: LockReceiptKind::FirstWrite,
+                    lock_pub: lp,
+                    bucket: derive_bucket(&anchor_id, &lp),
+                    slot: e.slot,
+                    child_lock: e.child_lock,
+                    entry_hash: eh,
+                    retain_until_quarter: manifest.retain_until_quarter,
+                    manifest_revision: manifest.revision,
+                    write_seq: 1,
+                    bucket_head: [0x66; 32],
+                    recipient_nonce: nonce1,
+                    sig: [0; 64],
+                };
+                r.sig = sk.sign(&r.digest()).to_bytes();
+                batch1.push(r);
+            }
+        }
+        alice
+            .record_intent_server_receipts(
+                &lid_parent,
+                &nonce1,
+                &batch1,
+                None,
+                0,
+                1_760_000_000_000,
+                Some(pw),
+            )
+            .unwrap();
+        let split2_bytes = send_anchored_voucher_at(
+            &mut alice,
+            &change_lid,
+            &bob_id,
+            &standards,
+            pw,
+            "20.00",
+            false,
+            t_send + Duration::seconds(5),
+        );
+
+        let (_, shared_vid, split2_outgoing_entry) = build_outgoing_entry_via_old_device(
+            &mut bob_old,
+            &charlie_id,
+            &split2_bytes,
+            &standards,
+            pw,
+            t_send + Duration::minutes(1),
+            false,
+        );
+
+        // Pack BOTH splits (same voucher_id, distinct t_ids) into one combined incoming bundle for Bob
+        let bob_identity = bob_old
+            .with_wallet_and_identity(|_, id| id.clone())
+            .unwrap();
+        let alice_identity = alice.with_wallet_and_identity(|_, id| id.clone()).unwrap();
+        let b1 = open_and_verify_bundle(&bob_identity, &split1_bytes).unwrap();
+        let b2 = open_and_verify_bundle(&bob_identity, &split2_bytes).unwrap();
+        assert_eq!(b1.vouchers[0].voucher_id, b2.vouchers[0].voucher_id);
+        let mut combined_causal = b1.causal_outputs.clone();
+        combined_causal.extend(b2.causal_outputs.clone());
+        let mut combined_manifests = BTreeMap::new();
+        combined_manifests.insert(hex::encode(parent_v.layer2_anchor.unwrap()), manifest);
+        let mut combined_mig_sigs = b1.root_mig_sigs.clone();
+        combined_mig_sigs.extend(b2.root_mig_sigs.clone());
+        let mut combined_tickets = b1.genesis_tickets.clone();
+        for t in b2.genesis_tickets {
+            if !combined_tickets.contains(&t) {
+                combined_tickets.push(t);
+            }
+        }
+        let (combined_bytes, _) = MockTimeGuard::at(t_send + Duration::seconds(5), || {
+            human_money_core::services::bundle_processor::create_and_encrypt_bundle_with_sync_locks(
+                &alice_identity,
+                vec![b1.vouchers[0].clone(), b2.vouchers[0].clone()],
+                &bob_id,
+                None,
+                Vec::new(),
+                Vec::new(),
+                None,
+                combined_causal,
+                combined_manifests,
+                combined_tickets,
+                combined_mig_sigs,
+                Vec::new(),
+                None,
+                None,
+            )
+            .unwrap()
+        });
+
+        let mut bob_new = MockTimeGuard::at(t_now, || {
+            seed_recovery_profile(
+                &dir.path().join("bob_new"),
+                &ACTORS.bob,
+                "BobNew",
+                pw,
+                ProfileCreationOrigin::SeedOnlyRecovery,
+            )
+        });
+
+        let targets = bob_new
+            .inspect_incoming_bundle_outgoing_targets(&combined_bytes)
+            .unwrap();
+        assert_eq!(targets.len(), 2, "must derive distinct target per split");
+        assert_ne!(targets[0].0, targets[1].0);
+        let entry_child = bob_new
+            .verify_incoming_bundle_outgoing_entry(
+                &combined_bytes,
+                &targets[1].0,
+                &split2_outgoing_entry,
+            )
+            .unwrap();
+        assert_eq!(
+            entry_child,
+            bs58::encode(split2_outgoing_entry.child_lock).into_string()
+        );
+
+        let outgoing = [
+            (
+                targets[0].0.clone(),
+                ObservedSlotState::ConfirmedEmpty {
+                    responded_404: 3,
+                    total_servers: 3,
+                    threshold: 2,
+                },
+            ),
+            (
+                targets[1].0.clone(),
+                ObservedSlotState::Entry(&split2_outgoing_entry),
+            ),
+        ];
+        let ev = ReceiveL2Evidence {
+            outgoing_slot_states: &outgoing,
+            ..Default::default()
+        };
+        let err = bob_new.receive_bundle_with_companions(
+            &combined_bytes,
+            &standards,
+            None,
+            Some(pw),
+            true,
+            Some(&ev),
+            |_, _| Ok(Vec::new()),
+        );
+        assert!(
+            matches!(
+                err,
+                Err(VoucherCoreError::BundleAlreadySpentOnL2 {
+                    ref voucher_id,
+                    ref successor_t_id,
+                }) if voucher_id == &shared_vid && successor_t_id == &entry_child
+            ),
+            "second spent split sharing voucher_id must fail with BundleAlreadySpentOnL2, got {err:?}"
+        );
+        assert_eq!(
+            bob_new
+                .with_wallet(|w| w.voucher_store.vouchers.len())
+                .unwrap(),
+            0
+        );
+    });
+}
+
+#[test]
+fn checkout_force_accept_enforces_outgoing_slot_and_missing_manifest_graceful_fallback() {
+    SignatureBypassGuard::run(|| {
+        let dir = tempdir().unwrap();
+        let pw = "pw-plan06-7";
+        let standards = standards_map();
+        let t_now = Utc::now();
+        let t_send = t_now - Duration::hours(2);
+
+        let (mut alice, _) = setup_actor(&dir.path().join("alice"), &ACTORS.alice, "Alice", pw);
+        let (_, charlie_id) =
+            setup_actor(&dir.path().join("charlie"), &ACTORS.charlie, "Charlie", pw);
+        let keys = [
+            SigningKey::from_bytes(&[71; 32]),
+            SigningKey::from_bytes(&[72; 32]),
+            SigningKey::from_bytes(&[73; 32]),
+        ];
+
+        let mut bob_old = MockTimeGuard::at(t_send - Duration::minutes(10), || {
+            seed_recovery_profile(
+                &dir.path().join("bob_old"),
+                &ACTORS.bob,
+                "BobOld",
+                pw,
+                ProfileCreationOrigin::Fresh,
+            )
+        });
+        let bob_id = bob_old
+            .with_wallet(|w| w.get_user_id().to_string())
+            .unwrap();
+
+        let (_, lid, manifest, anchor_id) = mint_anchored_voucher_at(
+            &mut alice,
+            pw,
+            b"plan06-chk-outgoing",
+            &keys,
+            2,
+            "25.00",
+            t_send - Duration::minutes(5),
+        );
+        let bundle_bytes = send_anchored_voucher_at(
+            &mut alice, &lid, &bob_id, &standards, pw, "25.00", false, t_send,
+        );
+        let (spent_lid, vid, spent_entry) = build_outgoing_entry_via_old_device(
+            &mut bob_old,
+            &charlie_id,
+            &bundle_bytes,
+            &standards,
+            pw,
+            t_send + Duration::minutes(1),
+            false,
+        );
+
+        let mut bob = MockTimeGuard::at(t_now, || {
+            seed_recovery_profile(
+                &dir.path().join("bob"),
+                &ACTORS.bob,
+                "Bob",
+                pw,
+                ProfileCreationOrigin::SeedOnlyRecovery,
+            )
+        });
+        let ctx = bob
+            .begin_checkout_purchase("p-chk-spent", &bundle_bytes, 1_760_000_000_000, Some(pw))
+            .unwrap();
+        let trusted: Vec<[u8; 32]> = keys.iter().map(|k| k.verifying_key().to_bytes()).collect();
+        let receipts: Vec<LockReceipt> = keys[0..2]
+            .iter()
+            .map(|sk| {
+                sign_first_write_receipt(
+                    sk,
+                    &ctx.anchor_id,
+                    ctx.target_slot,
+                    ctx.target_child_lock,
+                    ctx.manifest.retain_until_quarter,
+                    ctx.manifest.revision,
+                    ctx.recipient_nonce,
+                )
+            })
+            .collect();
+
+        // 1. Checkout with &[] outgoing states -> cannot leave Active -> fails cleanly (rolled back)
+        let missing_res = bob.complete_checkout_purchase_with_companions(
+            "p-chk-spent",
+            &bundle_bytes,
+            &receipts,
+            &trusted,
+            &trusted,
+            &standards,
+            1_760_000_000_050,
+            true,
+            &[],
+            Some(pw),
+            |_, _| Ok(Vec::new()),
+        );
+        assert!(
+            matches!(missing_res, Err(VoucherCoreError::Validation(ref ve)) if ve.to_string().contains("not active")),
+            "checkout force_accept without outgoing 404 proof must not import Active, got {missing_res:?}"
+        );
+
+        // 2. Checkout with spent outgoing LockEntry -> hard BundleAlreadySpentOnL2 rollback
+        let spent_obs = [(spent_lid.clone(), ObservedSlotState::Entry(&spent_entry))];
+        let spent_res = bob.complete_checkout_purchase_with_companions(
+            "p-chk-spent",
+            &bundle_bytes,
+            &receipts,
+            &trusted,
+            &trusted,
+            &standards,
+            1_760_000_000_050,
+            true,
+            &spent_obs,
+            Some(pw),
+            |_, _| Ok(Vec::new()),
+        );
+        assert!(
+            matches!(
+                spent_res,
+                Err(VoucherCoreError::BundleAlreadySpentOnL2 { ref voucher_id, .. }) if voucher_id == &vid
+            ),
+            "checkout force_accept with spent outgoing slot must reject with BundleAlreadySpentOnL2, got {spent_res:?}"
+        );
+
+        // 3. Anchored bundle stripped of bundled AnchorManifest on fresh seed-recovered wallet
+        // -> inspect returns Ok(vec![]), never aborts, and receive lands in PendingReconciliation { has_l2_anchor: true }.
+        let mut bob_no_manifest = MockTimeGuard::at(t_now, || {
+            seed_recovery_profile(
+                &dir.path().join("bob_no_manifest"),
+                &ACTORS.bob,
+                "BobNoManifest",
+                pw,
+                ProfileCreationOrigin::SeedOnlyRecovery,
+            )
+        });
+        let bob_identity = bob_no_manifest
+            .with_wallet_and_identity(|_, id| id.clone())
+            .unwrap();
+        let alice_identity = alice.with_wallet_and_identity(|_, id| id.clone()).unwrap();
+        let opened = open_and_verify_bundle(&bob_identity, &bundle_bytes).unwrap();
+        let (no_manifest_bytes, _) = MockTimeGuard::at(t_send, || {
+            human_money_core::services::bundle_processor::create_and_encrypt_bundle_with_sync_locks(
+                &alice_identity,
+                opened.vouchers,
+                &bob_id,
+                None,
+                Vec::new(),
+                Vec::new(),
+                None,
+                opened.causal_outputs,
+                BTreeMap::new(),
+                opened.genesis_tickets,
+                opened.root_mig_sigs,
+                Vec::new(),
+                None,
+                None,
+            )
+            .unwrap()
+        });
+        assert!(
+            bob_no_manifest
+                .inspect_incoming_bundle_outgoing_targets(&no_manifest_bytes)
+                .unwrap()
+                .is_empty(),
+            "missing AnchorManifest must skip target cleanly instead of aborting offline receive"
+        );
+        let rec_no_manifest = bob_no_manifest
+            .receive_bundle_with_companions(
+                &no_manifest_bytes,
+                &standards,
+                None,
+                Some(pw),
+                true,
+                None,
+                |_, _| Ok(Vec::new()),
+            )
+            .unwrap();
+        assert_eq!(
+            bob_no_manifest
+                .with_wallet(|w| {
+                    w.voucher_store.vouchers[&rec_no_manifest.involved_vouchers[0]]
+                        .status
+                        .clone()
+                })
+                .unwrap(),
+            VoucherStatus::PendingReconciliation {
+                has_l2_anchor: true
+            }
+        );
+        let _ = (manifest, anchor_id);
     });
 }

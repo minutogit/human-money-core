@@ -135,7 +135,10 @@ impl Wallet {
                 .flat_map(|inst| inst.voucher.transactions.iter().map(|tx| tx.t_id.clone()))
                 .collect();
             if let Some(existing) = self.proof_store.proofs.get_mut(&entry.proof.proof_id) {
-                if matches!(entry.conflict_role, crate::models::conflict::ConflictRole::Victim) {
+                if matches!(
+                    entry.conflict_role,
+                    crate::models::conflict::ConflictRole::Victim
+                ) {
                     existing.conflict_role = crate::models::conflict::ConflictRole::Victim;
                 }
                 let _ = conflict_manager::merge_proof_of_double_spend(
@@ -316,20 +319,21 @@ impl Wallet {
         let needs_proof_merge = if let Some(existing) = existing_entry_opt {
             let has_upgrade =
                 is_placeholder_proof(&existing.proof) && !is_placeholder_proof(&proof);
-            let has_new_branch = proof.conflicting_transactions.iter().any(|in_tx| {
-                match existing
-                    .proof
-                    .conflicting_transactions
-                    .iter()
-                    .find(|ex| ex.t_id == in_tx.t_id)
-                {
-                    None => true,
-                    Some(ex) => {
-                        ex.t_type == "gossip_soft_placeholder"
-                            && in_tx.t_type != "gossip_soft_placeholder"
+            let has_new_branch =
+                proof.conflicting_transactions.iter().any(|in_tx| {
+                    match existing
+                        .proof
+                        .conflicting_transactions
+                        .iter()
+                        .find(|ex| ex.t_id == in_tx.t_id)
+                    {
+                        None => true,
+                        Some(ex) => {
+                            ex.t_type == "gossip_soft_placeholder"
+                                && in_tx.t_type != "gossip_soft_placeholder"
+                        }
                     }
-                }
-            });
+                });
             let has_new_fp = proof.fingerprints.iter().any(|fp| {
                 !existing
                     .proof
@@ -337,8 +341,8 @@ impl Wallet {
                     .iter()
                     .any(|ex| conflict_manager::same_spend_evidence(ex, fp))
             });
-            let has_newer_deletable =
-                chrono::DateTime::parse_from_rfc3339(&proof.deletable_at).is_ok_and(|in_dt| {
+            let has_newer_deletable = chrono::DateTime::parse_from_rfc3339(&proof.deletable_at)
+                .is_ok_and(|in_dt| {
                     chrono::DateTime::parse_from_rfc3339(&existing.proof.deletable_at)
                         .map_or(true, |ex_dt| in_dt > ex_dt)
                 });
@@ -716,7 +720,9 @@ impl Wallet {
         };
 
         if !proof.fingerprints.is_empty() {
-            if proof.fingerprints.len() < proof.conflicting_transactions.len()
+            let requires_full_fp_coverage = !proof.offender_id.starts_with("ephemeral:");
+            if (requires_full_fp_coverage
+                && proof.fingerprints.len() < proof.conflicting_transactions.len())
                 || proof.fingerprints.iter().any(|fp| {
                     conflict_manager::is_init_fingerprint(fp)
                         || !conflict_manager::verify_fingerprint_signature(fp)
@@ -925,44 +931,27 @@ impl Wallet {
             VerificationOutcome::FingerprintOnly => {
                 let mut fp_candidates = proof.fingerprints.clone();
                 if fp_candidates.is_empty() {
+                    let resolved_vid = layer2_voucher_id.clone().unwrap_or_else(|| {
+                        crate::services::l2_gateway::TRAP_NONE_PLACEHOLDER.to_string()
+                    });
                     for tx in &proof.conflicting_transactions {
-                        if let (Some(eph), Some(sig), Some(trap)) = (
-                            &tx.sender_ephemeral_pub,
-                            &tx.layer2_signature,
-                            &tx.trap_data,
+                        if let Some(fp) = conflict_manager::synthesize_fingerprint_from_tx(
+                            tx,
+                            resolved_vid.clone(),
+                            proof.deletable_at.clone(),
                         ) {
-                            fp_candidates.push(TransactionFingerprint {
-                                ds_tag: trap.ds_tag.clone(),
-                                t_id: tx.t_id.clone(),
-                                commitment_c: trap.commitment_c.clone(),
-                                trap_p: trap.trap_p.clone(),
-                                sigma_c: trap.sigma_c.clone(),
-                                sigma_z_x: trap.sigma_z_x.clone(),
-                                sigma_z_h: trap.sigma_z_h.clone(),
-                                sender_ephemeral_pub: eph.clone(),
-                                layer2_signature: sig.clone(),
-                                privacy_guard_hash:
-                                    crate::services::l2_gateway::privacy_guard_commitment(
-                                        tx.privacy_guard.as_deref(),
-                                    ),
-                                layer2_voucher_id: layer2_voucher_id.clone().unwrap_or_default(),
-                                encrypted_timestamp: tx.t_time.parse::<u128>().unwrap_or(0),
-                                created_at_ms: crate::services::utils::parse_timestamp_ms(
-                                    &tx.t_time,
-                                )
-                                .unwrap_or(0),
-                                deletable_at: proof.deletable_at.clone(),
-                            });
+                            fp_candidates.push(fp);
                         }
                     }
                 }
                 for instance in self.voucher_store.vouchers.values() {
                     for local_tx in &instance.voucher.transactions {
                         if matches_local_tx_or_fork(local_tx)
-                            && let Ok(local_fp) = conflict_manager::create_fingerprint_for_transaction(
-                                local_tx,
-                                &instance.voucher,
-                            )
+                            && let Ok(local_fp) =
+                                conflict_manager::create_fingerprint_for_transaction(
+                                    local_tx,
+                                    &instance.voucher,
+                                )
                             && !fp_candidates.iter().any(|existing| {
                                 conflict_manager::same_spend_evidence(existing, &local_fp)
                             })

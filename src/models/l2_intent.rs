@@ -73,12 +73,14 @@ impl L2SendIntent {
         }
         let committee_pubs: HashSet<LockPubKey> =
             self.manifest.servers.iter().map(|s| s.lock_pub).collect();
+        let active_revision = self.manifest.revision;
         let confirmed_pubs: HashSet<LockPubKey> = self
             .collected_receipts
             .iter()
             .filter(|r| {
                 r.kind == LockReceiptKind::FirstWrite
                     && r.slot == target_slot
+                    && r.manifest_revision == active_revision
                     && committee_pubs.contains(&r.lock_pub)
             })
             .map(|r| r.lock_pub)
