@@ -10,9 +10,23 @@
 # Docs: https://mutants.rs/
 
 test_tool = "nextest"
-additional_cargo_args = ["--offline", "--config=profile.test.debug=0", "--config=profile.dev.debug=0", "--config=profile.test.opt-level=0"]
+profile = "mutants"
+additional_cargo_args = ["--offline"]
+additional_cargo_test_args = ["--test-threads", "8"]
 cap_lints = true
-minimum_test_timeout = 20.0
+minimum_test_timeout = 15.0
+timeout_multiplier = 3.0
+
+skip_calls = [
+    "with_capacity",
+    "debug",
+    "info",
+    "warn",
+    "error",
+    "trace",
+    "eprintln",
+    "println",
+]
 
 exclude_globs = [
     "src/test_utils.rs",
