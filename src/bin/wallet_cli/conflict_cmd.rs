@@ -5,9 +5,11 @@ use anyhow::{Context, Result, bail};
 use clap::Subcommand;
 use human_money_core::models::conflict::{ProofOfDoubleSpend, ResolutionEndorsement, TrustStatus};
 use human_money_core::models::l2_intent::L2SendIntent;
+#[cfg(not(target_arch = "wasm32"))]
 use human_money_core::models::layer2_api::{
     AnchorManifest, L2ProcessingOutcome, SyncLockBatchResponse,
 };
+#[cfg(not(target_arch = "wasm32"))]
 use human_money_core::services::l2_gateway;
 use human_money_core::wallet::ProofOfDoubleSpendSummary;
 use serde::Serialize;
@@ -241,6 +243,7 @@ struct StatusQueryOutput {
     targets: Vec<String>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Serialize)]
 struct SyncOutput {
     local_instance_id: String,

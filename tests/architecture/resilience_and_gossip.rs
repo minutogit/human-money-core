@@ -89,7 +89,10 @@ mod tests {
 
         assert_eq!(report.limit_based_fingerprints_removed, 0);
         assert_eq!(report.expired_fingerprints_removed, 1);
-        assert_eq!(wallet_state.known_fingerprints.foreign_fingerprints.len(), 1);
+        assert_eq!(
+            wallet_state.known_fingerprints.foreign_fingerprints.len(),
+            1
+        );
         assert!(
             wallet_state
                 .known_fingerprints

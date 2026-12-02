@@ -106,7 +106,13 @@ impl AppService {
         known_head_receipts: &HashMap<LockPubKey, LockReceipt>,
         only_missing_servers: bool,
     ) -> Result<Vec<Vec<(ServerEntry, SyncLockBatchRequest)>>, Error> {
-        let intent = self.pending_l2_send_intent(local_id)?;
+        let wallet = self.get_wallet()?;
+        let intent = wallet
+            .profile
+            .l2_send_intents
+            .get(local_id)
+            .cloned()
+            .ok_or_else(|| invalid("pending intent missing"))?;
         let target_slot = intent
             .entries
             .last()
@@ -118,6 +124,60 @@ impl AppService {
             .filter(|r| r.kind == LockReceiptKind::FirstWrite && r.slot == target_slot)
             .map(|r| r.lock_pub)
             .collect();
+
+        // Collect verified ancestor/conflict QCs from profile storage and synthesize QCs from
+        // `intent.collected_receipts` whenever >= threshold committee receipts exist for a slot.
+        let mut heal_qcs: Vec<humoco_proto::QuorumCertificate> = Vec::new();
+        let mut seen_qcs: HashSet<([u8; 32], [u8; 32])> = HashSet::new();
+        let intent_slots: HashSet<[u8; 32]> = intent.entries.iter().map(|e| e.slot).collect();
+        if let Ok(committees) = intent.manifest.verified_committees() {
+            let mut push_if_valid = |qc: humoco_proto::QuorumCertificate| {
+                if seen_qcs.contains(&(qc.slot, qc.child_lock)) {
+                    return;
+                }
+                if committees.iter().any(|c| {
+                    qc.verify_with_anchor(
+                        c,
+                        &intent.anchor_id,
+                        intent.manifest.retain_until_quarter,
+                    )
+                    .is_ok()
+                }) {
+                    seen_qcs.insert((qc.slot, qc.child_lock));
+                    heal_qcs.push(qc);
+                }
+            };
+            for qcs in wallet.profile.l2_quorum_certificates.values() {
+                for qc in qcs {
+                    if intent_slots.contains(&qc.slot)
+                        || intent.entries.iter().any(|e| e.parent_slot == qc.slot)
+                    {
+                        push_if_valid(qc.clone());
+                    }
+                }
+            }
+            let threshold = usize::from(intent.manifest.threshold);
+            let mut by_slot_child: HashMap<([u8; 32], [u8; 32]), Vec<LockReceipt>> = HashMap::new();
+            for r in &intent.collected_receipts {
+                if r.kind == LockReceiptKind::FirstWrite {
+                    by_slot_child
+                        .entry((r.slot, r.child_lock))
+                        .or_default()
+                        .push(r.clone());
+                }
+            }
+            for ((slot, child_lock), mut rs) in by_slot_child {
+                let mut seen_pubs = HashSet::new();
+                rs.retain(|r| seen_pubs.insert(r.lock_pub));
+                if rs.len() >= threshold {
+                    push_if_valid(humoco_proto::QuorumCertificate {
+                        slot,
+                        child_lock,
+                        receipts: rs,
+                    });
+                }
+            }
+        }
 
         let mut per_server_waves: Vec<Vec<(ServerEntry, SyncLockBatchRequest)>> = Vec::new();
         let empty_tail_start = intent
@@ -163,7 +223,7 @@ impl AppService {
                 .chunks(l2_gateway::MAX_SYNC_LOCK_ENTRIES_PER_REQUEST)
                 .enumerate()
             {
-                let req = l2_gateway::build_server_batch_request(
+                let req = l2_gateway::build_server_batch_request_with_qcs(
                     &intent.anchor_id,
                     &intent.manifest,
                     srv,
@@ -174,6 +234,11 @@ impl AppService {
                         best_head.clone()
                     } else {
                         None
+                    },
+                    if wave_idx == 0 {
+                        heal_qcs.clone()
+                    } else {
+                        Vec::new()
                     },
                 )?;
                 srv_waves.push((srv.clone(), req));
@@ -493,7 +558,11 @@ impl AppService {
             if let Some(res) = &intent.terminal_resolution {
                 return TransactionOutcome::Abort(Some(res.clone()));
             }
-            if now_ms >= intent.root_valid_until_ms {
+            let deadline_ms = intent
+                .retention_deadline_ms()
+                .unwrap_or(intent.root_valid_until_ms)
+                .max(intent.root_valid_until_ms);
+            if now_ms >= deadline_ms {
                 let res = IntentTerminalResolution::Expired {
                     resolved_at_ms: now_ms,
                 };
@@ -607,20 +676,20 @@ mod tests {
                     "https://s2.example/locks",
                     &keys[1],
                     keys[1].verifying_key().to_bytes(),
-                    NominatedBy::Guarantor(0),
+                    NominatedBy::Cosigner(0),
                 ),
                 crate::test_utils::signed_server_entry(
                     "https://s3.example/sync.php",
                     "https://s3.example/locks",
                     &keys[2],
                     keys[2].verifying_key().to_bytes(),
-                    NominatedBy::Guarantor(0),
+                    NominatedBy::Cosigner(0),
                 ),
             ],
             successors: vec![],
             authority: AnchorAuthority {
                 creator_mig_pub: creator_mig_sk.verifying_key().to_bytes(),
-                guarantor_mig_pubs: vec![g_mig_sk.verifying_key().to_bytes()],
+                cosigner_mig_pubs: vec![g_mig_sk.verifying_key().to_bytes()],
             },
             migration_chain: vec![],
             issued_at_ms: 1_760_000_000_000,
@@ -635,6 +704,7 @@ mod tests {
                     retain_until_quarter: retain_q,
                     issued_at: 1_760_000_000,
                     lock_pub: sk.verifying_key().to_bytes(),
+                    bound_root_slot: None,
                     sig: [0; 64],
                 };
                 t.sig = sk.sign(&t.digest()).to_bytes();
@@ -1220,5 +1290,159 @@ mod tests {
                 ));
             })
             .unwrap();
+    }
+
+    #[test]
+    fn plan03_split_change_unblocks_at_target_slot_quorum_while_intent_stays_active_for_nth_server()
+    {
+        let dir = tempdir().unwrap();
+        let (mut app, keys, _manifest, standards) = intent_fixture(dir.path());
+        let local_id = app
+            .with_wallet(|w| w.voucher_store.vouchers.keys().next().cloned())
+            .unwrap()
+            .unwrap();
+
+        // Split 100.00 -> send 40.00 to Bob, keeping 60.00 split-change locally.
+        app.create_transfer_bundle_with_l2_intents(
+            crate::wallet::types::MultiTransferRequest {
+                recipient_id: ACTORS.bob.identity.user_id.clone(),
+                sources: vec![crate::wallet::types::SourceTransfer {
+                    local_instance_id: local_id.clone(),
+                    amount_to_send: "40.00".into(),
+                }],
+                notes: None,
+                sender_profile_name: None,
+                use_privacy_mode: Some(false),
+                wot_sync_json: None,
+                contact_card_json: None,
+            },
+            &standards,
+            None,
+            Some("pw"),
+            0,
+        )
+        .unwrap();
+
+        let intent = app.pending_l2_send_intent(&local_id).unwrap();
+        let change_id = intent
+            .created_change_local_id
+            .clone()
+            .expect("split must populate created_change_local_id");
+        assert!(!intent.has_target_slot_quorum());
+
+        // 1/3 receipts (< threshold=2) MUST keep change blocked
+        let entry = intent.entries.last().unwrap().clone();
+        let eh = entry.entry_hash().unwrap();
+        let nonce1 = [0x41; 32];
+        let now_ms = crate::services::utils::current_unix_timestamp_ms();
+        let r0 = make_receipt(
+            &keys[0],
+            &intent,
+            LockReceiptKind::FirstWrite,
+            entry.child_lock,
+            eh,
+            nonce1,
+        );
+        let (term1, eq1) = app
+            .record_intent_server_receipts(&local_id, &nonce1, &[r0], None, 0, now_ms, Some("pw"))
+            .unwrap();
+        assert!(term1.is_none());
+        assert!(eq1.is_none());
+        assert!(
+            !app.pending_l2_send_intent(&local_id)
+                .unwrap()
+                .has_target_slot_quorum()
+        );
+
+        let blocked_err = app
+            .create_transfer_bundle_with_l2_intents(
+                crate::wallet::types::MultiTransferRequest {
+                    recipient_id: ACTORS.charlie.identity.user_id.clone(),
+                    sources: vec![crate::wallet::types::SourceTransfer {
+                        local_instance_id: change_id.clone(),
+                        amount_to_send: "60.00".into(),
+                    }],
+                    notes: None,
+                    sender_profile_name: None,
+                    use_privacy_mode: Some(false),
+                    wot_sync_json: None,
+                    contact_card_json: None,
+                },
+                &standards,
+                None,
+                Some("pw"),
+                0,
+            )
+            .unwrap_err();
+        assert!(
+            matches!(
+                blocked_err,
+                Error::Validation(crate::error::ValidationError::SecurityViolation(ref msg))
+                    if msg == "Split change voucher is blocked by unresolved or conflicted parent intent"
+            ),
+            "Expected blocked split-change error below quorum, got: {blocked_err:?}"
+        );
+
+        // 2/3 receipts (== threshold=2) MUST unblock change spend while intent remains active for S3!
+        let r1 = make_receipt(
+            &keys[1],
+            &intent,
+            LockReceiptKind::FirstWrite,
+            entry.child_lock,
+            eh,
+            nonce1,
+        );
+        let (term2, eq2) = app
+            .record_intent_server_receipts(
+                &local_id,
+                &nonce1,
+                &[r1],
+                None,
+                0,
+                now_ms + 10,
+                Some("pw"),
+            )
+            .unwrap();
+        assert!(term2.is_none(), "2/3 must NOT terminate 1..=N intent");
+        assert!(eq2.is_none());
+        assert!(
+            app.pending_l2_send_intent(&local_id)
+                .unwrap()
+                .has_target_slot_quorum()
+        );
+        assert_eq!(app.unresolved_l2_send_intents().unwrap().len(), 1);
+
+        // Remaining request for S3 MUST also carry the synthesized QuorumCertificate from S1+S2
+        let rem_reqs = app
+            .build_intent_committee_requests(&local_id, &[0x42; 32], &HashMap::new(), true)
+            .unwrap();
+        assert_eq!(rem_reqs.len(), 1);
+        assert_eq!(rem_reqs[0].0.lock_pub, keys[2].verifying_key().to_bytes());
+        assert_eq!(rem_reqs[0].1.quorum_certificates.len(), 1);
+        assert_eq!(rem_reqs[0].1.quorum_certificates[0].slot, entry.slot);
+
+        // Spending change_id now SUCCEEDS at Q/N!
+        let spend_res = app
+            .create_transfer_bundle_with_l2_intents(
+                crate::wallet::types::MultiTransferRequest {
+                    recipient_id: ACTORS.charlie.identity.user_id.clone(),
+                    sources: vec![crate::wallet::types::SourceTransfer {
+                        local_instance_id: change_id,
+                        amount_to_send: "60.00".into(),
+                    }],
+                    notes: None,
+                    sender_profile_name: None,
+                    use_privacy_mode: Some(false),
+                    wot_sync_json: None,
+                    contact_card_json: None,
+                },
+                &standards,
+                None,
+                Some("pw"),
+                0,
+            )
+            .unwrap();
+        assert!(!spend_res.bundle_bytes.is_empty());
+        assert_eq!(app.unresolved_l2_send_intents().unwrap().len(), 2);
     }
 }

@@ -126,7 +126,7 @@ pub fn create_guarantor_signature_data(
         }),
         ..Default::default()
     };
-    DetachedSignature::Signature(data)
+    DetachedSignature::new(data)
 }
 
 #[allow(dead_code)]
@@ -139,7 +139,7 @@ pub fn create_additional_signature_data(
         role: description.to_string(),
         ..Default::default()
     };
-    DetachedSignature::Signature(data)
+    DetachedSignature::new(data)
 }
 
 #[allow(dead_code)]
@@ -154,7 +154,7 @@ pub fn create_additional_signature_data_with_voucher_id(
         role: description.to_string(),
         ..Default::default()
     };
-    DetachedSignature::Signature(data)
+    DetachedSignature::new(data)
 }
 
 #[allow(dead_code)]

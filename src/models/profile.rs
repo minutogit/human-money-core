@@ -588,7 +588,7 @@ mod tests {
                 successors: vec![],
                 authority: AnchorAuthority {
                     creator_mig_pub: [0u8; 32],
-                    guarantor_mig_pubs: vec![],
+                    cosigner_mig_pubs: vec![],
                 },
                 migration_chain: vec![],
                 issued_at_ms: 0,

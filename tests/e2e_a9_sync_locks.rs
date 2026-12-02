@@ -272,24 +272,50 @@ max_inodes = {max_inodes}
     }
 
     async fn fetch_pow_ticket(&self, anchor_id: [u8; 32], quarter: u16) -> reqwest::Response {
+        self.fetch_pow_ticket_with_slot(anchor_id, quarter, None)
+            .await
+    }
+
+    async fn fetch_pow_ticket_with_slot(
+        &self,
+        anchor_id: [u8; 32],
+        quarter: u16,
+        bound_root_slot: Option<[u8; 32]>,
+    ) -> reqwest::Response {
         let pow_ts = unix_now_secs();
         let pow_nonce = solve_ticket_pow(&anchor_id, quarter, pow_ts, POW_BITS, 0, 500_000)
             .expect("solve ticket PoW");
+        let mut body = serde_json::json!({
+            "anchor_id": hex::encode(anchor_id),
+            "retain_until_quarter": quarter,
+            "pow_timestamp": pow_ts,
+            "pow_nonce": pow_nonce,
+        });
+        if let Some(slot) = bound_root_slot {
+            body["bound_root_slot"] = serde_json::json!(hex::encode(slot));
+        }
         reqwest::Client::new()
             .post(format!("{}/sync.php?lock_ticket", self.base_url))
-            .json(&serde_json::json!({
-                "anchor_id": hex::encode(anchor_id),
-                "retain_until_quarter": quarter,
-                "pow_timestamp": pow_ts,
-                "pow_nonce": pow_nonce,
-            }))
+            .json(&body)
             .send()
             .await
             .expect("POST ?lock_ticket")
     }
 
     async fn acquire_ticket(&self, anchor_id: [u8; 32], quarter: u16) -> GenesisTicket {
-        let resp = self.fetch_pow_ticket(anchor_id, quarter).await;
+        self.acquire_ticket_with_slot(anchor_id, quarter, None)
+            .await
+    }
+
+    async fn acquire_ticket_with_slot(
+        &self,
+        anchor_id: [u8; 32],
+        quarter: u16,
+        bound_root_slot: Option<[u8; 32]>,
+    ) -> GenesisTicket {
+        let resp = self
+            .fetch_pow_ticket_with_slot(anchor_id, quarter, bound_root_slot)
+            .await;
         assert_eq!(resp.status().as_u16(), 200, "ticket issuance must succeed");
         let val: serde_json::Value = resp.json().await.unwrap();
         serde_json::from_value(val["ticket"].clone()).expect("GenesisTicket JSON")
@@ -362,7 +388,7 @@ async fn setup_committee_and_voucher(
             let role = if i == 0 {
                 NominatedBy::Creator
             } else {
-                NominatedBy::Guarantor(0)
+                NominatedBy::Cosigner(0)
             };
             n.server_entry(role)
         })
@@ -374,7 +400,7 @@ async fn setup_committee_and_voucher(
         successors: vec![],
         authority: AnchorAuthority {
             creator_mig_pub,
-            guarantor_mig_pubs: vec![g_mig_sk.verifying_key().to_bytes()],
+            cosigner_mig_pubs: vec![g_mig_sk.verifying_key().to_bytes()],
         },
         migration_chain: vec![],
         issued_at_ms: 1_760_000_000_000,
@@ -382,13 +408,13 @@ async fn setup_committee_and_voucher(
     };
     let anchor_id = manifest.rev1_anchor_id().unwrap();
 
-    let mut tickets = Vec::with_capacity(nodes.len());
-    for node in nodes {
-        tickets.push(node.acquire_ticket(anchor_id, retain_q).await);
-    }
-
     alice
-        .register_l2_anchor_template_with_nonce(manifest.clone(), tickets, Some(nonce), Some(pw_a))
+        .register_l2_anchor_template_with_nonce(
+            manifest.clone(),
+            Vec::new(),
+            Some(nonce),
+            Some(pw_a),
+        )
         .unwrap();
 
     let standards = freetaler_map();
@@ -413,6 +439,34 @@ async fn setup_committee_and_voucher(
             Some(pw_a),
         )
         .unwrap();
+    let init_ds = bs58::decode(&voucher.transactions[0].t_id)
+        .into_vec()
+        .unwrap();
+    let init_ds_32: [u8; 32] = init_ds.try_into().unwrap();
+    let root_slot = derive_slot(&anchor_id, &init_ds_32);
+    let bound_slot = if manifest.authority.cosigner_mig_pubs.is_empty() {
+        None
+    } else {
+        Some(root_slot)
+    };
+    let is_expired = bucket_purge_after_secs(retain_q).is_ok_and(|p| unix_now_secs() >= p);
+    let mut tickets = Vec::with_capacity(nodes.len());
+    if !is_expired {
+        for node in nodes {
+            tickets.push(
+                node.acquire_ticket_with_slot(anchor_id, retain_q, bound_slot)
+                    .await,
+            );
+        }
+        alice
+            .register_l2_anchor_template_with_nonce(
+                manifest.clone(),
+                tickets,
+                Some(nonce),
+                Some(pw_a),
+            )
+            .unwrap();
+    }
     let local_id = alice
         .with_wallet(|w| {
             w.voucher_store
@@ -652,6 +706,7 @@ impl EquivocatingServer {
             retain_until_quarter: retain_q,
             issued_at: 1_760_000_000,
             lock_pub: self.lock_pub,
+            bound_root_slot: None,
             sig: [0; 64],
         };
         ticket.sig = self.sk.sign(&ticket.digest()).to_bytes();
@@ -1180,13 +1235,13 @@ async fn a9_scenario_4_lying_server_equivocation_proof() {
         threshold: 2,
         servers: vec![
             s1.server_entry(NominatedBy::Creator),
-            s2.server_entry(NominatedBy::Guarantor(0)),
-            s3_fake.server_entry(NominatedBy::Guarantor(0)),
+            s2.server_entry(NominatedBy::Cosigner(0)),
+            s3_fake.server_entry(NominatedBy::Cosigner(0)),
         ],
         successors: vec![],
         authority: AnchorAuthority {
             creator_mig_pub: actor_mig_pub(&ACTORS.alice, anchor_nonce),
-            guarantor_mig_pubs: vec![[0x77; 32]],
+            cosigner_mig_pubs: vec![[0x77; 32]],
         },
         migration_chain: vec![],
         issued_at_ms: 1_760_000_000_000,
@@ -1576,7 +1631,7 @@ async fn a9_scenario_7_simulated_hoster_rollback_triggers_self_freeze() {
         successors: vec![],
         authority: AnchorAuthority {
             creator_mig_pub: admin_mig_pub,
-            guarantor_mig_pubs: vec![],
+            cosigner_mig_pubs: vec![],
         },
         migration_chain: vec![],
         issued_at_ms: 1_760_000_000_000,
@@ -1637,6 +1692,7 @@ async fn a9_scenario_7_simulated_hoster_rollback_triggers_self_freeze() {
             manifest: Some(manifest.clone()),
             genesis_ticket: Some(ticket.clone()),
             known_head_receipt: None,
+            quorum_certificates: Vec::new(),
         })
         .await;
     assert_eq!(c1, 200);
@@ -1659,6 +1715,7 @@ async fn a9_scenario_7_simulated_hoster_rollback_triggers_self_freeze() {
             manifest: None,
             genesis_ticket: None,
             known_head_receipt: None,
+            quorum_certificates: Vec::new(),
         })
         .await;
     assert_eq!(c2, 200);
@@ -1682,6 +1739,7 @@ async fn a9_scenario_7_simulated_hoster_rollback_triggers_self_freeze() {
             manifest: None,
             genesis_ticket: None,
             known_head_receipt: Some(head_receipt_seq2),
+            quorum_certificates: Vec::new(),
         })
         .await;
     assert_eq!(c3, 409, "rollback must return HTTP 409: {body3}");
@@ -1700,6 +1758,7 @@ async fn a9_scenario_7_simulated_hoster_rollback_triggers_self_freeze() {
             manifest: None,
             genesis_ticket: None,
             known_head_receipt: None,
+            quorum_certificates: Vec::new(),
         })
         .await;
     assert_eq!(c4, 409);
@@ -1836,8 +1895,7 @@ async fn a9_scenario_8_retention_short_manifest_gc_and_account_immunity() {
 #[tokio::test]
 async fn a9_server_url_relocation_preserves_anchor_id_and_receipt_verification() {
     use human_money_core::humoco_proto::{
-        AnchorAuthority, AnchorManifest, NominatedBy, derive_bucket, derive_slot,
-        encode_quarter,
+        AnchorAuthority, AnchorManifest, NominatedBy, derive_bucket, derive_slot, encode_quarter,
     };
 
     let admin_sk = SigningKey::from_bytes(&[31u8; 32]);
@@ -1858,7 +1916,7 @@ async fn a9_server_url_relocation_preserves_anchor_id_and_receipt_verification()
         successors: Vec::new(),
         authority: AnchorAuthority {
             creator_mig_pub: creator_mig_sk.verifying_key().to_bytes(),
-            guarantor_mig_pubs: Vec::new(),
+            cosigner_mig_pubs: Vec::new(),
         },
         migration_chain: Vec::new(),
         issued_at_ms: 1_794_916_800_000,

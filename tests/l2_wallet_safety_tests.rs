@@ -19,8 +19,8 @@ use human_money_core::services::l2_gateway::{
 use human_money_core::test_utils::{self, ACTORS, REGULAR_TEST_STANDARD};
 use human_money_core::wallet::instance::VoucherStatus;
 use humoco_proto::{
-    AnchorAuthority, AnchorManifest, LockReceipt, LockReceiptKind, NominatedBy,
-    derive_bucket, derive_slot, encode_quarter,
+    AnchorAuthority, AnchorManifest, LockReceipt, LockReceiptKind, NominatedBy, derive_bucket,
+    derive_slot, encode_quarter,
 };
 
 fn make_manifest() -> (
@@ -44,14 +44,14 @@ fn make_manifest() -> (
                 "https://s1.example/locks",
                 &s1,
                 s1.verifying_key().to_bytes(),
-                NominatedBy::Guarantor(0),
+                NominatedBy::Cosigner(0),
             ),
             human_money_core::test_utils::signed_server_entry(
                 "https://s2.example/sync.php",
                 "https://s2.example/locks",
                 &s2,
                 s2.verifying_key().to_bytes(),
-                NominatedBy::Guarantor(0),
+                NominatedBy::Cosigner(0),
             ),
             human_money_core::test_utils::signed_server_entry(
                 "https://s3.example/sync.php",
@@ -64,7 +64,7 @@ fn make_manifest() -> (
         successors: vec![],
         authority: AnchorAuthority {
             creator_mig_pub: creator_mig.verifying_key().to_bytes(),
-            guarantor_mig_pubs: vec![g_mig.verifying_key().to_bytes()],
+            cosigner_mig_pubs: vec![g_mig.verifying_key().to_bytes()],
         },
         migration_chain: vec![],
         issued_at_ms: 1_760_000_000_000,

@@ -19,6 +19,71 @@ pub struct SyncLockBatchRequest {
     pub manifest: Option<AnchorManifest>,
     pub genesis_ticket: Option<GenesisTicket>,
     pub known_head_receipt: Option<LockReceipt>,
+    /// Optional predecessor/conflict `QuorumCertificate`s enabling lagging-server self-healing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quorum_certificates: Vec<QuorumCertificate>,
+}
+
+/// Wire payload sent to `POST ?lock_ticket` (`SPEC.md` §6.5).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct SyncLockTicketRequest {
+    #[serde(with = "humoco_proto::types::serde_hex_32")]
+    pub anchor_id: [u8; 32],
+    pub retain_until_quarter: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pow_timestamp: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pow_nonce: Option<u64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "humoco_proto::types::serde_hex_opt_32"
+    )]
+    pub bound_root_slot: Option<[u8; 32]>,
+}
+
+/// Lock-channel policy fields advertised by a Sync Lock server under `GET ?info` (`lock`).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+pub struct SyncLockServerInfo {
+    #[serde(default)]
+    pub pow_base_bits: u32,
+    #[serde(default)]
+    pub max_entries_per_bucket: Option<u32>,
+    #[serde(default)]
+    pub max_entries_per_bound_bucket: Option<u32>,
+    #[serde(default)]
+    pub allow_pow_tickets: bool,
+    #[serde(default)]
+    pub ticket_pow_bits: Option<u32>,
+    #[serde(default)]
+    pub max_retention_quarter: Option<u16>,
+    #[serde(default)]
+    pub inode_warning: bool,
+}
+
+/// Returns `true` iff an HTTP response is a canonical Sync Lock `410 retention_expired`
+/// (strictly distinct from `410` signed server `SyncRevocationNotice`).
+pub fn is_retention_expired_response(status: u16, body: &[u8]) -> bool {
+    if status != 410 {
+        return false;
+    }
+    let Ok(val) = serde_json::from_slice::<serde_json::Value>(body) else {
+        return false;
+    };
+    let is_expired_err = val.get("error").and_then(|e| e.as_str()) == Some("retention_expired");
+    let has_revocation = val.get("revocation").is_some_and(|r| !r.is_null());
+    is_expired_err && !has_revocation
+}
+
+/// Returns `true` iff an HTTP response reports `507 bucket_entry_limit_reached`.
+pub fn is_bucket_entry_limit_response(status: u16, body: &[u8]) -> bool {
+    if status != 507 {
+        return false;
+    }
+    let Ok(val) = serde_json::from_slice::<serde_json::Value>(body) else {
+        return false;
+    };
+    val.get("error").and_then(|e| e.as_str()) == Some("bucket_entry_limit_reached")
 }
 
 /// Conflict structure returned in `POST ?lock` responses when a slot already holds a spend (`SPEC.md` §6.6).
@@ -223,4 +288,39 @@ pub struct ReceiveL2Evidence<'a> {
     pub quorum_certificates: &'a [(String, Vec<QuorumCertificate>)],
     /// Verified competing `LockEntry` items paired with the corresponding committee's `pow_base_bits`.
     pub competing_entries: &'a [(LockEntry, u32)],
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_is_retention_expired_response_distinguishes_revocation() {
+        let expired_body = br#"{"error":"retention_expired","detail":"bucket purged"}"#;
+        assert!(is_retention_expired_response(410, expired_body));
+        assert!(!is_retention_expired_response(404, expired_body));
+
+        let revoked_body =
+            br#"{"error":"retention_expired","revocation":{"admin_pub":"00","sig":"11"}}"#;
+        assert!(!is_retention_expired_response(410, revoked_body));
+
+        let pure_revoked = br#"{"error":"server_revoked","revocation":{"admin_pub":"00"}}"#;
+        assert!(!is_retention_expired_response(410, pure_revoked));
+    }
+
+    #[test]
+    fn test_is_bucket_entry_limit_response_exact_code() {
+        assert!(is_bucket_entry_limit_response(
+            507,
+            br#"{"error":"bucket_entry_limit_reached"}"#
+        ));
+        assert!(!is_bucket_entry_limit_response(
+            507,
+            br#"{"error":"quota_exceeded"}"#
+        ));
+        assert!(!is_bucket_entry_limit_response(
+            409,
+            br#"{"error":"bucket_entry_limit_reached"}"#
+        ));
+    }
 }

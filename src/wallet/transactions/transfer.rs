@@ -347,7 +347,7 @@ impl Wallet {
         temp_wallet.assert_not_known_offender(&canonical_recipient)?;
         let mut vouchers_for_bundle: Vec<Voucher> = Vec::new();
         let mut ephemeral_intents: Vec<crate::models::l2_intent::L2SendIntent> = Vec::new();
-        // NEW: Initialize list for source details
+        let mut skipped_l2_past_retention = false;
         let mut involved_sources_details: Vec<super::types::InvolvedVoucherInfo> = Vec::new();
 
         // 2. **Orchestration:** Execute `_execute_single_transfer` for each source on the copy.
@@ -416,16 +416,39 @@ impl Wallet {
             match mode {
                 L2TransferMode::Offline => {}
                 L2TransferMode::DurableIntent(pow_base_bits) => {
-                    if new_voucher.layer2_anchor.is_some() {
-                        // The input local ID is the durable transport handle. It stays
-                        // bound to the exact spent branch, independently of split change.
-                        let mut staged = temp_wallet.stage_l2_send_intent(
-                            &source.local_instance_id,
-                            &new_voucher,
-                            pow_base_bits,
-                        )?;
-                        if let Some(last_tx) = new_voucher.transactions.last() {
-                            if last_tx.sender_remaining_amount.is_some() {
+                    if let Some(anchor_id) = new_voucher.layer2_anchor {
+                        // #14b: Courtesy `redeem` past bucket retention skips staging an L2 intent
+                        // because Sync Lock servers legitimately return `410 retention_expired`.
+                        let is_past_retention_redeem = if let Some(last_tx) =
+                            new_voucher.transactions.last()
+                            && last_tx.t_type == "redeem"
+                            && let Some(manifest) = temp_wallet
+                                .profile
+                                .l2_anchor_manifests
+                                .get(&hex::encode(anchor_id))
+                            && let Ok(purge_secs) =
+                                humoco_proto::bucket_purge_after_secs(manifest.retain_until_quarter)
+                        {
+                            let tx_secs =
+                                crate::services::utils::parse_timestamp_ms(&last_tx.t_time)?
+                                    / 1_000;
+                            tx_secs >= purge_secs
+                        } else {
+                            false
+                        };
+                        if is_past_retention_redeem {
+                            skipped_l2_past_retention = true;
+                        } else {
+                            // The input local ID is the durable transport handle. It stays
+                            // bound to the exact spent branch, independently of split change.
+                            let mut staged = temp_wallet.stage_l2_send_intent(
+                                &source.local_instance_id,
+                                &new_voucher,
+                                pow_base_bits,
+                            )?;
+                            if let Some(last_tx) = new_voucher.transactions.last()
+                                && last_tx.sender_remaining_amount.is_some()
+                            {
                                 let change_id = Self::calculate_local_instance_id(
                                     &new_voucher,
                                     &identity.user_id,
@@ -439,8 +462,8 @@ impl Wallet {
                                 }
                                 staged.created_change_local_id = Some(change_id);
                             }
+                            ephemeral_intents.push(staged);
                         }
-                        ephemeral_intents.push(staged);
                     }
                 }
             }
@@ -502,6 +525,7 @@ impl Wallet {
                 bundle_id: header.bundle_id,
                 involved_sources_details,
                 forensic_archive_incomplete: Vec::new(),
+                skipped_l2_past_retention,
             },
             ephemeral_intents,
             transferred_states,

@@ -45,9 +45,7 @@ use human_money_core::test_utils::{
 use human_money_core::wallet::coin_selection::{rank_vouchers_with_context, score_voucher};
 use human_money_core::wallet::instance::VoucherStatus;
 use human_money_core::wallet::types::{MultiTransferRequest, SourceTransfer};
-use humoco_proto::{
-    AnchorAuthority, NominatedBy, derive_bucket, derive_slot, encode_quarter,
-};
+use humoco_proto::{AnchorAuthority, NominatedBy, derive_bucket, derive_slot, encode_quarter};
 use rust_decimal_macros::dec;
 use tempfile::tempdir;
 
@@ -198,20 +196,20 @@ fn build_test_committee(
                 "https://s2.example/locks",
                 &server_keys[1],
                 server_keys[1].verifying_key().to_bytes(),
-                NominatedBy::Guarantor(0),
+                NominatedBy::Cosigner(0),
             ),
             human_money_core::test_utils::signed_server_entry(
                 "https://s3.example/sync.php",
                 "https://s3.example/locks",
                 &server_keys[2],
                 server_keys[2].verifying_key().to_bytes(),
-                NominatedBy::Guarantor(0),
+                NominatedBy::Cosigner(0),
             ),
         ],
         successors: vec![],
         authority: AnchorAuthority {
             creator_mig_pub,
-            guarantor_mig_pubs: vec![SigningKey::from_bytes(&[99; 32]).verifying_key().to_bytes()],
+            cosigner_mig_pubs: vec![SigningKey::from_bytes(&[99; 32]).verifying_key().to_bytes()],
         },
         migration_chain: vec![],
         issued_at_ms: 1_760_000_000_000,
@@ -236,6 +234,7 @@ fn sign_genesis_tickets(
                 retain_until_quarter,
                 issued_at,
                 lock_pub: sk.verifying_key().to_bytes(),
+                bound_root_slot: None,
                 sig: [0; 64],
             };
             ticket.sig = sk.sign(&ticket.digest()).to_bytes();
@@ -684,7 +683,7 @@ fn setup_endorsed_victim_for_s04_f3(
         )
         .unwrap();
 
-    let sig_data = DetachedSignature::Signature(VoucherSignature {
+    let sig_data = DetachedSignature::new(VoucherSignature {
         voucher_id: phantom.voucher_id.clone(),
         signer_id: third_signer.user_id.clone(),
         role: "guarantor".to_string(),
@@ -805,7 +804,7 @@ fn s04_f3_detached_signature_preserves_endorsed_status_and_rolls_back_duplicate_
     bad_sig.signature_id = bad_sig
         .calculate_signature_id(&phantom.transactions[0].t_id)
         .unwrap();
-    let bad_detached = DetachedSignature::Signature(bad_sig)
+    let bad_detached = DetachedSignature::new(bad_sig)
         .complete_and_sign(
             minter,
             None,
@@ -1439,7 +1438,7 @@ fn s04_f6_coin_selection_overflow_guard_and_unspendable_exclusion() {
                 successors: vec![],
                 authority: AnchorAuthority {
                     creator_mig_pub: [1; 32],
-                    guarantor_mig_pubs: vec![],
+                    cosigner_mig_pubs: vec![],
                 },
                 migration_chain: vec![],
                 issued_at_ms: 0,

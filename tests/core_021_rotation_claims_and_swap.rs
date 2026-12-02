@@ -9,7 +9,6 @@ use human_money_core::models::layer2_api::{
     QuorumCertificate,
 };
 use human_money_core::models::profile::PublicProfile;
-use human_money_core::models::signature::DetachedSignature;
 use human_money_core::models::voucher::{NewVoucherData, ValueDefinition, Voucher};
 use human_money_core::models::voucher_standard_definition::VoucherStandardDefinition;
 use human_money_core::services::crypto::{
@@ -20,9 +19,9 @@ use human_money_core::services::l2_gateway::{
     evaluate_bundle_checkout, first_unconfirmed_hop_index, sign_root_mig_auth,
 };
 use human_money_core::services::l2_rotation::{
-    assemble_migrated_manifest, build_creator_heartbeat, build_creator_rotation_proposal,
-    build_guarantor_takeover_proposal, build_holder_standby_proposal, cosign_proposal_as_guarantor,
-    derive_guarantor_mig_signing_key, evaluate_guarantor_veto_reason, sign_migration_veto,
+    assemble_migrated_manifest, build_cosigner_takeover_proposal, build_creator_heartbeat,
+    build_creator_rotation_proposal, build_holder_standby_proposal, cosign_proposal_as_cosigner,
+    derive_cosigner_mig_signing_key, evaluate_cosigner_veto_reason, sign_migration_veto,
 };
 use human_money_core::services::voucher_validation::StandardRegistry;
 use human_money_core::storage::StorageError;
@@ -65,7 +64,8 @@ fn simulate_phase2_and_3(
 ) -> AnchorManifest {
     let prop_hash = proposal.core_digest().unwrap();
     let empty_state_hash =
-        compute_import_union_state_hash(anchor_id, proposal.to_rev, &Default::default()).unwrap();
+        compute_import_union_state_hash(anchor_id, proposal.to_rev, None, &Default::default())
+            .unwrap();
 
     let acks: Vec<ImportAck> = target_keys
         .iter()
@@ -170,13 +170,11 @@ fn build_anchored_voucher_with_two_guarantors(
         (&ACTORS.guarantor2.identity, "2"),
     ] {
         let sig_data = create_guarantor_signature_data(g_user, gender, &voucher.voucher_id);
-        let details = match &sig_data {
-            DetachedSignature::Signature(s) => s.details.clone(),
-        };
-        let DetachedSignature::Signature(signed_g) = sig_data
+        let details = sig_data.signature.details.clone();
+        let signed_g = sig_data
             .complete_and_sign(g_user, details, &voucher.voucher_id, &init_t_id)
             .unwrap();
-        voucher.signatures.push(signed_g);
+        voucher.signatures.push(signed_g.into_inner());
     }
 
     let nonce_bytes = decode_bs58_fixed::<16>(&voucher.voucher_nonce, "voucher_nonce").unwrap();
@@ -212,13 +210,13 @@ fn build_rotation_fixture() -> RotationFixture {
     let c_mig_sk =
         derive_anchor_mig_signing_key(&ACTORS.alice.identity, b"core021-anchor").unwrap();
     let g_mig_sk =
-        derive_guarantor_mig_signing_key(&ACTORS.guarantor1.identity, b"core021-anchor").unwrap();
+        derive_cosigner_mig_signing_key(&ACTORS.guarantor1.identity, b"core021-anchor").unwrap();
     assert_ne!(c_mig_sk.to_bytes(), g_mig_sk.to_bytes());
 
     let (sk1, s1) = make_server(11, NominatedBy::Creator);
     let (sk2, s2) = make_server(12, NominatedBy::Creator);
-    let (sk3, s3) = make_server(13, NominatedBy::Guarantor(0));
-    let (sk4, s4_g_succ) = make_server(14, NominatedBy::Guarantor(0));
+    let (sk3, s3) = make_server(13, NominatedBy::Cosigner(0));
+    let (sk4, s4_g_succ) = make_server(14, NominatedBy::Cosigner(0));
     let (sk5, s5_c) = make_server(15, NominatedBy::Creator);
     let (sk6, s6_c) = make_server(16, NominatedBy::Creator);
 
@@ -231,7 +229,7 @@ fn build_rotation_fixture() -> RotationFixture {
         successors: vec![s4_g_succ.clone()],
         authority: AnchorAuthority {
             creator_mig_pub: c_mig_sk.verifying_key().to_bytes(),
-            guarantor_mig_pubs: vec![g_mig_sk.verifying_key().to_bytes()],
+            cosigner_mig_pubs: vec![g_mig_sk.verifying_key().to_bytes()],
         },
         migration_chain: Vec::new(),
         issued_at_ms: t0 * 1_000,
@@ -264,7 +262,7 @@ fn build_3rev_chain(f: &RotationFixture) -> (AnchorManifest, AnchorManifest, Anc
     let prop_1_2 =
         build_holder_standby_proposal(f.anchor_id, &f.rev1, &[f.s3.lock_pub], f.t0 + 1_000)
             .unwrap();
-    assert!(evaluate_guarantor_veto_reason(&f.rev1, &prop_1_2, 0).is_none());
+    assert!(evaluate_cosigner_veto_reason(&f.rev1, &prop_1_2, 0).is_none());
     let rev2 = simulate_phase2_and_3(
         &f.anchor_id,
         &f.rev1,
@@ -331,14 +329,14 @@ fn test_core021_rotation_authority_veto_and_30d_takeover() {
         proposed_at: f.t0 + 100,
         initiator: ProposalInitiator::Creator,
         proposer_sig: None,
-        guarantor_cosigs: Vec::new(),
+        cosigner_cosigs: Vec::new(),
     };
     bad_prop.proposer_sig = Some(f.c_mig_sk.sign(&bad_prop.core_digest().unwrap()).to_bytes());
     assert_eq!(
         bad_prop.verify_against_manifest(&f.anchor_id, &f.rev1),
         Err("cannot shrink nominator seat while unused standby successors remain")
     );
-    assert!(evaluate_guarantor_veto_reason(&f.rev1, &bad_prop, 0).is_some());
+    assert!(evaluate_cosigner_veto_reason(&f.rev1, &bad_prop, 0).is_some());
 
     let veto = sign_migration_veto(
         &f.g_mig_sk,
@@ -362,14 +360,14 @@ fn test_core021_rotation_authority_veto_and_30d_takeover() {
         &f.c_mig_sk,
     )
     .unwrap();
-    cosign_proposal_as_guarantor(&mut cosigned_prop, &f.rev1, 0, &f.g_mig_sk).unwrap();
-    assert!(evaluate_guarantor_veto_reason(&f.rev1, &cosigned_prop, 0).is_none());
+    cosign_proposal_as_cosigner(&mut cosigned_prop, &f.rev1, 0, &f.g_mig_sk).unwrap();
+    assert!(evaluate_cosigner_veto_reason(&f.rev1, &cosigned_prop, 0).is_none());
 
     // 2. Heartbeat & 30-day inactivity takeover enforcement
     let hb = build_creator_heartbeat(f.anchor_id, f.t0 + 500, &f.c_mig_sk).unwrap();
     assert!(hb.verify(&f.rev1.authority.creator_mig_pub));
 
-    let early_takeover = build_guarantor_takeover_proposal(
+    let early_takeover = build_cosigner_takeover_proposal(
         f.anchor_id,
         &f.rev1,
         2,
@@ -390,7 +388,7 @@ fn test_core021_rotation_authority_veto_and_30d_takeover() {
         "Expected 30-day inactivity rejection, got: {:?}",
         early_takeover
     );
-    let g_takeover = build_guarantor_takeover_proposal(
+    let g_takeover = build_cosigner_takeover_proposal(
         f.anchor_id,
         &f.rev1,
         2,
@@ -408,7 +406,7 @@ fn test_core021_rotation_authority_veto_and_30d_takeover() {
         .expect("valid 30-day takeover proposal must verify against rev1");
     assert_eq!(
         g_takeover.initiator,
-        ProposalInitiator::Guarantor { guarantor_index: 0 }
+        ProposalInitiator::Cosigner { cosigner_index: 0 }
     );
 }
 
@@ -839,6 +837,7 @@ fn make_genesis_ticket(
         retain_until_quarter,
         issued_at,
         lock_pub: sk.verifying_key().to_bytes(),
+        bound_root_slot: None,
         sig: [0; 64],
     };
     t.sig = sk.sign(&t.digest()).to_bytes();
@@ -894,7 +893,7 @@ fn checkout_upgrades_incomplete_purchase_manifest_and_completes_on_rev2() {
             .collect();
 
     let (sk1, s1) = make_server(1, NominatedBy::Creator);
-    let (sk2, s2) = make_server(2, NominatedBy::Guarantor(0));
+    let (sk2, s2) = make_server(2, NominatedBy::Cosigner(0));
     let (sk3, s3) = make_server(3, NominatedBy::Creator);
     let anchor_nonce = [41u8; 32];
     let c_mig_sk = app_creator
@@ -910,7 +909,7 @@ fn checkout_upgrades_incomplete_purchase_manifest_and_completes_on_rev2() {
         successors: vec![s3.clone()],
         authority: AnchorAuthority {
             creator_mig_pub: c_mig_sk.verifying_key().to_bytes(),
-            guarantor_mig_pubs: vec![
+            cosigner_mig_pubs: vec![
                 SigningKey::from_bytes(&[42u8; 32])
                     .verifying_key()
                     .to_bytes(),

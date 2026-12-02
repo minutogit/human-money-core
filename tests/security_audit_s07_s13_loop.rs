@@ -347,9 +347,7 @@ mod s07_s13_open_points_regressions {
     use human_money_core::services::l2_gateway::sign_root_mig_auth;
     use human_money_core::test_utils::{REGULAR_TEST_STANDARD, setup_service_with_profile};
     use human_money_core::wallet::types::{MultiTransferRequest, SourceTransfer};
-    use humoco_proto::{
-        AnchorAuthority, NominatedBy, derive_bucket, derive_slot, encode_quarter,
-    };
+    use humoco_proto::{AnchorAuthority, NominatedBy, derive_bucket, derive_slot, encode_quarter};
     use std::collections::HashMap;
     use std::fs::File;
     use std::path::Path;
@@ -690,20 +688,20 @@ mod s07_s13_open_points_regressions {
                         "https://s2.example/locks",
                         &keys[1],
                         keys[1].verifying_key().to_bytes(),
-                        NominatedBy::Guarantor(0),
+                        NominatedBy::Cosigner(0),
                     ),
                     human_money_core::test_utils::signed_server_entry(
                         "https://s3.example/sync.php",
                         "https://s3.example/locks",
                         &keys[2],
                         keys[2].verifying_key().to_bytes(),
-                        NominatedBy::Guarantor(0),
+                        NominatedBy::Cosigner(0),
                     ),
                 ],
                 successors: vec![],
                 authority: AnchorAuthority {
                     creator_mig_pub: cmig.verifying_key().to_bytes(),
-                    guarantor_mig_pubs: vec![gmig.verifying_key().to_bytes()],
+                    cosigner_mig_pubs: vec![gmig.verifying_key().to_bytes()],
                 },
                 migration_chain: vec![],
                 issued_at_ms: 1_760_000_000_000,
@@ -718,6 +716,7 @@ mod s07_s13_open_points_regressions {
                         retain_until_quarter: retain_q,
                         issued_at: 1_760_000_000,
                         lock_pub: sk.verifying_key().to_bytes(),
+                        bound_root_slot: None,
                         sig: [0; 64],
                     };
                     t.sig = sk.sign(&t.digest()).to_bytes();
@@ -1094,7 +1093,7 @@ mod s07_s13_open_points_regressions {
                         successors: vec![],
                         authority: AnchorAuthority {
                             creator_mig_pub: [0u8; 32],
-                            guarantor_mig_pubs: vec![],
+                            cosigner_mig_pubs: vec![],
                         },
                         migration_chain: vec![],
                         issued_at_ms: 0,

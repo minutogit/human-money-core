@@ -36,7 +36,7 @@ use human_money_core::services::l2_gateway::{
     build_hop_lock_entry, calculate_l2_payload_hash_raw, evaluate_bundle_checkout,
     sign_root_mig_auth,
 };
-use human_money_core::services::l2_rotation::evaluate_guarantor_veto_reason;
+use human_money_core::services::l2_rotation::evaluate_cosigner_veto_reason;
 use human_money_core::services::latency_router::{PeerLatencyInfo, select_best_peer};
 use human_money_core::services::utils::parse_timestamp_ms;
 use human_money_core::services::voucher_validation::verify_transactions;
@@ -47,8 +47,8 @@ use human_money_core::wallet::coin_selection::SelectionReason;
 use human_money_core::wallet::instance::{VoucherInstance, VoucherStatus};
 use human_money_core::wallet::types::{MultiTransferRequest, SourceTransfer};
 use humoco_proto::{
-    AnchorAuthority, LockEntry, MigrationProposal, NominatedBy, ProposalInitiator,
-    derive_bucket, derive_slot, encode_quarter,
+    AnchorAuthority, LockEntry, MigrationProposal, NominatedBy, ProposalInitiator, derive_bucket,
+    derive_slot, encode_quarter,
 };
 use rust_decimal_macros::dec;
 use serde_json::json;
@@ -106,20 +106,20 @@ fn make_test_committee_manifest(
                 "https://s2.example/locks",
                 &keys[1],
                 keys[1].verifying_key().to_bytes(),
-                NominatedBy::Guarantor(0),
+                NominatedBy::Cosigner(0),
             ),
             human_money_core::test_utils::signed_server_entry(
                 "https://s3.example/sync.php",
                 "https://s3.example/locks",
                 &keys[2],
                 keys[2].verifying_key().to_bytes(),
-                NominatedBy::Guarantor(0),
+                NominatedBy::Cosigner(0),
             ),
         ],
         successors: vec![],
         authority: AnchorAuthority {
             creator_mig_pub: cmig.verifying_key().to_bytes(),
-            guarantor_mig_pubs: vec![gmig.verifying_key().to_bytes()],
+            cosigner_mig_pubs: vec![gmig.verifying_key().to_bytes()],
         },
         migration_chain: vec![],
         issued_at_ms: 1_760_000_000_000,
@@ -134,6 +134,7 @@ fn make_test_committee_manifest(
                 retain_until_quarter: retain_q,
                 issued_at: 1_760_000_000,
                 lock_pub: sk.verifying_key().to_bytes(),
+                bound_root_slot: None,
                 sig: [0; 64],
             };
             t.sig = sk.sign(&t.digest()).to_bytes();
@@ -1105,13 +1106,13 @@ fn a2_4_guarantor_veto_rejects_threshold_reduction() {
         servers: vec![
             mk_srv(0, NominatedBy::Creator),
             mk_srv(1, NominatedBy::Creator),
-            mk_srv(2, NominatedBy::Guarantor(0)),
-            mk_srv(3, NominatedBy::Guarantor(0)),
+            mk_srv(2, NominatedBy::Cosigner(0)),
+            mk_srv(3, NominatedBy::Cosigner(0)),
         ],
         successors: vec![],
         authority: AnchorAuthority {
             creator_mig_pub: cmig.verifying_key().to_bytes(),
-            guarantor_mig_pubs: vec![gmig.verifying_key().to_bytes()],
+            cosigner_mig_pubs: vec![gmig.verifying_key().to_bytes()],
         },
         migration_chain: vec![],
         issued_at_ms: 1_760_000_000_000,
@@ -1129,11 +1130,11 @@ fn a2_4_guarantor_veto_rejects_threshold_reduction() {
         proposed_at: 1_760_000_100,
         initiator: ProposalInitiator::Creator,
         proposer_sig: None,
-        guarantor_cosigs: Vec::new(),
+        cosigner_cosigs: Vec::new(),
     };
     prop.proposer_sig = Some(cmig.sign(&prop.core_digest().unwrap()).to_bytes());
 
-    let veto = evaluate_guarantor_veto_reason(&rev1, &prop, 0);
+    let veto = evaluate_cosigner_veto_reason(&rev1, &prop, 0);
     assert!(
         veto.is_some_and(|r| r.contains("threshold")),
         "Un-cosigned threshold reduction must trigger guarantor veto reason, got: {veto:?}"

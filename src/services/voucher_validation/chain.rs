@@ -242,8 +242,8 @@ pub fn verify_transactions(
     for (i, tx) in voucher.transactions.iter().enumerate().skip(1) {
         let prev_tx = &voucher.transactions[i - 1];
 
-        let tx_time_dt = parse_rfc3339_instant(&tx.t_time, "Transaction", &tx.t_id)?
-            .with_timezone(&chrono::Utc);
+        let tx_time_dt =
+            parse_rfc3339_instant(&tx.t_time, "Transaction", &tx.t_id)?.with_timezone(&chrono::Utc);
         if tx.t_type != "redeem" && tx_time_dt >= valid_until_dt {
             return Err(ValidationError::VoucherExpired {
                 valid_until: voucher.valid_until.clone(),

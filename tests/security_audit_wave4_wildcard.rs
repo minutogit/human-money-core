@@ -172,7 +172,9 @@ fn seed_poisoned_endorsed_after_frontdoor_reject(
             ContainerConfig::TargetDid(attacker.user_id.clone(), PrivacyMode::TrialDecryption),
             Some(PASSWORD),
         )
-        .expect_err("PLAN-01 #2: detached signature response must reject malformed/hostile voucher");
+        .expect_err(
+            "PLAN-01 #2: detached signature response must reject malformed/hostile voucher",
+        );
     assert!(
         matches!(
             sign_err,
@@ -611,7 +613,7 @@ fn stage2_attach_attacker_signature_raw(
     phantom: &Voucher,
 ) -> Result<String, human_money_core::app_service::AppFacadeError> {
     let attacker = &ACTORS.alice.identity;
-    let sig_data = DetachedSignature::Signature(VoucherSignature {
+    let sig_data = DetachedSignature::new(VoucherSignature {
         voucher_id: phantom.voucher_id.clone(),
         signer_id: attacker.user_id.clone(),
         role: "guarantor".to_string(),

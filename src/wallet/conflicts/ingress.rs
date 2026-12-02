@@ -1625,7 +1625,8 @@ pub(crate) fn resolve_conflict_offline(
                                 reason: "Lost offline race".to_string(),
                             }
                         }),
-                        VoucherStatus::PendingReconciliation { .. } | VoucherStatus::Quarantined { .. }
+                        VoucherStatus::PendingReconciliation { .. }
+                        | VoucherStatus::Quarantined { .. }
                             if !is_winner =>
                         {
                             Some(VoucherStatus::Quarantined {

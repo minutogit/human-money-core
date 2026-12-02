@@ -49,7 +49,8 @@ mod compatibility_scenarios {
             .expect("baseline voucher must pass standard validation without bypass");
 
         // 1. Unknown field under schema_version == 1 must fail closed (prevent silent stripping).
-        let mut voucher_v1_unknown: serde_json::Value = serde_json::to_value(&valid_voucher).unwrap();
+        let mut voucher_v1_unknown: serde_json::Value =
+            serde_json::to_value(&valid_voucher).unwrap();
         voucher_v1_unknown.as_object_mut().unwrap().insert(
             "new_root_field_from_v2".to_string(),
             json!("some future data"),
@@ -194,8 +195,7 @@ mod compatibility_scenarios {
         );
 
         // schema_version = 2 + unknown future field must yield UnsupportedFutureFormat.
-        let toml_v2 = valid_toml
-            .replacen("schema_version = 1", "schema_version = 2", 1)
+        let toml_v2 = valid_toml.replacen("schema_version = 1", "schema_version = 2", 1)
             + "\n[future_unknown_section]\ninfo = 'some data'\n";
         let err_v2 = VoucherStandardDefinition::from_toml(&toml_v2)
             .expect_err("schema_version = 2 standard must yield UnsupportedFutureFormat");

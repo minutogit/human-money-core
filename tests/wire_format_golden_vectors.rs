@@ -299,7 +299,7 @@ fn voucher_signature_optional_statement_wire_roundtrip_and_omission() {
     assert!(!serialized.contains("\"statement\""));
 
     // Attached signature carrying `statement` round-trips cleanly and binds to signature_id
-    let detached = human_money_core::models::signature::DetachedSignature::Signature(
+    let detached = human_money_core::models::signature::DetachedSignature::new(
         human_money_core::VoucherSignature {
             role: "approver".to_string(),
             statement: Some("  Registry #2026-42  ".to_string()),

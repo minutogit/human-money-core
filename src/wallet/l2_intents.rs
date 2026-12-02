@@ -14,7 +14,7 @@ fn invalid(reason: &str) -> Error {
 
 impl Wallet {
     /// Rejects operations on vouchers blocked by an unresolved or conflicted durable Sync Lock intent,
-    /// including split change branches created by an unresolved/conflicted parent intent.
+    /// including split change branches created before their parent intent reached target-slot quorum.
     pub fn assert_no_blocking_l2_intent(&self, local_instance_id: &str) -> Result<(), Error> {
         if let Some(intent) = self.profile.l2_send_intents.get(local_instance_id)
             && (intent.terminal_resolution.is_none()
@@ -27,11 +27,10 @@ impl Wallet {
         }
         if self.profile.l2_send_intents.values().any(|intent| {
             intent.created_change_local_id.as_deref() == Some(local_instance_id)
-                && (intent.terminal_resolution.is_none()
-                    || matches!(
-                        intent.terminal_resolution,
-                        Some(crate::models::l2_intent::IntentTerminalResolution::Conflicted { .. })
-                    ))
+                && (matches!(
+                    intent.terminal_resolution,
+                    Some(crate::models::l2_intent::IntentTerminalResolution::Conflicted { .. })
+                ) || (intent.terminal_resolution.is_none() && !intent.has_target_slot_quorum()))
         }) {
             return Err(invalid(
                 "Split change voucher is blocked by unresolved or conflicted parent intent",

@@ -74,13 +74,12 @@ fn validate_attached_signature_entry(
     // SECURITY: Strict canonical identity firewall. Only user IDs that satisfy
     // the exact canonical grammar without whitespace obfuscation may enter
     // signed containers.
-    let parsed_signer =
-        ValidatedUserId::parse_exact(&signature_obj.signer_id).map_err(|e| {
-            ValidationError::InvalidCreatorId(format!(
-                "Signer ID '{}' violates the canonical identity grammar: {}",
-                signature_obj.signer_id, e
-            ))
-        })?;
+    let parsed_signer = ValidatedUserId::parse_exact(&signature_obj.signer_id).map_err(|e| {
+        ValidationError::InvalidCreatorId(format!(
+            "Signer ID '{}' violates the canonical identity grammar: {}",
+            signature_obj.signer_id, e
+        ))
+    })?;
     let pk = *parsed_signer.public_key();
 
     // SECURITY: Creator attribution binding (HMC-SEC-02-04). A signature
@@ -161,11 +160,8 @@ pub(crate) fn verify_signing_request_voucher_integrity(
         "Voucher",
         &voucher.voucher_id,
     )?;
-    let valid_until_dt = super::chain::parse_rfc3339_instant(
-        &voucher.valid_until,
-        "Voucher",
-        &voucher.voucher_id,
-    )?;
+    let valid_until_dt =
+        super::chain::parse_rfc3339_instant(&voucher.valid_until, "Voucher", &voucher.voucher_id)?;
     if valid_until_dt <= creation_dt {
         return Err(ValidationError::InvalidDateLogic {
             creation: voucher.creation_date.clone(),
@@ -873,7 +869,7 @@ mod tests {
         let init_t_id = voucher.transactions[0].t_id.clone();
 
         let sign_with = |signer: &UserIdentity, role: &str| {
-            DetachedSignature::Signature(VoucherSignature {
+            DetachedSignature::new(VoucherSignature {
                 role: role.to_string(),
                 ..Default::default()
             })
@@ -955,7 +951,7 @@ mod tests {
     ) -> VoucherSignature {
         use crate::models::signature::DetachedSignature;
 
-        DetachedSignature::Signature(VoucherSignature {
+        DetachedSignature::new(VoucherSignature {
             role: role.to_string(),
             ..Default::default()
         })

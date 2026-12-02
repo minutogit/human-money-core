@@ -795,8 +795,8 @@ mod tests {
     };
     use ed25519_dalek::{Signer, SigningKey};
     use humoco_proto::{
-        AnchorAuthority, AnchorManifest, GenesisTicket, LockReceiptKind, NominatedBy,
-        derive_slot, encode_quarter,
+        AnchorAuthority, AnchorManifest, GenesisTicket, LockReceiptKind, NominatedBy, derive_slot,
+        encode_quarter,
     };
     use tempfile::tempdir;
 
@@ -869,20 +869,20 @@ mod tests {
                     "https://s2.example/locks",
                     &server_keys[1],
                     server_keys[1].verifying_key().to_bytes(),
-                    NominatedBy::Guarantor(0),
+                    NominatedBy::Cosigner(0),
                 ),
                 crate::test_utils::signed_server_entry(
                     "https://s3.example/sync.php",
                     "https://s3.example/locks",
                     &server_keys[2],
                     server_keys[2].verifying_key().to_bytes(),
-                    NominatedBy::Guarantor(0),
+                    NominatedBy::Cosigner(0),
                 ),
             ],
             successors: vec![],
             authority: AnchorAuthority {
                 creator_mig_pub: creator_mig_sk.verifying_key().to_bytes(),
-                guarantor_mig_pubs: vec![g_mig_sk.verifying_key().to_bytes()],
+                cosigner_mig_pubs: vec![g_mig_sk.verifying_key().to_bytes()],
             },
             migration_chain: vec![],
             issued_at_ms: 1_760_000_000_000,
@@ -897,6 +897,7 @@ mod tests {
                     retain_until_quarter: retain_q,
                     issued_at: 1_760_000_000,
                     lock_pub: sk.verifying_key().to_bytes(),
+                    bound_root_slot: None,
                     sig: [0; 64],
                 };
                 t.sig = sk.sign(&t.digest()).to_bytes();

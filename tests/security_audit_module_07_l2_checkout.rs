@@ -21,9 +21,7 @@ use human_money_core::services::l2_gateway::{
 use human_money_core::test_utils::{self, ACTORS, REGULAR_TEST_STANDARD};
 use human_money_core::wallet::instance::VoucherStatus;
 use human_money_core::wallet::types::{MultiTransferRequest, SourceTransfer};
-use humoco_proto::{
-    AnchorAuthority, NominatedBy, derive_bucket, derive_slot, encode_quarter,
-};
+use humoco_proto::{AnchorAuthority, NominatedBy, derive_bucket, derive_slot, encode_quarter};
 
 struct TestPoSFixture {
     sender: AppService,
@@ -118,20 +116,20 @@ fn setup_pos_fixture(dir: &Path) -> TestPoSFixture {
                 "https://s2.example/locks",
                 &keys[1],
                 keys[1].verifying_key().to_bytes(),
-                NominatedBy::Guarantor(0),
+                NominatedBy::Cosigner(0),
             ),
             human_money_core::test_utils::signed_server_entry(
                 "https://s3.example/sync.php",
                 "https://s3.example/locks",
                 &keys[2],
                 keys[2].verifying_key().to_bytes(),
-                NominatedBy::Guarantor(0),
+                NominatedBy::Cosigner(0),
             ),
         ],
         successors: vec![],
         authority: AnchorAuthority {
             creator_mig_pub: cmig.verifying_key().to_bytes(),
-            guarantor_mig_pubs: vec![gmig.verifying_key().to_bytes()],
+            cosigner_mig_pubs: vec![gmig.verifying_key().to_bytes()],
         },
         migration_chain: vec![],
         issued_at_ms: 1_760_000_000_000,
@@ -146,6 +144,7 @@ fn setup_pos_fixture(dir: &Path) -> TestPoSFixture {
                 retain_until_quarter: retain_q,
                 issued_at: 1_760_000_000,
                 lock_pub: sk.verifying_key().to_bytes(),
+                bound_root_slot: None,
                 sig: [0; 64],
             };
             t.sig = sk.sign(&t.digest()).to_bytes();

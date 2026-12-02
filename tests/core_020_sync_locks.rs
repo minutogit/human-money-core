@@ -52,20 +52,20 @@ fn build_test_committee(
                 "https://s2.example/locks",
                 &server_keys[1],
                 server_keys[1].verifying_key().to_bytes(),
-                NominatedBy::Guarantor(0),
+                NominatedBy::Cosigner(0),
             ),
             human_money_core::test_utils::signed_server_entry(
                 "https://s3.example/sync.php",
                 "https://s3.example/locks",
                 &server_keys[2],
                 server_keys[2].verifying_key().to_bytes(),
-                NominatedBy::Guarantor(0),
+                NominatedBy::Cosigner(0),
             ),
         ],
         successors: vec![],
         authority: AnchorAuthority {
             creator_mig_pub,
-            guarantor_mig_pubs: vec![guarantor_mig_pub],
+            cosigner_mig_pubs: vec![guarantor_mig_pub],
         },
         migration_chain: vec![],
         issued_at_ms: 1_760_000_000_000,
@@ -80,6 +80,7 @@ fn build_test_committee(
                 retain_until_quarter,
                 issued_at: 1_760_000_000,
                 lock_pub: sk.verifying_key().to_bytes(),
+                bound_root_slot: None,
                 sig: [0; 64],
             };
             ticket.sig = sk.sign(&ticket.digest()).to_bytes();
@@ -951,4 +952,319 @@ fn test_conflicting_server_receipts_emit_verifiable_equivocation_proof() {
         proof.verify().unwrap(),
         server_keys[0].verifying_key().to_bytes()
     );
+}
+
+struct MockTimeResetGuard;
+impl Drop for MockTimeResetGuard {
+    fn drop(&mut self) {
+        human_money_core::services::utils::set_mock_time(None);
+    }
+}
+
+#[test]
+fn plan03_detached_signature_carries_bound_tickets_and_resends_idempotently() {
+    human_money_core::set_signature_bypass(false);
+    let dir = TempDir::new().unwrap();
+    let pw_a = "pw-sig-a";
+    let pw_b = "pw-sig-b";
+    let (mut alice, _) =
+        test_utils::setup_service_with_profile(&dir.path().join("a"), &ACTORS.alice, "Alice", pw_a);
+    let (mut bob, _) =
+        test_utils::setup_service_with_profile(&dir.path().join("b"), &ACTORS.bob, "Bob", pw_b);
+
+    let retain_q = encode_quarter(2035, 4).unwrap();
+    let c_sk = SigningKey::from_bytes(&[88u8; 32]);
+    let g_sk = SigningKey::from_bytes(&[89u8; 32]);
+    let s1 = SigningKey::from_bytes(&[101u8; 32]);
+    let s2 = SigningKey::from_bytes(&[102u8; 32]);
+    let s3 = SigningKey::from_bytes(&[103u8; 32]);
+    let (manifest, _, anchor_id) = build_test_committee(
+        c_sk.verifying_key().to_bytes(),
+        g_sk.verifying_key().to_bytes(),
+        &[s1.clone(), s2.clone(), s3.clone()],
+        retain_q,
+    );
+    alice
+        .register_l2_anchor_template(manifest.clone(), Vec::new(), Some(pw_a))
+        .unwrap();
+
+    let standards = freetaler_map();
+    let toml_str = standards.values().next().unwrap();
+    let alice_id = alice.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let v = alice
+        .create_new_voucher(
+            toml_str,
+            NewVoucherData {
+                creator_profile: PublicProfile {
+                    id: Some(alice_id),
+                    ..Default::default()
+                },
+                nominal_value: ValueDefinition {
+                    amount: "50.00".into(),
+                    ..Default::default()
+                },
+                validity_duration: Some("P2Y".into()),
+                layer2_anchor: Some(anchor_id),
+                ..Default::default()
+            },
+            Some(pw_a),
+        )
+        .unwrap();
+    let init_ds = decode_bs58_fixed::<32>(&v.transactions[0].t_id, "init.t_id").unwrap();
+    let root_slot = derive_slot(&anchor_id, &init_ds);
+    let local_id = human_money_core::wallet::Wallet::calculate_local_instance_id(
+        &v,
+        &ACTORS.alice.identity.user_id,
+    )
+    .unwrap();
+    let req_bytes = alice
+        .create_signing_request_bundle(
+            &local_id,
+            human_money_core::ContainerConfig::Cleartext,
+            None,
+            Some(pw_a),
+        )
+        .unwrap();
+    let opened_req = bob.open_voucher_signing_request(&req_bytes, None).unwrap();
+
+    // Step 1: Offline co-signing with no ticket yet -> attaches cleanly
+    let sig1_bytes = bob
+        .create_detached_signature_response_bundle(
+            &opened_req.voucher,
+            "guarantor",
+            Some("Verified offline"),
+            None,
+            human_money_core::ContainerConfig::Cleartext,
+            Some(pw_b),
+        )
+        .unwrap();
+    alice
+        .process_and_attach_signature(&sig1_bytes, &standards, None, Some(pw_a))
+        .unwrap();
+
+    // Guards: unbound ticket, wrong bound_root_slot, and non-committee lock_pub MUST fail
+    let mk_ticket = |sk: &SigningKey, aid: [u8; 32], slot_opt: Option<[u8; 32]>| {
+        let mut t = GenesisTicket {
+            anchor_id: aid,
+            retain_until_quarter: retain_q,
+            issued_at: 1_760_000_000,
+            lock_pub: sk.verifying_key().to_bytes(),
+            bound_root_slot: slot_opt,
+            sig: [0; 64],
+        };
+        t.sig = sk.sign(&t.digest()).to_bytes();
+        t
+    };
+    let bad_unbound = mk_ticket(&s2, anchor_id, None);
+    let bad_unbound_bytes = bob
+        .create_detached_signature_response_bundle_with_tickets(
+            &opened_req.voucher,
+            "guarantor",
+            Some("Verified offline"),
+            None,
+            vec![bad_unbound],
+            human_money_core::ContainerConfig::Cleartext,
+            Some(pw_b),
+        )
+        .unwrap();
+    let err_unbound = alice
+        .process_and_attach_signature(&bad_unbound_bytes, &standards, None, Some(pw_a))
+        .unwrap_err();
+    assert!(matches!(
+        err_unbound,
+        VoucherCoreError::Validation(ValidationError::SecurityViolation(_))
+    ));
+    let mut bad_sig_bound = mk_ticket(&s2, anchor_id, Some(root_slot));
+    bad_sig_bound.sig = [0xAA; 64];
+    // Outbound guard refuses sealing invalid GenesisTicket
+    assert!(matches!(
+        bob.create_detached_signature_response_bundle_with_tickets(
+            &opened_req.voucher,
+            "guarantor",
+            Some("Verified offline"),
+            None,
+            vec![bad_sig_bound.clone()],
+            human_money_core::ContainerConfig::Cleartext,
+            Some(pw_b),
+        )
+        .unwrap_err(),
+        VoucherCoreError::Validation(ValidationError::SecurityViolation(_))
+    ));
+    // Ingress guard on Alice ALSO refuses a tampered ticket crafted by a malicious signer
+    let (bob_w, bob_ident) = bob.get_unlocked_for_test();
+    let forged_bytes = bob_w
+        .create_detached_signature_response(
+            bob_ident,
+            &opened_req.voucher,
+            human_money_core::models::signature::DetachedSignature::new(
+                human_money_core::VoucherSignature {
+                    role: "guarantor".to_string(),
+                    ..Default::default()
+                },
+            )
+            .with_genesis_tickets(vec![bad_sig_bound]),
+            None,
+            human_money_core::ContainerConfig::Cleartext,
+        )
+        .unwrap();
+    let ingress_tamper_err = alice
+        .process_and_attach_signature(&forged_bytes, &standards, None, Some(pw_a))
+        .unwrap_err();
+    assert!(
+        matches!(
+            ingress_tamper_err,
+            VoucherCoreError::Validation(ValidationError::SecurityViolation(_))
+        ),
+        "Expected SecurityViolation for tampered ticket on ingress, got {ingress_tamper_err:?}"
+    );
+
+    let wrong_slot_bytes = bob
+        .create_detached_signature_response_bundle_with_tickets(
+            &opened_req.voucher,
+            "guarantor",
+            Some("Verified offline"),
+            None,
+            vec![mk_ticket(&s2, anchor_id, Some([0x44; 32]))],
+            human_money_core::ContainerConfig::Cleartext,
+            Some(pw_b),
+        )
+        .unwrap();
+    assert!(matches!(
+        alice
+            .process_and_attach_signature(&wrong_slot_bytes, &standards, None, Some(pw_a))
+            .unwrap_err(),
+        VoucherCoreError::Validation(ValidationError::SecurityViolation(_))
+    ));
+
+    let rogue_sk = SigningKey::from_bytes(&[199u8; 32]);
+    let rogue_bytes = bob
+        .create_detached_signature_response_bundle_with_tickets(
+            &opened_req.voucher,
+            "guarantor",
+            Some("Verified offline"),
+            None,
+            vec![mk_ticket(&rogue_sk, anchor_id, Some(root_slot))],
+            human_money_core::ContainerConfig::Cleartext,
+            Some(pw_b),
+        )
+        .unwrap();
+    assert!(matches!(
+        alice
+            .process_and_attach_signature(&rogue_bytes, &standards, None, Some(pw_a))
+            .unwrap_err(),
+        VoucherCoreError::Validation(ValidationError::SecurityViolation(_))
+    ));
+
+    // Step 2: Later online resend WITH bound ticket reuses exact signature_id & merges idempotently!
+    let bound_t2 = mk_ticket(&s2, anchor_id, Some(root_slot));
+    let resend_bytes = bob
+        .create_detached_signature_response_bundle_with_tickets(
+            &opened_req.voucher,
+            "guarantor",
+            Some("Verified offline"),
+            None,
+            vec![bound_t2.clone()],
+            human_money_core::ContainerConfig::Cleartext,
+            Some(pw_b),
+        )
+        .unwrap();
+    alice
+        .process_and_attach_signature(&resend_bytes, &standards, None, Some(pw_a))
+        .unwrap();
+
+    alice
+        .with_wallet(|w| {
+            let inst = w.get_voucher_instance(&local_id).unwrap();
+            assert_eq!(inst.voucher.signatures.len(), 2);
+            let stored = &w.profile.l2_genesis_tickets[&hex::encode(anchor_id)];
+            assert_eq!(stored.len(), 1);
+            assert_eq!(stored[0], bound_t2);
+        })
+        .unwrap();
+}
+
+#[test]
+fn plan03_14b_past_retention_courtesy_redeem_skips_l2_intent() {
+    human_money_core::set_signature_bypass(false);
+    let _mock_guard = MockTimeResetGuard;
+    human_money_core::services::utils::set_mock_time(Some("2030-01-15T12:00:00Z".to_string()));
+
+    let dir = TempDir::new().unwrap();
+    let pw_a = "pw-14b-a";
+    let pw_b = "pw-14b-b";
+    let (mut alice, _) =
+        test_utils::setup_service_with_profile(&dir.path().join("a"), &ACTORS.alice, "Alice", pw_a);
+    let (mut bob, _) =
+        test_utils::setup_service_with_profile(&dir.path().join("b"), &ACTORS.bob, "Bob", pw_b);
+
+    let retain_q = encode_quarter(2035, 1).unwrap();
+    let (_, local_a, _manifest, _anchor_id, _server_keys) =
+        create_anchored_voucher_for_alice(&mut alice, pw_a, retain_q, "40.00");
+    let standards = freetaler_map();
+
+    // Transfer voucher to Bob while valid
+    let alice_id = alice.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let bob_id = bob.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let transfer_res = alice
+        .create_transfer_bundle_with_l2_intents(
+            MultiTransferRequest {
+                recipient_id: bob_id,
+                sources: vec![SourceTransfer {
+                    local_instance_id: local_a,
+                    amount_to_send: "40.00".into(),
+                }],
+                notes: None,
+                sender_profile_name: None,
+                use_privacy_mode: Some(false),
+                wot_sync_json: None,
+                contact_card_json: None,
+            },
+            &standards,
+            None,
+            Some(pw_a),
+            0,
+        )
+        .unwrap();
+    assert!(!transfer_res.skipped_l2_past_retention);
+    assert_eq!(alice.unresolved_l2_send_intents().unwrap().len(), 1);
+    bob.receive_bundle(
+        &transfer_res.bundle_bytes,
+        &standards,
+        None,
+        Some(pw_b),
+        false,
+    )
+    .unwrap();
+    let local_b = bob
+        .with_wallet(|w| w.voucher_store.vouchers.keys().next().cloned())
+        .unwrap()
+        .unwrap();
+
+    // Advance mock clock PAST valid_until AND PAST bucket_purge_after_secs(2035-Q1) (~2035-04-30)
+    human_money_core::services::utils::set_mock_time(Some("2036-06-01T00:00:00Z".to_string()));
+    let redeem_res = bob
+        .create_transfer_bundle_with_l2_intents(
+            MultiTransferRequest {
+                recipient_id: alice_id,
+                sources: vec![SourceTransfer {
+                    local_instance_id: local_b,
+                    amount_to_send: "40.00".into(),
+                }],
+                notes: None,
+                sender_profile_name: None,
+                use_privacy_mode: Some(false),
+                wot_sync_json: None,
+                contact_card_json: None,
+            },
+            &standards,
+            None,
+            Some(pw_b),
+            0,
+        )
+        .unwrap();
+    assert!(
+        redeem_res.skipped_l2_past_retention,
+        "Past-retention courtesy redeem MUST flag skipped_l2_past_retention"
+    );
+    assert!(bob.unresolved_l2_send_intents().unwrap().is_empty());
 }

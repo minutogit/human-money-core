@@ -672,6 +672,7 @@ pub fn first_unconfirmed_hop_index(
 /// Maximum number of `LockEntry` items per single `POST /sync.php?lock` request (`SPEC.md` §6.6).
 pub const MAX_SYNC_LOCK_ENTRIES_PER_REQUEST: usize = 64;
 
+#[allow(clippy::too_many_arguments)]
 fn build_server_batch_request_inner(
     anchor_id: &[u8; 32],
     manifest: &AnchorManifest,
@@ -680,6 +681,7 @@ fn build_server_batch_request_inner(
     hex_entries: Vec<String>,
     recipient_nonce: &[u8; 32],
     known_head_receipt: Option<LockReceipt>,
+    quorum_certificates: Vec<QuorumCertificate>,
 ) -> SyncLockBatchRequest {
     let bucket = derive_bucket(anchor_id, &server.lock_pub);
     let ticket = genesis_tickets
@@ -694,6 +696,7 @@ fn build_server_batch_request_inner(
         manifest: Some(manifest.clone()),
         genesis_ticket: ticket,
         known_head_receipt,
+        quorum_certificates,
     }
 }
 
@@ -706,6 +709,31 @@ pub fn build_server_batch_request(
     entries: &[LockEntry],
     recipient_nonce: &[u8; 32],
     known_head_receipt: Option<LockReceipt>,
+) -> Result<SyncLockBatchRequest, VoucherCoreError> {
+    build_server_batch_request_with_qcs(
+        anchor_id,
+        manifest,
+        server,
+        genesis_tickets,
+        entries,
+        recipient_nonce,
+        known_head_receipt,
+        Vec::new(),
+    )
+}
+
+/// Builds a single server's `SyncLockBatchRequest` payload for `1..=64` `LockEntry` records
+/// along with optional ancestor/conflict `QuorumCertificate`s for lagging-server self-healing.
+#[allow(clippy::too_many_arguments)]
+pub fn build_server_batch_request_with_qcs(
+    anchor_id: &[u8; 32],
+    manifest: &AnchorManifest,
+    server: &ServerEntry,
+    genesis_tickets: &[GenesisTicket],
+    entries: &[LockEntry],
+    recipient_nonce: &[u8; 32],
+    known_head_receipt: Option<LockReceipt>,
+    quorum_certificates: Vec<QuorumCertificate>,
 ) -> Result<SyncLockBatchRequest, VoucherCoreError> {
     if entries.is_empty() {
         return Err(invalid_l2("lock batch must contain at least one LockEntry"));
@@ -731,6 +759,7 @@ pub fn build_server_batch_request(
         hex_entries,
         recipient_nonce,
         known_head_receipt,
+        quorum_certificates,
     ))
 }
 
@@ -771,6 +800,7 @@ pub fn build_committee_batch_requests(
             hex_entries.clone(),
             recipient_nonce,
             known_head,
+            Vec::new(),
         );
         out.push((server.clone(), req));
     }
@@ -1456,7 +1486,7 @@ mod tests {
             successors: vec![],
             authority: AnchorAuthority {
                 creator_mig_pub: creator_sk.verifying_key().to_bytes(),
-                guarantor_mig_pubs: vec![g_sk.verifying_key().to_bytes()],
+                cosigner_mig_pubs: vec![g_sk.verifying_key().to_bytes()],
             },
             migration_chain: vec![],
             issued_at_ms: 1_760_000_000_000,
@@ -1568,8 +1598,8 @@ mod tests {
             &g_mig_sk,
             &[
                 (s1.clone(), NominatedBy::Creator),
-                (s2.clone(), NominatedBy::Guarantor(0)),
-                (s3.clone(), NominatedBy::Guarantor(0)),
+                (s2.clone(), NominatedBy::Cosigner(0)),
+                (s3.clone(), NominatedBy::Cosigner(0)),
             ],
             2,
             retain_q,

@@ -130,7 +130,7 @@ fn api_wallet_full_signature_workflow() {
         .create_detached_signature_response(
             &bob.identity,
             &voucher_from_alice,
-            DetachedSignature::Signature(guarantor_metadata),
+            DetachedSignature::new(guarantor_metadata),
             Some(bob_details),
             ContainerConfig::TargetDid(
                 alice.identity.user_id.clone(),
@@ -228,7 +228,7 @@ fn api_wallet_signature_fail_tampered_container() {
         .create_detached_signature_response(
             &bob.identity,
             &voucher,
-            DetachedSignature::Signature(guarantor_metadata),
+            DetachedSignature::new(guarantor_metadata),
             Some(bob_details),
             ContainerConfig::TargetDid(
                 alice.identity.user_id.clone(),
@@ -310,7 +310,7 @@ fn api_wallet_signature_fail_mismatched_voucher_id() {
         .create_detached_signature_response(
             &bob.identity,
             &voucher_b,
-            DetachedSignature::Signature(guarantor_metadata),
+            DetachedSignature::new(guarantor_metadata),
             Some(bob_details),
             ContainerConfig::TargetDid(
                 alice.identity.user_id.clone(),
@@ -540,7 +540,7 @@ fn api_wallet_signature_roundtrip_minuto_required() {
         &voucher_for_signing.voucher_id,
     );
     // We modify the inner structure via pattern matching
-    let DetachedSignature::Signature(guarantor_struct) = &mut signature_data_enum;
+    let guarantor_struct = &mut signature_data_enum.signature;
     assert_eq!(guarantor_struct.role, "guarantor");
     // Setting `first_name` etc. is no longer necessary because `create_detached_signature_response`
     // automatically inserts `details` (PublicProfile) from the wallet (here Bob).
@@ -850,7 +850,7 @@ fn api_wallet_signature_roundtrip_silver_optional() {
         "1",
         &voucher_for_signing.voucher_id,
     );
-    let DetachedSignature::Signature(guarantor_struct) = &mut signature_data_enum;
+    let guarantor_struct = &mut signature_data_enum.signature;
     assert_eq!(guarantor_struct.role, "guarantor");
     // Setting `first_name` etc. is no longer necessary because `create_detached_signature_response`
     // automatically inserts `details` (PublicProfile) from the wallet (here Bob).

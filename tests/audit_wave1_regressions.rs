@@ -31,9 +31,7 @@ use human_money_core::wallet::{MultiTransferRequest, SourceTransfer};
 use human_money_core::{
     AccessMode, Error, SecondaryScope, StorageError, VoucherCoreError, test_utils,
 };
-use humoco_proto::{
-    AnchorAuthority, NominatedBy, derive_bucket, derive_slot, encode_quarter,
-};
+use humoco_proto::{AnchorAuthority, NominatedBy, derive_bucket, derive_slot, encode_quarter};
 use tempfile::tempdir;
 
 const PW: &str = "wave1-regression-pw-123";
@@ -69,20 +67,20 @@ fn make_l2_fixture() -> (
                 "https://s2.example/locks",
                 &keys[1],
                 keys[1].verifying_key().to_bytes(),
-                NominatedBy::Guarantor(0),
+                NominatedBy::Cosigner(0),
             ),
             human_money_core::test_utils::signed_server_entry(
                 "https://s3.example/sync.php",
                 "https://s3.example/locks",
                 &keys[2],
                 keys[2].verifying_key().to_bytes(),
-                NominatedBy::Guarantor(0),
+                NominatedBy::Cosigner(0),
             ),
         ],
         successors: vec![],
         authority: AnchorAuthority {
             creator_mig_pub: creator_mig.verifying_key().to_bytes(),
-            guarantor_mig_pubs: vec![g_mig.verifying_key().to_bytes()],
+            cosigner_mig_pubs: vec![g_mig.verifying_key().to_bytes()],
         },
         migration_chain: vec![],
         issued_at_ms: 1_760_000_000_000,
@@ -97,6 +95,7 @@ fn make_l2_fixture() -> (
                 retain_until_quarter: retain_q,
                 issued_at: 1_760_000_000,
                 lock_pub: sk.verifying_key().to_bytes(),
+                bound_root_slot: None,
                 sig: [0; 64],
             };
             t.sig = sk.sign(&t.digest()).to_bytes();
@@ -114,7 +113,7 @@ fn seal_detached_sig_container(
     role: &str,
     t_id: &str,
 ) -> Vec<u8> {
-    let detached = DetachedSignature::Signature(VoucherSignature {
+    let detached = DetachedSignature::new(VoucherSignature {
         voucher_id: voucher_id.to_owned(),
         signer_id: signer_id.to_owned(),
         role: role.to_owned(),
@@ -412,13 +411,9 @@ fn test_k6_amount_precision_uses_normalized_scale_and_f9_is_to_creator_invalid_i
         "2",
         &v.voucher_id,
     );
-    let d1 = match &sig1_data {
-        DetachedSignature::Signature(s) => s.details.clone(),
-    };
-    let d2 = match &sig2_data {
-        DetachedSignature::Signature(s) => s.details.clone(),
-    };
-    let DetachedSignature::Signature(s1) = sig1_data
+    let d1 = sig1_data.signature.details.clone();
+    let d2 = sig2_data.signature.details.clone();
+    let s1 = sig1_data
         .complete_and_sign(
             &test_utils::ACTORS.guarantor1.identity,
             d1,
@@ -426,7 +421,7 @@ fn test_k6_amount_precision_uses_normalized_scale_and_f9_is_to_creator_invalid_i
             &v.transactions[0].t_id,
         )
         .unwrap();
-    let DetachedSignature::Signature(s2) = sig2_data
+    let s2 = sig2_data
         .complete_and_sign(
             &test_utils::ACTORS.guarantor2.identity,
             d2,
@@ -434,8 +429,8 @@ fn test_k6_amount_precision_uses_normalized_scale_and_f9_is_to_creator_invalid_i
             &v.transactions[0].t_id,
         )
         .unwrap();
-    v.signatures.push(s1);
-    v.signatures.push(s2);
+    v.signatures.push(s1.into_inner());
+    v.signatures.push(s2.into_inner());
 
     let genesis_key = test_utils::derive_holder_key(&v, &creator.signing_key);
 
@@ -652,6 +647,7 @@ fn test_h7_register_l2_anchor_template_rejects_foreign_and_duplicate_tickets() {
         retain_until_quarter: retain_q,
         issued_at: 1_760_000_000,
         lock_pub: rogue_sk.verifying_key().to_bytes(),
+        bound_root_slot: None,
         sig: [0; 64],
     };
     rogue_ticket.sig = rogue_sk.sign(&rogue_ticket.digest()).to_bytes();
@@ -675,6 +671,7 @@ fn test_h7_register_l2_anchor_template_rejects_foreign_and_duplicate_tickets() {
         retain_until_quarter: retain_q,
         issued_at: 1_760_000_000,
         lock_pub: keys[0].verifying_key().to_bytes(),
+        bound_root_slot: None,
         sig: [0; 64],
     };
     dup_ticket.sig = keys[0].sign(&dup_ticket.digest()).to_bytes();

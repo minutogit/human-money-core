@@ -1487,9 +1487,7 @@ fn audit_00_wildcard_42_proof_store_must_enforce_cap() {
 fn audit_00_wildcard_43_l2_ephemeral_must_be_random() {
     use ed25519_dalek::SigningKey;
     use human_money_core::test_utils::ACTORS;
-    use humoco_proto::{
-        AnchorAuthority, AnchorManifest, NominatedBy, derive_slot, encode_quarter,
-    };
+    use humoco_proto::{AnchorAuthority, AnchorManifest, NominatedBy, derive_slot, encode_quarter};
 
     let alice = &ACTORS.alice.identity;
     let (standard, standard_hash) =
@@ -1510,7 +1508,7 @@ fn audit_00_wildcard_43_l2_ephemeral_must_be_random() {
         successors: vec![],
         authority: AnchorAuthority {
             creator_mig_pub: creator_mig_sk.verifying_key().to_bytes(),
-            guarantor_mig_pubs: vec![],
+            cosigner_mig_pubs: vec![],
         },
         migration_chain: vec![],
         issued_at_ms: 1_760_000_000_000,

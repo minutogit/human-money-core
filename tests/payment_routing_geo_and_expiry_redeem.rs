@@ -182,7 +182,7 @@ fn test_public_profile_geo_validation_on_voucher_and_detached_signature() {
         );
 
         // Also ensure DetachedSignature rejects invalid guarantor geo
-        let detached = DetachedSignature::Signature(VoucherSignature {
+        let detached = DetachedSignature::new(VoucherSignature {
             role: "guarantor".to_string(),
             ..Default::default()
         });
@@ -1086,7 +1086,7 @@ fn create_backdated_signed_voucher(
     v.signatures.push(creator_sig);
     v.transactions.push(init_tx);
 
-    let DetachedSignature::Signature(s1) = DetachedSignature::Signature(VoucherSignature {
+    let s1 = DetachedSignature::new(VoucherSignature {
         role: "guarantor".into(),
         ..Default::default()
     })
@@ -1101,7 +1101,7 @@ fn create_backdated_signed_voucher(
         &v.transactions[0].t_id,
     )
     .unwrap();
-    let DetachedSignature::Signature(s2) = DetachedSignature::Signature(VoucherSignature {
+    let s2 = DetachedSignature::new(VoucherSignature {
         role: "guarantor".into(),
         ..Default::default()
     })
@@ -1116,8 +1116,8 @@ fn create_backdated_signed_voucher(
         &v.transactions[0].t_id,
     )
     .unwrap();
-    v.signatures.push(s1);
-    v.signatures.push(s2);
+    v.signatures.push(s1.into_inner());
+    v.signatures.push(s2.into_inner());
     v
 }
 

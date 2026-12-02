@@ -269,6 +269,7 @@ impl Wallet {
                 bundle_id: header.bundle_id,
                 involved_sources_details: involved,
                 forensic_archive_incomplete: Vec::new(),
+                skipped_l2_past_retention: false,
             },
             staged_intent,
         ))

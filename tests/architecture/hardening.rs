@@ -44,16 +44,16 @@ mod tests {
             expired_key.clone(),
             vec![make_foreign_fp(&expired_key, expired_date.clone())],
         );
-        wallet
-            .known_fingerprints
-            .foreign_fingerprints
-            .insert(fresh_key.clone(), vec![make_foreign_fp(&fresh_key, fresh_date)]);
+        wallet.known_fingerprints.foreign_fingerprints.insert(
+            fresh_key.clone(),
+            vec![make_foreign_fp(&fresh_key, fresh_date)],
+        );
         let mut expired_local_fp = test_utils::make_signed_fingerprint(&expired_local_key, "", 0);
         expired_local_fp.deletable_at = expired_date;
-        wallet.known_fingerprints.local_history.insert(
-            expired_local_key.clone(),
-            vec![expired_local_fp],
-        );
+        wallet
+            .known_fingerprints
+            .local_history
+            .insert(expired_local_key.clone(), vec![expired_local_fp]);
 
         assert!(
             wallet

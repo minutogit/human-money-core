@@ -282,7 +282,7 @@ impl Wallet {
         // local_instance_ids. HashMap iteration order is randomized, so
         // deterministically select and guard the receiving candidate BEFORE
         // reading `transactions[0]` and validating `init_t_id`.
-        let target_instance = {
+        let (target_local_id, voucher_layer2_anchor, root_slot) = {
             let mut candidates: Vec<&mut crate::wallet::instance::VoucherInstance> = self
                 .voucher_store
                 .vouchers
@@ -336,30 +336,134 @@ impl Wallet {
                 })?
                 .t_id;
             signature.validate(init_t_id)?;
-            best
+            let root_slot = if let Some(aid) = best.voucher.layer2_anchor {
+                let ds = crate::services::crypto::decode_bs58_fixed::<32>(init_t_id, "init.t_id")?;
+                Some(humoco_proto::derive_slot(&aid, &ds))
+            } else {
+                None
+            };
+            (
+                best.local_instance_id.clone(),
+                best.voucher.layer2_anchor,
+                root_slot,
+            )
         };
 
-        let signature_obj = signature.into_inner();
+        let incoming_tickets = signature.genesis_tickets.clone();
+        if !incoming_tickets.is_empty() {
+            let Some(anchor_id) = voucher_layer2_anchor else {
+                return Err(VoucherCoreError::Validation(
+                    ValidationError::SecurityViolation(
+                        "Cannot attach GenesisTickets to an unanchored (N=0) voucher".into(),
+                    ),
+                ));
+            };
+            let expected_root_slot = root_slot.ok_or_else(|| {
+                VoucherCoreError::Validation(ValidationError::SecurityViolation(
+                    "Missing root_slot for anchored voucher".into(),
+                ))
+            })?;
+            let anchor_hex = hex::encode(anchor_id);
+            let manifest_opt = self.profile.l2_anchor_manifests.get(&anchor_hex);
+            let committees_opt = manifest_opt.and_then(|m| m.verified_committees().ok());
 
-        // (Optional, but recommended) Check if signature is already present
-        if target_instance
+            for ticket in &incoming_tickets {
+                if !ticket.verify() {
+                    return Err(VoucherCoreError::Validation(
+                        ValidationError::SecurityViolation(
+                            "DetachedSignature carries invalid GenesisTicket".into(),
+                        ),
+                    ));
+                }
+                if ticket.anchor_id != anchor_id {
+                    return Err(VoucherCoreError::Validation(
+                        ValidationError::SecurityViolation(
+                            "DetachedSignature GenesisTicket anchor_id mismatches voucher".into(),
+                        ),
+                    ));
+                }
+                if ticket.bound_root_slot != Some(expected_root_slot) {
+                    return Err(VoucherCoreError::Validation(
+                        ValidationError::SecurityViolation(
+                            "DetachedSignature GenesisTicket must bind strictly to voucher root_slot"
+                                .into(),
+                        ),
+                    ));
+                }
+                if let Some(manifest) = manifest_opt {
+                    if ticket.retain_until_quarter != manifest.retain_until_quarter {
+                        return Err(VoucherCoreError::Validation(
+                            ValidationError::SecurityViolation(
+                                "DetachedSignature GenesisTicket retain_until_quarter mismatches manifest"
+                                    .into(),
+                            ),
+                        ));
+                    }
+                    let in_committee = committees_opt
+                        .as_ref()
+                        .is_some_and(|cs| cs.iter().any(|c| c.members.contains(&ticket.lock_pub)));
+                    if !in_committee {
+                        return Err(VoucherCoreError::Validation(
+                            ValidationError::SecurityViolation(
+                                "DetachedSignature GenesisTicket lock_pub is not in voucher committee"
+                                    .into(),
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+
+        let signature_obj = signature.into_inner();
+        let target_instance = self
+            .voucher_store
+            .vouchers
+            .get_mut(&target_local_id)
+            .ok_or_else(|| VoucherCoreError::VoucherNotFound(target_local_id.clone()))?;
+
+        let already_attached = target_instance
             .voucher
             .signatures
             .iter()
-            .any(|sig| sig.signature_id == signature_obj.signature_id)
-        {
-            // Silently ignore or return error
-            return Err(VoucherCoreError::MismatchedSignatureData(format!(
-                "Signature {} already attached to voucher {} [LOCAL_ID:{}]",
-                signature_obj.signature_id,
-                signature_obj.voucher_id,
-                target_instance.local_instance_id
-            )));
+            .any(|sig| sig.signature_id == signature_obj.signature_id);
+
+        if already_attached {
+            if incoming_tickets.is_empty() {
+                return Err(VoucherCoreError::MismatchedSignatureData(format!(
+                    "Signature {} already attached to voucher {} [LOCAL_ID:{}]",
+                    signature_obj.signature_id,
+                    signature_obj.voucher_id,
+                    target_instance.local_instance_id
+                )));
+            }
+        } else {
+            target_instance.voucher.signatures.push(signature_obj);
         }
 
-        target_instance.voucher.signatures.push(signature_obj);
+        if let Some(anchor_id) = voucher_layer2_anchor
+            && !incoming_tickets.is_empty()
+        {
+            let anchor_hex = hex::encode(anchor_id);
+            let stored = self
+                .profile
+                .l2_genesis_tickets
+                .entry(anchor_hex)
+                .or_default();
+            for ticket in incoming_tickets {
+                if let Some(existing) = stored
+                    .iter_mut()
+                    .find(|e| e.anchor_id == ticket.anchor_id && e.lock_pub == ticket.lock_pub)
+                {
+                    if ticket.issued_at >= existing.issued_at {
+                        *existing = ticket;
+                    }
+                } else {
+                    stored.push(ticket);
+                }
+            }
+        }
 
-        Ok(target_instance.local_instance_id.clone())
+        Ok(target_local_id)
     }
 
     /// Removes an additional signature (e.g. from guarantors or witnesses) from a voucher.

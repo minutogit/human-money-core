@@ -5,8 +5,8 @@ use crate::error::{ValidationError, VoucherCoreError};
 use crate::models::profile::UserIdentity;
 use ed25519_dalek::{Signer, SigningKey};
 use humoco_proto::{
-    AnchorManifest, CREATOR_INACTIVITY_TAKEOVER_SECS, CommitteeSignature, CreatorHeartbeat,
-    GuarantorCosig, ImportAck, LockPubKey, MigrationCert, MigrationProposal, MigrationVeto,
+    AnchorManifest, CREATOR_INACTIVITY_TAKEOVER_SECS, CommitteeSignature, CosignerCosig,
+    CreatorHeartbeat, ImportAck, LockPubKey, MigrationCert, MigrationProposal, MigrationVeto,
     NominatedBy, ProposalInitiator, ServerEntry, verify_nomination_binding,
 };
 
@@ -14,19 +14,19 @@ fn rot_err(msg: impl Into<String>) -> VoucherCoreError {
     VoucherCoreError::Validation(ValidationError::SecurityViolation(msg.into()))
 }
 
-/// Derives an unlinkable Ed25519 guarantor migration keypair (`guarantor_mig_sk`) from the
-/// guarantor's identity secret key and a per-anchor context nonce.
-pub fn derive_guarantor_mig_signing_key(
+/// Derives an unlinkable Ed25519 co-signer migration/veto keypair (`cosigner_mig_sk`) from the
+/// co-signer's identity secret key and a per-context nonce.
+pub fn derive_cosigner_mig_signing_key(
     identity: &UserIdentity,
     context_nonce: &[u8],
 ) -> Result<SigningKey, VoucherCoreError> {
     if context_nonce.is_empty() {
         return Err(rot_err(
-            "guarantor migration context_nonce must not be empty",
+            "cosigner migration context_nonce must not be empty",
         ));
     }
-    let mut prefixed = Vec::with_capacity(10 + context_nonce.len());
-    prefixed.extend_from_slice(b"guarantor:");
+    let mut prefixed = Vec::with_capacity(9 + context_nonce.len());
+    prefixed.extend_from_slice(b"cosigner:");
     prefixed.extend_from_slice(context_nonce);
     let seed = humoco_proto::derive_anchor_mig_seed(&identity.signing_key.to_bytes(), &prefixed)
         .map_err(rot_err)?;
@@ -59,7 +59,7 @@ pub fn build_creator_rotation_proposal(
         proposed_at,
         initiator: ProposalInitiator::Creator,
         proposer_sig: None,
-        guarantor_cosigs: Vec::new(),
+        cosigner_cosigs: Vec::new(),
     };
     let digest = proposal.core_digest().map_err(rot_err)?;
     proposal.proposer_sig = Some(creator_mig_sk.sign(&digest).to_bytes());
@@ -69,18 +69,18 @@ pub fn build_creator_rotation_proposal(
     Ok(proposal)
 }
 
-/// Builds and signs a `Guarantor`-initiated committee takeover proposal after confirming that the
+/// Builds and signs a `Cosigner`-initiated committee takeover proposal after confirming that the
 /// 30-day (`2_592_000 s`) creator inactivity window has elapsed.
 #[allow(clippy::too_many_arguments)]
-pub fn build_guarantor_takeover_proposal(
+pub fn build_cosigner_takeover_proposal(
     anchor_id: [u8; 32],
     prev_manifest: &AnchorManifest,
     new_threshold: u8,
     new_servers: Vec<ServerEntry>,
     new_successors: Vec<ServerEntry>,
     proposed_at: u64,
-    guarantor_index: u8,
-    guarantor_mig_sk: &SigningKey,
+    cosigner_index: u8,
+    cosigner_mig_sk: &SigningKey,
     last_creator_activity_secs: u64,
     now_secs: u64,
 ) -> Result<MigrationProposal, VoucherCoreError> {
@@ -102,12 +102,12 @@ pub fn build_guarantor_takeover_proposal(
         new_successors,
         retain_until_quarter: prev_manifest.retain_until_quarter,
         proposed_at,
-        initiator: ProposalInitiator::Guarantor { guarantor_index },
+        initiator: ProposalInitiator::Cosigner { cosigner_index },
         proposer_sig: None,
-        guarantor_cosigs: Vec::new(),
+        cosigner_cosigs: Vec::new(),
     };
     let digest = proposal.core_digest().map_err(rot_err)?;
-    proposal.proposer_sig = Some(guarantor_mig_sk.sign(&digest).to_bytes());
+    proposal.proposer_sig = Some(cosigner_mig_sk.sign(&digest).to_bytes());
     proposal
         .verify_against_manifest(&anchor_id, prev_manifest)
         .map_err(rot_err)?;
@@ -153,7 +153,7 @@ pub fn build_holder_standby_proposal(
         proposed_at,
         initiator: ProposalInitiator::HolderStandby,
         proposer_sig: None,
-        guarantor_cosigs: Vec::new(),
+        cosigner_cosigs: Vec::new(),
     };
     proposal
         .verify_against_manifest(&anchor_id, prev_manifest)
@@ -161,32 +161,32 @@ pub fn build_holder_standby_proposal(
     Ok(proposal)
 }
 
-/// Appends a guarantor co-signature to an existing `MigrationProposal` and validates it against `prev_manifest`.
-pub fn cosign_proposal_as_guarantor(
+/// Appends a co-signer co-signature to an existing `MigrationProposal` and validates it against `prev_manifest`.
+pub fn cosign_proposal_as_cosigner(
     proposal: &mut MigrationProposal,
     prev_manifest: &AnchorManifest,
-    guarantor_index: u8,
-    guarantor_mig_sk: &SigningKey,
+    cosigner_index: u8,
+    cosigner_mig_sk: &SigningKey,
 ) -> Result<(), VoucherCoreError> {
     let expected_pub = prev_manifest
         .authority
-        .guarantor_mig_pubs
-        .get(usize::from(guarantor_index))
-        .ok_or_else(|| rot_err("guarantor_index out of range in manifest authority"))?;
-    if guarantor_mig_sk.verifying_key().to_bytes() != *expected_pub {
+        .cosigner_mig_pubs
+        .get(usize::from(cosigner_index))
+        .ok_or_else(|| rot_err("cosigner_index out of range in manifest authority"))?;
+    if cosigner_mig_sk.verifying_key().to_bytes() != *expected_pub {
         return Err(rot_err(
-            "guarantor_mig_sk does not match manifest.authority.guarantor_mig_pubs[guarantor_index]",
+            "cosigner_mig_sk does not match manifest.authority.cosigner_mig_pubs[cosigner_index]",
         ));
     }
     if !proposal
-        .guarantor_cosigs
+        .cosigner_cosigs
         .iter()
-        .any(|c| c.guarantor_index == guarantor_index)
+        .any(|c| c.cosigner_index == cosigner_index)
     {
         let digest = proposal.core_digest().map_err(rot_err)?;
-        proposal.guarantor_cosigs.push(GuarantorCosig {
-            guarantor_index,
-            sig: guarantor_mig_sk.sign(&digest).to_bytes(),
+        proposal.cosigner_cosigs.push(CosignerCosig {
+            cosigner_index,
+            sig: cosigner_mig_sk.sign(&digest).to_bytes(),
         });
     }
     proposal
@@ -213,41 +213,41 @@ pub fn build_creator_heartbeat(
     Ok(hb)
 }
 
-/// Evaluates whether an online guarantor app must automatically veto `proposal`.
+/// Evaluates whether an online co-signer app must automatically veto `proposal`.
 ///
-/// Returns `Some(reason)` if `proposal` fails nomination/authority checks, reduces guarantor
-/// protection without consent, or drops/alters `Guarantor(guarantor_index)` seats without that
-/// guarantor's consent or standby replacement.
-pub fn evaluate_guarantor_veto_reason(
+/// Returns `Some(reason)` if `proposal` fails nomination/authority checks, reduces co-signer
+/// protection without consent, or drops/alters `Cosigner(cosigner_index)` seats without that
+/// co-signer's consent or standby replacement.
+pub fn evaluate_cosigner_veto_reason(
     prev_manifest: &AnchorManifest,
     proposal: &MigrationProposal,
-    guarantor_index: u8,
+    cosigner_index: u8,
 ) -> Option<&'static str> {
     let outcome = match proposal.verify_against_manifest(&proposal.anchor_id, prev_manifest) {
         Ok(o) => o,
         Err(reason) => return Some(reason),
     };
-    if outcome.guarantor_protection_reduced {
-        return Some("proposal reduces guarantor protection without co-signature or successor");
+    if outcome.cosigner_protection_reduced {
+        return Some("proposal reduces cosigner protection without co-signature or successor");
     }
     if matches!(
         proposal.initiator,
-        ProposalInitiator::Guarantor {
-            guarantor_index: idx
-        } if idx == guarantor_index
+        ProposalInitiator::Cosigner {
+            cosigner_index: idx
+        } if idx == cosigner_index
     ) || proposal
-        .guarantor_cosigs
+        .cosigner_cosigs
         .iter()
-        .any(|c| c.guarantor_index == guarantor_index)
+        .any(|c| c.cosigner_index == cosigner_index)
     {
         return None;
     }
 
     if proposal.new_threshold < prev_manifest.threshold {
-        return Some("proposal lowers committee threshold without guarantor co-signature");
+        return Some("proposal lowers committee threshold without cosigner co-signature");
     }
 
-    let role = NominatedBy::Guarantor(guarantor_index);
+    let role = NominatedBy::Cosigner(cosigner_index);
     let prev_seats: Vec<&ServerEntry> = prev_manifest
         .servers
         .iter()
@@ -259,7 +259,7 @@ pub fn evaluate_guarantor_veto_reason(
         .filter(|s| s.nominated_by == role)
         .collect();
     if prev_seats != next_seats {
-        // Check whether a purely standby promotion from the guarantor's own standby list explains the delta
+        // Check whether a purely standby promotion from the co-signer's own standby list explains the delta
         if verify_nomination_binding(prev_manifest, proposal).is_ok() {
             let valid_standby_only = next_seats.iter().all(|s| {
                 prev_seats.contains(s)
@@ -269,10 +269,10 @@ pub fn evaluate_guarantor_veto_reason(
                         .any(|succ| succ == *s && succ.nominated_by == role)
             }) && next_seats.len() == prev_seats.len();
             if !valid_standby_only {
-                return Some("unauthorized modification of guarantor-nominated server seat");
+                return Some("unauthorized modification of cosigner-nominated server seat");
             }
         } else {
-            return Some("nomination binding violation on guarantor seat");
+            return Some("nomination binding violation on cosigner seat");
         }
     }
     None

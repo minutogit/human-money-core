@@ -16,12 +16,14 @@ use chrono::{Duration, SecondsFormat, Utc};
 use human_money_core::app_service::AppService;
 use human_money_core::error::{ValidationError, VoucherCoreError, WalletError};
 use human_money_core::models::profile::{PublicProfile, TransactionBundle};
-use human_money_core::models::secure_container::{ContainerConfig, PayloadType, PrivacyMode, SecureContainer};
+use human_money_core::models::secure_container::{
+    ContainerConfig, PayloadType, PrivacyMode, SecureContainer,
+};
 use human_money_core::models::storage_integrity::IntegrityReport;
 use human_money_core::models::voucher::{NewVoucherData, ValueDefinition};
+use human_money_core::services::crypto::{create_user_id, get_hash, sign_ed25519};
 use human_money_core::services::dynamic_policy_engine::{DynamicPolicyEngine, PolicyEngineError};
 use human_money_core::services::utils::{set_mock_time, to_canonical_json};
-use human_money_core::services::crypto::{create_user_id, get_hash, sign_ed25519};
 use human_money_core::set_signature_bypass;
 use human_money_core::storage::{AuthMethod, FileStorage, SecondaryScope};
 use human_money_core::test_utils::{
@@ -79,7 +81,10 @@ fn standards_map_for_freetaler_and_minuto() -> HashMap<String, String> {
             REGULAR_TEST_STANDARD.0.immutable.identity.uuid.clone(),
             REGULAR_TEST_STANDARD_TOML.clone(),
         ),
-        (MINUTO_STANDARD.0.immutable.identity.uuid.clone(), minuto_toml),
+        (
+            MINUTO_STANDARD.0.immutable.identity.uuid.clone(),
+            minuto_toml,
+        ),
     ])
 }
 
@@ -108,7 +113,9 @@ fn attach_detached_sig(
     pw: &str,
 ) -> Result<(), VoucherCoreError> {
     let signer_id = signer.with_wallet(|w| w.get_user_id().to_string()).unwrap();
-    let creator_id = creator.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let creator_id = creator
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
     let req = creator
         .create_signing_request_bundle(
             local_id,
@@ -118,7 +125,9 @@ fn attach_detached_sig(
         )
         .unwrap();
     let opened = signer.open_voucher_signing_request(&req, None).unwrap();
-    let signer_details = signer.with_wallet(|w| w.profile.to_public_profile()).unwrap();
+    let signer_details = signer
+        .with_wallet(|w| w.profile.to_public_profile())
+        .unwrap();
     let resp = signer
         .create_detached_signature_response_bundle(
             &opened.voucher,
@@ -183,26 +192,73 @@ fn fix_12c_detached_signature_order_and_revalidation() {
             setup_profile_with_gender(&dir.path().join("d"), &ACTORS.david, "David", "1", pw);
 
         let minuto_lid = create_minuto_voucher(&mut alice, &minuto_toml, &alice_id, "60", pw);
-        attach_detached_sig(&mut alice, &mut bob, &minuto_lid, "guarantor", &standards, pw).unwrap();
+        attach_detached_sig(
+            &mut alice,
+            &mut bob,
+            &minuto_lid,
+            "guarantor",
+            &standards,
+            pw,
+        )
+        .unwrap();
 
         // Case C: duplicate guarantor on Incomplete Minuto must fail with DuplicateIdentityDetected.
-        let dup_res = attach_detached_sig(&mut alice, &mut bob, &minuto_lid, "guarantor", &standards, pw);
+        let dup_res = attach_detached_sig(
+            &mut alice,
+            &mut bob,
+            &minuto_lid,
+            "guarantor",
+            &standards,
+            pw,
+        );
         assert!(
-            matches!(dup_res, Err(VoucherCoreError::Validation(ValidationError::DuplicateIdentityDetected { .. }))),
+            matches!(
+                dup_res,
+                Err(VoucherCoreError::Validation(
+                    ValidationError::DuplicateIdentityDetected { .. }
+                ))
+            ),
             "Case C: duplicate guarantor on Incomplete Minuto must return DuplicateIdentityDetected, got {dup_res:?}"
         );
 
         // Case A: 2nd guarantor -> Active; 3rd guarantor must fail with CountOutOfBounds and stay Active.
-        attach_detached_sig(&mut alice, &mut charlie, &minuto_lid, "guarantor", &standards, pw).unwrap();
-        assert_eq!(alice.with_wallet(|w| w.get_voucher_instance(&minuto_lid).unwrap().status.clone()).unwrap(), VoucherStatus::Active);
+        attach_detached_sig(
+            &mut alice,
+            &mut charlie,
+            &minuto_lid,
+            "guarantor",
+            &standards,
+            pw,
+        )
+        .unwrap();
+        assert_eq!(
+            alice
+                .with_wallet(|w| w.get_voucher_instance(&minuto_lid).unwrap().status.clone())
+                .unwrap(),
+            VoucherStatus::Active
+        );
 
-        let third_res = attach_detached_sig(&mut alice, &mut david, &minuto_lid, "guarantor", &standards, pw);
+        let third_res = attach_detached_sig(
+            &mut alice,
+            &mut david,
+            &minuto_lid,
+            "guarantor",
+            &standards,
+            pw,
+        );
         assert!(
-            matches!(third_res, Err(VoucherCoreError::Validation(ValidationError::CountOutOfBounds { .. }))),
+            matches!(
+                third_res,
+                Err(VoucherCoreError::Validation(
+                    ValidationError::CountOutOfBounds { .. }
+                ))
+            ),
             "Case A: 3rd guarantor exceeding [2,2] must fail with CountOutOfBounds, got {third_res:?}"
         );
         assert_eq!(
-            alice.with_wallet(|w| w.get_voucher_instance(&minuto_lid).unwrap().status.clone()).unwrap(),
+            alice
+                .with_wallet(|w| w.get_voucher_instance(&minuto_lid).unwrap().status.clone())
+                .unwrap(),
             VoucherStatus::Active,
             "Case A: rejecting 3rd guarantor must keep voucher Active"
         );
@@ -212,8 +268,14 @@ fn fix_12c_detached_signature_order_and_revalidation() {
             .create_new_voucher(
                 &REGULAR_TEST_STANDARD_TOML,
                 NewVoucherData {
-                    nominal_value: ValueDefinition { amount: "20.00".into(), ..Default::default() },
-                    creator_profile: PublicProfile { id: Some(alice_id.clone()), ..Default::default() },
+                    nominal_value: ValueDefinition {
+                        amount: "20.00".into(),
+                        ..Default::default()
+                    },
+                    creator_profile: PublicProfile {
+                        id: Some(alice_id.clone()),
+                        ..Default::default()
+                    },
                     validity_duration: Some("P3Y".into()),
                     ..Default::default()
                 },
@@ -221,7 +283,8 @@ fn fix_12c_detached_signature_order_and_revalidation() {
             )
             .unwrap();
         let ft_lid = Wallet::calculate_local_instance_id(&ft, &alice_id).unwrap();
-        let witness_res = attach_detached_sig(&mut alice, &mut bob, &ft_lid, "witness", &standards, pw);
+        let witness_res =
+            attach_detached_sig(&mut alice, &mut bob, &ft_lid, "witness", &standards, pw);
         assert!(
             matches!(
                 witness_res,
@@ -232,7 +295,9 @@ fn fix_12c_detached_signature_order_and_revalidation() {
             "Case B: disallowed role must return DisallowedSignatureRole, got {witness_res:?}"
         );
         assert_eq!(
-            alice.with_wallet(|w| w.get_voucher_instance(&ft_lid).unwrap().status.clone()).unwrap(),
+            alice
+                .with_wallet(|w| w.get_voucher_instance(&ft_lid).unwrap().status.clone())
+                .unwrap(),
             VoucherStatus::Active,
             "Case B: disallowed role on Active FreeTaler must stay Active"
         );
@@ -273,15 +338,7 @@ fn fix_12c_remove_voucher_signature_revalidates_status() {
 
         // Make a signed witness entry and put voucher in Incomplete manually via the pre-fix bug
         // (or attach a valid guarantor on Incomplete voucher) to test remove_voucher_signature revalidation.
-        attach_detached_sig(
-            &mut alice,
-            &mut bob,
-            &lid,
-            "guarantor",
-            &standards,
-            pw,
-        )
-        .unwrap();
+        attach_detached_sig(&mut alice, &mut bob, &lid, "guarantor", &standards, pw).unwrap();
         let sig_id = alice
             .with_wallet(|w| {
                 w.voucher_store
@@ -312,20 +369,19 @@ fn fix_12c_remove_voucher_signature_revalidates_status() {
                 .path(),
         );
         let auth = AuthMethod::Password(pw);
-        let (mut wallet, identity) =
-            Wallet::load(&storage, &auth, "test-id".to_string()).unwrap();
-        wallet
-            .voucher_store
-            .vouchers
-            .get_mut(&lid)
-            .unwrap()
-            .status = VoucherStatus::Incomplete { reasons: vec![] };
+        let (mut wallet, identity) = Wallet::load(&storage, &auth, "test-id".to_string()).unwrap();
+        wallet.voucher_store.vouchers.get_mut(&lid).unwrap().status =
+            VoucherStatus::Incomplete { reasons: vec![] };
         wallet.save(&mut storage, &identity, &auth).unwrap();
         drop(wallet);
 
         let mut alice_reloaded = AppService::new(&dir.path().join("a")).unwrap();
-        let folder = alice_reloaded.list_profiles().unwrap()[0].folder_name.clone();
-        alice_reloaded.login(&folder, pw, false, "test-id".into()).unwrap();
+        let folder = alice_reloaded.list_profiles().unwrap()[0]
+            .folder_name
+            .clone();
+        alice_reloaded
+            .login(&folder, pw, false, "test-id".into())
+            .unwrap();
         alice_reloaded
             .remove_voucher_signature(&lid, &sig_id, &standards, Some(pw))
             .unwrap();
@@ -381,8 +437,12 @@ fn fix_12a_self_transfer_exact_user_id_rejected_while_sai_subaccounts_allowed() 
     SignatureBypassGuard::run(|| {
         let dir = tempdir().unwrap();
         let pw = "pw-12a";
-        let (mut alice, _) =
-            test_utils::setup_service_with_profile(&dir.path().join("a"), &ACTORS.alice, "Alice", pw);
+        let (mut alice, _) = test_utils::setup_service_with_profile(
+            &dir.path().join("a"),
+            &ACTORS.alice,
+            "Alice",
+            pw,
+        );
         let alice_id = alice.with_wallet(|w| w.get_user_id().to_string()).unwrap();
 
         let (public_std, _) = create_custom_standard(&REGULAR_TEST_STANDARD.0, |s| {
@@ -396,7 +456,10 @@ fn fix_12a_self_transfer_exact_user_id_rejected_while_sai_subaccounts_allowed() 
                 REGULAR_TEST_STANDARD.0.immutable.identity.uuid.clone(),
                 REGULAR_TEST_STANDARD_TOML.clone(),
             ),
-            (public_std.immutable.identity.uuid.clone(), public_toml.clone()),
+            (
+                public_std.immutable.identity.uuid.clone(),
+                public_toml.clone(),
+            ),
         ]);
 
         let flex_v = alice
@@ -439,7 +502,9 @@ fn fix_12a_self_transfer_exact_user_id_rejected_while_sai_subaccounts_allowed() 
             .unwrap();
         let pub_lid = Wallet::calculate_local_instance_id(&pub_v, &alice_id).unwrap();
 
-        let before_fp_len = alice.with_wallet(|w| w.own_fingerprints.history.len()).unwrap();
+        let before_fp_len = alice
+            .with_wallet(|w| w.own_fingerprints.history.len())
+            .unwrap();
 
         // 1. Flexible self-split and Public self-full must both fail without mutating state.
         let flex_split_err = alice.create_transfer_bundle(
@@ -457,7 +522,9 @@ fn fix_12a_self_transfer_exact_user_id_rejected_while_sai_subaccounts_allowed() 
         assert!(
             matches!(
                 flex_split_err,
-                Err(VoucherCoreError::Wallet(WalletError::SelfTransferNotAllowed))
+                Err(VoucherCoreError::Wallet(
+                    WalletError::SelfTransferNotAllowed
+                ))
             ),
             "self-split in Flexible mode must fail with SelfTransferNotAllowed, got {flex_split_err:?}"
         );
@@ -477,21 +544,29 @@ fn fix_12a_self_transfer_exact_user_id_rejected_while_sai_subaccounts_allowed() 
         assert!(
             matches!(
                 pub_full_err,
-                Err(VoucherCoreError::Wallet(WalletError::SelfTransferNotAllowed))
+                Err(VoucherCoreError::Wallet(
+                    WalletError::SelfTransferNotAllowed
+                ))
             ),
             "self-full-transfer in Public mode must fail with SelfTransferNotAllowed, got {pub_full_err:?}"
         );
 
         assert_eq!(
-            alice.with_wallet(|w| w.get_voucher_instance(&flex_lid).unwrap().status.clone()).unwrap(),
+            alice
+                .with_wallet(|w| w.get_voucher_instance(&flex_lid).unwrap().status.clone())
+                .unwrap(),
             VoucherStatus::Active
         );
         assert_eq!(
-            alice.with_wallet(|w| w.get_voucher_instance(&pub_lid).unwrap().status.clone()).unwrap(),
+            alice
+                .with_wallet(|w| w.get_voucher_instance(&pub_lid).unwrap().status.clone())
+                .unwrap(),
             VoucherStatus::Active
         );
         assert_eq!(
-            alice.with_wallet(|w| w.own_fingerprints.history.len()).unwrap(),
+            alice
+                .with_wallet(|w| w.own_fingerprints.history.len())
+                .unwrap(),
             before_fp_len
         );
 
@@ -528,10 +603,9 @@ fn reseal_bundle_with_note(
     for_hash.bundle_id = String::new();
     for_hash.sender_signature = String::new();
     inner.bundle_id = get_hash(to_canonical_json(&for_hash).unwrap());
-    inner.sender_signature = bs58::encode(
-        sign_ed25519(&bob_ident.signing_key, inner.bundle_id.as_bytes()).to_bytes(),
-    )
-    .into_string();
+    inner.sender_signature =
+        bs58::encode(sign_ed25519(&bob_ident.signing_key, inner.bundle_id.as_bytes()).to_bytes())
+            .into_string();
     let sealed = SecureContainer::seal(
         bob_ident,
         &ContainerConfig::TargetDid(alice_id.to_string(), PrivacyMode::CleartextRouting),
@@ -553,10 +627,17 @@ fn fix_16a_local_history_survives_phase1_and_no_duplicate_redeem_credit() {
                 human_money_core::models::voucher_standard_definition::PrivacyMode::Public;
         });
         let public_toml = toml::to_string(&public_std).unwrap();
-        let standards = HashMap::from([(public_std.immutable.identity.uuid.clone(), public_toml.clone())]);
+        let standards = HashMap::from([(
+            public_std.immutable.identity.uuid.clone(),
+            public_toml.clone(),
+        )]);
 
-        let (mut alice, _) =
-            test_utils::setup_service_with_profile(&dir.path().join("a"), &ACTORS.alice, "Alice", pw);
+        let (mut alice, _) = test_utils::setup_service_with_profile(
+            &dir.path().join("a"),
+            &ACTORS.alice,
+            "Alice",
+            pw,
+        );
         let alice_id = alice.with_wallet(|w| w.get_user_id().to_string()).unwrap();
         let (mut bob, _) =
             test_utils::setup_service_with_profile(&dir.path().join("b"), &ACTORS.bob, "Bob", pw);
@@ -625,7 +706,13 @@ fn fix_16a_local_history_survives_phase1_and_no_duplicate_redeem_credit() {
             )
             .unwrap();
         let _redeem_recv = alice
-            .receive_bundle(&redeem_bundle.bundle_bytes, &standards, None, Some(pw), false)
+            .receive_bundle(
+                &redeem_bundle.bundle_bytes,
+                &standards,
+                None,
+                Some(pw),
+                false,
+            )
             .unwrap();
         let bob_folder = bob.list_profiles().unwrap()[0].folder_name.clone();
         bob.logout();
@@ -649,12 +736,20 @@ fn fix_16a_local_history_survives_phase1_and_no_duplicate_redeem_credit() {
 
         // Phase-1 cleanup must retain local_history within 2-year archive grace period.
         let local_hist_before = alice
-            .with_wallet(|w| w.known_fingerprints.local_history.values().map(|v| v.len()).sum::<usize>())
+            .with_wallet(|w| {
+                w.known_fingerprints
+                    .local_history
+                    .values()
+                    .map(|v| v.len())
+                    .sum::<usize>()
+            })
             .unwrap();
         assert!(local_hist_before > 0);
         let alice_folder = alice.list_profiles().unwrap()[0].folder_name.clone();
         alice.logout();
-        alice.login(&alice_folder, pw, true, "test-id".into()).unwrap();
+        alice
+            .login(&alice_folder, pw, true, "test-id".into())
+            .unwrap();
         let local_hist_len = alice
             .with_wallet(|w| {
                 w.known_fingerprints
@@ -669,8 +764,7 @@ fn fix_16a_local_history_survives_phase1_and_no_duplicate_redeem_credit() {
             "Phase 1 must retain local_history entries within grace period, before={local_hist_before} after={local_hist_len}"
         );
 
-        let replay_res =
-            alice.receive_bundle(&replay_bytes, &standards, None, Some(pw), false);
+        let replay_res = alice.receive_bundle(&replay_bytes, &standards, None, Some(pw), false);
         assert!(
             matches!(
                 replay_res,
@@ -692,10 +786,17 @@ fn fix_16a_duplicate_local_id_ingress_never_double_credits() {
                 human_money_core::models::voucher_standard_definition::PrivacyMode::Public;
         });
         let public_toml = toml::to_string(&public_std).unwrap();
-        let standards = HashMap::from([(public_std.immutable.identity.uuid.clone(), public_toml.clone())]);
+        let standards = HashMap::from([(
+            public_std.immutable.identity.uuid.clone(),
+            public_toml.clone(),
+        )]);
 
-        let (mut alice, prof_a) =
-            test_utils::setup_service_with_profile(&dir.path().join("a"), &ACTORS.alice, "Alice", pw);
+        let (mut alice, prof_a) = test_utils::setup_service_with_profile(
+            &dir.path().join("a"),
+            &ACTORS.alice,
+            "Alice",
+            pw,
+        );
         let alice_id = alice.with_wallet(|w| w.get_user_id().to_string()).unwrap();
         let (mut bob, prof_b) =
             test_utils::setup_service_with_profile(&dir.path().join("b"), &ACTORS.bob, "Bob", pw);
@@ -755,7 +856,13 @@ fn fix_16a_duplicate_local_id_ingress_never_double_credits() {
             )
             .unwrap();
         alice
-            .receive_bundle(&redeem_bundle.bundle_bytes, &standards, None, Some(pw), false)
+            .receive_bundle(
+                &redeem_bundle.bundle_bytes,
+                &standards,
+                None,
+                Some(pw),
+                false,
+            )
             .unwrap();
 
         bob.logout();
@@ -844,16 +951,25 @@ fn fix_11a2_login_checks_integrity_before_flushing_pending_events() {
         let auth = AuthMethod::Password(pw);
         let (mut w, ident) = Wallet::load(&storage, &auth, "test-id".into()).unwrap();
         let lid = w.voucher_store.vouchers.keys().next().unwrap().clone();
-        w.voucher_store.vouchers.get_mut(&lid).unwrap().voucher.valid_until =
-            (Utc::now() - Duration::seconds(5)).to_rfc3339();
+        w.voucher_store
+            .vouchers
+            .get_mut(&lid)
+            .unwrap()
+            .voucher
+            .valid_until = (Utc::now() - Duration::seconds(5)).to_rfc3339();
         w.voucher_store.vouchers.get_mut(&lid).unwrap().status = VoucherStatus::Active;
         w.save(&mut storage, &ident, &auth).unwrap();
         drop(w);
 
-        let kf_path = dir.path().join(&profile.folder_name).join("known_fingerprints.enc");
+        let kf_path = dir
+            .path()
+            .join(&profile.folder_name)
+            .join("known_fingerprints.enc");
         std::fs::remove_file(&kf_path).unwrap();
 
-        alice.login(&profile.folder_name, pw, false, "test-id".into()).unwrap();
+        alice
+            .login(&profile.folder_name, pw, false, "test-id".into())
+            .unwrap();
         let report = alice.check_integrity(Some(pw)).unwrap();
         assert!(
             matches!(report, IntegrityReport::MissingItems(_)),
@@ -863,7 +979,12 @@ fn fix_11a2_login_checks_integrity_before_flushing_pending_events() {
 
         // Secondary login must enforce the identical pre-flush integrity gate.
         alice
-            .login_with_secondary(&profile.folder_name, "sec-pin-11a2", false, "test-id".into())
+            .login_with_secondary(
+                &profile.folder_name,
+                "sec-pin-11a2",
+                false,
+                "test-id".into(),
+            )
             .unwrap();
         let sec_report = alice.check_integrity(Some(pw)).unwrap();
         assert!(
@@ -873,9 +994,15 @@ fn fix_11a2_login_checks_integrity_before_flushing_pending_events() {
         alice.logout();
 
         // Positive baseline: intact disk state flushes VoucherExpired cleanly and remains Valid.
-        let (mut alice_ok, prof_ok) =
-            test_utils::setup_service_with_profile(&dir.path().join("ok"), &ACTORS.bob, "BobOk", pw);
-        let ok_id = alice_ok.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+        let (mut alice_ok, prof_ok) = test_utils::setup_service_with_profile(
+            &dir.path().join("ok"),
+            &ACTORS.bob,
+            "BobOk",
+            pw,
+        );
+        let ok_id = alice_ok
+            .with_wallet(|w| w.get_user_id().to_string())
+            .unwrap();
         alice_ok
             .create_new_voucher(
                 &REGULAR_TEST_STANDARD_TOML,
@@ -907,14 +1034,13 @@ fn fix_11a2_login_checks_integrity_before_flushing_pending_events() {
         w_ok.voucher_store.vouchers.get_mut(&lid_ok).unwrap().status = VoucherStatus::Active;
         w_ok.save(&mut st_ok, &id_ok, &auth).unwrap();
         human_money_core::storage::seal_service::SealService::persist_seal_for_wallet_state(
-            &mut st_ok,
-            &id_ok,
-            &auth,
-            &w_ok,
+            &mut st_ok, &id_ok, &auth, &w_ok,
         )
         .unwrap();
         drop(w_ok);
-        alice_ok.login(&prof_ok.folder_name, pw, false, "test-id".into()).unwrap();
+        alice_ok
+            .login(&prof_ok.folder_name, pw, false, "test-id".into())
+            .unwrap();
         assert_eq!(
             alice_ok.check_integrity(Some(pw)).unwrap(),
             IntegrityReport::Valid
@@ -987,7 +1113,12 @@ fn fix_19b3_endorsement_overview_retains_quarantined_guarantees() {
         let mut storage = FileStorage::new(dir.path().join("b").join(&bob_folder));
         let auth = AuthMethod::Password(pw);
         let (mut bob_w, bob_ident) = Wallet::load(&storage, &auth, "test-id".into()).unwrap();
-        bob_w.voucher_store.vouchers.get_mut(&bob_lid).unwrap().status = VoucherStatus::Quarantined {
+        bob_w
+            .voucher_store
+            .vouchers
+            .get_mut(&bob_lid)
+            .unwrap()
+            .status = VoucherStatus::Quarantined {
             reason: "creator double spend".into(),
         };
         bob_w.save(&mut storage, &bob_ident, &auth).unwrap();
@@ -1024,6 +1155,9 @@ fn fix_19a_5_cel_empty_parens_rejected_without_panic() {
 
     // Positive baselines: zero-arg function calls (including inline comments) and valid lists must pass.
     assert!(DynamicPolicyEngine::validate_cel_syntax("Voucher.transactions.size() > 0").is_ok());
-    assert!(DynamicPolicyEngine::validate_cel_syntax("Voucher.transactions.size // ok\n () > 0").is_ok());
+    assert!(
+        DynamicPolicyEngine::validate_cel_syntax("Voucher.transactions.size // ok\n () > 0")
+            .is_ok()
+    );
     assert!(DynamicPolicyEngine::validate_cel_syntax("[].all(x, x)").is_ok());
 }

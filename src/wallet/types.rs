@@ -221,6 +221,10 @@ pub struct CreateBundleResult {
     /// fraud-relevant cases.
     #[serde(default)]
     pub forensic_archive_incomplete: Vec<String>,
+    /// `true` when an L2-anchored courtesy `redeem` ran past bucket retention (`#14b`) and
+    /// intentionally skipped staging an `L2SendIntent` (servers return `410 retention_expired`).
+    #[serde(default)]
+    pub skipped_l2_past_retention: bool,
 }
 
 /// A report summarizing the results of storage cleanup.

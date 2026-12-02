@@ -11,8 +11,7 @@ use crate::services::mnemonic::MnemonicLanguage;
 use crate::services::utils::to_canonical_json;
 use crate::wallet::Wallet;
 use crate::{
-    UserIdentity, VoucherCoreError, VoucherInstance, VoucherStatus,
-    models::signature::DetachedSignature, models::voucher::Voucher,
+    UserIdentity, VoucherCoreError, VoucherInstance, VoucherStatus, models::voucher::Voucher,
 };
 use std::path::Path;
 
@@ -119,12 +118,8 @@ pub fn add_voucher_to_wallet(
         let sig_data2 =
             create_guarantor_signature_data(&ACTORS.guarantor2.identity, "2", &voucher.voucher_id);
 
-        let details1 = match &sig_data1 {
-            DetachedSignature::Signature(s) => s.details.clone(),
-        };
-        let details2 = match &sig_data2 {
-            DetachedSignature::Signature(s) => s.details.clone(),
-        };
+        let details1 = sig_data1.signature.details.clone();
+        let details2 = sig_data2.signature.details.clone();
 
         let init_t_id = &voucher.transactions[0].t_id;
 
@@ -141,10 +136,8 @@ pub fn add_voucher_to_wallet(
             init_t_id,
         )?;
 
-        let DetachedSignature::Signature(s1) = signed_sig1;
-        let DetachedSignature::Signature(s2) = signed_sig2;
-        voucher.signatures.push(s1);
-        voucher.signatures.push(s2);
+        voucher.signatures.push(signed_sig1.into_inner());
+        voucher.signatures.push(signed_sig2.into_inner());
     }
 
     let local_id = Wallet::calculate_local_instance_id(&voucher, &identity.user_id)?;

@@ -10,7 +10,6 @@ use human_money_core::error::{ValidationError, VoucherCoreError};
 use human_money_core::models::conflict::{ProofOfDoubleSpend, RelayEvidenceEnvelope};
 use human_money_core::models::layer2_api::{AnchorManifest, GenesisTicket};
 use human_money_core::models::profile::PublicProfile;
-use human_money_core::models::signature::DetachedSignature;
 use human_money_core::models::voucher::{NewVoucherData, ValueDefinition, Voucher};
 use human_money_core::models::voucher_standard_definition::VoucherStandardDefinition;
 use human_money_core::services::conflict_manager::{
@@ -32,9 +31,7 @@ use human_money_core::test_utils::{
     create_test_bundle, derive_holder_key, setup_in_memory_wallet,
 };
 use human_money_core::wallet::types::{MultiTransferRequest, SourceTransfer};
-use humoco_proto::{
-    AnchorAuthority, NominatedBy, derive_anchor_mig_seed, encode_quarter,
-};
+use humoco_proto::{AnchorAuthority, NominatedBy, derive_anchor_mig_seed, encode_quarter};
 use std::collections::HashMap;
 use tempfile::TempDir;
 
@@ -86,13 +83,11 @@ fn mint_anchored_voucher_with_guarantor(anchor_id: [u8; 32]) -> Voucher {
     let init_t_id = voucher.transactions[0].t_id.clone();
     let g1 = &ACTORS.guarantor1.identity;
     let sig_data = create_guarantor_signature_data(g1, "1", &voucher.voucher_id);
-    let details = match &sig_data {
-        DetachedSignature::Signature(s) => s.details.clone(),
-    };
-    let DetachedSignature::Signature(signed_g) = sig_data
+    let details = sig_data.signature.details.clone();
+    let signed_g = sig_data
         .complete_and_sign(g1, details, &voucher.voucher_id, &init_t_id)
         .expect("sign guarantor");
-    voucher.signatures.push(signed_g);
+    voucher.signatures.push(signed_g.into_inner());
     let _ = standard_hash;
     let _ = standard;
     voucher
@@ -241,7 +236,7 @@ fn setup_l2_committee_for_alice(
         successors: vec![],
         authority: AnchorAuthority {
             creator_mig_pub,
-            guarantor_mig_pubs: vec![g_mig_pub],
+            cosigner_mig_pubs: vec![g_mig_pub],
         },
         migration_chain: vec![],
         issued_at_ms: now_secs * 1000,
@@ -253,6 +248,7 @@ fn setup_l2_committee_for_alice(
         retain_until_quarter: retain_q,
         issued_at: now_secs,
         lock_pub: lock_sk.verifying_key().to_bytes(),
+        bound_root_slot: None,
         sig: [0u8; 64],
     };
     ticket.sig = lock_sk.sign(&ticket.digest()).to_bytes();

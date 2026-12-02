@@ -1383,7 +1383,7 @@ mod tests {
                         if i == 0 {
                             NominatedBy::Creator
                         } else {
-                            NominatedBy::Guarantor(0)
+                            NominatedBy::Cosigner(0)
                         },
                     )
                 })
@@ -1391,7 +1391,7 @@ mod tests {
             successors: vec![],
             authority: AnchorAuthority {
                 creator_mig_pub: SigningKey::from_bytes(&[74; 32]).verifying_key().to_bytes(),
-                guarantor_mig_pubs: vec![
+                cosigner_mig_pubs: vec![
                     SigningKey::from_bytes(&[75; 32]).verifying_key().to_bytes(),
                 ],
             },
@@ -1405,6 +1405,7 @@ mod tests {
             retain_until_quarter: retain_q,
             issued_at: 1_760_000_000,
             lock_pub: srv_keys[0].verifying_key().to_bytes(),
+            bound_root_slot: None,
             sig: [0; 64],
         };
         ticket.sig = srv_keys[0].sign(&ticket.digest()).to_bytes();

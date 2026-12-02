@@ -269,6 +269,7 @@ fn s05_f3_bundle_processor_caps_tickets_qcs_and_requires_container_sig_on_non_an
         retain_until_quarter: encode_quarter(2035, 1).unwrap(),
         issued_at: 1_760_000_000,
         lock_pub: [2u8; 32],
+        bound_root_slot: None,
         sig: [3u8; 64],
     };
     let err = create_and_encrypt_bundle_with_sync_locks(
@@ -646,7 +647,7 @@ fn make_test_manifest_and_tickets(
                 if i == 0 {
                     NominatedBy::Creator
                 } else {
-                    NominatedBy::Guarantor(0)
+                    NominatedBy::Cosigner(0)
                 },
             )
         })
@@ -658,7 +659,7 @@ fn make_test_manifest_and_tickets(
         successors: vec![],
         authority: AnchorAuthority {
             creator_mig_pub,
-            guarantor_mig_pubs: vec![guarantor_mig_pub],
+            cosigner_mig_pubs: vec![guarantor_mig_pub],
         },
         migration_chain: vec![],
         issued_at_ms: 1_760_000_000_000,
@@ -673,6 +674,7 @@ fn make_test_manifest_and_tickets(
                 retain_until_quarter: retain_q,
                 issued_at: 1_760_000_000,
                 lock_pub: sk.verifying_key().to_bytes(),
+                bound_root_slot: None,
                 sig: [0u8; 64],
             };
             t.sig = sk.sign(&t.digest()).to_bytes();
@@ -710,7 +712,8 @@ fn build_signed_rev2_manifest(
     .unwrap();
     let prop_hash = proposal.core_digest().unwrap();
     let empty_state_hash =
-        humoco_proto::compute_import_union_state_hash(&anchor_id, 2, &Default::default()).unwrap();
+        humoco_proto::compute_import_union_state_hash(&anchor_id, 2, None, &Default::default())
+            .unwrap();
     let acks: Vec<humoco_proto::ImportAck> = server_keys
         .iter()
         .map(|sk| {
@@ -886,7 +889,7 @@ fn s05_q1_access_mode_gates_and_root_mig_sig_verification() {
                 if i == 0 {
                     NominatedBy::Creator
                 } else {
-                    NominatedBy::Guarantor(0)
+                    NominatedBy::Cosigner(0)
                 },
             )
         })
@@ -898,7 +901,7 @@ fn s05_q1_access_mode_gates_and_root_mig_sig_verification() {
         successors: vec![],
         authority: AnchorAuthority {
             creator_mig_pub: mig_sk.verifying_key().to_bytes(),
-            guarantor_mig_pubs: vec![SigningKey::from_bytes(&[85; 32]).verifying_key().to_bytes()],
+            cosigner_mig_pubs: vec![SigningKey::from_bytes(&[85; 32]).verifying_key().to_bytes()],
         },
         migration_chain: vec![],
         issued_at_ms: 1_760_000_000_000,
@@ -913,6 +916,7 @@ fn s05_q1_access_mode_gates_and_root_mig_sig_verification() {
                 retain_until_quarter: retain_q,
                 issued_at: 1_760_000_000,
                 lock_pub: sk.verifying_key().to_bytes(),
+                bound_root_slot: None,
                 sig: [0; 64],
             };
             t.sig = sk.sign(&t.digest()).to_bytes();

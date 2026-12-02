@@ -489,7 +489,7 @@ fn sa06_04_malformed_signing_request_must_not_panic_signer() {
     };
 
     let guarantor_wallet = test_utils::setup_in_memory_wallet(guarantor);
-    let signature_data = DetachedSignature::Signature(VoucherSignature {
+    let signature_data = DetachedSignature::new(VoucherSignature {
         role: "guarantor".to_string(),
         ..Default::default()
     });
@@ -1180,7 +1180,7 @@ fn sa06_09b_detached_signature_must_rebind_container_integrity_id() {
 
     let bob_wallet = test_utils::setup_in_memory_wallet(bob);
     let sig_metadata = || {
-        DetachedSignature::Signature(VoucherSignature {
+        DetachedSignature::new(VoucherSignature {
             role: "guarantor".to_string(),
             ..Default::default()
         })

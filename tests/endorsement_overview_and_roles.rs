@@ -203,7 +203,7 @@ fn signature_statement_validation_bounds_bidi_and_tamper_binding() {
     )
     .unwrap();
 
-    let signed = DetachedSignature::Signature(VoucherSignature {
+    let signed = DetachedSignature::new(VoucherSignature {
         role: "approver".to_string(),
         statement: Some("Kontingent #7".to_string()),
         ..Default::default()
@@ -386,7 +386,10 @@ fn endorsement_overview_separates_roles_and_test_vouchers() {
             vec!["guarantor".to_string(), "notary".to_string()];
     });
     let notary_std_toml = toml::to_string(&notary_std).unwrap();
-    let std_map = HashMap::from([(notary_std.immutable.identity.uuid.clone(), notary_std_toml.clone())]);
+    let std_map = HashMap::from([(
+        notary_std.immutable.identity.uuid.clone(),
+        notary_std_toml.clone(),
+    )]);
 
     // Charlie creates a TEST guarantor voucher for Alice
     let v_c_test = make_voucher_for_actor(
@@ -646,7 +649,7 @@ fn endorsement_overview_merges_sai_counterparties_and_classifies_expiry() {
         Some("alt"),
     )
     .unwrap();
-    let sig_prefixed = DetachedSignature::Signature(VoucherSignature {
+    let sig_prefixed = DetachedSignature::new(VoucherSignature {
         role: "guarantor".to_string(),
         ..Default::default()
     })
@@ -791,7 +794,7 @@ fn detached_signature_validate_rejects_untrimmed_bidi_and_tampered_statement() {
     let bob_id = &bob.get_unlocked_for_test().1;
     let init_tid = v.transactions[0].t_id.clone();
 
-    let valid = DetachedSignature::Signature(VoucherSignature {
+    let valid = DetachedSignature::new(VoucherSignature {
         role: "witness".to_string(),
         statement: Some("Confirmed in person".to_string()),
         ..Default::default()
@@ -801,7 +804,7 @@ fn detached_signature_validate_rejects_untrimmed_bidi_and_tampered_statement() {
     assert!(valid.validate(&init_tid).is_ok());
 
     let mut bidi_tampered = valid.clone();
-    let DetachedSignature::Signature(ref mut sig) = bidi_tampered;
+    let sig = &mut bidi_tampered.signature;
     sig.statement = Some("ok\u{202E}bad".to_string());
     let bidi_err = bidi_tampered
         .validate(&init_tid)
@@ -812,7 +815,7 @@ fn detached_signature_validate_rejects_untrimmed_bidi_and_tampered_statement() {
     ));
 
     let mut whitespace_tampered = valid;
-    let DetachedSignature::Signature(ref mut sig) = whitespace_tampered;
+    let sig = &mut whitespace_tampered.signature;
     sig.statement = Some("  Confirmed in person  ".to_string());
     let ws_err = whitespace_tampered
         .validate(&init_tid)

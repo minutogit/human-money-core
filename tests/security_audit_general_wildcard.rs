@@ -398,7 +398,7 @@ fn audit_00_wildcard_21_detached_signature_must_not_attach_to_arbitrary_instance
     let (alice_pub, alice_sk) = generate_ed25519_keypair_for_tests(Some("w21-alice"));
     let alice_did = create_user_id(&alice_pub, Some("alice")).unwrap();
     let init_t_id = base.transactions[0].t_id.clone();
-    let sig_data = DetachedSignature::Signature(VoucherSignature {
+    let sig_data = DetachedSignature::new(VoucherSignature {
         voucher_id: voucher_id.clone(),
         signer_id: alice_did.clone(),
         role: "guarantor".to_string(),

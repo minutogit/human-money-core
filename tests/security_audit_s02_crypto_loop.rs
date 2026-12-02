@@ -326,7 +326,7 @@ fn s02_f3_detached_signature_rejects_non_canonical_signer_and_creator_role() {
     let init_t_id = voucher.transactions[0].t_id.clone();
 
     // Positive control: canonical signer and permitted non-'creator' role must sign & validate.
-    let valid_sig = DetachedSignature::Signature(VoucherSignature {
+    let valid_sig = DetachedSignature::new(VoucherSignature {
         role: "guarantor".to_string(),
         ..Default::default()
     })
@@ -358,7 +358,7 @@ fn s02_f3_detached_signature_rejects_non_canonical_signer_and_creator_role() {
             &bob.signing_key,
             &init_t_id,
         );
-        let detached = DetachedSignature::Signature(sig);
+        let detached = DetachedSignature::new(sig);
         let val_res = detached.validate(&init_t_id);
         assert!(
             matches!(
@@ -371,7 +371,7 @@ fn s02_f3_detached_signature_rejects_non_canonical_signer_and_creator_role() {
 
     // Forbidden roles: "creator" and empty/whitespace
     for bad_role in ["creator", "", "   "] {
-        let sig_for_sign = DetachedSignature::Signature(VoucherSignature {
+        let sig_for_sign = DetachedSignature::new(VoucherSignature {
             role: bad_role.to_string(),
             ..Default::default()
         });
@@ -399,7 +399,7 @@ fn s02_f3_detached_signature_rejects_non_canonical_signer_and_creator_role() {
             &bob.signing_key,
             &init_t_id,
         );
-        let val_role_res = DetachedSignature::Signature(crafted).validate(&init_t_id);
+        let val_role_res = DetachedSignature::new(crafted).validate(&init_t_id);
         assert!(
             matches!(
                 val_role_res,
@@ -417,7 +417,7 @@ fn s02_f3_complete_and_sign_merges_all_public_profile_fields() {
     let bob = &ACTORS.bob.identity;
     let init_t_id = voucher.transactions[0].t_id.clone();
 
-    let initial = DetachedSignature::Signature(VoucherSignature {
+    let initial = DetachedSignature::new(VoucherSignature {
         role: "guarantor".to_string(),
         details: Some(PublicProfile {
             protocol_version: Some("v0".to_string()),

@@ -33,9 +33,9 @@ use human_money_core::models::profile::PublicProfile;
 use human_money_core::models::voucher::{NewVoucherData, ValueDefinition};
 use human_money_core::services::crypto::derive_ed25519_keypair;
 use human_money_core::services::l2_rotation::{
-    assemble_migrated_manifest, build_creator_heartbeat, build_creator_rotation_proposal,
-    build_guarantor_takeover_proposal, derive_guarantor_mig_signing_key,
-    evaluate_guarantor_veto_reason, sign_migration_veto,
+    assemble_migrated_manifest, build_cosigner_takeover_proposal, build_creator_heartbeat,
+    build_creator_rotation_proposal, derive_cosigner_mig_signing_key,
+    evaluate_cosigner_veto_reason, sign_migration_veto,
 };
 use human_money_core::services::utils::current_unix_timestamp_ms;
 use human_money_core::test_utils::{self, ACTORS, REGULAR_TEST_STANDARD, TestUser};
@@ -278,17 +278,30 @@ creator_inactivity_secs = {creator_inactivity_secs}
     }
 
     async fn acquire_ticket(&self, anchor_id: [u8; 32], quarter: u16) -> GenesisTicket {
+        self.acquire_bound_ticket(anchor_id, quarter, None).await
+    }
+
+    async fn acquire_bound_ticket(
+        &self,
+        anchor_id: [u8; 32],
+        quarter: u16,
+        bound_root_slot: Option<[u8; 32]>,
+    ) -> GenesisTicket {
         let pow_ts = unix_now_secs();
         let pow_nonce = solve_ticket_pow(&anchor_id, quarter, pow_ts, POW_BITS, 0, 500_000)
             .expect("solve ticket PoW");
+        let mut body = serde_json::json!({
+            "anchor_id": hex::encode(anchor_id),
+            "retain_until_quarter": quarter,
+            "pow_timestamp": pow_ts,
+            "pow_nonce": pow_nonce,
+        });
+        if let Some(slot) = bound_root_slot {
+            body["bound_root_slot"] = serde_json::json!(hex::encode(slot));
+        }
         let resp = reqwest::Client::new()
             .post(format!("{}/sync.php?lock_ticket", self.base_url))
-            .json(&serde_json::json!({
-                "anchor_id": hex::encode(anchor_id),
-                "retain_until_quarter": quarter,
-                "pow_timestamp": pow_ts,
-                "pow_nonce": pow_nonce,
-            }))
+            .json(&body)
             .send()
             .await
             .expect("POST ?lock_ticket");
@@ -704,7 +717,7 @@ fn make_rev1_manifest(
     threshold: u8,
     servers: Vec<ServerEntry>,
     creator_mig_sk: &SigningKey,
-    guarantor_mig_pubs: Vec<[u8; 32]>,
+    cosigner_mig_pubs: Vec<[u8; 32]>,
     retain_q: u16,
 ) -> (AnchorManifest, [u8; 32]) {
     let manifest = AnchorManifest {
@@ -714,7 +727,7 @@ fn make_rev1_manifest(
         successors: vec![],
         authority: AnchorAuthority {
             creator_mig_pub: creator_mig_sk.verifying_key().to_bytes(),
-            guarantor_mig_pubs,
+            cosigner_mig_pubs,
         },
         migration_chain: vec![],
         issued_at_ms: 1_760_000_000_000,
@@ -982,15 +995,43 @@ async fn g3_01_server_outage_triggers_rotation_without_qc_lock_loss_and_epoch_fe
             s1.server_entry(NominatedBy::Creator),
             s2.server_entry(NominatedBy::Creator),
             s3.server_entry(NominatedBy::Creator),
-            s4.server_entry(NominatedBy::Guarantor(0)),
+            s4.server_entry(NominatedBy::Cosigner(0)),
             s5.server_entry(NominatedBy::Creator),
         ],
         &creator_mig_sk,
         vec![g_sk.verifying_key().to_bytes()],
         retain_q,
     );
-    register_anchor_template(&mut alice, &rev1, &[&s1, &s2, &s3, &s4, &s5], nonce, pw).await;
+    alice
+        .register_l2_anchor_template_with_nonce(rev1.clone(), Vec::new(), Some(nonce), Some(pw))
+        .unwrap();
     let voucher_id = issue_anchored_voucher(&mut alice, anchor_id, "100.00", &standards, pw);
+    let root_slot = alice
+        .with_wallet(|w| {
+            let v = w
+                .voucher_store
+                .vouchers
+                .values()
+                .find(|v| v.voucher.voucher_id == voucher_id)
+                .unwrap();
+            let ds: [u8; 32] = bs58::decode(&v.voucher.transactions[0].t_id)
+                .into_vec()
+                .unwrap()
+                .try_into()
+                .unwrap();
+            human_money_core::humoco_proto::derive_slot(&anchor_id, &ds)
+        })
+        .unwrap();
+    let mut g3_01_tickets = Vec::with_capacity(5);
+    for srv in [&s1, &s2, &s3, &s4, &s5] {
+        g3_01_tickets.push(
+            srv.acquire_bound_ticket(anchor_id, retain_q, Some(root_slot))
+                .await,
+        );
+    }
+    alice
+        .register_l2_anchor_template_with_nonce(rev1.clone(), g3_01_tickets, Some(nonce), Some(pw))
+        .unwrap();
     transfer_and_receive(&mut alice, &mut bob, &voucher_id, "100.00", &standards, pw);
     let local_b = find_local_id(&mut bob, &voucher_id);
     let bob_pre_spend = bob
@@ -1027,7 +1068,7 @@ async fn g3_01_server_outage_triggers_rotation_without_qc_lock_loss_and_epoch_fe
             s1.server_entry(NominatedBy::Creator),
             s2.server_entry(NominatedBy::Creator),
             s3.server_entry(NominatedBy::Creator),
-            s4.server_entry(NominatedBy::Guarantor(0)),
+            s4.server_entry(NominatedBy::Cosigner(0)),
             s6.server_entry(NominatedBy::Creator),
         ],
         vec![],
@@ -1383,13 +1424,13 @@ async fn g3_03_malicious_creator_cannot_replace_guarantor_seat_and_shrink_flags_
         threshold: 2,
         servers: vec![
             s1.server_entry(NominatedBy::Creator),
-            s2.server_entry(NominatedBy::Guarantor(0)),
-            s3.server_entry(NominatedBy::Guarantor(0)),
+            s2.server_entry(NominatedBy::Cosigner(0)),
+            s3.server_entry(NominatedBy::Cosigner(0)),
         ],
         successors: vec![],
         authority: AnchorAuthority {
             creator_mig_pub: creator_mig_sk.verifying_key().to_bytes(),
-            guarantor_mig_pubs: vec![g_mig_sk.verifying_key().to_bytes()],
+            cosigner_mig_pubs: vec![g_mig_sk.verifying_key().to_bytes()],
         },
         migration_chain: vec![],
         issued_at_ms: 1_760_000_000_000,
@@ -1405,7 +1446,7 @@ async fn g3_03_malicious_creator_cannot_replace_guarantor_seat_and_shrink_flags_
         new_threshold: 2,
         new_servers: vec![
             s1.server_entry(NominatedBy::Creator),
-            s2.server_entry(NominatedBy::Guarantor(0)),
+            s2.server_entry(NominatedBy::Cosigner(0)),
             s4.server_entry(NominatedBy::Creator),
         ],
         new_successors: vec![],
@@ -1413,7 +1454,7 @@ async fn g3_03_malicious_creator_cannot_replace_guarantor_seat_and_shrink_flags_
         proposed_at: unix_now_secs(),
         initiator: ProposalInitiator::Creator,
         proposer_sig: None,
-        guarantor_cosigs: vec![],
+        cosigner_cosigs: vec![],
     };
     evil_prop.proposer_sig = Some(
         creator_mig_sk
@@ -1423,7 +1464,7 @@ async fn g3_03_malicious_creator_cannot_replace_guarantor_seat_and_shrink_flags_
 
     assert_eq!(
         verify_nomination_binding(&rev1, &evil_prop),
-        Err("cannot expand creator-nominated seats without all guarantors co-signing")
+        Err("cannot expand creator-nominated seats without all cosigners co-signing")
     );
     let (evil_code, evil_val) = s1
         .post_freeze(&serde_json::json!({
@@ -1444,7 +1485,7 @@ async fn g3_03_malicious_creator_cannot_replace_guarantor_seat_and_shrink_flags_
         2,
         vec![
             s1.server_entry(NominatedBy::Creator),
-            s2.server_entry(NominatedBy::Guarantor(0)),
+            s2.server_entry(NominatedBy::Cosigner(0)),
         ],
         vec![],
         unix_now_secs(),
@@ -1456,7 +1497,7 @@ async fn g3_03_malicious_creator_cannot_replace_guarantor_seat_and_shrink_flags_
         map.insert(srv.lock_pub, srv);
     }
     let rev2 = execute_live_rotation(anchor_id, &rev1, &shrink_prop, &[&s1, &s2], &map, &[]).await;
-    assert_eq!(rev2.has_reduced_guarantor_protection(), Ok(true));
+    assert_eq!(rev2.has_reduced_cosigner_protection(), Ok(true));
 }
 
 #[tokio::test]
@@ -1470,7 +1511,7 @@ async fn g3_04_stolen_creator_key_evil_rotation_blocked_by_guarantor_veto() {
     let nonce = b"g3-04-veto";
     let stolen_creator_sk = actor_mig_sk(&ACTORS.alice, nonce);
     let g_ctx_nonce = b"bob-guarantor-0";
-    let bob_g_sk = derive_guarantor_mig_signing_key(&ACTORS.bob.identity, g_ctx_nonce).unwrap();
+    let bob_g_sk = derive_cosigner_mig_signing_key(&ACTORS.bob.identity, g_ctx_nonce).unwrap();
     let retain_q = encode_quarter(2035, 4).unwrap();
 
     let rev1 = AnchorManifest {
@@ -1478,13 +1519,13 @@ async fn g3_04_stolen_creator_key_evil_rotation_blocked_by_guarantor_veto() {
         threshold: 2,
         servers: vec![
             s1.server_entry(NominatedBy::Creator),
-            s2.server_entry(NominatedBy::Guarantor(0)),
+            s2.server_entry(NominatedBy::Cosigner(0)),
             s3.server_entry(NominatedBy::Creator),
         ],
         successors: vec![],
         authority: AnchorAuthority {
             creator_mig_pub: stolen_creator_sk.verifying_key().to_bytes(),
-            guarantor_mig_pubs: vec![bob_g_sk.verifying_key().to_bytes()],
+            cosigner_mig_pubs: vec![bob_g_sk.verifying_key().to_bytes()],
         },
         migration_chain: vec![],
         issued_at_ms: 1_760_000_000_000,
@@ -1531,7 +1572,7 @@ async fn g3_04_stolen_creator_key_evil_rotation_blocked_by_guarantor_veto() {
     );
 
     // Guarantor checks proposal -> detects unauthorized reduction -> vetoes during timelock!
-    assert!(evaluate_guarantor_veto_reason(&rev1, &evil_shrink, 0).is_some());
+    assert!(evaluate_cosigner_veto_reason(&rev1, &evil_shrink, 0).is_some());
     let veto = sign_migration_veto(
         &bob_g_sk,
         anchor_id,
@@ -1566,7 +1607,7 @@ async fn g3_04_stolen_creator_key_evil_rotation_blocked_by_guarantor_veto() {
 async fn g3_05_guarantor_emergency_takeover_after_30d_creator_inactivity_and_heartbeat_guard() {
     human_money_core::set_signature_bypass(false);
     // Server configured with short 3s inactivity window & 0s timelock so live timing is testable in seconds;
-    // client `build_guarantor_takeover_proposal` also strictly enforces full 30-day (`2_592_000s`) constant!
+    // client `build_cosigner_takeover_proposal` also strictly enforces full 30-day (`2_592_000s`) constant!
     let s1 = SyncServerNode::spawn_with_lock_cfg(51, 1800, 0, 3).await;
     let s2 = SyncServerNode::spawn_with_lock_cfg(52, 1800, 0, 3).await;
     let s3 = SyncServerNode::spawn_with_lock_cfg(53, 1800, 0, 3).await;
@@ -1582,13 +1623,13 @@ async fn g3_05_guarantor_emergency_takeover_after_30d_creator_inactivity_and_hea
         threshold: 2,
         servers: vec![
             s1.server_entry(NominatedBy::Creator),
-            s2.server_entry(NominatedBy::Guarantor(0)),
+            s2.server_entry(NominatedBy::Cosigner(0)),
             s3.server_entry(NominatedBy::Creator),
         ],
         successors: vec![],
         authority: AnchorAuthority {
             creator_mig_pub: creator_sk.verifying_key().to_bytes(),
-            guarantor_mig_pubs: vec![g_sk.verifying_key().to_bytes()],
+            cosigner_mig_pubs: vec![g_sk.verifying_key().to_bytes()],
         },
         migration_chain: vec![],
         issued_at_ms: 1_760_000_000_000,
@@ -1598,14 +1639,14 @@ async fn g3_05_guarantor_emergency_takeover_after_30d_creator_inactivity_and_hea
 
     // Verify client builder enforces full 30-day (2_592_000s) constant
     let t_base = 1_760_000_000u64;
-    let early_prop_res = build_guarantor_takeover_proposal(
+    let early_prop_res = build_cosigner_takeover_proposal(
         anchor_id,
         &rev1,
         2,
         vec![
             s1.server_entry(NominatedBy::Creator),
-            s2.server_entry(NominatedBy::Guarantor(0)),
-            s4.server_entry(NominatedBy::Guarantor(0)),
+            s2.server_entry(NominatedBy::Cosigner(0)),
+            s4.server_entry(NominatedBy::Cosigner(0)),
         ],
         vec![],
         t_base + CREATOR_INACTIVITY_TAKEOVER_SECS - 1,
@@ -1623,13 +1664,13 @@ async fn g3_05_guarantor_emergency_takeover_after_30d_creator_inactivity_and_hea
         ),
         "expected inactivity SecurityViolation error, got: {early_prop_res:?}"
     );
-    let g_prop_template = build_guarantor_takeover_proposal(
+    let g_prop_template = build_cosigner_takeover_proposal(
         anchor_id,
         &rev1,
         2,
         vec![
-            s2.server_entry(NominatedBy::Guarantor(0)),
-            s4.server_entry(NominatedBy::Guarantor(0)),
+            s2.server_entry(NominatedBy::Cosigner(0)),
+            s4.server_entry(NominatedBy::Cosigner(0)),
         ],
         vec![],
         unix_now_secs(),

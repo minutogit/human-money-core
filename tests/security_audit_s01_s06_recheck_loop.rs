@@ -51,9 +51,7 @@ use human_money_core::wallet::types::{MultiTransferRequest, SourceTransfer};
 use human_money_core::{
     Error, MnemonicLanguage, NewVoucherData, StorageError, UserIdentity, VoucherCoreError, Wallet,
 };
-use humoco_proto::{
-    AnchorAuthority, NominatedBy, derive_bucket, derive_slot, encode_quarter,
-};
+use humoco_proto::{AnchorAuthority, NominatedBy, derive_bucket, derive_slot, encode_quarter};
 use std::collections::{BTreeMap, HashMap};
 use tempfile::tempdir;
 
@@ -89,7 +87,7 @@ fn s02_r2_detached_signature_rejects_mixed_case_and_whitespace_roles() {
     let signer = test_identity(sk, None);
 
     // Positive baseline: canonical lowercase trimmed role passes sign & validate.
-    let valid_sig = DetachedSignature::Signature(VoucherSignature {
+    let valid_sig = DetachedSignature::new(VoucherSignature {
         voucher_id: "v-1".into(),
         signature_id: String::new(),
         signer_id: signer.user_id.clone(),
@@ -112,7 +110,7 @@ fn s02_r2_detached_signature_rejects_mixed_case_and_whitespace_roles() {
         " guarantor ",
         "guarantor\t",
     ] {
-        let sig_obj = DetachedSignature::Signature(VoucherSignature {
+        let sig_obj = DetachedSignature::new(VoucherSignature {
             voucher_id: "v-1".into(),
             signature_id: String::new(),
             signer_id: signer.user_id.clone(),
@@ -345,20 +343,20 @@ fn setup_anchored_alice(
                 "https://s2.example/locks",
                 &server_keys[1],
                 server_keys[1].verifying_key().to_bytes(),
-                NominatedBy::Guarantor(0),
+                NominatedBy::Cosigner(0),
             ),
             human_money_core::test_utils::signed_server_entry(
                 "https://s3.example/sync.php",
                 "https://s3.example/locks",
                 &server_keys[2],
                 server_keys[2].verifying_key().to_bytes(),
-                NominatedBy::Guarantor(0),
+                NominatedBy::Cosigner(0),
             ),
         ],
         successors: vec![],
         authority: AnchorAuthority {
             creator_mig_pub,
-            guarantor_mig_pubs: vec![g_mig_sk.verifying_key().to_bytes()],
+            cosigner_mig_pubs: vec![g_mig_sk.verifying_key().to_bytes()],
         },
         migration_chain: vec![],
         issued_at_ms: 1_760_000_000_000,
@@ -373,6 +371,7 @@ fn setup_anchored_alice(
                 retain_until_quarter: retain_q,
                 issued_at: 1_760_000_000,
                 lock_pub: sk.verifying_key().to_bytes(),
+                bound_root_slot: None,
                 sig: [0; 64],
             };
             t.sig = sk.sign(&t.digest()).to_bytes();
@@ -852,7 +851,10 @@ fn s01_r2_hop1_competing_entry_builds_valid_fingerprint() {
     )
     .expect("valid competing depth == 1 entry must build verified ConflictFingerprint");
     assert_eq!(fp.ds_tag, bs58::encode(hop1_ds).into_string());
-    assert_eq!(fp.t_id, bs58::encode(competing_hop1.child_lock).into_string());
+    assert_eq!(
+        fp.t_id,
+        bs58::encode(competing_hop1.child_lock).into_string()
+    );
     assert!(
         human_money_core::services::conflict_manager::verify_fingerprint_signature(&fp),
         "TransactionFingerprint built from competing entry must have valid signature"
@@ -1529,20 +1531,20 @@ fn build_committee_for_pass2(
                 "https://s2.example/locks",
                 &server_keys[1],
                 server_keys[1].verifying_key().to_bytes(),
-                NominatedBy::Guarantor(0),
+                NominatedBy::Cosigner(0),
             ),
             human_money_core::test_utils::signed_server_entry(
                 "https://s3.example/sync.php",
                 "https://s3.example/locks",
                 &server_keys[2],
                 server_keys[2].verifying_key().to_bytes(),
-                NominatedBy::Guarantor(0),
+                NominatedBy::Cosigner(0),
             ),
         ],
         successors: vec![],
         authority: AnchorAuthority {
             creator_mig_pub,
-            guarantor_mig_pubs: vec![SigningKey::from_bytes(&[99; 32]).verifying_key().to_bytes()],
+            cosigner_mig_pubs: vec![SigningKey::from_bytes(&[99; 32]).verifying_key().to_bytes()],
         },
         migration_chain: vec![],
         issued_at_ms: 1_760_000_000_000,
@@ -1557,6 +1559,7 @@ fn build_committee_for_pass2(
                 retain_until_quarter: retain_q,
                 issued_at: 1_760_000_000,
                 lock_pub: sk.verifying_key().to_bytes(),
+                bound_root_slot: None,
                 sig: [0; 64],
             };
             ticket.sig = sk.sign(&ticket.digest()).to_bytes();
@@ -1726,6 +1729,7 @@ fn s04_r1_bundle_l2_sidecar_staging_ticket_committee_check_and_non_destructive_m
         retain_until_quarter: retain_q,
         issued_at: 1_760_000_001,
         lock_pub: rogue_pub,
+        bound_root_slot: None,
         sig: [0; 64],
     };
     rogue_ticket.sig = rogue_sk.sign(&rogue_ticket.digest()).to_bytes();
@@ -1977,9 +1981,7 @@ fn s04_r3_guarantor_claim_locked_until_monotonic_split_claim_time_and_standard_n
         )
         .unwrap();
         let det = create_guarantor_signature_data(&bob.identity, "1", &v.voucher_id);
-        let details = match &det {
-            DetachedSignature::Signature(s) => s.details.clone(),
-        };
+        let details = det.signature.details.clone();
         let signed = det
             .complete_and_sign(
                 &bob.identity,
@@ -2186,7 +2188,7 @@ fn s04_r4_multi_transfer_canonical_recipient_and_deterministic_sig_attach() {
         },
     )
     .unwrap();
-    let det_sig = DetachedSignature::Signature(VoucherSignature {
+    let det_sig = DetachedSignature::new(VoucherSignature {
         voucher_id: v_incomplete.voucher_id.clone(),
         signature_id: String::new(),
         signer_id: bob.user_id.clone(),
@@ -2683,7 +2685,10 @@ mod open_points_and_removals {
                 "guarantor",
                 None,
                 None,
-                ContainerConfig::TargetDid(ACTORS.bob.identity.user_id.clone(), PrivacyMode::TrialDecryption),
+                ContainerConfig::TargetDid(
+                    ACTORS.bob.identity.user_id.clone(),
+                    PrivacyMode::TrialDecryption,
+                ),
                 Some(pw),
             )
             .expect("P1-OP-01: create_detached_signature_response_bundle must remain functional");
@@ -2711,9 +2716,7 @@ mod open_points_and_removals {
         )
         .unwrap();
         let det = create_guarantor_signature_data(&ACTORS.bob.identity, "1", &guar_v.voucher_id);
-        let details = match &det {
-            DetachedSignature::Signature(s) => s.details.clone(),
-        };
+        let details = det.signature.details.clone();
         let signed = det
             .complete_and_sign(
                 &ACTORS.bob.identity,
@@ -2833,7 +2836,7 @@ mod open_points_and_removals {
         );
 
         // P2-OP-05: process_and_attach_signature must require non-empty outer SecureContainer.signature signed by signer_id.
-        let det_sig = DetachedSignature::Signature(VoucherSignature {
+        let det_sig = DetachedSignature::new(VoucherSignature {
             voucher_id: created.voucher_id.clone(),
             signature_id: String::new(),
             signer_id: bob_slow.user_id.clone(),
@@ -3059,9 +3062,7 @@ mod open_points_and_removals {
         )
         .unwrap();
         let det_pub = create_guarantor_signature_data(&ACTORS.bob.identity, "1", &pub_v.voucher_id);
-        let det_pub_details = match &det_pub {
-            DetachedSignature::Signature(s) => s.details.clone(),
-        };
+        let det_pub_details = det_pub.signature.details.clone();
         pub_v.signatures.push(
             det_pub
                 .complete_and_sign(
