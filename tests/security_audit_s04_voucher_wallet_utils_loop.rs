@@ -1188,6 +1188,7 @@ fn s04_f5_same_anchor_qc_scoped_strictly_by_slot() {
                 child_lock,
                 entry_hash: [0x44; 32],
                 retain_until_quarter: retain_q,
+                manifest_revision: 1,
                 write_seq: 1,
                 bucket_head: [0x22; 32],
                 recipient_nonce: [0x51; 32],

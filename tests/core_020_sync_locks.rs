@@ -118,6 +118,7 @@ fn sign_lock_receipt(
         child_lock,
         entry_hash,
         retain_until_quarter,
+        manifest_revision: 1,
         write_seq: 1,
         bucket_head: [0x22; 32],
         recipient_nonce,

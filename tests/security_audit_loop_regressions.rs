@@ -194,6 +194,7 @@ fn sign_first_write_receipts_for_entries(
                 child_lock: entry.child_lock,
                 entry_hash: eh,
                 retain_until_quarter,
+                manifest_revision: 1,
                 write_seq: start_write_seq + idx as u64,
                 bucket_head,
                 recipient_nonce,
@@ -244,6 +245,7 @@ impl LocalPoSFixture {
             child_lock,
             entry_hash: [0x55; 32],
             retain_until_quarter,
+            manifest_revision: ctx.manifest.revision,
             write_seq,
             bucket_head: [0x66; 32],
             recipient_nonce,
@@ -912,7 +914,7 @@ fn a2_2_begin_checkout_does_not_persist_manifest_on_error() {
 
     // Advance past voucher valid_until -> expired purchase pruned AND new purchase fails
     // AFTER manifest_to_cache was staged in begin_checkout_purchase!
-    let past_expiry = first_ctx.root_valid_until_ms + 1_000;
+    let past_expiry = first_ctx.l2_deadline_ms + 1_000;
     let err = pos
         .receiver
         .begin_checkout_purchase(
@@ -2207,6 +2209,7 @@ fn audit_p9_checkout_accepts_archived_guarantor_claim() {
             child_lock: last_entry.child_lock,
             entry_hash: last_entry.entry_hash().unwrap(),
             retain_until_quarter: manifest.retain_until_quarter,
+            manifest_revision: manifest.revision,
             write_seq: (idx + 1) as u64,
             bucket_head: [0x5A; 32],
             recipient_nonce: ctx.recipient_nonce,

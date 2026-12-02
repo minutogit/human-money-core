@@ -103,11 +103,22 @@ impl Wallet {
                                     .map(|ds| humoco_proto::derive_slot(&aid, &ds))
                             })
                             .collect();
-                        for qc in qcs {
-                            if voucher_slots.contains(&qc.slot)
-                                && seen_qcs.insert((qc.slot, qc.child_lock))
-                            {
-                                quorum_certificates.push(qc.clone());
+                        if let Some(manifest) = self.profile.l2_anchor_manifests.get(&anchor_hex) {
+                            let _ = crate::services::l2_gateway::merge_existing_quorum_certificates(
+                                &mut quorum_certificates,
+                                qcs,
+                                manifest,
+                                &aid,
+                                Some(&voucher_slots),
+                                usize::MAX,
+                            );
+                        } else {
+                            for qc in qcs {
+                                if voucher_slots.contains(&qc.slot)
+                                    && seen_qcs.insert((qc.slot, qc.child_lock))
+                                {
+                                    quorum_certificates.push(qc.clone());
+                                }
                             }
                         }
                     }

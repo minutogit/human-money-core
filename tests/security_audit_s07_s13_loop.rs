@@ -887,6 +887,7 @@ mod s07_s13_open_points_regressions {
                     child_lock: ctx.target_child_lock,
                     entry_hash: [0x44; 32],
                     retain_until_quarter: ctx.manifest.retain_until_quarter,
+                    manifest_revision: ctx.manifest.revision,
                     write_seq: 1,
                     bucket_head: [0x33; 32],
                     recipient_nonce: ctx.recipient_nonce,

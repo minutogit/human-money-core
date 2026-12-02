@@ -102,11 +102,16 @@ impl Wallet {
             .unwrap_or(&[]);
 
         let first_unconfirmed = l2_gateway::first_unconfirmed_hop_index(voucher, &manifest, qcs)?;
+        let batch_start = first_unconfirmed.min(voucher.transactions.len().saturating_sub(1));
         let entries = l2_gateway::build_voucher_lock_batch(
             voucher,
-            first_unconfirmed,
+            batch_start,
             &self.profile.l2_causal_outputs,
-            root_mig_sig,
+            if batch_start == 0 {
+                root_mig_sig
+            } else {
+                None
+            },
             pow_base_bits,
         )?;
         let transaction_bytes = serde_json::to_vec(transaction)?;

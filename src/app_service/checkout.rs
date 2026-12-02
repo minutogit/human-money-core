@@ -32,7 +32,8 @@ pub struct CheckoutChallengeContext {
     pub recipient_nonce: [u8; 32],
     pub init_deletable_at_ms: u64,
     pub manifest: AnchorManifest,
-    pub root_valid_until_ms: u64,
+    /// L2/checkout validity deadline in UTC ms (`valid_until`, or bucket retention cutoff for creator courtesy `redeem`).
+    pub l2_deadline_ms: u64,
 }
 
 /// Private purchase binding. Never accepted from a proof or IPC outcome string.
@@ -211,8 +212,7 @@ impl AppService {
                         }
                     });
 
-                    if now_ms < purchase.expires_at_ms
-                        && now_ms < purchase.context.root_valid_until_ms
+                    if now_ms < purchase.expires_at_ms && now_ms < purchase.context.l2_deadline_ms
                     {
                         if let Some(newer) = upgraded_manifest {
                             let stored = wallet
@@ -226,13 +226,13 @@ impl AppService {
                         }
                         return Ok(purchase.context.clone());
                     }
-                    if now_ms >= purchase.context.root_valid_until_ms {
+                    if now_ms >= purchase.context.l2_deadline_ms {
                         return Err(invalid("purchase root expired"));
                     }
                     let nonce = generate_recipient_nonce(Some(purchase.context.recipient_nonce))?;
                     let expires_at_ms = now_ms
                         .saturating_add(CHECKOUT_CHALLENGE_TTL_MS)
-                        .min(purchase.context.root_valid_until_ms);
+                        .min(purchase.context.l2_deadline_ms);
                     let mut context = purchase.context;
                     context.recipient_nonce = nonce;
                     if let Some(newer) = upgraded_manifest {
@@ -339,15 +339,11 @@ impl AppService {
                     crate::services::l2_causality::validate_output_proof(voucher, tx, proof)?;
                 }
 
-                // Validate any carried QuorumCertificates (0..m) against verified historical committees.
-                let historical_committees = manifest.verified_committees().map_err(invalid)?;
+                // Validate any carried QuorumCertificates (0..m) against their exact declared committee revision.
                 for qc in &bundle.quorum_certificates {
-                    if !historical_committees.iter().any(|committee| {
-                        qc.verify_with_anchor(committee, &anchor_id, manifest.retain_until_quarter)
-                            .is_ok()
-                    }) {
+                    if qc.verify_for_manifest(&manifest, &anchor_id).is_err() {
                         return Err(invalid(
-                            "QuorumCertificate invalid for all verified historical committees",
+                            "QuorumCertificate invalid for declared committee revision",
                         ));
                     }
                 }
@@ -356,9 +352,12 @@ impl AppService {
                 let target_slot = derive_slot(&anchor_id, &target_ds_tag);
                 let target_child_lock =
                     crate::services::crypto::decode_bs58_fixed::<32>(&last.t_id, "last.t_id")?;
-                let root_valid_until_ms =
-                    crate::services::utils::parse_timestamp_ms(&voucher.valid_until)?;
-                if root_valid_until_ms <= now_ms {
+                let l2_deadline_ms = l2_gateway::compute_l2_deadline_ms(
+                    voucher,
+                    &identity.user_id,
+                    Some(&manifest),
+                )?;
+                if l2_deadline_ms <= now_ms {
                     return Err(invalid("purchase root expired"));
                 }
 
@@ -370,7 +369,7 @@ impl AppService {
                     recipient_nonce: nonce,
                     init_deletable_at_ms,
                     manifest,
-                    root_valid_until_ms,
+                    l2_deadline_ms,
                 };
                 if let Some((anchor_key, validated_manifest)) = manifest_to_cache {
                     wallet
@@ -385,7 +384,7 @@ impl AppService {
                         context: context.clone(),
                         expires_at_ms: now_ms
                             .saturating_add(CHECKOUT_CHALLENGE_TTL_MS)
-                            .min(root_valid_until_ms),
+                            .min(l2_deadline_ms),
                         completed: false,
                         imported_local_instance_id: None,
                     },
@@ -612,9 +611,7 @@ impl AppService {
                         },
                     ));
                 }
-                if now_ms >= purchase.expires_at_ms
-                    || now_ms >= purchase.context.root_valid_until_ms
-                {
+                if now_ms >= purchase.expires_at_ms || now_ms >= purchase.context.l2_deadline_ms {
                     return TransactionOutcome::Rollback(invalid("purchase challenge expired"));
                 }
 
@@ -709,20 +706,15 @@ impl AppService {
                         .l2_quorum_certificates
                         .entry(init.t_id.clone())
                         .or_default();
-                    for qc in new_qcs {
-                        if !entry
-                            .iter()
-                            .any(|e| e.slot == qc.slot && e.child_lock == qc.child_lock)
-                        {
-                            if entry.len()
-                                >= crate::services::bundle_processor::MAX_QUORUM_CERTIFICATES_PER_VOUCHER
-                            {
-                                return TransactionOutcome::Rollback(invalid(
-                                    "quorum certificate capacity exceeded",
-                                ));
-                            }
-                            entry.push(qc);
-                        }
+                    if let Err(err) = l2_gateway::merge_existing_quorum_certificates(
+                        entry,
+                        &new_qcs,
+                        &purchase.context.manifest,
+                        &purchase.context.anchor_id,
+                        None,
+                        crate::services::bundle_processor::MAX_QUORUM_CERTIFICATES_PER_VOUCHER,
+                    ) {
+                        return TransactionOutcome::Rollback(err);
                     }
                 }
 
@@ -1019,6 +1011,7 @@ mod tests {
                     child_lock: ctx.target_child_lock,
                     entry_hash: [0x55; 32],
                     retain_until_quarter: ctx.manifest.retain_until_quarter,
+                    manifest_revision: ctx.manifest.revision,
                     write_seq: 1,
                     bucket_head: [0x66; 32],
                     recipient_nonce: ctx.recipient_nonce,
@@ -1066,6 +1059,7 @@ mod tests {
                     child_lock: ctx.target_child_lock,
                     entry_hash: [0x55; 32],
                     retain_until_quarter: ctx.manifest.retain_until_quarter,
+                    manifest_revision: ctx.manifest.revision,
                     write_seq: 1,
                     bucket_head: [0x66; 32],
                     recipient_nonce: ctx.recipient_nonce,

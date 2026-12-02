@@ -153,6 +153,7 @@ fn test_gateway_retry_preserves_identical_payload_and_handles_200_and_201() {
             child_lock: entry1.child_lock,
             entry_hash: eh,
             retain_until_quarter: manifest.retain_until_quarter,
+            manifest_revision: manifest.revision,
             write_seq: 1,
             bucket_head: [0x11; 32],
             recipient_nonce: nonce,

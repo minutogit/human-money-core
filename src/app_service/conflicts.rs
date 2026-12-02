@@ -312,7 +312,8 @@ impl AppService {
             .unwrap_or(&[]);
         let first_unconfirmed =
             l2_gateway::first_unconfirmed_hop_index(&instance.voucher, manifest, qcs)?;
-        let root_mig_sig = if first_unconfirmed == 0 {
+        let batch_start = first_unconfirmed.min(instance.voucher.transactions.len().saturating_sub(1));
+        let root_mig_sig = if batch_start == 0 {
             wallet
                 .profile
                 .l2_root_mig_sigs
@@ -325,7 +326,7 @@ impl AppService {
         };
         let entries = l2_gateway::build_voucher_lock_batch(
             &instance.voucher,
-            first_unconfirmed,
+            batch_start,
             &wallet.profile.l2_causal_outputs,
             root_mig_sig,
             pow_base_bits,
@@ -339,6 +340,90 @@ impl AppService {
             known_head_receipts,
         )?;
         serde_json::to_vec(&reqs).map_err(Error::from)
+    }
+
+    /// Generates chunked (`<= 64`-entry) serialized `Vec<Vec<(ServerEntry, SyncLockBatchRequest)>>`
+    /// waves covering all unconfirmed hops for arbitrarily deep chains.
+    pub fn generate_l2_batch_request_chunks(
+        &self,
+        local_instance_id: &str,
+        recipient_nonce: &[u8; 32],
+        pow_base_bits: u32,
+        known_head_receipts: &HashMap<LockPubKey, LockReceipt>,
+    ) -> Result<
+        Vec<Vec<(humoco_proto::ServerEntry, crate::models::layer2_api::SyncLockBatchRequest)>>,
+        Error,
+    > {
+        let (wallet, _identity) = match &self.state {
+            AppState::Unlocked {
+                wallet, identity, ..
+            } => (wallet, identity),
+            _ => return Err(Error::WalletLocked),
+        };
+        let instance = wallet
+            .get_voucher_instance(local_instance_id)
+            .ok_or_else(|| Error::VoucherNotFound(local_instance_id.to_string()))?;
+        let anchor_id = instance.voucher.layer2_anchor.ok_or_else(|| {
+            Error::Validation(crate::error::ValidationError::SecurityViolation(
+                "offline voucher (N=0) has no Sync Lock committee".into(),
+            ))
+        })?;
+        let anchor_hex = hex::encode(anchor_id);
+        let manifest = wallet
+            .profile
+            .l2_anchor_manifests
+            .get(&anchor_hex)
+            .ok_or_else(|| {
+                Error::Validation(crate::error::ValidationError::SecurityViolation(
+                    "missing AnchorManifest for voucher".into(),
+                ))
+            })?;
+        let tickets = wallet
+            .profile
+            .l2_genesis_tickets
+            .get(&anchor_hex)
+            .map(|v| v.as_slice())
+            .unwrap_or(&[]);
+        let root = instance
+            .voucher
+            .transactions
+            .first()
+            .ok_or_else(|| Error::App(crate::error::AppError::NoTransactionsFoundInVoucher))?;
+        let qcs = wallet
+            .profile
+            .l2_quorum_certificates
+            .get(&root.t_id)
+            .map(|v| v.as_slice())
+            .unwrap_or(&[]);
+        let first_unconfirmed =
+            l2_gateway::first_unconfirmed_hop_index(&instance.voucher, manifest, qcs)?;
+        let batch_start = first_unconfirmed.min(instance.voucher.transactions.len().saturating_sub(1));
+        let root_mig_sig = if batch_start == 0 {
+            wallet
+                .profile
+                .l2_root_mig_sigs
+                .get(&root.t_id)
+                .map(|h| humoco_proto::types::decode_hex_fixed::<64>(h))
+                .transpose()
+                .map_err(|e| Error::Crypto(e.into()))?
+        } else {
+            None
+        };
+        let entries = l2_gateway::build_voucher_lock_batch(
+            &instance.voucher,
+            batch_start,
+            &wallet.profile.l2_causal_outputs,
+            root_mig_sig,
+            pow_base_bits,
+        )?;
+        l2_gateway::build_chunked_committee_batch_requests(
+            &anchor_id,
+            manifest,
+            tickets,
+            &entries,
+            recipient_nonce,
+            known_head_receipts,
+        )
     }
 
     /// Computes relative static read URLs (`<read_url>/<YYYY-QN>/<bucket>/<file_S>.lock`)

@@ -645,7 +645,6 @@ pub fn first_unconfirmed_hop_index(
         .layer2_anchor
         .ok_or_else(|| invalid_l2("offline N=0 voucher has no anchor_id"))?;
     manifest.verify_anchor_id(&anchor_id).map_err(invalid_l2)?;
-    let historical_committees = manifest.verified_committees().map_err(invalid_l2)?;
 
     let mut covered = 0usize;
     for tx in &voucher.transactions {
@@ -658,15 +657,241 @@ pub fn first_unconfirmed_hop_index(
         else {
             break;
         };
-        if !historical_committees.iter().any(|committee| {
-            qc.verify_with_anchor(committee, &anchor_id, manifest.retain_until_quarter)
-                .is_ok()
-        }) {
+        if qc.verify_for_manifest(manifest, &anchor_id).is_err() {
             break;
         }
         covered += 1;
     }
     Ok(covered)
+}
+
+/// Validates and merges distinct `FirstWrite` server receipts into `target` `QuorumCertificate`s
+/// per `(slot, child_lock, manifest_revision)` up to `committee.members.len()`.
+/// Promotes any group reaching `>= committee.threshold` into a verified `QuorumCertificate`
+/// (capped at `max_certs`).
+pub fn merge_quorum_certificates(
+    target: &mut Vec<QuorumCertificate>,
+    incoming_receipts: &[LockReceipt],
+    manifest: &AnchorManifest,
+    anchor_id: &[u8; 32],
+    allowed_slots: Option<&std::collections::HashSet<[u8; 32]>>,
+    max_certs: usize,
+) -> Result<bool, VoucherCoreError> {
+    manifest.verify_anchor_id(anchor_id).map_err(invalid_l2)?;
+    let mut changed = false;
+
+    let mut grouped: BTreeMap<([u8; 32], [u8; 32], u64), Vec<LockReceipt>> = BTreeMap::new();
+    for r in incoming_receipts {
+        if r.kind != LockReceiptKind::FirstWrite
+            || r.write_seq == 0
+            || r.manifest_revision == 0
+            || r.recipient_nonce == [0u8; 32]
+            || r.retain_until_quarter != manifest.retain_until_quarter
+            || r.bucket != derive_bucket(anchor_id, &r.lock_pub)
+        {
+            continue;
+        }
+        if let Some(slots) = allowed_slots
+            && !slots.contains(&r.slot)
+        {
+            continue;
+        }
+        grouped
+            .entry((r.slot, r.child_lock, r.manifest_revision))
+            .or_default()
+            .push(r.clone());
+    }
+
+    for ((slot, child_lock, rev), rs) in grouped {
+        let Ok(committee) = manifest.committee_for_revision(rev) else {
+            continue;
+        };
+        let mut valid_rs: Vec<LockReceipt> = Vec::new();
+        let mut seen_pubs = std::collections::HashSet::new();
+        let mut expected_eh: Option<[u8; 32]> = None;
+        let mut eh_ok = true;
+        for r in rs {
+            if !committee.contains(&r.lock_pub) || !r.verify_signature() {
+                continue;
+            }
+            if !seen_pubs.insert(r.lock_pub) {
+                continue;
+            }
+            match expected_eh {
+                None => expected_eh = Some(r.entry_hash),
+                Some(eh) if eh != r.entry_hash => {
+                    eh_ok = false;
+                    break;
+                }
+                _ => {}
+            }
+            valid_rs.push(r);
+        }
+        if !eh_ok || valid_rs.is_empty() {
+            continue;
+        }
+
+        if let Some(existing_idx) = target
+            .iter()
+            .position(|qc| qc.slot == slot && qc.child_lock == child_lock)
+        {
+            let existing_rev = target[existing_idx].manifest_revision().unwrap_or(0);
+            if rev == existing_rev {
+                let existing_eh = target[existing_idx]
+                    .receipts
+                    .first()
+                    .map(|r| r.entry_hash);
+                if existing_eh == expected_eh {
+                    let mut existing_pubs: std::collections::HashSet<LockPubKey> = target
+                        [existing_idx]
+                        .receipts
+                        .iter()
+                        .map(|r| r.lock_pub)
+                        .collect();
+                    for r in valid_rs {
+                        if target[existing_idx].receipts.len() >= committee.members.len() {
+                            break;
+                        }
+                        if existing_pubs.insert(r.lock_pub) {
+                            target[existing_idx].receipts.push(r);
+                            changed = true;
+                        }
+                    }
+                }
+            } else if rev > existing_rev && valid_rs.len() >= usize::from(committee.threshold) {
+                let candidate = QuorumCertificate {
+                    slot,
+                    child_lock,
+                    receipts: valid_rs,
+                };
+                if candidate
+                    .verify_with_anchor_and_revision(
+                        &committee,
+                        anchor_id,
+                        manifest.retain_until_quarter,
+                        rev,
+                    )
+                    .is_ok()
+                {
+                    target[existing_idx] = candidate;
+                    changed = true;
+                }
+            }
+        } else if valid_rs.len() >= usize::from(committee.threshold) && target.len() < max_certs {
+            let candidate = QuorumCertificate {
+                slot,
+                child_lock,
+                receipts: valid_rs,
+            };
+            if candidate
+                .verify_with_anchor_and_revision(
+                    &committee,
+                    anchor_id,
+                    manifest.retain_until_quarter,
+                    rev,
+                )
+                .is_ok()
+            {
+                target.push(candidate);
+                changed = true;
+            }
+        }
+    }
+
+    Ok(changed)
+}
+
+/// Validates verified `QuorumCertificate`s against `manifest` and merges their `FirstWrite`
+/// receipts cleanly into `target` (never dropping extra server receipts for an existing slot).
+pub fn merge_existing_quorum_certificates(
+    target: &mut Vec<QuorumCertificate>,
+    incoming_qcs: &[QuorumCertificate],
+    manifest: &AnchorManifest,
+    anchor_id: &[u8; 32],
+    allowed_slots: Option<&std::collections::HashSet<[u8; 32]>>,
+    max_certs: usize,
+) -> Result<bool, VoucherCoreError> {
+    let mut receipts_to_merge: Vec<LockReceipt> = Vec::new();
+    for qc in incoming_qcs {
+        if let Some(slots) = allowed_slots
+            && !slots.contains(&qc.slot)
+        {
+            continue;
+        }
+        if qc.verify_for_manifest(manifest, anchor_id).is_err() {
+            continue;
+        }
+        receipts_to_merge.extend(qc.receipts.iter().cloned());
+    }
+    if receipts_to_merge.is_empty() {
+        return Ok(false);
+    }
+    merge_quorum_certificates(
+        target,
+        &receipts_to_merge,
+        manifest,
+        anchor_id,
+        allowed_slots,
+        max_certs,
+    )
+}
+
+/// Returns `true` iff `voucher`'s terminal transaction is a `redeem` addressed to the voucher
+/// creator matching `recipient_user_id` (works for Public, Flexible, and Stealth/`anonymous`).
+pub fn is_creator_redeem_for_recipient(voucher: &Voucher, recipient_user_id: &str) -> bool {
+    voucher
+        .transactions
+        .last()
+        .is_some_and(|tx| tx.t_type == "redeem")
+        && voucher.is_to_creator(recipient_user_id)
+}
+
+/// Authoritative Layer-2 bucket retention cutoff in UTC milliseconds
+/// (`bucket_purge_after_secs(manifest.retain_until_quarter) * 1000`), matching Sync Lock server
+/// `410 retention_expired` windows. Falls back to `init.deletable_at` when no manifest exists.
+pub fn l2_retention_deadline_ms(
+    voucher: &Voucher,
+    manifest: Option<&AnchorManifest>,
+) -> Result<u64, VoucherCoreError> {
+    if let Some(m) = manifest {
+        let purge_secs =
+            humoco_proto::bucket_purge_after_secs(m.retain_until_quarter).map_err(invalid_l2)?;
+        return Ok(purge_secs.saturating_mul(1_000));
+    }
+    let init_del = voucher
+        .transactions
+        .first()
+        .and_then(|t| t.deletable_at.as_deref())
+        .ok_or_else(|| invalid_l2("init transaction missing deletable_at"))?;
+    crate::services::utils::parse_timestamp_ms(init_del)
+}
+
+/// Computes the L2/checkout deadline in UTC milliseconds for `voucher` when received by
+/// `recipient_user_id`: extends past `voucher.valid_until` strictly ONLY for L2-anchored
+/// creator courtesy `redeem`s.
+pub fn compute_l2_deadline_ms(
+    voucher: &Voucher,
+    recipient_user_id: &str,
+    manifest: Option<&AnchorManifest>,
+) -> Result<u64, VoucherCoreError> {
+    let valid_until_ms = crate::services::utils::parse_timestamp_ms(&voucher.valid_until)?;
+    if is_creator_redeem_for_recipient(voucher, recipient_user_id)
+        && voucher.layer2_anchor.is_some()
+        && manifest.is_some()
+    {
+        let retention_ms = l2_retention_deadline_ms(voucher, manifest)?;
+        return Ok(valid_until_ms.max(retention_ms));
+    }
+    Ok(valid_until_ms)
+}
+
+/// Returns `true` when `now_ms` has reached or passed the authoritative L2 retention cutoff.
+pub fn is_past_l2_retention_ms(
+    voucher: &Voucher,
+    manifest: Option<&AnchorManifest>,
+    now_ms: u64,
+) -> Result<bool, VoucherCoreError> {
+    Ok(now_ms >= l2_retention_deadline_ms(voucher, manifest)?)
 }
 
 /// Maximum number of `LockEntry` items per single `POST /sync.php?lock` request (`SPEC.md` §6.6).
@@ -1357,6 +1582,7 @@ pub fn evaluate_bundle_checkout(
                 && hop_expected_child.contains_key(&r.slot)
                 && r.bucket == derive_bucket(&anchor_id, &r.lock_pub)
                 && r.write_seq > 0
+                && r.manifest_revision == manifest.revision
                 && r.verify_signature()
         })
         .cloned()
@@ -1382,8 +1608,9 @@ pub fn evaluate_bundle_checkout(
     }
 
     let bound_receipts: Vec<LockReceipt> = voucher_committee_receipts
-        .into_iter()
+        .iter()
         .filter(|r| r.slot == *target_slot && r.recipient_nonce == *expected_recipient_nonce)
+        .cloned()
         .collect();
 
     let trusted = effective_trusted_servers_for_voucher(
@@ -1401,6 +1628,7 @@ pub fn evaluate_bundle_checkout(
         target_child_lock,
         init_del_ms,
         manifest.retain_until_quarter,
+        manifest.revision,
         &bound_receipts,
         &trusted,
     );
@@ -1437,15 +1665,31 @@ pub fn evaluate_bundle_checkout(
                 child_lock: *target_child_lock,
                 receipts: valid_receipts,
             };
-            if let Err(err) =
-                qc.verify_with_anchor(&committee, &anchor_id, manifest.retain_until_quarter)
-            {
+            if let Err(err) = qc.verify_with_anchor_and_revision(
+                &committee,
+                &anchor_id,
+                manifest.retain_until_quarter,
+                manifest.revision,
+            ) {
                 return L2ProcessingOutcome::Quarantined {
                     reason: format!("QuorumCertificate verification failed: {err}"),
                 };
             }
+            let mut qcs = vec![qc];
+            let ancestor_receipts: Vec<LockReceipt> = voucher_committee_receipts
+                .into_iter()
+                .filter(|r| r.slot != *target_slot)
+                .collect();
+            let _ = merge_quorum_certificates(
+                &mut qcs,
+                &ancestor_receipts,
+                manifest,
+                &anchor_id,
+                None,
+                crate::services::bundle_processor::MAX_QUORUM_CERTIFICATES_PER_VOUCHER,
+            );
             L2ProcessingOutcome::Confirmed {
-                quorum_certificates: vec![qc],
+                quorum_certificates: qcs,
             }
         }
     }
@@ -1512,6 +1756,7 @@ mod tests {
             child_lock,
             entry_hash,
             retain_until_quarter: retain_q,
+            manifest_revision: 1,
             write_seq: 1,
             bucket_head: [0x22; 32],
             recipient_nonce,

@@ -130,19 +130,15 @@ impl AppService {
         let mut heal_qcs: Vec<humoco_proto::QuorumCertificate> = Vec::new();
         let mut seen_qcs: HashSet<([u8; 32], [u8; 32])> = HashSet::new();
         let intent_slots: HashSet<[u8; 32]> = intent.entries.iter().map(|e| e.slot).collect();
-        if let Ok(committees) = intent.manifest.verified_committees() {
+        if intent.manifest.verify_anchor_id(&intent.anchor_id).is_ok() {
             let mut push_if_valid = |qc: humoco_proto::QuorumCertificate| {
                 if seen_qcs.contains(&(qc.slot, qc.child_lock)) {
                     return;
                 }
-                if committees.iter().any(|c| {
-                    qc.verify_with_anchor(
-                        c,
-                        &intent.anchor_id,
-                        intent.manifest.retain_until_quarter,
-                    )
+                if qc
+                    .verify_for_manifest(&intent.manifest, &intent.anchor_id)
                     .is_ok()
-                }) {
+                {
                     seen_qcs.insert((qc.slot, qc.child_lock));
                     heal_qcs.push(qc);
                 }
@@ -156,27 +152,14 @@ impl AppService {
                     }
                 }
             }
-            let threshold = usize::from(intent.manifest.threshold);
-            let mut by_slot_child: HashMap<([u8; 32], [u8; 32]), Vec<LockReceipt>> = HashMap::new();
-            for r in &intent.collected_receipts {
-                if r.kind == LockReceiptKind::FirstWrite {
-                    by_slot_child
-                        .entry((r.slot, r.child_lock))
-                        .or_default()
-                        .push(r.clone());
-                }
-            }
-            for ((slot, child_lock), mut rs) in by_slot_child {
-                let mut seen_pubs = HashSet::new();
-                rs.retain(|r| seen_pubs.insert(r.lock_pub));
-                if rs.len() >= threshold {
-                    push_if_valid(humoco_proto::QuorumCertificate {
-                        slot,
-                        child_lock,
-                        receipts: rs,
-                    });
-                }
-            }
+            let _ = l2_gateway::merge_quorum_certificates(
+                &mut heal_qcs,
+                &intent.collected_receipts,
+                &intent.manifest,
+                &intent.anchor_id,
+                None,
+                crate::services::bundle_processor::MAX_QUORUM_CERTIFICATES_PER_VOUCHER,
+            );
         }
 
         let mut per_server_waves: Vec<Vec<(ServerEntry, SyncLockBatchRequest)>> = Vec::new();
@@ -336,6 +319,7 @@ impl AppService {
                     || r.recipient_nonce != *expected_nonce
                     || r.write_seq == 0
                     || r.retain_until_quarter != intent_snapshot.manifest.retain_until_quarter
+                    || r.manifest_revision != intent_snapshot.manifest.revision
                     || !r.verify_signature()
                 {
                     return TransactionOutcome::Rollback(invalid(
@@ -534,6 +518,33 @@ impl AppService {
             } else {
                 None
             };
+
+            let init_t_id_for_qc = resolved_inst_opt
+                .as_ref()
+                .and_then(|inst| inst.voucher.transactions.first())
+                .map(|t| t.t_id.clone())
+                .or_else(|| {
+                    intent_snapshot
+                        .entries
+                        .first()
+                        .filter(|e| e.depth == 0)
+                        .map(|e| bs58::encode(e.child_lock).into_string())
+                });
+            if let Some(init_t_id) = init_t_id_for_qc {
+                let qc_entry = wallet
+                    .profile
+                    .l2_quorum_certificates
+                    .entry(init_t_id)
+                    .or_default();
+                let _ = l2_gateway::merge_quorum_certificates(
+                    qc_entry,
+                    &deduped,
+                    &intent_snapshot.manifest,
+                    &intent_snapshot.anchor_id,
+                    Some(&intent_slots),
+                    crate::services::bundle_processor::MAX_QUORUM_CERTIFICATES_PER_VOUCHER,
+                );
+            }
 
             if let Some(intent_mut) = wallet.profile.l2_send_intents.get_mut(local_id) {
                 intent_mut.collected_receipts = deduped;
@@ -768,6 +779,7 @@ mod tests {
             child_lock: child,
             entry_hash: eh,
             retain_until_quarter: intent.manifest.retain_until_quarter,
+            manifest_revision: intent.manifest.revision,
             write_seq: 1,
             bucket_head: [0x11; 32],
             recipient_nonce: nonce,
@@ -1148,6 +1160,7 @@ mod tests {
                             child_lock: entry.child_lock,
                             entry_hash: eh,
                             retain_until_quarter: manifest.retain_until_quarter,
+                            manifest_revision: manifest.revision,
                             write_seq: 1,
                             bucket_head: [0x11; 32],
                             recipient_nonce: qc_nonce,
@@ -1255,6 +1268,7 @@ mod tests {
             child_lock: [0x99; 32],
             entry_hash: [0x88; 32],
             retain_until_quarter: claim_intent.manifest.retain_until_quarter,
+            manifest_revision: claim_intent.manifest.revision,
             write_seq: 2,
             bucket_head: [0x22; 32],
             recipient_nonce: nonce,
@@ -1584,6 +1598,7 @@ mod tests {
                     child_lock: target.child_lock,
                     entry_hash: target.entry_hash().unwrap(),
                     retain_until_quarter: manifest.retain_until_quarter,
+                    manifest_revision: manifest.revision,
                     write_seq: 1,
                     bucket_head: [0x11; 32],
                     recipient_nonce: nonce,

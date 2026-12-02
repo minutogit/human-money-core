@@ -45,47 +45,47 @@ fn verify_and_insert_qcs(
         })
         .transpose()?;
 
-    if let Some(anchor_id) = matching_anchor_id {
-        let anchor_hex = hex::encode(anchor_id);
-        let manifest = wallet
-            .profile
-            .l2_anchor_manifests
-            .get(&anchor_hex)
-            .ok_or(Error::Validation(ValidationError::InvalidL2Proof))?;
-        let committees = manifest
-            .verified_committees()
-            .map_err(|_| Error::Validation(ValidationError::InvalidL2Proof))?;
-        for qc in qcs {
-            if !committees.iter().any(|c| {
-                qc.verify_with_anchor(c, &anchor_id, manifest.retain_until_quarter)
-                    .is_ok()
-            }) {
-                return Err(Error::Validation(ValidationError::InvalidL2Proof));
-            }
-        }
-    } else {
-        let candidates: Vec<([u8; 32], u16, Vec<humoco_proto::LockCommittee>)> = wallet
-            .profile
-            .l2_anchor_manifests
+    let valid_targets: Vec<([u8; 32], humoco_proto::AnchorManifest)> =
+        if let Some(anchor_id) = matching_anchor_id {
+            let anchor_hex = hex::encode(anchor_id);
+            let manifest = wallet
+                .profile
+                .l2_anchor_manifests
+                .get(&anchor_hex)
+                .cloned()
+                .ok_or(Error::Validation(ValidationError::InvalidL2Proof))?;
+            vec![(anchor_id, manifest)]
+        } else {
+            wallet
+                .profile
+                .l2_anchor_manifests
+                .iter()
+                .filter_map(|(anchor_hex, manifest)| {
+                    let anchor_id = humoco_proto::decode_hex_fixed::<32>(anchor_hex).ok()?;
+                    Some((anchor_id, manifest.clone()))
+                })
+                .collect()
+        };
+    if valid_targets.is_empty() {
+        return Err(Error::Validation(ValidationError::InvalidL2Proof));
+    }
+
+    type QcTargetGroup<'a> = (
+        &'a ([u8; 32], humoco_proto::AnchorManifest),
+        Vec<humoco_proto::QuorumCertificate>,
+    );
+    let mut matched_by_target: Vec<QcTargetGroup<'_>> = Vec::new();
+    for qc in qcs {
+        let Some(target) = valid_targets
             .iter()
-            .filter_map(|(anchor_hex, manifest)| {
-                let anchor_id = humoco_proto::decode_hex_fixed::<32>(anchor_hex).ok()?;
-                let committees = manifest.verified_committees().ok()?;
-                Some((anchor_id, manifest.retain_until_quarter, committees))
-            })
-            .collect();
-        if candidates.is_empty() {
+            .find(|(aid, m)| qc.verify_for_manifest(m, aid).is_ok())
+        else {
             return Err(Error::Validation(ValidationError::InvalidL2Proof));
-        }
-        for qc in qcs {
-            let valid = candidates.iter().any(|(aid, retain_q, committees)| {
-                committees
-                    .iter()
-                    .any(|c| qc.verify_with_anchor(c, aid, *retain_q).is_ok())
-            });
-            if !valid {
-                return Err(Error::Validation(ValidationError::InvalidL2Proof));
-            }
+        };
+        if let Some((_, list)) = matched_by_target.iter_mut().find(|(t, _)| t.0 == target.0) {
+            list.push(qc.clone());
+        } else {
+            matched_by_target.push((target, vec![qc.clone()]));
         }
     }
 
@@ -94,16 +94,24 @@ fn verify_and_insert_qcs(
         .l2_quorum_certificates
         .entry(init_t_id.to_string())
         .or_default();
-    for qc in qcs {
-        if !entry
-            .iter()
-            .any(|existing| existing.slot == qc.slot && existing.child_lock == qc.child_lock)
-        {
-            if entry.len() >= crate::services::bundle_processor::MAX_QUORUM_CERTIFICATES_PER_VOUCHER
+    for ((aid, manifest), target_qcs) in matched_by_target {
+        crate::services::l2_gateway::merge_existing_quorum_certificates(
+            entry,
+            &target_qcs,
+            manifest,
+            aid,
+            None,
+            crate::services::bundle_processor::MAX_QUORUM_CERTIFICATES_PER_VOUCHER,
+        )?;
+        // Enforce capacity fail-closed if a new distinct slot QC could not fit.
+        for qc in &target_qcs {
+            if !entry
+                .iter()
+                .any(|existing| existing.slot == qc.slot && existing.child_lock == qc.child_lock)
+                && entry.len() >= crate::services::bundle_processor::MAX_QUORUM_CERTIFICATES_PER_VOUCHER
             {
                 return Err(Error::Validation(ValidationError::InvalidL2Proof));
             }
-            entry.push(qc.clone());
         }
     }
     Ok(())

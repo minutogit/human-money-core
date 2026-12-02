@@ -486,6 +486,7 @@ fn audit_00_wildcard_32_multi_node_quorum_must_not_collapse_syncd_and_leap() {
             child_lock: child,
             entry_hash: [0x77; 32],
             retain_until_quarter: 8159,
+            manifest_revision: 1,
             write_seq: 1,
             bucket_head: [0x88; 32],
             recipient_nonce: nonce,

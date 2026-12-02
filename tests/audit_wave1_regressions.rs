@@ -945,6 +945,7 @@ fn test_h12_complete_checkout_with_companions_honors_force_accept_tolerance_bund
                 child_lock: ctx.target_child_lock,
                 entry_hash: [0x55; 32],
                 retain_until_quarter: ctx.manifest.retain_until_quarter,
+                manifest_revision: ctx.manifest.revision,
                 write_seq: 1,
                 bucket_head: [0x66; 32],
                 recipient_nonce: ctx.recipient_nonce,

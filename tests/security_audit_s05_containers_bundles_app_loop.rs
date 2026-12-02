@@ -800,6 +800,7 @@ fn s05_f7_l2_qc_verification_and_anchor_manifest_conflict_at_same_revision() {
             child_lock: [0x22; 32],
             entry_hash: [0x33; 32],
             retain_until_quarter: retain_q,
+            manifest_revision: 1,
             write_seq: 1,
             bucket_head: [0x44; 32],
             recipient_nonce: [0x55; 32],

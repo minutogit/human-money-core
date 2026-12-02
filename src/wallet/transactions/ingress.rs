@@ -16,7 +16,7 @@ struct StagedBundleL2Sidecars {
     manifests: std::collections::BTreeMap<String, crate::models::layer2_api::AnchorManifest>,
     tickets: std::collections::BTreeMap<String, Vec<humoco_proto::GenesisTicket>>,
     rms: std::collections::BTreeMap<String, String>,
-    qcs: std::collections::BTreeMap<String, Vec<humoco_proto::QuorumCertificate>>,
+    qcs: std::collections::BTreeMap<String, ([u8; 32], Vec<humoco_proto::QuorumCertificate>)>,
 }
 
 impl Wallet {
@@ -203,8 +203,10 @@ impl Wallet {
         let mut tickets: std::collections::BTreeMap<String, Vec<humoco_proto::GenesisTicket>> =
             std::collections::BTreeMap::new();
         let mut rms = std::collections::BTreeMap::new();
-        let mut qcs: std::collections::BTreeMap<String, Vec<humoco_proto::QuorumCertificate>> =
-            std::collections::BTreeMap::new();
+        let mut qcs: std::collections::BTreeMap<
+            String,
+            ([u8; 32], Vec<humoco_proto::QuorumCertificate>),
+        > = std::collections::BTreeMap::new();
 
         for (anchor_key, manifest) in &bundle.anchor_manifests {
             let expected_anchor = manifest.effective_anchor_id().map_err(|e| {
@@ -321,21 +323,13 @@ impl Wallet {
                 }
             }
 
-            if !bundle.quorum_certificates.is_empty()
-                && let Some(committees) = effective_committees
-            {
+            if !bundle.quorum_certificates.is_empty() {
                 let verified_qcs: Vec<humoco_proto::QuorumCertificate> = bundle
                     .quorum_certificates
                     .iter()
                     .filter(|qc| {
-                        committees.iter().any(|committee| {
-                            qc.verify_with_anchor(
-                                committee,
-                                &expected_anchor,
-                                manifest.retain_until_quarter,
-                            )
+                        qc.verify_for_manifest(&effective_manifest, &expected_anchor)
                             .is_ok()
-                        })
                     })
                     .cloned()
                     .collect();
@@ -353,18 +347,17 @@ impl Wallet {
                                         .map(|ds| humoco_proto::derive_slot(&expected_anchor, &ds))
                                 })
                                 .collect();
-                            let entry = qcs.entry(init.t_id.clone()).or_default();
-                            for qc in &verified_qcs {
-                                if voucher_slots.contains(&qc.slot)
-                                    && entry.len()
-                                        < bundle_processor::MAX_QUORUM_CERTIFICATES_PER_VOUCHER
-                                    && !entry
-                                        .iter()
-                                        .any(|e| e.slot == qc.slot && e.child_lock == qc.child_lock)
-                                {
-                                    entry.push(qc.clone());
-                                }
-                            }
+                            let entry = qcs
+                                .entry(init.t_id.clone())
+                                .or_insert_with(|| (expected_anchor, Vec::new()));
+                            let _ = crate::services::l2_gateway::merge_existing_quorum_certificates(
+                                &mut entry.1,
+                                &verified_qcs,
+                                &effective_manifest,
+                                &expected_anchor,
+                                Some(&voucher_slots),
+                                bundle_processor::MAX_QUORUM_CERTIFICATES_PER_VOUCHER,
+                            );
                         }
                     }
                 }
@@ -483,20 +476,22 @@ impl Wallet {
         for (init_t_id, sig_hex) in staged.rms {
             self.profile.l2_root_mig_sigs.insert(init_t_id, sig_hex);
         }
-        for (init_t_id, qcs) in staged.qcs {
-            let entry = self
-                .profile
-                .l2_quorum_certificates
-                .entry(init_t_id)
-                .or_default();
-            for qc in qcs {
-                if entry.len() < bundle_processor::MAX_QUORUM_CERTIFICATES_PER_VOUCHER
-                    && !entry
-                        .iter()
-                        .any(|e| e.slot == qc.slot && e.child_lock == qc.child_lock)
-                {
-                    entry.push(qc);
-                }
+        for (init_t_id, (aid, qcs)) in staged.qcs {
+            let anchor_hex = hex::encode(aid);
+            if let Some(manifest) = self.profile.l2_anchor_manifests.get(&anchor_hex).cloned() {
+                let entry = self
+                    .profile
+                    .l2_quorum_certificates
+                    .entry(init_t_id)
+                    .or_default();
+                let _ = crate::services::l2_gateway::merge_existing_quorum_certificates(
+                    entry,
+                    &qcs,
+                    &manifest,
+                    &aid,
+                    None,
+                    bundle_processor::MAX_QUORUM_CERTIFICATES_PER_VOUCHER,
+                );
             }
         }
     }
